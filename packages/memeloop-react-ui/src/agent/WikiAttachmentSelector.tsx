@@ -169,6 +169,7 @@ export function WikiAttachmentSelector({
         onClose={close}
         anchorOrigin={{ horizontal: 'left', vertical: 'top' }}
         transformOrigin={{ horizontal: 'left', vertical: 'bottom' }}
+        slotProps={{ paper: { sx: { width: 360 } } }}
       >
         <Autocomplete<AttachmentOption>
           open
@@ -177,7 +178,7 @@ export function WikiAttachmentSelector({
           size='small'
           loading={loading}
           options={attachmentOptions}
-          sx={{ width: 'min(360px, calc(100vw - 24px))', p: 1.5 }}
+          sx={{ p: 1.5 }}
           filterOptions={filterAttachmentOptions}
           getOptionKey={option => option.id}
           getOptionLabel={optionLabel}
@@ -236,7 +237,7 @@ export function WikiAttachmentSelector({
                     ? <AttachFileIcon fontSize='small' />
                     : <LibraryBooksIcon fontSize='small' />}
                 </ListItemIcon>
-                <ListItemText primary={optionLabel(option)} secondary={optionDescription(option) || undefined} />
+                <ListItemText sx={{ overflowWrap: 'anywhere' }} primary={optionLabel(option)} secondary={optionDescription(option) || undefined} />
               </Box>
             );
           }}
