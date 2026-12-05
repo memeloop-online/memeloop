@@ -72,6 +72,17 @@ export type AgentLoopGenerator = AsyncIterable<AgentLoopStep>;
 /** Features explicitly supported by a loaded MJS workflow. */
 export interface LoopScriptCapabilities {
   readonly goal?: boolean;
+  readonly composerActions?: readonly WorkflowComposerAction[];
+}
+
+/** A text entry contributed by the selected workflow. By default it saves a workflow input. */
+export interface WorkflowComposerAction {
+  readonly id: string;
+  readonly kind: 'text';
+  readonly label: string;
+  readonly fieldLabel?: string;
+  readonly description?: string;
+  readonly handler?: 'goal';
 }
 
 /** Describes a registered loop type. */

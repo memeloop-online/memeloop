@@ -2,10 +2,10 @@ import { MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { defaultModelParameterLabels, getModelParameterFields, getReasoningEffortLabels, type ModelParameterFieldsProps, updateModelParameter } from './modelParameters.js';
 
 /** Controlled fields: the host owns the conversation and persistence lifecycle. */
-export function ModelParameterFields({ model, value, onChange, disabled, labels: overrides, reasoningEffortLabels: effortOverrides }: ModelParameterFieldsProps) {
+export function ModelParameterFields({ model, provider, value, onChange, disabled, labels: overrides, reasoningEffortLabels: effortOverrides }: ModelParameterFieldsProps) {
   const labels = { ...defaultModelParameterLabels, ...overrides };
   const effortLabels = { ...getReasoningEffortLabels(), ...effortOverrides };
-  const fields = getModelParameterFields(model);
+  const fields = getModelParameterFields(model, provider);
   return (
     <Stack spacing={2}>
       {fields.length === 0 && <Typography color='text.secondary'>{labels.unavailable}</Typography>}

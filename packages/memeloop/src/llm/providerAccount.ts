@@ -1,5 +1,5 @@
 import { type ModelAssignments, normalizeModelAssignments } from '../agent/types.js';
-import type { ModelCatalogModel, ModelCatalogProvider } from '../modelCatalog/types.js';
+import type { ModelCatalogModel, ModelCatalogProvider, ModelParameterCapabilities } from '../modelCatalog/types.js';
 import { assertProviderId, normalizeProviderBaseUrl, normalizeProviderModelRoutes, type ProviderModelRoute } from './providerRegistry.js';
 
 /**
@@ -48,7 +48,8 @@ const ACCOUNT_FIELDS = new Set([
   'catalogProvider',
 ]);
 const SETTINGS_FIELDS = new Set(['accounts', 'modelAssignments']);
-const CATALOG_PROVIDER_FIELDS = new Set(['id', 'name', 'npm', 'api', 'doc', 'env', 'models']);
+const CATALOG_PROVIDER_FIELDS = new Set(['id', 'name', 'npm', 'api', 'doc', 'env', 'models', 'parameterDefaults']);
+const CATALOG_PARAMETER_FIELDS = new Set(['reasoningEfforts', 'temperature', 'maxOutputTokens']);
 const CATALOG_MODEL_FIELDS = new Set([
   'id',
   'name',
@@ -58,6 +59,7 @@ const CATALOG_MODEL_FIELDS = new Set([
   'reasoningEfforts',
   'structuredOutput',
   'temperature',
+  'maxOutputTokens',
   'releaseDate',
   'lastUpdated',
   'status',
@@ -217,8 +219,21 @@ function normalizeCatalogProvider(
     ...(provider.doc === undefined
       ? {}
       : { doc: normalizeCatalogHttpUrl(provider.doc, 'catalogProvider.doc') }),
+    ...(provider.parameterDefaults === undefined ? {} : { parameterDefaults: normalizeCatalogParameterDefaults(provider.parameterDefaults) }),
     env: Object.freeze(environment),
     models: Object.freeze(models),
+  });
+}
+
+export function normalizeCatalogParameterDefaults(value: unknown): Readonly<ModelParameterCapabilities> {
+  const defaults = requirePlainRecord(value, 'catalogProvider.parameterDefaults');
+  assertExactKeys(defaults, CATALOG_PARAMETER_FIELDS, 'catalogProvider.parameterDefaults');
+  return Object.freeze({
+    ...(defaults.reasoningEfforts === undefined ? {} : { reasoningEfforts: normalizeCatalogReasoningEfforts(defaults.reasoningEfforts) }),
+    ...(defaults.temperature === undefined ? {} : { temperature: requireBoolean(defaults.temperature, 'catalogProvider.parameterDefaults.temperature') }),
+    ...(defaults.maxOutputTokens === undefined
+      ? {}
+      : { maxOutputTokens: requireBoolean(defaults.maxOutputTokens, 'catalogProvider.parameterDefaults.maxOutputTokens') }),
   });
 }
 
@@ -263,6 +278,9 @@ function normalizeCatalogModel(value: unknown): Readonly<ModelCatalogModel> {
     ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
     ...(structuredOutput === undefined ? {} : { structuredOutput }),
     ...(temperature === undefined ? {} : { temperature }),
+    ...(model.maxOutputTokens === undefined
+      ? {}
+      : { maxOutputTokens: requireBoolean(model.maxOutputTokens, 'catalogProvider model.maxOutputTokens') }),
     ...(model.releaseDate === undefined
       ? {}
       : { releaseDate: normalizeCatalogDate(model.releaseDate, 'catalogProvider model.releaseDate') }),

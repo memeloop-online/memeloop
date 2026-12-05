@@ -41,4 +41,4 @@ export type { AgentChatActionLabels, AgentChatViewProps } from './AgentChatView.
 export { ExecutionTargetSelector } from './ExecutionTargetSelector.js';
 export type { ExecutionTargetSelectorLabels, ExecutionTargetSelectorProps } from './ExecutionTargetSelector.js';
 export { WikiAttachmentSelector } from './WikiAttachmentSelector.js';
-export type { WikiAttachmentOption, WikiAttachmentSelectorLabels, WikiAttachmentSelectorProps } from './WikiAttachmentSelector.js';
+export type { ComposerAction, WikiAttachmentOption, WikiAttachmentSelectorLabels, WikiAttachmentSelectorProps } from './WikiAttachmentSelector.js';

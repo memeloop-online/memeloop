@@ -166,6 +166,7 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
                   {renderAttachmentPicker
                     ? renderAttachmentPicker({
                       disabled,
+                      getDraft: () => aui.composer.getState().text,
                       openFilePicker: () => fileInputReference.current?.click(),
                       selectWikiTiddler: tiddler => onWikiTiddlerSelect?.(tiddler),
                     })

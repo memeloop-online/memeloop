@@ -1,3 +1,4 @@
+import { normalizeCatalogParameterDefaults } from '../llm/providerAccount.js';
 import {
   type FetchModelCatalogOptions,
   MODEL_CATALOG_SCHEMA_VERSION,
@@ -260,6 +261,7 @@ function normalizeModel(fallbackId: string, value: unknown): ModelCatalogModel |
       ? { structuredOutput: value.structured_output }
       : {}),
     ...(typeof value.temperature === 'boolean' ? { temperature: value.temperature } : {}),
+    ...(typeof value.maxOutputTokens === 'boolean' ? { maxOutputTokens: value.maxOutputTokens } : {}),
     ...(optionalString(value.release_date)
       ? { releaseDate: optionalString(value.release_date) }
       : {}),
@@ -329,6 +331,7 @@ export function normalizeModelsDevelopmentCatalog(
       ...(api === undefined ? {} : { api }),
       ...(document === undefined ? {} : { doc: document }),
       env: stringArray(rawProvider.env),
+      ...(rawProvider.parameterDefaults === undefined ? {} : { parameterDefaults: normalizeCatalogParameterDefaults(rawProvider.parameterDefaults) }),
       models,
     });
   }
@@ -368,7 +371,7 @@ export function parseModelCatalog(input: unknown): ModelCatalog {
   let totalModels = 0;
   const providers = input.providers.map((rawProvider): ModelCatalogProvider => {
     if (!isRecord(rawProvider)) throw new TypeError('Model catalog contains an invalid provider');
-    assertExactKeys(rawProvider, ['id', 'name', 'npm', 'api', 'doc', 'env', 'models'], 'provider');
+    assertExactKeys(rawProvider, ['id', 'name', 'npm', 'api', 'doc', 'env', 'models', 'parameterDefaults'], 'provider');
     const id = strictString(rawProvider.id, 'provider.id', MAX_ID_BYTES);
     if (providerIds.has(id)) throw new TypeError(`Duplicate model catalog provider: ${id}`);
     providerIds.add(id);
@@ -400,6 +403,7 @@ export function parseModelCatalog(input: unknown): ModelCatalog {
         : { doc: strictHttpUrl(rawProvider.doc, 'provider.doc') }),
       env: environment,
       models,
+      ...(rawProvider.parameterDefaults === undefined ? {} : { parameterDefaults: normalizeCatalogParameterDefaults(rawProvider.parameterDefaults) }),
     });
   });
   return Object.freeze({
@@ -422,6 +426,7 @@ function parseStrictModel(value: unknown): ModelCatalogModel {
     'reasoningEfforts',
     'structuredOutput',
     'temperature',
+    'maxOutputTokens',
     'releaseDate',
     'lastUpdated',
     'status',
@@ -433,6 +438,7 @@ function parseStrictModel(value: unknown): ModelCatalogModel {
     typeof value.toolCall !== 'boolean' ||
     (value.structuredOutput !== undefined && typeof value.structuredOutput !== 'boolean') ||
     (value.temperature !== undefined && typeof value.temperature !== 'boolean') ||
+    (value.maxOutputTokens !== undefined && typeof value.maxOutputTokens !== 'boolean') ||
     (value.status !== undefined &&
       (typeof value.status !== 'string' || !ALLOWED_MODEL_STATUS.has(value.status)))
   ) throw new TypeError('Model catalog contains an invalid model');
@@ -494,6 +500,7 @@ function parseStrictModel(value: unknown): ModelCatalogModel {
     ...(reasoningEfforts === undefined ? {} : { reasoningEfforts }),
     ...(value.structuredOutput === undefined ? {} : { structuredOutput: value.structuredOutput }),
     ...(value.temperature === undefined ? {} : { temperature: value.temperature }),
+    ...(value.maxOutputTokens === undefined ? {} : { maxOutputTokens: value.maxOutputTokens }),
     ...(value.releaseDate === undefined ? {} : { releaseDate: date(value.releaseDate, 'releaseDate') }),
     ...(value.lastUpdated === undefined ? {} : { lastUpdated: date(value.lastUpdated, 'lastUpdated') }),
     ...(value.status === undefined ? {} : { status: value.status as ModelCatalogModel['status'] }),

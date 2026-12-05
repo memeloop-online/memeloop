@@ -507,7 +507,10 @@ export async function resolveAgentLoopCapabilities(
   const registry = context.loopRegistry ?? new LoopRegistryImpl();
   registerBuiltinLoops(registry);
   const loop = registry.getLoop(profile.loopId ?? 'agent-tool-loop');
-  return await loop?.resolveCapabilities?.({ profile, scriptPolicy: context.loopScriptPolicy }) ?? {};
+  const capabilities = await loop?.resolveCapabilities?.({ profile, scriptPolicy: context.loopScriptPolicy }) ?? {};
+  return capabilities.goal && capabilities.composerActions === undefined
+    ? { ...capabilities, composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal' }] }
+    : capabilities;
 }
 
 export async function createAgentLoopRunner(

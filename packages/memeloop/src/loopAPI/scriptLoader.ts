@@ -178,20 +178,59 @@ function isLoopScriptCapabilities(value: unknown): value is LoopScriptCapabiliti
   try {
     const prototype = Reflect.getPrototypeOf(value);
     if (prototype !== null && prototype !== Object.prototype) return false;
-    if (Reflect.ownKeys(value).some(key => key !== 'goal')) return false;
+    if (Reflect.ownKeys(value).some(key => key !== 'goal' && key !== 'composerActions')) return false;
     const goal = readDataProperty(value, 'goal');
-    return goal !== undefined && (!goal.present || typeof goal.value === 'boolean');
+    const supportsGoal = goal?.present === true && goal.value === true;
+    const actions = readDataProperty(value, 'composerActions');
+    if (goal === undefined || (goal.present && typeof goal.value !== 'boolean') || actions === undefined) return false;
+    if (!actions.present) return true;
+    if (!Array.isArray(actions.value)) return false;
+    const items: unknown[] = Array.from(actions.value);
+    return items.every(isWorkflowComposerAction) &&
+      new Set(items.map(action => action.id)).size === items.length &&
+      items.every(action => action.handler !== 'goal' || supportsGoal);
   } catch {
     return false;
   }
+}
+
+function isWorkflowComposerAction(value: unknown): value is NonNullable<LoopScriptCapabilities['composerActions']>[number] {
+  if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false;
+  const id = readDataProperty(value, 'id');
+  const kind = readDataProperty(value, 'kind');
+  const label = readDataProperty(value, 'label');
+  const fieldLabel = readDataProperty(value, 'fieldLabel');
+  const description = readDataProperty(value, 'description');
+  const handler = readDataProperty(value, 'handler');
+  return id?.present === true && typeof id.value === 'string' && id.value.trim().length > 0 &&
+    kind?.present === true && kind.value === 'text' && label?.present === true && typeof label.value === 'string' && label.value.trim().length > 0 &&
+    fieldLabel !== undefined && (!fieldLabel.present || typeof fieldLabel.value === 'string') &&
+    description !== undefined && (!description.present || typeof description.value === 'string') &&
+    handler !== undefined && (!handler.present || handler.value === 'goal');
 }
 
 function readExportedCapabilities(moduleExports: unknown): LoopScriptCapabilities | undefined {
   if (!isModuleExports(moduleExports)) return undefined;
   const candidate: unknown = Reflect.get(moduleExports, 'capabilities');
   if (candidate === undefined) return undefined;
-  if (!isLoopScriptCapabilities(candidate)) throw new TypeError('Agent loop script capabilities must be a plain { goal?: boolean } declaration.');
-  return Object.freeze({ ...(candidate.goal === undefined ? {} : { goal: candidate.goal }) });
+  if (!isLoopScriptCapabilities(candidate)) throw new TypeError('Invalid agent workflow capabilities.');
+  return Object.freeze({
+    ...(candidate.goal === undefined ? {} : { goal: candidate.goal }),
+    ...(candidate.composerActions === undefined ? {} : {
+      composerActions: Object.freeze(
+        candidate.composerActions.map(({ id, kind, label, fieldLabel, description, handler }) =>
+          Object.freeze({
+            id,
+            kind,
+            label,
+            ...(fieldLabel === undefined ? {} : { fieldLabel }),
+            ...(description === undefined ? {} : { description }),
+            ...(handler === undefined ? {} : { handler }),
+          })
+        ),
+      ),
+    }),
+  });
 }
 
 function isLoopScriptCheckpointDeclaration(value: unknown): value is LoopScriptCheckpointDeclaration {

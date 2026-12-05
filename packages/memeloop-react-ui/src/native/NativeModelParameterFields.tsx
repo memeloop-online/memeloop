@@ -2,10 +2,10 @@ import { View } from 'react-native';
 import { Button, Text, TextInput } from 'react-native-paper';
 import { defaultModelParameterLabels, getModelParameterFields, getReasoningEffortLabels, type ModelParameterFieldsProps, updateModelParameter } from '../agent/modelParameters.js';
 
-export function NativeModelParameterFields({ model, value, onChange, disabled, labels: overrides, reasoningEffortLabels: effortOverrides }: ModelParameterFieldsProps) {
+export function NativeModelParameterFields({ model, provider, value, onChange, disabled, labels: overrides, reasoningEffortLabels: effortOverrides }: ModelParameterFieldsProps) {
   const labels = { ...defaultModelParameterLabels, ...overrides };
   const effortLabels = { ...getReasoningEffortLabels(), ...effortOverrides };
-  const fields = getModelParameterFields(model);
+  const fields = getModelParameterFields(model, provider);
   return (
     <View style={{ gap: 12 }}>
       {fields.length === 0 && <Text>{labels.unavailable}</Text>}

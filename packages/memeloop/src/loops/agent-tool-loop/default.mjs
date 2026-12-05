@@ -1,6 +1,9 @@
 // @ts-check
 
-export const capabilities = { goal: true };
+export const capabilities = {
+  goal: true,
+  composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal' }],
+};
 
 /** @param {import('../../loopAPI/agent-tool-loop/loop.js').AgentToolLoopScriptContext} ctx */
 export default async function* run(ctx) {

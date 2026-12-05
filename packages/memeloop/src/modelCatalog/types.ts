@@ -3,16 +3,20 @@ export const MODEL_CATALOG_SOURCE_URL = 'https://models.dev/api.json';
 
 import type { AgentReasoningEffort } from '../agent/types.js';
 
-export interface ModelCatalogModel {
+export interface ModelParameterCapabilities {
+  /** Reasoning effort values accepted by this model or provider. */
+  reasoningEfforts?: readonly AgentReasoningEffort[];
+  temperature?: boolean;
+  maxOutputTokens?: boolean;
+}
+
+export interface ModelCatalogModel extends ModelParameterCapabilities {
   id: string;
   name: string;
   attachment: boolean;
   reasoning: boolean;
   toolCall: boolean;
-  /** Reasoning effort values accepted by the canonical agent model config. */
-  reasoningEfforts?: readonly AgentReasoningEffort[];
   structuredOutput?: boolean;
-  temperature?: boolean;
   releaseDate?: string;
   lastUpdated?: string;
   status?: 'alpha' | 'beta' | 'deprecated';
@@ -33,6 +37,8 @@ export interface ModelCatalogProvider {
   npm?: string;
   api?: string;
   doc?: string;
+  /** Defaults for models without their own declaration for a parameter. */
+  parameterDefaults?: ModelParameterCapabilities;
   readonly env: readonly string[];
   readonly models: readonly ModelCatalogModel[];
 }

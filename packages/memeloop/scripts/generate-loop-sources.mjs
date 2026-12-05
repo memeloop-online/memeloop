@@ -53,7 +53,7 @@ function quote(value) {
 }
 
 function sourceExpression(source) {
-  const chunks = source.split('\n');
+  const chunks = source.split(/\r?\n/u);
   return `[
 ${chunks.map(chunk => `    ${quote(chunk)}`).join(',\n')},
   ].join('\\n')`;

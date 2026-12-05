@@ -114,6 +114,7 @@ export interface MemeLoopMessageProps {
 }
 
 export interface AttachmentPickerControls {
+  getDraft?: () => string;
   disabled: boolean;
   openFilePicker: () => void;
   selectWikiTiddler: (tiddler: WikiTiddlerAttachment) => void;

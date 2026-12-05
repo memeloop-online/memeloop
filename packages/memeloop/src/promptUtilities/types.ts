@@ -29,6 +29,8 @@ export interface AgentFrameworkConfig {
   prompts: PromptNode[];
   response?: unknown[];
   plugins: PromptPluginConfig[];
+  /** Conversation values indexed by the workflow's declared text input IDs. */
+  workflowInputs?: Readonly<Record<string, string>>;
 }
 
 export interface AgentPromptDescription {

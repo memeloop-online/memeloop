@@ -1,4 +1,4 @@
-import type { AgentModelParameters, ModelCatalogModel } from 'memeloop';
+import type { AgentModelParameters, ModelCatalogModel, ModelCatalogProvider } from 'memeloop';
 
 export type ReasoningEffortLabels = Record<NonNullable<AgentModelParameters['reasoningEffort']>, string>;
 
@@ -37,6 +37,7 @@ export const defaultModelParameterLabels: ModelParameterLabels = {
 
 export interface ModelParameterFieldsProps {
   model?: ModelCatalogModel;
+  provider?: ModelCatalogProvider;
   value: AgentModelParameters;
   onChange: (value: AgentModelParameters) => void;
   disabled?: boolean;
@@ -50,15 +51,16 @@ export type ModelParameterField =
   | { key: 'maxOutputTokens'; min: number; max: number; step: number };
 
 /** Optional controls require positive catalog evidence; unknown capabilities stay hidden. */
-export function getModelParameterFields(model?: ModelCatalogModel): ModelParameterField[] {
-  if (!model) return [];
+export function getModelParameterFields(model?: ModelCatalogModel, provider?: ModelCatalogProvider): ModelParameterField[] {
+  const defaults = provider?.parameterDefaults;
+  const efforts = model?.reasoningEfforts ?? (model?.reasoning === false ? undefined : defaults?.reasoningEfforts);
   const fields: ModelParameterField[] = [];
-  if (model.reasoning && model.reasoningEfforts?.length) {
-    fields.push({ key: 'reasoningEffort', options: model.reasoningEfforts });
+  if (efforts?.length) {
+    fields.push({ key: 'reasoningEffort', options: efforts });
   }
-  if (model.temperature === true) fields.push({ key: 'temperature', min: 0, max: 2, step: 0.1 });
-  if (model.limit?.output && Number.isSafeInteger(model.limit.output) && model.limit.output > 0) {
-    fields.push({ key: 'maxOutputTokens', min: 1, max: model.limit.output, step: 1 });
+  if ((model?.temperature ?? defaults?.temperature) === true) fields.push({ key: 'temperature', min: 0, max: 2, step: 0.1 });
+  if ((model?.maxOutputTokens ?? defaults?.maxOutputTokens) === true) {
+    fields.push({ key: 'maxOutputTokens', min: 1, max: model?.limit?.output ?? Number.MAX_SAFE_INTEGER, step: 1 });
   }
   return fields;
 }
