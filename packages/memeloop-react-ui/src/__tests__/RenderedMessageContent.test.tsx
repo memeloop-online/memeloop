@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ConversationMessageListProjection } from 'memeloop';
 import { describe, expect, it, vi } from 'vitest';
 import { RenderedMessageContent } from '../chat/content/RenderedMessageContent.js';
@@ -19,6 +19,23 @@ const message: ConversationMessageListProjection = {
 };
 
 describe('rich message rendering', () => {
+  it('opens the same destination that Markdown shows in the link tooltip', () => {
+    const open = vi.fn();
+    const url = 'tidgi://wiki/#:Review';
+    render(
+      <RenderedMessageContent
+        message={{ ...message, contentType: 'text/markdown', content: '[Review](#Review) [Docs](https://example.com/)' }}
+        links={{ resolve: href => href === '#Review' ? url : href, open }}
+      />,
+    );
+    const wikiLink = screen.getByRole('link', { name: 'Review' });
+    expect(wikiLink).toHaveAttribute('href', url);
+    expect(wikiLink).toHaveAttribute('title', url);
+    fireEvent.click(wikiLink);
+    fireEvent.click(screen.getByRole('link', { name: 'Docs' }));
+    expect(open.mock.calls).toEqual([[url], ['https://example.com/']]);
+  });
+
   it('keeps a rendered Markdown table mounted as text streams and finishes', async () => {
     const renderHtml = vi.fn(async () => '<p>wrong renderer</p>');
     const first = '| Date | Activity |\n| --- | --- |\n| Tuesday | **Review** |\n';

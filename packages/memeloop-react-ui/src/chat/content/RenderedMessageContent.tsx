@@ -5,6 +5,7 @@ import { getDisplayTruncation } from '../displayBounds.js';
 import { MarkdownMessage } from './MarkdownMessage.js';
 import { MessageContent } from './MessageContent.js';
 import { MessageHtmlFrame } from './MessageHtmlFrame.js';
+import type { MessageLinks } from './messageLinks.js';
 import { useWikiTextPreview, type WikiTextRenderer } from './useWikiTextPreview.js';
 
 export type MessageRenderFormat = 'wikitext' | 'markdown';
@@ -16,6 +17,7 @@ export interface RenderedMessageContentProps {
   renderHtml?: WikiTextRenderer;
   wikiRevision?: number;
   onInternalLink?: (title: string) => void;
+  links?: MessageLinks;
   onRenderError?: (error: unknown) => void;
   messageLabels?: import('./MessageContent.js').MessageContentProps['labels'];
   labels?: { document: string };
@@ -35,6 +37,7 @@ export function RenderedMessageContent(
     renderHtml,
     wikiRevision = 0,
     onInternalLink,
+    links,
     onRenderError,
     messageLabels,
     labels = { document: 'Rendered message' },
@@ -45,8 +48,8 @@ export function RenderedMessageContent(
     truncation?.contentTruncated === true;
   if (useMessagePresentation) return <MessageContent message={message} labels={messageLabels} />;
   const format = declaredFormat(message.contentType) ?? preferredFormat;
-  if (format === 'markdown') return <MarkdownMessage text={message.content} streaming={isStreaming} />;
-  const frameProps = { isUser: message.role === 'user', title: labels.document, onInternalLink, onRenderError };
+  if (format === 'markdown') return <MarkdownMessage text={message.content} streaming={isStreaming} links={links} />;
+  const frameProps = { isUser: message.role === 'user', title: labels.document, onInternalLink, onRenderError, links };
   if (format === 'html') return <MessageHtmlFrame html={message.content} {...frameProps} />;
   return (
     <WikiTextMessage

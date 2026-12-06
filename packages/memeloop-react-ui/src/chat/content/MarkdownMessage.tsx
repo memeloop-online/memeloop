@@ -1,6 +1,7 @@
 import { Box } from '@mui/material';
 import Markdown from 'markdown-to-jsx/react';
-import React, { memo } from 'react';
+import React, { memo, useMemo } from 'react';
+import type { MessageLinks } from './messageLinks.js';
 
 const markdownOptions = {
   disableParsingRawHTML: true,
@@ -9,7 +10,37 @@ const markdownOptions = {
 };
 const streamingOptions = { ...markdownOptions, optimizeForStreaming: true };
 
-export const MarkdownMessage = memo(function MarkdownMessage({ text, streaming }: { text: string; streaming: boolean }) {
+export const MarkdownMessage = memo(function MarkdownMessage({ text, streaming, links }: { text: string; streaming: boolean; links?: MessageLinks }) {
+  const options = useMemo(() => {
+    const base = streaming ? streamingOptions : markdownOptions;
+    if (!links) return base;
+    return {
+      ...base,
+      overrides: {
+        ...base.overrides,
+        a: ({ href, children }: React.ComponentProps<'a'>) => {
+          const destination = href && links.resolve(href);
+          return (
+            <a
+              href={destination}
+              title={destination}
+              onClick={event => {
+                event.preventDefault();
+                if (destination) links.open(destination);
+              }}
+              onAuxClick={event => {
+                if (event.button !== 1) return;
+                event.preventDefault();
+                if (destination) links.open(destination);
+              }}
+            >
+              {children}
+            </a>
+          );
+        },
+      },
+    };
+  }, [links, streaming]);
   return (
     <Box
       data-testid='markdown-message'
@@ -28,7 +59,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({ text, streaming }
         '& a': { color: 'inherit', textDecoration: 'underline' },
       }}
     >
-      <Markdown options={streaming ? streamingOptions : markdownOptions}>{text}</Markdown>
+      <Markdown options={options}>{text}</Markdown>
     </Box>
   );
 });

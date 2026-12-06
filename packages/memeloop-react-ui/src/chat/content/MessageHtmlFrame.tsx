@@ -1,6 +1,7 @@
 import { Box, useTheme } from '@mui/material';
 import morphdom from 'morphdom';
 import React, { useLayoutEffect, useRef, useState } from 'react';
+import type { MessageLinks } from './messageLinks.js';
 
 const frameDocument = `<!doctype html><html><head>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
@@ -20,20 +21,21 @@ interface MessageHtmlFrameProps {
   title: string;
   isUser: boolean;
   onInternalLink?: (title: string) => void;
+  links?: MessageLinks;
   onRenderError?: (error: unknown) => void;
 }
 
-export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRenderError }: MessageHtmlFrameProps) {
+export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRenderError, links }: MessageHtmlFrameProps) {
   const theme = useTheme();
   const foreground = isUser ? theme.palette.primary.contrastText : theme.palette.text.primary;
   const linkColor = isUser ? foreground : theme.palette.mode === 'dark' ? theme.palette.primary.light : theme.palette.primary.main;
   const [height, setHeight] = useState(24);
   const [content, setContent] = useState<HTMLElement | null>(null);
-  const linkHandlers = useRef({ onInternalLink, onRenderError });
+  const linkHandlers = useRef({ onInternalLink, onRenderError, links });
 
   useLayoutEffect(() => {
-    linkHandlers.current = { onInternalLink, onRenderError };
-  }, [onInternalLink, onRenderError]);
+    linkHandlers.current = { onInternalLink, onRenderError, links };
+  }, [onInternalLink, onRenderError, links]);
 
   useLayoutEffect(() => {
     if (!content) return;
@@ -43,12 +45,18 @@ export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRender
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     observer?.observe(content);
     const openLink = (event: MouseEvent) => {
+      if (event.type === 'auxclick' && event.button !== 1) return;
       const target = event.target as Element | null;
       const link = target?.nodeType === 1 ? target.closest('a') : null;
       if (!link) return;
       event.preventDefault();
       const href = link.getAttribute('href');
-      if (!href?.startsWith('#') || href.length < 2) return;
+      if (!href) return;
+      if (linkHandlers.current.links) {
+        linkHandlers.current.links.open(href);
+        return;
+      }
+      if (!href.startsWith('#') || href.length < 2) return;
       try {
         linkHandlers.current.onInternalLink?.(decodeURIComponent(href.slice(1)));
       } catch (error) {
@@ -56,10 +64,12 @@ export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRender
       }
     };
     content.addEventListener('click', openLink);
+    content.addEventListener('auxclick', openLink);
     measure();
     return () => {
       observer?.disconnect();
       content.removeEventListener('click', openLink);
+      content.removeEventListener('auxclick', openLink);
     };
   }, [content]);
 
@@ -73,6 +83,17 @@ export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRender
     if (!content) return;
     const template = content.ownerDocument.createElement('template');
     template.innerHTML = html;
+    if (links) {
+      for (const anchor of template.content.querySelectorAll('a[href]')) {
+        const destination = links.resolve(anchor.getAttribute('href') ?? '');
+        if (destination) {
+          anchor.setAttribute('href', destination);
+          anchor.setAttribute('title', destination);
+        } else {
+          anchor.removeAttribute('href');
+        }
+      }
+    }
     const nextContent = template.content.ownerDocument.createElement('main');
     nextContent.append(template.content);
     try {
@@ -84,7 +105,7 @@ export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRender
     } catch (error) {
       linkHandlers.current.onRenderError?.(error);
     }
-  }, [content, html]);
+  }, [content, html, links]);
 
   return (
     <Box
