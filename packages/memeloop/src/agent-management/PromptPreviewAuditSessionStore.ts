@@ -50,11 +50,13 @@ interface AuditSession {
   sessionId: string;
   revision: string;
   request: SignalFreePortableLlmRequest;
-  summaries: PromptPreviewAuditEntrySummary[];
+  sources: readonly PromptPreviewAuditEntrySource[];
+  provenance?: readonly PromptPreviewEntryProvenance[];
   pageCursors: Map<string, number>;
   pageCursorByBoundary: Map<number, string>;
   nextPageCursor: number;
   canonicalRequest?: Uint8Array;
+  canonicalEntry?: { index: number; bytes: Uint8Array };
 }
 
 /**
@@ -100,7 +102,8 @@ export class PromptPreviewAuditSessionStore {
       sessionId,
       revision,
       request,
-      summaries: request.messages.map((message, entryIndex) => createSummary(message, entryIndex, sources[entryIndex], provenance?.[entryIndex])),
+      sources,
+      provenance,
       pageCursors: new Map(),
       pageCursorByBoundary: new Map(),
       nextPageCursor: 0,
@@ -148,7 +151,7 @@ export class PromptPreviewAuditSessionStore {
   public getPage(request: PromptPreviewAuditPageRequest): PromptPreviewAuditPage {
     assertPromptPreviewAuditPageRequest(request);
     const session = this.getSession(request.sessionId, request.expectedRevision);
-    const total = session.summaries.length;
+    const total = session.request.messages.length;
     let start: number;
     let end: number;
     let focus: number | undefined;
@@ -229,21 +232,21 @@ export class PromptPreviewAuditSessionStore {
   }
 
   private createInitialPage(session: AuditSession): PromptPreviewAuditPage {
-    const total = session.summaries.length;
+    const total = session.request.messages.length;
     if (total <= MAX_PROMPT_PREVIEW_AUDIT_PAGE_ENTRIES) {
-      return this.pageFromItems(session, [...session.summaries], false);
+      return this.pageFromItems(session, summarizeRange(session, 0, total), false);
     }
     const provisionalRecentStart = total - 40;
-    const markerIndices = session.summaries
-      .filter(item => item.entryIndex < provisionalRecentStart && isPinnedSource(item.source))
-      .map(item => item.entryIndex);
+    const markerIndices: number[] = [];
+    for (let index = 0; index < provisionalRecentStart; index += 1) {
+      if (isPinnedSource(session.sources[index])) markerIndices.push(index);
+    }
     const pinned = selectPinnedIndices(markerIndices, 10);
     const recentCount = MAX_PROMPT_PREVIEW_AUDIT_PAGE_ENTRIES - pinned.length;
     const recentStart = total - recentCount;
-    const recent = session.summaries.slice(recentStart);
     const items = [
-      ...pinned.map(index => session.summaries[index]),
-      ...recent,
+      ...pinned.map(index => summarizeEntry(session, index)),
+      ...summarizeRange(session, recentStart, total),
     ].sort((left, right) => left.entryIndex - right.entryIndex);
     const page: PromptPreviewAuditPage = {
       sessionId: session.sessionId,
@@ -269,8 +272,9 @@ export class PromptPreviewAuditSessionStore {
   ): PromptPreviewAuditPage {
     let start = initialStart;
     let end = initialEnd;
+    const summaries = summarizeRange(session, start, end);
     while (true) {
-      const page = this.pageFromItems(session, session.summaries.slice(start, end), false);
+      const page = this.pageFromItems(session, summaries.slice(start - initialStart, end - initialStart), false);
       if (fitsCanonicalPage(page, maxBytes)) return page;
       if (end - start <= 1) throw new PromptPreviewAuditError('invalid_response');
       if (focus === undefined) {
@@ -291,7 +295,7 @@ export class PromptPreviewAuditSessionStore {
     items: PromptPreviewAuditEntrySummary[],
     sampled: boolean,
   ): PromptPreviewAuditPage {
-    const totalEntries = session.summaries.length;
+    const totalEntries = session.request.messages.length;
     const firstIndex = items[0]?.entryIndex ?? totalEntries;
     const afterBoundary = items.length === 0 ? firstIndex : items.at(-1)!.entryIndex + 1;
     const hasMoreBefore = firstIndex > 0;
@@ -326,11 +330,14 @@ export class PromptPreviewAuditSessionStore {
 
   private detailBytes(session: AuditSession, target: PromptPreviewAuditDetailTarget): Uint8Array {
     if (target.kind === 'entry') {
-      const summary = session.summaries[target.entryIndex];
-      if (summary === undefined || summary.entryId !== target.entryId) {
+      const message = session.request.messages[target.entryIndex];
+      if (message === undefined || auditEntryId(target.entryIndex) !== target.entryId) {
         throw new PromptPreviewAuditError('entry_not_found');
       }
-      return encodeAuditValue(session.request.messages[target.entryIndex]);
+      if (session.canonicalEntry?.index !== target.entryIndex) {
+        session.canonicalEntry = { index: target.entryIndex, bytes: encodeAuditValue(message) };
+      }
+      return session.canonicalEntry.bytes;
     }
     session.canonicalRequest ??= encodeAuditValue(session.request);
     return session.canonicalRequest;
@@ -392,17 +399,22 @@ function resolveSources(
   });
 }
 
-function createSummary(
-  message: PortableLlmMessage,
-  entryIndex: number,
-  source: PromptPreviewAuditEntrySource,
-  provenance?: PromptPreviewEntryProvenance,
-): PromptPreviewAuditEntrySummary {
+function auditEntryId(index: number): string {
+  return `message.${index.toString(36)}`;
+}
+
+function summarizeRange(session: AuditSession, start: number, end: number): PromptPreviewAuditEntrySummary[] {
+  return Array.from({ length: end - start }, (_, index) => summarizeEntry(session, start + index));
+}
+
+function summarizeEntry(session: AuditSession, entryIndex: number): PromptPreviewAuditEntrySummary {
+  const message = session.request.messages[entryIndex];
+  const provenance = session.provenance?.[entryIndex];
   return {
-    entryId: `message.${entryIndex.toString(36)}`,
+    entryId: auditEntryId(entryIndex),
     entryIndex,
     role: message.role,
-    source,
+    source: session.sources[entryIndex],
     ...(provenance?.promptPath === undefined ? {} : {
       promptPath: provenance.promptPath.map(node => ({
         ...node,
