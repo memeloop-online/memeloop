@@ -47,7 +47,6 @@ export interface IIMMessageRenderer {
   /** IM 默认隐藏 thinking，若要显示由实现自行决定。 */
   renderThinking(content: string): string | null;
   renderError(error: string): string;
-  renderTodoList(todos: Array<{ id: string; text: string; done?: boolean }>): string;
 }
 
 /** 节点侧驱动 Agent 的最小能力（避免循环依赖 MemeLoopRuntime 类型） */

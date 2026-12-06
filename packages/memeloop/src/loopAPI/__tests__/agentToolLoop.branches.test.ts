@@ -459,11 +459,11 @@ describe('agentToolLoop branch coverage', () => {
     const calls = [
       { toolName: 'mcp-ui_evaluate', toolCallId: 'call-mcp', input: {} },
       { toolName: 'wiki-search', toolCallId: 'call-wiki', input: {} },
-      { toolName: 'manage-todo', toolCallId: 'call-todo-1', input: {} },
-      { toolName: 'manage-todo', toolCallId: 'call-todo-2', input: {} },
+      { toolName: 'wiki-operation', toolCallId: 'call-operation-1', input: {} },
+      { toolName: 'wiki-operation', toolCallId: 'call-operation-2', input: {} },
     ];
     const executed: string[] = [];
-    for (const name of ['mcp-ui_evaluate', 'wiki-search', 'manage-todo']) {
+    for (const name of ['mcp-ui_evaluate', 'wiki-search', 'wiki-operation']) {
       if ((fallbackRegistryTools || unhandled) && name === 'mcp-ui_evaluate') continue;
       defineTool({
         toolId: name,
@@ -538,7 +538,7 @@ describe('agentToolLoop branch coverage', () => {
     await run();
     expect(requests).toBe(human ? 1 : 2);
     if (human) expect(steps).toContainEqual(expect.objectContaining({ type: 'thinking', data: expect.objectContaining({ status: 'input-required' }) }));
-    const pluginOrder = ['call-wiki', 'call-todo-1', 'call-todo-2'];
+    const pluginOrder = ['call-wiki', 'call-operation-1', 'call-operation-2'];
     const expectedExecutions = fallbackRegistryTools
       ? [...pluginOrder, ...(human ? [] : ['call-mcp'])]
       : ['call-mcp', ...pluginOrder];

@@ -25,7 +25,6 @@ import { ORCHESTRATION_TOOL_ID, orchestrationConfigSchema, orchestrationImpl } f
 import { getRemoteAgentToolId, remoteAgentConfigSchema, remoteAgentImpl } from '../../tools/builtins/remoteAgent.js';
 import { getSpawnAgentToolId, spawnAgentConfigSchema, spawnAgentImpl } from '../../tools/builtins/spawnAgent.js';
 import { getTaskToolId, taskToolConfigSchema, taskToolImpl } from '../../tools/builtins/task.js';
-import { TODO_WRITE_TOOL_ID, todoWriteConfigSchema, todoWriteImpl } from '../../tools/builtins/todoWrite.js';
 import type { BuiltinToolContext, BuiltinToolImpl } from '../../tools/builtins/types.js';
 
 // ─── Plugin id constants ───────────────────────────────────────────
@@ -36,7 +35,6 @@ export const PLUGIN_ORCHESTRATION = 'builtin:orchestration';
 export const PLUGIN_SPAWN_AGENT = 'builtin:spawn-agent';
 export const PLUGIN_REMOTE_AGENT = 'builtin:remote-agent';
 export const PLUGIN_ASK_QUESTION = 'builtin:ask-question';
-export const PLUGIN_TODO_WRITE = 'builtin:todo-write';
 export const PLUGIN_ASK_USER_QUESTION = 'builtin:ask-user-question';
 export const PLUGIN_TASK = 'builtin:task';
 export const PLUGIN_GOAL = 'builtin:goal';
@@ -48,7 +46,6 @@ export const BUILTIN_TOOL_PLUGIN_IDS = [
   PLUGIN_SPAWN_AGENT,
   PLUGIN_REMOTE_AGENT,
   PLUGIN_ASK_QUESTION,
-  PLUGIN_TODO_WRITE,
   PLUGIN_ASK_USER_QUESTION,
   PLUGIN_TASK,
   PLUGIN_GOAL,
@@ -265,17 +262,6 @@ const builtinToolPlugins: LoopPlugin[] = [
       description: 'Block until the user answers (via memeloop.agent.resolveQuestion RPC). Args: question, conversationId, optional timeoutMs.',
     },
     implementation: askQuestionImpl,
-  }),
-  createBuiltinToolPlugin({
-    id: PLUGIN_TODO_WRITE,
-    toolId: TODO_WRITE_TOOL_ID,
-    effect: 'update',
-    schema: todoWriteConfigSchema,
-    metadata: {
-      displayName: 'Todo Write',
-      description: 'Manage structured todo lists: create, update, complete, list, remove. Todos scoped per conversation.',
-    },
-    implementation: todoWriteImpl,
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_GOAL,

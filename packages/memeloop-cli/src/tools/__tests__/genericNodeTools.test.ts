@@ -80,35 +80,6 @@ describe('genericNodeTools', () => {
     expect(res.text).toContain('hello');
   });
 
-  it('todo supports list/upsert/remove', async () => {
-    registerGenericNodeTools(registry as any);
-    const tool = registry.tools.get('todo')!;
-
-    const list0 = (await tool({ action: 'list' })) as any;
-    expect(list0.todos).toEqual([]);
-
-    const upsert = (await tool({ action: 'upsert', id: 't1', content: 'c1', status: 'pending' })) as any;
-    expect(upsert.ok).toBe(true);
-    expect(upsert.todo).toMatchObject({ id: 't1', content: 'c1', status: 'pending' });
-
-    const list1 = (await tool({ action: 'list' })) as any;
-    expect(list1.todos.length).toBe(1);
-    expect(list1.todos[0].id).toBe('t1');
-
-    const remove = (await tool({ action: 'remove', id: 't1' })) as any;
-    expect(remove.ok).toBe(true);
-
-    const list2 = (await tool({ action: 'list' })) as any;
-    expect(list2.todos).toEqual([]);
-  });
-
-  it('todo upsert validates missing id', async () => {
-    registerGenericNodeTools(registry as any);
-    const tool = registry.tools.get('todo')!;
-    const res = await tool({ action: 'upsert', content: 'c' });
-    expect(res).toMatchObject({ error: 'Missing id' });
-  });
-
   it('summary truncates using maxLength bounds', async () => {
     registerGenericNodeTools(registry as any);
     const tool = registry.tools.get('summary')!;
@@ -126,13 +97,6 @@ describe('genericNodeTools', () => {
     const res = (await git({}) as any) ?? {};
     expect(res.subcommand).toBe('status');
     expect(res.isReadOnly).toBe(true);
-  });
-
-  it('todo supports unsupported action branch', async () => {
-    registerGenericNodeTools(registry as any);
-    const tool = registry.tools.get('todo')!;
-    const res = (await tool({ action: 'noop' }) as any) ?? {};
-    expect(res.error).toBe('Unsupported action');
   });
 
   it('summary returns original text when within maxLength', async () => {

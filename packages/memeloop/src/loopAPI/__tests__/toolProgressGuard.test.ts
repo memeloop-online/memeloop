@@ -102,10 +102,10 @@ describe('tool progress doom-loop guard', () => {
       const state = createToolProgressGuardState();
       await expect(evaluateToolProgressGuard(
         state,
-        [{ toolId: 'todoWrite', parameters: { action: 'list' } }],
+        [{ toolId: 'mcpForward', parameters: { action: 'list' } }],
         { sha256Hex, signal: controller.signal },
       )).resolves.toEqual({ blocked: false });
-      await observeToolProgress(state, { result: 'no todos' }, {
+      await observeToolProgress(state, { result: 'no forwarded tools' }, {
         sha256Hex,
         signal: controller.signal,
       });
@@ -122,7 +122,7 @@ describe('tool progress doom-loop guard', () => {
     try {
       await expect(evaluateToolProgressGuard(
         createToolProgressGuardState(),
-        [{ toolId: 'todoWrite', parameters: { action: 'list' } }],
+        [{ toolId: 'mcpForward', parameters: { action: 'list' } }],
       )).resolves.toEqual({ blocked: false });
     } finally {
       vi.unstubAllGlobals();
@@ -136,7 +136,7 @@ describe('tool progress doom-loop guard', () => {
     });
     await expect(evaluateToolProgressGuard(
       createToolProgressGuardState(),
-      [{ toolId: 'todoWrite', parameters: { action: 'list' } }],
+      [{ toolId: 'mcpForward', parameters: { action: 'list' } }],
       { sha256Hex: failing },
     )).rejects.toBe(providerError);
 
@@ -145,7 +145,7 @@ describe('tool progress doom-loop guard', () => {
     const notCalled = vi.fn(sha256HexSync);
     await expect(evaluateToolProgressGuard(
       createToolProgressGuardState(),
-      [{ toolId: 'todoWrite', parameters: { action: 'list' } }],
+      [{ toolId: 'mcpForward', parameters: { action: 'list' } }],
       { sha256Hex: notCalled, signal: controller.signal },
     )).rejects.toThrow('mobile run cancelled');
     expect(notCalled).not.toHaveBeenCalled();
@@ -163,7 +163,7 @@ describe('tool progress doom-loop guard', () => {
 
     await expect(evaluateToolProgressGuard(
       state,
-      [{ toolId: 'todoWrite', parameters: { action: 'list' } }],
+      [{ toolId: 'mcpForward', parameters: { action: 'list' } }],
       { sha256Hex },
     )).rejects.toBe(providerError);
     expect(state).toMatchObject({
@@ -176,7 +176,7 @@ describe('tool progress doom-loop guard', () => {
   it('rejects a malformed digest returned by an injected provider', async () => {
     await expect(evaluateToolProgressGuard(
       createToolProgressGuardState(),
-      [{ toolId: 'todoWrite', parameters: { action: 'list' } }],
+      [{ toolId: 'mcpForward', parameters: { action: 'list' } }],
       { sha256Hex: () => 'not-a-sha256' },
     )).rejects.toThrow('tool_progress_sha256_invalid_digest');
   });

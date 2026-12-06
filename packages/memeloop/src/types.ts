@@ -20,7 +20,6 @@ import type { ControlStore } from './orchestration/controlStore.js';
 import type { CheckpointStore } from './storage/sessionStorage.js';
 import type { ToolApprovalBroker } from './tools/approval.js';
 import type { QuestionWaitBroker } from './tools/builtins/questionWaitRegistry.js';
-import type { TodoStateStore } from './tools/builtins/todoWrite.js';
 import type { ToolSchemaRegistry } from './tools/schemaRegistry.js';
 import type { PromptConcatTool } from './tools/types.js';
 
@@ -251,7 +250,6 @@ export interface AgentFrameworkContext {
   /** Stable runtime principal used by approval and other runtime-owned capabilities. */
   runtimeId?: string;
   /** Runtime-local builtin state stores. */
-  todoStore?: TodoStateStore;
   questionWaits?: QuestionWaitBroker;
   /**
    * Stable identity of the host node that originates locally generated

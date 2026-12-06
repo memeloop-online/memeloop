@@ -7,7 +7,6 @@ import { LoopRegistryImpl } from '../loopAPI/registry.js';
 import type { LoopPlugin, LoopProfile } from '../loopAPI/types.js';
 import { MemoryAgentRunStateStore } from '../runState.js';
 import { createAgentLoopRunner, createMemeLoopRuntime, type MemeLoopRuntime } from '../runtime.js';
-import { InMemoryTodoStateStore } from '../tools/builtins/todoWrite.js';
 import type { AgentFrameworkContext, ILLMProvider, IToolRegistry } from '../types.js';
 import { createTestStorage, type TestStorage } from './testStorage.js';
 
@@ -16,7 +15,6 @@ const GENERAL_TOOL_IDS = [
   'mcpForward',
   'spawnAgent',
   'ask-question',
-  'todoWrite',
 ] as const;
 
 function emptyHostTools(): IToolRegistry & { registerTool: ReturnType<typeof vi.fn> } {
@@ -54,7 +52,6 @@ function runtimeContext(options: {
       network: { start: async () => undefined, stop: async () => undefined },
       localNodeId: 'runtime-plugin-test-node',
       loopRegistry: options.loopRegistry,
-      todoStore: new InMemoryTodoStateStore(),
       agentToolLoop: { maxIterations: 16 },
     },
   };
@@ -85,8 +82,8 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
         if (round === 1) {
           yield {
             type: 'tool-call',
-            toolCallId: 'standalone-todo',
-            toolName: 'todoWrite',
+            toolCallId: 'standalone-tool',
+            toolName: 'mcpForward',
             input: { action: 'list' },
           } as const;
         } else {
@@ -117,14 +114,16 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
     for await (
       const _step of runner?.({
         conversationId: 'standalone-conversation',
-        message: 'list todos',
+        message: 'list forwarded tools',
       }) ?? []
     ) {
       // Drain the bounded standalone runner scope.
     }
 
     expect(requests[0]?.tools?.map(tool => tool.name)).toEqual(GENERAL_TOOL_IDS);
-    expect(storage.state.messages.some(message => message.role === 'tool' && message.parts?.some(part => part.type === 'tool-result' && part.toolName === 'todoWrite'))).toBe(true);
+    expect(storage.state.messages.some(message => message.role === 'tool' && message.parts?.some(part => part.type === 'tool-result' && part.toolName === 'mcpForward'))).toBe(
+      true,
+    );
     expect(hostTools.registerTool).not.toHaveBeenCalled();
     expect(hostTools.listTools()).toEqual([]);
   });
@@ -135,7 +134,6 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       { toolName: 'mcpForward', input: { action: 'list' } },
       { toolName: 'spawnAgent', input: {} },
       { toolName: 'ask-question', input: {} },
-      { toolName: 'todoWrite', input: { action: 'list' } },
     ];
     const requests: PortableLlmRequest[] = [];
     const provider: ILLMProvider = {
@@ -175,7 +173,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
 
     expect(hostTools.registerTool).not.toHaveBeenCalled();
     expect(hostTools.listTools()).toEqual([]);
-    expect(requests).toHaveLength(6);
+    expect(requests).toHaveLength(GENERAL_TOOL_IDS.length + 1);
     for (const request of requests) {
       expect(request.tools?.map(tool => tool.name)).toEqual(GENERAL_TOOL_IDS);
     }
@@ -189,17 +187,17 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
     await runtime.dispose();
   });
 
-  it('runs the first todoWrite round with an injected native digest provider and no WebCrypto', async () => {
+  it('runs the first mcpForward round with an injected native digest provider and no WebCrypto', async () => {
     let round = 0;
     const provider: ILLMProvider = {
-      name: 'react-native-todo-provider',
+      name: 'react-native-tool-provider',
       async *chat() {
         round += 1;
         if (round === 1) {
           yield {
             type: 'tool-call',
-            toolCallId: 'mobile-first-todo',
-            toolName: 'todoWrite',
+            toolCallId: 'mobile-first-tool',
+            toolName: 'mcpForward',
             input: { action: 'list' },
           } as const;
         } else {
@@ -226,12 +224,12 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       });
       await runtime.createAgent({
         definitionId: 'memeloop:general-assistant',
-        conversationId: 'react-native-first-todo',
+        conversationId: 'react-native-first-tool',
       });
       const handle = await runtime.sendMessage({
-        conversationId: 'react-native-first-todo',
+        conversationId: 'react-native-first-tool',
         definitionId: 'memeloop:general-assistant',
-        message: 'list todos',
+        message: 'list forwarded tools',
       });
       await waitForRun(runtime, handle.runId);
 
@@ -249,7 +247,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       expect(storage.state.messages).toContainEqual(expect.objectContaining({
         role: 'tool',
         parts: expect.arrayContaining([
-          expect.objectContaining({ type: 'tool-result', toolName: 'todoWrite' }),
+          expect.objectContaining({ type: 'tool-result', toolName: 'mcpForward' }),
         ]),
       }));
     } finally {

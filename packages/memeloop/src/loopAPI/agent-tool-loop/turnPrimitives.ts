@@ -652,7 +652,7 @@ export async function* runAgentToolLoopIteration(
   };
 
   // Prompt plugins may inspect the live agent (for example Desktop's
-  // persistent goal/todo tool). Give prompt concatenation the same enriched
+  // persistent goal tool). Give prompt concatenation the same enriched
   // context used by response hooks instead of the host-only base context.
   const { prepared } = await prepareLoadedAgentExecutionModelRequest(
     hookContext,

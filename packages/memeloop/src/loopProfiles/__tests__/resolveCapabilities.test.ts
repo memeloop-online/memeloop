@@ -25,7 +25,6 @@ describe('resolveLoopProfileCapabilities', () => {
         'mcpForward',
         'spawnAgent',
         'ask-question',
-        'todoWrite',
       ]),
     });
 
@@ -46,7 +45,7 @@ describe('resolveLoopProfileCapabilities', () => {
       })
     ).toThrowError(expect.objectContaining({
       code: LOOP_PROFILE_TOOL_CAPABILITY_MISSING,
-      missingToolIds: ['ask-question', 'mcpForward', 'todoWrite'],
+      missingToolIds: ['ask-question', 'mcpForward'],
     }));
 
     try {
@@ -71,7 +70,6 @@ describe('resolveLoopProfileCapabilities', () => {
         'mcpForward',
         'spawnAgent',
         'ask-question',
-        'todoWrite',
       ]),
     });
 
@@ -79,7 +77,7 @@ describe('resolveLoopProfileCapabilities', () => {
     expect(Object.isFrozen(profile.agentTools)).toBe(true);
     expect(Object.isFrozen(profile.agentTools?.[0]?.parameters)).toBe(true);
     expect(() => profile.agentTools?.push({ toolId: 'wikiSearch' })).toThrow();
-    expect(loopRegistry.getProfile(profile.id)?.agentTools).toHaveLength(4);
+    expect(loopRegistry.getProfile(profile.id)?.agentTools).toHaveLength(3);
   });
 
   it('does not invoke accessors returned by a third-party loop registry', () => {

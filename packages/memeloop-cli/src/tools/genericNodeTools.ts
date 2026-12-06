@@ -7,7 +7,6 @@ import { fetchBoundedText } from './boundedResponseText.js';
 import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedToolRegistry.js';
 
 const execFileAsync = promisify(execFile);
-type TodoStore = Map<string, { id: string; content: string; status: string }>;
 
 export const gitSchema = z.object({
   subcommand: z.string().optional(),
@@ -22,20 +21,12 @@ export const webFetchSchema = z.object({
   timeout: z.number().int().min(100).max(120_000).optional(),
 }).strict();
 
-export const todoSchema = z.object({
-  action: z.enum(['list', 'upsert', 'remove']).optional(),
-  id: z.string().optional(),
-  content: z.string().optional(),
-  status: z.string().optional(),
-}).strict();
-
 export const summarySchema = z.object({
   text: z.string(),
   maxLength: z.number().int().min(32).max(2000).optional(),
 }).strict();
 
 export function registerGenericNodeTools(registry: OwnedToolRegistry): () => void {
-  const todoStore: TodoStore = new Map();
   const cleanups: Array<() => boolean> = [];
   try {
     cleanups.push(registry.registerOwnedTool(
@@ -49,12 +40,6 @@ export function registerGenericNodeTools(registry: OwnedToolRegistry): () => voi
       async (arguments_: Record<string, unknown>) => webFetchImpl(arguments_),
       webFetchSchema,
       'read',
-    ));
-    cleanups.push(registry.registerOwnedTool(
-      'todo',
-      async (arguments_: Record<string, unknown>) => todoImpl(arguments_, todoStore),
-      todoSchema,
-      'update',
     ));
     cleanups.push(registry.registerOwnedTool(
       'summary',
@@ -245,30 +230,6 @@ async function webFetchImpl(arguments_: Record<string, unknown>): Promise<unknow
     }
     return { error: `Web fetch failed for ${url}: ${message}` };
   }
-}
-
-// ─── Todo ─────────────────────────────────────────────────────────────────────
-
-async function todoImpl(
-  arguments_: Record<string, unknown>,
-  todoStore: TodoStore,
-): Promise<unknown> {
-  const action = (arguments_.action as string) ?? 'list';
-  if (action === 'list') return { todos: [...todoStore.values()] };
-  if (action === 'upsert') {
-    const id = ((arguments_.id as string) ?? '').trim();
-    const content = (arguments_.content as string) ?? '';
-    const status = (arguments_.status as string) ?? 'pending';
-    if (!id) return { error: 'Missing id' };
-    todoStore.set(id, { id, content, status });
-    return { ok: true, todo: todoStore.get(id) };
-  }
-  if (action === 'remove') {
-    const id = ((arguments_.id as string) ?? '').trim();
-    todoStore.delete(id);
-    return { ok: true };
-  }
-  return { error: 'Unsupported action' };
 }
 
 async function summaryImpl(arguments_: Record<string, unknown>): Promise<unknown> {
