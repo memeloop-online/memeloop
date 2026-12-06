@@ -8,6 +8,8 @@ export interface MemeLoopMessageDetailRequest {
   limit: typeof MEMELOOP_MESSAGE_DETAIL_LIMIT;
   maxBytes: typeof MEMELOOP_MESSAGE_DETAIL_MAX_BYTES;
   cursor?: string;
+  toolInput?: { callId?: string; name: string; index: number };
+  toolResult?: boolean;
   signal: AbortSignal;
 }
 

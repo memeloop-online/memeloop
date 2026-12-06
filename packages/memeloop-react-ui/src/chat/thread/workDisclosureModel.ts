@@ -1,61 +1,91 @@
-import { type ConversationMessageListProjection, readConversationToolActivity } from 'memeloop';
+import { type ConversationMessageListProjection, type ConversationToolActivity, readConversationToolActivity } from 'memeloop';
 
 export type WorkRow = { message: ConversationMessageListProjection; index: number };
+export type ToolEntry = {
+  key: string;
+  name?: string;
+  call?: { row: WorkRow; activity: ConversationToolActivity; index: number };
+  results: { row: WorkRow; activity?: ConversationToolActivity }[];
+};
 export type WorkNode =
   | { kind: 'message'; key: string; row: WorkRow }
+  | { kind: 'tool'; key: string; entry: ToolEntry }
   | { kind: 'tools' | 'work'; key: string; steps: number; children: WorkNode[] };
 
-export function isToolMessage(message: ConversationMessageListProjection): boolean {
+export function isToolResult(message: ConversationMessageListProjection): boolean {
   return message.role === 'tool' || message.metadata?.originalRole === 'tool' ||
-    readConversationToolActivity(message.metadata?.toolActivity).length > 0 ||
+    readConversationToolActivity(message.metadata?.toolActivity).some(item => item.kind === 'result');
+}
+
+export function isToolMessage(message: ConversationMessageListProjection): boolean {
+  return isToolResult(message) || readConversationToolActivity(message.metadata?.toolActivity).length > 0 ||
     (message.metadata?.displayTruncation as { omittedFields?: string[] } | undefined)?.omittedFields?.includes('toolCalls') === true;
 }
 
-export function requiresAttention(message: ConversationMessageListProjection): boolean {
-  return message.role === 'error' || message.metadata?.originalRole === 'error' ||
-    message.metadata?.isError === true ||
-    readConversationToolActivity(message.metadata?.toolActivity).some(item => item.isError) ||
-    (message.metadata?.askQuestionAnswered !== true &&
-      message.presentations?.some(item => item.toolName === 'ask-question') === true);
+export function needsReply(message: ConversationMessageListProjection): boolean {
+  return message.metadata?.askQuestionAnswered !== true &&
+    message.presentations?.some(item => item.toolName === 'ask-question' && !item.truncated) === true;
 }
 
-export function hasToolCommentary(message: ConversationMessageListProjection): boolean {
-  return message.role !== 'tool' && message.metadata?.originalRole !== 'tool' && message.content.trim().length > 0;
-}
-
-function countSteps(rows: readonly WorkRow[]): number {
-  const calls = new Set<string>();
-  for (const { message } of rows) {
-    const activity = readConversationToolActivity(message.metadata?.toolActivity);
-    if (activity.length > 0) {
-      for (const item of activity) calls.add(item.callId ?? message.messageId);
-    } else if (message.role === 'tool' || message.metadata?.originalRole === 'tool') calls.add(message.messageId);
-  }
-  return calls.size || rows.filter(row => isToolMessage(row.message)).length;
+function messageNode(row: WorkRow): WorkNode {
+  return { kind: 'message', key: row.message.messageId, row };
 }
 
 function groupTools(rows: readonly WorkRow[]): WorkNode[] {
   const nodes: WorkNode[] = [];
-  let pending: WorkRow[] = [];
+  let entries: ToolEntry[] = [];
+  const byCallId = new Map<string, ToolEntry>();
   const flush = () => {
-    const children = pending.map(row => ({ kind: 'message', key: row.message.messageId, row } as const));
-    const steps = countSteps(pending);
-    if (steps > 1) nodes.push({ kind: 'tools', key: `tools:${pending[0].message.messageId}`, steps, children });
-    else nodes.push(...children);
-    pending = [];
+    const children = entries.map(entry => ({ kind: 'tool', key: entry.key, entry } as const));
+    if (entries.length > 1 && !entries.some(entry => entry.results.some(({ row }) => needsReply(row.message)))) {
+      nodes.push({ kind: 'tools', key: `tools:${entries[0].key}`, steps: entries.length, children });
+    } else nodes.push(...children);
+    entries = [];
+    byCallId.clear();
   };
+
   for (const row of rows) {
-    if (isToolMessage(row.message) && !requiresAttention(row.message) && !hasToolCommentary(row.message)) pending.push(row);
-    else {
+    const { message } = row;
+    const activity = readConversationToolActivity(message.metadata?.toolActivity);
+    const calls = activity.filter(item => item.kind === 'call');
+    if (!isToolMessage(message)) {
       flush();
-      nodes.push({ kind: 'message', key: row.message.messageId, row });
+      nodes.push(messageNode(row));
+      continue;
+    }
+    if (!isToolResult(message) && (message.content.trim() || message.reasoning)) {
+      flush();
+      nodes.push(messageNode(row));
+    }
+    for (const [index, item] of calls.entries()) {
+      const entry = { key: `${message.messageId}:${index}`, name: item.name, call: { row, activity: item, index }, results: [] };
+      entries.push(entry);
+      if (item.callId) byCallId.set(item.callId, entry);
+    }
+    const results = activity.filter(item => item.kind === 'result');
+    if (isToolResult(message)) {
+      const [result] = results;
+      const name = result?.name ?? message.presentations?.[0]?.toolName ??
+        (typeof message.metadata?.toolId === 'string' ? message.metadata.toolId : undefined);
+      const matched = result?.callId ? byCallId.get(result.callId) : undefined;
+      const entry = matched ?? entries.find(candidate =>
+        candidate.call && candidate.name === name &&
+        (!candidate.call.activity.callId || !result?.callId) && candidate.results.length === 0
+      );
+      if (entry) entry.results.push({ row, activity: result });
+      else entries.push({ key: message.messageId, name, results: [{ row, activity: result }] });
+    } else if (!calls.length && !message.content.trim() && !message.reasoning) {
+      entries.push({ key: message.messageId, results: [] });
     }
   }
   flush();
   return nodes;
 }
 
-/** Only complete resident turns get a completed-work summary. */
+function countSteps(nodes: readonly WorkNode[]): number {
+  return nodes.reduce((count, node) => count + (node.kind === 'tool' ? 1 : node.kind === 'message' ? 0 : node.steps), 0);
+}
+
 export function buildWorkDisclosure(
   rows: readonly WorkRow[],
   options: { isRunning: boolean; hasMoreAfter: boolean },
@@ -68,22 +98,13 @@ export function buildWorkDisclosure(
     const turn = rows.slice(start, end);
     const complete = turn[0].message.role === 'user' &&
       (end < rows.length || (!options.hasMoreAfter && !options.isRunning));
-    let lastTool = -1;
-    for (let index = turn.length - 1; index >= 0; index -= 1) {
-      if (isToolMessage(turn[index].message)) {
-        lastTool = index;
-        break;
-      }
-    }
+    let lastTool = turn.length - 1;
+    while (lastTool >= 0 && !isToolMessage(turn[lastTool].message)) lastTool -= 1;
     const process = turn.slice(1, lastTool + 1);
-    if (complete && lastTool > 0 && !process.some(row => requiresAttention(row.message))) {
-      nodes.push({ kind: 'message', key: turn[0].message.messageId, row: turn[0] });
-      nodes.push({
-        kind: 'work',
-        key: `work:${turn[0].message.messageId}`,
-        steps: countSteps(process),
-        children: groupTools(process),
-      });
+    if (complete && lastTool > 0 && !process.some(({ message }) => message.role === 'error' || needsReply(message))) {
+      const children = groupTools(process);
+      nodes.push(messageNode(turn[0]));
+      nodes.push({ kind: 'work', key: `work:${turn[0].message.messageId}`, steps: countSteps(children), children });
       nodes.push(...groupTools(turn.slice(lastTool + 1)));
     } else nodes.push(...groupTools(turn));
     start = end;

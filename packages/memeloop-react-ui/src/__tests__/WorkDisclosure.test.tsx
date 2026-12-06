@@ -55,7 +55,7 @@ describe('work disclosure', () => {
   });
 
   it('does not wrap a single tool or plain text conversation in a tool group', () => {
-    expect(tree([user, tool('a'), final])[1]).toMatchObject({ kind: 'work', children: [{ kind: 'message' }] });
+    expect(tree([user, tool('a'), final])[1]).toMatchObject({ kind: 'work', children: [{ kind: 'tool' }] });
     expect(tree([user, final]).map(node => node.kind)).toEqual(['message', 'message']);
   });
 
@@ -68,17 +68,18 @@ describe('work disclosure', () => {
   it('counts command/result pairs once and separates groups at commentary', () => {
     const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'wiki-search', callId: 'a' }] } });
     expect(tree([user, call, tool('a'), final])[1]).toMatchObject({ steps: 1 });
-    expect(tree([user, tool('a'), process, tool('b')], true).every(node => node.kind === 'message')).toBe(true);
+    expect(tree([user, tool('a'), process, tool('b')], true).map(node => node.kind)).toEqual(['message', 'tool', 'message', 'tool']);
     const agent = { ...call, role: 'agent' as const, content: 'Inspecting the wiki' };
     expect(tree([user, agent, tool('a'), tool('b')], true)[1]).toMatchObject({ kind: 'message', row: { message: agent } });
   });
 
-  it('does not conceal unanswered questions or errors', () => {
+  it('keeps unanswered questions visible and folds tool failures into completed work', () => {
     const question = message('question', 'tool', '', { presentations: [{ kind: 'tool-result', toolName: 'ask-question', detailAvailable: false }] });
-    expect(tree([user, tool('a'), question]).every(node => node.kind === 'message')).toBe(true);
+    expect(tree([user, tool('a'), question]).map(node => node.kind)).toEqual(['message', 'tool', 'tool']);
     const failed = message('failed', 'tool', 'Failed', { metadata: { toolActivity: [{ kind: 'result', name: 'wiki-search', isError: true }] } });
-    expect(tree([user, failed]).every(node => node.kind === 'message')).toBe(true);
-    expect(tree([user, message('legacy-error', 'tool', 'Failed', { metadata: { isError: true } })]).every(node => node.kind === 'message')).toBe(true);
+    expect(tree([user, failed, final])[1]).toMatchObject({ kind: 'work', children: [{ kind: 'tool', entry: { results: [{ row: { message: failed } }] } }] });
+    const error = message('run-error', 'error', 'Failed');
+    expect(tree([user, failed, error]).at(-1)).toMatchObject({ kind: 'message', row: { message: error } });
   });
 
   it('navigates to the question without creating extra markers for work in the same turn', async () => {
@@ -139,7 +140,62 @@ describe('work disclosure', () => {
     expect(individual).not.toHaveAttribute('open');
     fireEvent.click(individual.querySelector('summary')!);
     expect(individual).toHaveAttribute('open');
-    expect(within(individual).getByText('{"query":"test"}')).toBeVisible();
+    expect(within(individual).getByTestId('tool-call-input')).toHaveTextContent('query: test');
     expect(within(individual).getByText('Result a')).toBeVisible();
+  });
+  it('keeps the first question in a server-bounded page and pairs results from a batch in call order', async () => {
+    const call = message('batch', 'assistant', '', {
+      metadata: {
+        toolActivity: ['a', 'b'].map(id => ({ kind: 'call', name: 'wiki-search', callId: id, input: JSON.stringify({ query: id }) })),
+      },
+    });
+    const large = '\n'.repeat(950).concat('Preview of large output');
+    const rows = [
+      user,
+      call,
+      { ...tool('b'), content: 'Second result' },
+      {
+        ...tool('a'),
+        content: 'Preview of large output',
+        metadata: {
+          ...tool('a').metadata,
+          displayTruncation: {
+            truncated: true,
+            originalCharacterCount: 10000,
+            originalEstimatedBytes: 10000,
+            originalEstimatedRenderRows: 1000,
+            contentTruncated: true,
+            omittedFields: [],
+            capability: 'detail',
+          },
+        },
+      },
+      ...Array.from({ length: 7 }, (_, index) => message(`extra-${index}`, 'tool', large)),
+      final,
+    ];
+    render(
+      <AgentChatView
+        adapter={{
+          ...adapter(false, rows),
+          loadMoreBefore: vi.fn(),
+          loadMoreAfter: vi.fn(),
+          loadMessageDetail: vi.fn(async () => ({ text: 'Complete first result', itemCount: 1, truncated: false })),
+        }}
+      />,
+    );
+    expect(screen.getByText(user.content)).toBeVisible();
+    const work = screen.getByTestId('work-disclosure');
+    fireEvent.click(work.querySelector('summary')!);
+    const group = within(work).getByTestId('tool-group-disclosure');
+    fireEvent.click(group.querySelector('summary')!);
+    const [first, second] = within(group).getAllByTestId('tool-disclosure');
+    fireEvent.click(first.querySelector('summary')!);
+    fireEvent.click(second.querySelector('summary')!);
+    expect(within(first).getByTestId('tool-call-input')).toHaveTextContent('query: a');
+    expect(within(second).getByTestId('tool-call-result')).toHaveTextContent('Second result');
+    expect(within(first).getByText('Preview of large output')).toBeVisible();
+    fireEvent.click(within(first).getByRole('button', { name: 'Show details' }));
+    expect(await within(first).findByText('Complete first result')).toBeVisible();
+    expect(within(first).queryByText('Preview of large output')).toBeNull();
   });
 });

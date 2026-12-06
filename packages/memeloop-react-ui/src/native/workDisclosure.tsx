@@ -1,16 +1,19 @@
-import { type ConversationMessageListProjection, readConversationToolActivity } from 'memeloop';
+import { type ConversationMessageListProjection } from 'memeloop';
 import React, { useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useTheme } from 'react-native-paper';
-import { hasToolCommentary, isToolMessage, requiresAttention, type WorkNode } from '../chat/thread/workDisclosureModel.js';
+import { needsReply, type ToolEntry, type WorkNode } from '../chat/thread/workDisclosureModel.js';
+import { formatToolArgumentPreview } from '../chat/toolArguments.js';
 import type { NativeAgentChatLabels } from './agentChatLabels.js';
 
 export function visibleWorkNodes(nodes: readonly WorkNode[], expanded: ReadonlySet<string>): WorkNode[] {
-  return nodes.flatMap(node => node.kind === 'message' || !expanded.has(node.key) ? [node] : [node, ...visibleWorkNodes(node.children, expanded)]);
+  return nodes.flatMap(node => node.kind === 'message' || node.kind === 'tool' || !expanded.has(node.key) ? [node] : [node, ...visibleWorkNodes(node.children, expanded)]);
 }
 
 export function workNodeTimestamp(node: WorkNode): number {
-  return node.kind === 'message' ? node.row.message.timestamp : node.children.length ? workNodeTimestamp(node.children[0]) : 0;
+  if (node.kind === 'message') return node.row.message.timestamp;
+  if (node.kind === 'tool') return node.entry.call?.row.message.timestamp ?? node.entry.results[0]?.row.message.timestamp ?? 0;
+  return node.children.length ? workNodeTimestamp(node.children[0]) : 0;
 }
 
 export function NativeWorkToggle({ label, expanded, onPress }: { label: string; expanded: boolean; onPress: () => void }) {
@@ -28,39 +31,33 @@ export function NativeWorkToggle({ label, expanded, onPress }: { label: string; 
   );
 }
 
-export function NativeToolDisclosure({ message, labels, children }: {
-  message: ConversationMessageListProjection;
+export function NativeToolCard({ entry, labels, failureLabel, renderResult }: {
+  entry: ToolEntry;
   labels: NativeAgentChatLabels;
-  children: React.ReactNode;
+  failureLabel: string;
+  renderResult: (message: ConversationMessageListProjection) => React.ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState<boolean>();
   const { colors } = useTheme();
-  if (!isToolMessage(message) || requiresAttention(message)) return <>{children}</>;
-  const activity = readConversationToolActivity(message.metadata?.toolActivity);
-  const names = [...new Set(activity.map(item => item.name))];
-  if (!names.length) names.push(...new Set(message.presentations?.map(item => item.toolName) ?? []));
-  const commentary = hasToolCommentary(message);
+  const open = expanded ?? entry.results.some(({ row }) => needsReply(row.message));
+  const failed = entry.results.some(({ row, activity }) => activity?.isError || row.message.metadata?.isError === true);
+  const input = formatToolArgumentPreview((entry.call?.activity ?? entry.results[0]?.activity)?.input);
+  const title = entry.name ?? labels.toolResult;
+
   return (
-    <View>
-      {commentary && children}
+    <View style={{ borderColor: colors.outline, borderWidth: 1, borderRadius: 8, overflow: 'hidden' }}>
       <NativeWorkToggle
-        label={names.join(', ') || labels.toolResult}
-        expanded={expanded}
+        label={failed ? `${title} · ${failureLabel}` : title}
+        expanded={open}
         onPress={() => {
-          setExpanded(value => !value);
+          setExpanded(!open);
         }}
       />
-      {expanded && (
-        <View style={{ paddingHorizontal: 10 }}>
-          {activity.map((item, index) => (
-            <View key={`${item.callId ?? item.name}:${index}`}>
-              {(item.input !== undefined || item.inputTruncated) && <Text style={{ color: colors.onSurfaceVariant }}>{labels.toolInput}</Text>}
-              {item.input !== undefined && <Text style={{ color: colors.onSurface }}>{item.input}</Text>}
-              {item.inputTruncated && <Text style={{ color: colors.onSurfaceVariant }}>{labels.toolInputTruncated}</Text>}
-            </View>
-          ))}
-          {!commentary && children}
-        </View>
+      {open && (
+        <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }} contentContainerStyle={{ paddingHorizontal: 10, paddingBottom: 10, gap: 8 }}>
+          {input ? <Text selectable style={{ color: colors.onSurfaceVariant }}>{input}</Text> : null}
+          {entry.results.map(({ row }) => <React.Fragment key={row.message.messageId}>{renderResult(row.message)}</React.Fragment>)}
+        </ScrollView>
       )}
     </View>
   );

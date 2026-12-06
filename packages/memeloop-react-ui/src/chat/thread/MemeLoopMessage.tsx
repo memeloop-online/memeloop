@@ -2,18 +2,17 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import LibraryBooksIcon from '@mui/icons-material/LibraryBooks';
 import PersonIcon from '@mui/icons-material/Person';
 import SmartToyIcon from '@mui/icons-material/SmartToy';
-import { Alert, Avatar, Box, Button, Chip, CircularProgress, Collapse, Paper, styled, Typography } from '@mui/material';
+import { Alert, Avatar, Box, Button, Chip, CircularProgress, Collapse, Paper, styled } from '@mui/material';
 import React, { useMemo } from 'react';
+import { DetailReferencePanel } from './DetailReferencePanel.js';
 import { MessageEditor, type MessageEditorLabels } from './MessageEditor.js';
 import { MessageToolbar } from './MessageToolbar.js';
-import { ToolDisclosure } from './ToolDisclosure.js';
-import { hasToolCommentary, isToolMessage, requiresAttention } from './workDisclosureModel.js';
+import { isToolMessage } from './workDisclosureModel.js';
 
 import { MessageContent } from '../content/MessageContent.js';
 import type { MessageContentLabels } from '../content/MessageContent.js';
 import type { MemeLoopChatOperation } from '../coreTypes.js';
 import { getDisplayTruncation, resolveDisplayTruncationAction } from '../displayBounds.js';
-import { MEMELOOP_MESSAGE_DETAIL_LIMIT, MEMELOOP_MESSAGE_DETAIL_MAX_BYTES, validateMessageDetailPage } from '../messageDetail.js';
 import { MEMELOOP_REASONING_PAGE_MAX_BYTES, messageReasoningProjection, validateMessageReasoningPage } from '../messageReasoning.js';
 import { notifyMemeLoopObserver } from '../observerErrors.js';
 import type { MemeLoopMessageProps, WikiTiddlerClickData } from '../types.js';
@@ -446,9 +445,7 @@ function MessageAvatar({ isUser }: { isUser: boolean }) {
 export interface MemeLoopMessageLabels extends MessageContentLabels {
   workSteps?: (count: number) => string;
   toolSteps?: (count: number) => string;
-  toolInput?: string;
   toolOutput?: string;
-  toolInputTruncated?: string;
   editing?: Partial<MessageEditorLabels>;
   attachmentAlt: string;
   attachmentLoadFailed: string;
@@ -470,7 +467,7 @@ export interface MemeLoopMessageLabels extends MessageContentLabels {
   reasoningLoadFailed: string;
 }
 
-const defaultLabels: MemeLoopMessageLabels = {
+export const defaultLabels: MemeLoopMessageLabels = {
   attachmentAlt: 'Attachment',
   attachmentLoadFailed: 'Attachment preview could not be loaded.',
   noDetails: 'No details available.',
@@ -490,6 +487,7 @@ const defaultLabels: MemeLoopMessageLabels = {
   reasoningLoadFailed: 'Reasoning could not be loaded.',
   error: 'Error',
   toolResult: 'Tool result',
+  toolOutput: 'Result',
   toolCall: toolName => `Tool call: ${toolName}`,
   truncated: (count, capability) =>
     `Message shortened for display (${String(count)} characters).${
@@ -632,219 +630,6 @@ function ReasoningPanel({
   );
 }
 
-function DetailReferencePanel({
-  message,
-  loadMessageDetail,
-  labels,
-  onOperationError,
-  onObserverError,
-  active = true,
-  onActivate,
-}: {
-  message: MemeLoopMessageProps['message'];
-  loadMessageDetail?: MemeLoopMessageProps['loadMessageDetail'];
-  labels: MemeLoopMessageLabels;
-  onOperationError?: (error: unknown, operation: MemeLoopChatOperation) => void;
-  onObserverError?: MemeLoopMessageProps['onObserverError'];
-  active?: boolean;
-  onActivate?: (messageId: string) => void;
-}) {
-  const [expanded, setExpanded] = React.useState(false);
-  const [loading, setLoading] = React.useState(false);
-  const [detail, setDetail] = React.useState<
-    Readonly<{
-      pages: readonly string[];
-      /** Cursors already offered by a validated page. Kept only to reject loops. */
-      seenCursors: readonly string[];
-      nextCursor?: string;
-      terminalTruncated: boolean;
-    }> | null
-  >(null);
-  const [error, setError] = React.useState<string | null>(null);
-  const generationReference = React.useRef(0);
-  const controllerReference = React.useRef<AbortController | undefined>(undefined);
-
-  React.useEffect(() => {
-    generationReference.current += 1;
-    controllerReference.current?.abort();
-    controllerReference.current = undefined;
-    setExpanded(false);
-    setLoading(false);
-    setDetail(null);
-    setError(null);
-    return () => {
-      generationReference.current += 1;
-      controllerReference.current?.abort();
-      controllerReference.current = undefined;
-    };
-  }, [message.detailRef?.type, message.messageId]);
-
-  React.useEffect(() => {
-    if (active) return;
-    generationReference.current += 1;
-    controllerReference.current?.abort();
-    controllerReference.current = undefined;
-    setExpanded(false);
-    setLoading(false);
-    setDetail(null);
-    setError(null);
-  }, [active]);
-
-  const displayTruncation = getDisplayTruncation(message);
-  if (!loadMessageDetail || (!message.detailRef && displayTruncation?.capability !== 'detail')) return null;
-
-  const loadPage = async (cursor?: string) => {
-    const previous = detail;
-    if (
-      cursor !== undefined && (
-        previous === null || previous.nextCursor !== cursor || !previous.seenCursors.includes(cursor)
-      )
-    ) return;
-    onActivate?.(message.messageId);
-    generationReference.current += 1;
-    const generation = generationReference.current;
-    controllerReference.current?.abort();
-    const controller = new AbortController();
-    controllerReference.current = controller;
-    setLoading(true);
-    setError(null);
-    try {
-      const raw = await loadMessageDetail(message, {
-        limit: MEMELOOP_MESSAGE_DETAIL_LIMIT,
-        maxBytes: MEMELOOP_MESSAGE_DETAIL_MAX_BYTES,
-        ...(cursor === undefined ? {} : { cursor }),
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted || generation !== generationReference.current) return;
-      if (raw === null && cursor !== undefined) {
-        throw new TypeError('a detail continuation cannot be empty');
-      }
-      const page = raw === null ? null : validateMessageDetailPage(raw);
-      const nextCursor = page?.nextCursor;
-      // A reload starts a fresh cursor chain. Continuations must never cycle
-      // within the chain that is currently on screen.
-      const seenCursors = cursor === undefined ? [] : previous?.seenCursors ?? [];
-      if (nextCursor !== undefined && seenCursors.includes(nextCursor)) {
-        throw new TypeError('detail continuation cursor repeated');
-      }
-      setDetail({
-        pages: page === null ? [] : cursor === undefined ? [page.text] : [...previous!.pages, page.text],
-        seenCursors: nextCursor === undefined ? seenCursors : [...seenCursors, nextCursor],
-        ...(nextCursor === undefined ? {} : { nextCursor }),
-        terminalTruncated: page?.truncated === true && nextCursor === undefined,
-      });
-      setExpanded(true);
-    } catch (error) {
-      if (controller.signal.aborted || generation !== generationReference.current) return;
-      setError(labels.detailLoadFailed);
-      notifyMemeLoopObserver(
-        () => onOperationError?.(error, 'load-detail'),
-        'message.onOperationError',
-        'load-detail',
-        onObserverError,
-      );
-    } finally {
-      if (generation === generationReference.current) {
-        setLoading(false);
-        if (controllerReference.current === controller) controllerReference.current = undefined;
-      }
-    }
-  };
-
-  const handleLoad = (reload = false) => {
-    if (!reload && (expanded || loading)) {
-      generationReference.current += 1;
-      controllerReference.current?.abort();
-      controllerReference.current = undefined;
-      setLoading(false);
-      setExpanded(false);
-      setError(null);
-      return;
-    }
-    if (detail !== null && !reload) {
-      setExpanded(previous => !previous);
-      return;
-    }
-    void loadPage();
-  };
-
-  const hasDetailText = detail?.pages.some(page => page.length > 0) === true;
-
-  return (
-    <Box sx={{ mt: 1 }}>
-      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5, alignItems: 'center', maxWidth: '100%' }}>
-        <Button
-          size='small'
-          variant='outlined'
-          onClick={() => {
-            handleLoad();
-          }}
-          sx={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}
-        >
-          {loading ? <CircularProgress size={14} sx={{ mr: 1 }} /> : null}
-          {expanded || loading ? labels.hideDetails : detail === null ? labels.loadDetails : labels.showDetails}
-        </Button>
-        {detail !== null && expanded && (
-          <Button
-            size='small'
-            onClick={() => {
-              handleLoad(true);
-            }}
-            disabled={loading}
-            sx={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}
-          >
-            {labels.reloadDetails}
-          </Button>
-        )}
-        {detail?.nextCursor !== undefined && expanded && (
-          <Button
-            size='small'
-            onClick={() => void loadPage(detail.nextCursor)}
-            disabled={loading}
-            sx={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}
-          >
-            {loading ? <CircularProgress size={14} sx={{ mr: 1 }} /> : null}
-            {labels.loadMoreDetails ?? defaultLabels.loadMoreDetails}
-          </Button>
-        )}
-        {message.detailRef && (
-          <Typography variant='caption' color='text.secondary' sx={{ ml: 0.5, minWidth: 0, overflowWrap: 'anywhere' }}>
-            {message.detailRef.type}
-          </Typography>
-        )}
-      </Box>
-      {error && <Alert severity='error' sx={{ mt: 1 }}>{error}</Alert>}
-      {expanded && detail !== null && (
-        <Paper variant='outlined' sx={{ mt: 1, p: 1.5, maxWidth: '100%', minWidth: 0, maxHeight: 320, overflow: 'auto' }}>
-          {hasDetailText
-            ? detail.pages.map((page, index) =>
-              page.length > 0 && (
-                <Box
-                  key={index}
-                  component='div'
-                  sx={{
-                    ...(index === 0 ? {} : { mt: 2 }),
-                    whiteSpace: 'pre-wrap',
-                    overflowWrap: 'anywhere',
-                    wordBreak: 'break-word',
-                  }}
-                >
-                  {page}
-                </Box>
-              )
-            )
-            : <Typography component='div'>{labels.noDetails}</Typography>}
-          {detail.terminalTruncated && (
-            <Typography component='div' color='text.secondary' sx={{ mt: 2, overflowWrap: 'anywhere' }}>
-              {labels.detailTruncated}
-            </Typography>
-          )}
-        </Paper>
-      )}
-    </Box>
-  );
-}
-
 // ── Main component ───────────────────────────────────────────────────────────
 
 export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
@@ -919,25 +704,25 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
           labels={labels}
         />
       )}
-      {(
-        isUser || message.content.trim().length > 0 ||
-        (messageReasoningProjection(message) === undefined && !(message.role === 'assistant' && isToolMessage(message))) ||
-        message.presentations?.some(presentation => !presentation.truncated) === true
-      ) && (
-        <Box data-testid={!isUser && isStreaming ? 'assistant-streaming-text' : undefined}>
-          {renderContent
-            ? renderContent(message, isUser, isStreaming)
-            : <MessageContent message={message} labels={labels} toolResultRenderers={toolResultRenderers} />}
-        </Box>
-      )}
       <DetailReferencePanel
         message={message}
-        loadMessageDetail={loadMessageDetail}
+        loadMessageDetail={isToolMessage(message) && !getDisplayTruncation(message)?.contentTruncated ? undefined : loadMessageDetail}
         labels={labels}
         onOperationError={onOperationError}
         onObserverError={onObserverError}
         active={detailDisplayActive}
         onActivate={onActivateDetailDisplay}
+        preview={(
+          isUser || message.content.trim().length > 0 ||
+          (messageReasoningProjection(message) === undefined && !(message.role === 'assistant' && isToolMessage(message))) ||
+          message.presentations?.some(presentation => !presentation.truncated) === true
+        ) && (
+          <Box data-testid={!isUser && isStreaming ? 'assistant-streaming-text' : undefined}>
+            {renderContent
+              ? renderContent(message, isUser, isStreaming)
+              : <MessageContent message={message} labels={labels} toolResultRenderers={toolResultRenderers} />}
+          </Box>
+        )}
       />
       {displayTruncationAction === 'export' && exportMessage && (
         <Button
@@ -1025,15 +810,13 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
       data-memeloop-message-id={message.messageId}
       data-memeloop-turn-id={message.turnId}
     >
-      {(!isToolMessage(message) || hasToolCommentary(message) || requiresAttention(message)) && <MessageAvatar isUser={false} />}
+      <MessageAvatar isUser={false} />
       <AgentContainer
         $expired={expired}
         data-testid={message.role === 'assistant' ? 'assistant-message' : undefined}
       >
-        <ToolDisclosure message={message} labels={labels}>
-          {content}
-          <MessageToolbar>{renderTurnActions?.(message)}</MessageToolbar>
-        </ToolDisclosure>
+        {content}
+        <MessageToolbar>{renderTurnActions?.(message)}</MessageToolbar>
       </AgentContainer>
     </Root>
   );

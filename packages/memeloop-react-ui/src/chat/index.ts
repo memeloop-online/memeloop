@@ -17,6 +17,7 @@ export type {
 } from './messageDetail.js';
 export { MEMELOOP_REASONING_PAGE_MAX_BYTES, messageReasoningProjection, validateMessageReasoningPage } from './messageReasoning.js';
 export type { MemeLoopMessageReasoningLoader, MemeLoopMessageReasoningPage, MemeLoopMessageReasoningRequest } from './messageReasoning.js';
+export { formatToolArguments } from './toolArguments.js';
 export type {
   AgentExecutionTarget,
   ConversationTimelineCompactionEntry,

@@ -47,6 +47,7 @@ declare module 'react-native' {
     children?: ReactNode;
     keyboardShouldPersistTaps?: 'always' | 'never' | 'handled';
     automaticallyAdjustKeyboardInsets?: boolean;
+    nestedScrollEnabled?: boolean;
   }>;
   export const TextInput: ComponentType<{
     autoFocus?: boolean;

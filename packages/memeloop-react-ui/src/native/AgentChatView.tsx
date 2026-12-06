@@ -28,7 +28,7 @@ import { boundMessageForDisplay, getDisplayTruncation, resolveDisplayTruncationA
 import { MEMELOOP_MESSAGE_DETAIL_LIMIT, MEMELOOP_MESSAGE_DETAIL_MAX_BYTES, validateMessageDetailPage } from '../chat/messageDetail.js';
 import { notifyMemeLoopObserver, reportMemeLoopObserverFailure } from '../chat/observerErrors.js';
 import { boundedResidentMessages } from '../chat/residentWindow.js';
-import { buildWorkDisclosure, isToolMessage, type WorkNode } from '../chat/thread/workDisclosureModel.js';
+import { buildWorkDisclosure, type WorkNode } from '../chat/thread/workDisclosureModel.js';
 import { boundedTimelinePageItems } from '../chat/timelineSampling.js';
 import {
   imageAttachmentReferences,
@@ -42,7 +42,7 @@ import type { MemeLoopVisibleAttachmentHydrationResult } from '../chat/visibleAt
 import { subscribeVisibleAttachmentHydration } from '../chat/visibleAttachmentHydrationStore.js';
 import { type NativeAgentChatLabels, resolveNativeAgentChatLabels, resolveNativeTimelineLabels } from './agentChatLabels.js';
 import { NativeMessageActions, NativeMessageEditor } from './MessageEditor.js';
-import { NativeToolDisclosure, NativeWorkToggle, visibleWorkNodes, workNodeTimestamp } from './workDisclosure.js';
+import { NativeToolCard, NativeWorkToggle, visibleWorkNodes, workNodeTimestamp } from './workDisclosure.js';
 
 export interface NativeAgentChatViewProps {
   adapter: NativeMemeLoopChatAdapter;
@@ -214,14 +214,16 @@ export function NativeAgentChatView({
   const labels = useMemo(() => resolveNativeAgentChatLabels(labelsInput), [labelsInput]);
   const timelineLabels = useMemo(() => resolveNativeTimelineLabels(timelineLabelsInput), [timelineLabelsInput]);
   const residentMessages = useMemo(() =>
-    boundedResidentMessages(
+    (adapter.loadMoreBefore && adapter.loadMoreAfter ? adapter.messages : boundedResidentMessages(
       adapter.messages,
       adapter.residentMessageLimit,
       adapter.windowAnchorMessageId,
       adapter.residentContentByteLimit,
       adapter.residentRenderRowLimit,
-    ).map(message => boundMessageForDisplay(message)), [
+    )).map(message => boundMessageForDisplay(message)), [
     adapter.messages,
+    adapter.loadMoreBefore,
+    adapter.loadMoreAfter,
     adapter.residentContentByteLimit,
     adapter.residentMessageLimit,
     adapter.residentRenderRowLimit,
@@ -548,12 +550,20 @@ export function NativeAgentChatView({
     }
     const completed = completedNavigation.current;
     if (completed?.conversationId === adapter.conversationId && completed.messageId === targetMessageId && completed.selection === selectedTimelineEntry) return;
-    const index = messages.findIndex(message => message._id === targetMessageId);
+    const toolNode = visibleNodes.find(node =>
+      node.kind === 'tool' &&
+      (node.entry.call?.row.message.messageId === targetMessageId || node.entry.results.some(({ row }) => row.message.messageId === targetMessageId))
+    );
+    const index = messages.findIndex(message => message._id === (toolNode?.key ?? targetMessageId));
     if (index < 0) {
       const parents: string[] = [];
       const find = (nodes: readonly WorkNode[]): boolean =>
         nodes.some(node => {
           if (node.kind === 'message') return node.row.message.messageId === targetMessageId;
+          if (node.kind === 'tool') {
+            return node.entry.call?.row.message.messageId === targetMessageId ||
+              node.entry.results.some(({ row }) => row.message.messageId === targetMessageId);
+          }
           if (find(node.children)) {
             parents.push(node.key);
             return true;
@@ -576,7 +586,7 @@ export function NativeAgentChatView({
       completedNavigation.current = undefined;
       reportMemeLoopObserverFailure(error, 'native.scrollToIndex', undefined, adapter.onObserverError);
     }
-  }, [adapter.conversationId, adapter.onObserverError, adapter.windowAnchorMessageId, messages, workNodes, selectedTimelineEntry, timelineEntries]);
+  }, [adapter.conversationId, adapter.onObserverError, adapter.windowAnchorMessageId, messages, workNodes, visibleNodes, selectedTimelineEntry, timelineEntries]);
 
   useEffect(positionTimelineSelection, [positionTimelineSelection, visibleMessageIds]);
 
@@ -842,6 +852,25 @@ export function NativeAgentChatView({
     const giftedMessage = props.currentMessage;
     if (!giftedMessage) return null;
     const group = groupById.get(giftedMessage._id);
+    if (group?.kind === 'tool') {
+      return (
+        <NativeToolCard
+          entry={group.entry}
+          labels={labels}
+          failureLabel={genericErrorPresentation.title}
+          renderResult={message => (
+            <>
+              {detail?.messageId === message.messageId && detail.pages.some(page => page.length > 0)
+                ? null
+                : renderMessageContent
+                ? renderMessageContent(message, false)
+                : <Text style={{ color: colors.onSurface }}>{message.content}</Text>}
+              {getDisplayTruncation(message)?.contentTruncated && renderFooter({ currentMessage: toGiftedMessage(message, labels) })}
+            </>
+          )}
+        />
+      );
+    }
     if (group) {
       return (
         <NativeWorkToggle
@@ -890,14 +919,14 @@ export function NativeAgentChatView({
           : <Text style={{ color: message.role === 'user' ? colors.onPrimaryContainer : colors.onSurface }}>{giftedMessage.text}</Text>}
       </View>
     );
-    if (message.role === 'user') return body;
-    return <NativeToolDisclosure key={message.messageId} message={message} labels={labels}>{body}{isToolMessage(message) && renderFooter(props)}</NativeToolDisclosure>;
+    return body;
   }, [
     adapter.conversationId,
     adapter.editing,
     adapter.isRunning,
     disabled,
     expandedWork,
+    detail,
     groupById,
     colors,
     genericErrorPresentation,
@@ -1080,7 +1109,7 @@ export function NativeAgentChatView({
             <>
               {/* Bubble skips renderMessageText for empty text, including work groups and tool-only calls. */}
               {!props.currentMessage?.text && renderGiftedMessageText(props)}
-              {message && !isToolMessage(message) ? renderFooter(props) : null}
+              {message && renderFooter(props)}
             </>
           );
         }}

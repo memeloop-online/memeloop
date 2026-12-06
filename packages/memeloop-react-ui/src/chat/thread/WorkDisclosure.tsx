@@ -4,7 +4,9 @@ import type { ConversationMessageListProjection } from 'memeloop';
 import React from 'react';
 
 import { useMemeLoopChatContext } from '../runtime/MemeLoopChatContext.js';
+import type { MemeLoopMessageProps } from '../types.js';
 import type { MemeLoopMessageLabels } from './MemeLoopMessage.js';
+import { ToolCallCard } from './ToolCallCard.js';
 import { buildWorkDisclosure, type WorkNode } from './workDisclosureModel.js';
 
 const StyledDetails = styled('details')(({ theme }) => ({
@@ -32,10 +34,11 @@ function ResidentMessage() {
 }
 const messageComponents = { Message: ResidentMessage };
 
-export function WorkDisclosureMessages({ children, labels }: {
+export function WorkDisclosureMessages({ children, labels, activeDetailMessageId, ...toolProps }: {
   children: React.ReactNode;
   labels?: Partial<MemeLoopMessageLabels>;
-}) {
+  activeDetailMessageId?: string;
+} & Pick<MemeLoopMessageProps, 'loadMessageDetail' | 'toolResultRenderers' | 'onOperationError' | 'onObserverError' | 'onActivateDetailDisplay'>) {
   const { adapter, isSubmitting } = useMemeLoopChatContext();
   const messages = useAuiState(state => state.thread.messages);
   const rows = messages.flatMap((message, index) => {
@@ -49,6 +52,8 @@ export function WorkDisclosureMessages({ children, labels }: {
   const renderNode = (node: WorkNode): React.ReactNode =>
     node.kind === 'message'
       ? <ThreadPrimitive.MessageByIndex key={node.key} index={node.row.index} components={messageComponents} />
+      : node.kind === 'tool'
+      ? <ToolCallCard key={node.key} entry={node.entry} labels={labels} activeDetailMessageId={activeDetailMessageId} isRunning={adapter.isRunning} {...toolProps} />
       : (
         <WorkDetails key={node.key} data-testid={node.kind === 'work' ? 'work-disclosure' : 'tool-group-disclosure'}>
           <summary>

@@ -44,6 +44,7 @@ vi.mock('react-native', () => {
     BackHandler: { addEventListener: nativeBack.addEventListener },
     View,
     Text: View,
+    ScrollView: View,
     Image: View,
     StyleSheet: { create: (styles: object) => styles },
     TouchableWithoutFeedback: ({ children, onPress, onLongPress }: {
@@ -420,16 +421,17 @@ describe('native shared chat parity', () => {
     expect(screen.getByText('Final answer')).toBeInTheDocument();
   });
 
-  it('keeps tool errors visible rather than hiding them in completed work', () => {
+  it('keeps each failure in its tool card under completed work', () => {
     const f = fixture([
       message('user', 'user', 'Question'),
       message('failure', 'tool', 'Permission required', { toolActivity: [{ kind: 'result', name: 'read', isError: true }] }),
       message('reply', 'assistant', 'Please authorize access'),
     ]);
     render(f.view());
-    expect(screen.getByText('Permission required')).toBeInTheDocument();
     expect(screen.getByText('Please authorize access')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Completed work/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Completed work/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^read ·/ }));
+    expect(screen.getByText('Permission required')).toBeInTheDocument();
   });
 
   it('shows empty-content tool calls through the real Bubble custom-view path', () => {
@@ -443,7 +445,7 @@ describe('native shared chat parity', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('{"filter":"[title[$:/language]]"}')).not.toBeInTheDocument();
     fireEvent.click(toggle);
-    expect(screen.getByText('{"filter":"[title[$:/language]]"}')).toBeInTheDocument();
+    expect(screen.getByText('filter: [title[$:/language]]')).toBeInTheDocument();
     fireEvent.click(toggle);
     expect(screen.queryByText('{"filter":"[title[$:/language]]"}')).not.toBeInTheDocument();
   });

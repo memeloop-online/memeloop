@@ -34,6 +34,9 @@ const MessagesList = styled(Box)`
   gap: 8px;
   overflow: auto;
   overflow-anchor: none;
+  min-width: 0;
+  min-height: 0;
+  & > * { flex-shrink: 0; min-width: 0; }
   justify-content: flex-start;
   background-color: ${(props) => props.theme.palette.background.default};
   padding-inline-start: 44px;
@@ -637,7 +640,15 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
                 </Box>
               )}
               {empty && <AuiIf condition={(s) => s.thread.isEmpty}>{empty}</AuiIf>}
-              <WorkDisclosureMessages labels={messageLabels}>
+              <WorkDisclosureMessages
+                labels={messageLabels}
+                loadMessageDetail={loadMessageDetail}
+                toolResultRenderers={toolResultRenderers}
+                activeDetailMessageId={activeDetailMessageId}
+                onActivateDetailDisplay={setActiveDetailMessageId}
+                onOperationError={reportOperationError}
+                onObserverError={adapter.onObserverError}
+              >
                 <ThreadMessage
                   renderMessageContent={renderMessageContent}
                   renderTurnActions={renderTurnActions}

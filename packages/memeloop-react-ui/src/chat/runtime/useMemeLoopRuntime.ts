@@ -164,14 +164,22 @@ export function useMemeLoopRuntime(
 
   const projectedMessages = useMemo(
     () =>
-      boundedResidentMessages(
+      (adapter.loadMoreBefore && adapter.loadMoreAfter ? adapter.messages : boundedResidentMessages(
         adapter.messages,
         adapter.residentMessageLimit,
         adapter.windowAnchorMessageId,
         adapter.residentContentByteLimit,
         adapter.residentRenderRowLimit,
-      ).map(projectRuntimeMessageForDisplay),
-    [adapter.messages, adapter.residentContentByteLimit, adapter.residentMessageLimit, adapter.residentRenderRowLimit, adapter.windowAnchorMessageId],
+      )).map(projectRuntimeMessageForDisplay),
+    [
+      adapter.messages,
+      adapter.loadMoreAfter,
+      adapter.loadMoreBefore,
+      adapter.residentContentByteLimit,
+      adapter.residentMessageLimit,
+      adapter.residentRenderRowLimit,
+      adapter.windowAnchorMessageId,
+    ],
   );
 
   const runtime = useExternalStoreRuntime<ConversationMessageListProjection>({
