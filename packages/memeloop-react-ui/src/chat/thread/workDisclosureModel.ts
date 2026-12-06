@@ -31,13 +31,13 @@ function messageNode(row: WorkRow): WorkNode {
   return { kind: 'message', key: row.message.messageId, row };
 }
 
-function groupTools(rows: readonly WorkRow[]): WorkNode[] {
+function groupTools(rows: readonly WorkRow[], collapseRuns = true): WorkNode[] {
   const nodes: WorkNode[] = [];
   let entries: ToolEntry[] = [];
   const byCallId = new Map<string, ToolEntry>();
   const flush = () => {
     const children = entries.map(entry => ({ kind: 'tool', key: entry.key, entry } as const));
-    if (entries.length > 1 && !entries.some(entry => entry.results.some(({ row }) => needsReply(row.message)))) {
+    if (collapseRuns && entries.length > 1 && !entries.some(entry => entry.results.some(({ row }) => needsReply(row.message)))) {
       nodes.push({ kind: 'tools', key: `tools:${entries[0].key}`, steps: entries.length, children });
     } else nodes.push(...children);
     entries = [];
@@ -82,8 +82,8 @@ function groupTools(rows: readonly WorkRow[]): WorkNode[] {
   return nodes;
 }
 
-function countSteps(nodes: readonly WorkNode[]): number {
-  return nodes.reduce((count, node) => count + (node.kind === 'tool' ? 1 : node.kind === 'message' ? 0 : node.steps), 0);
+export function containsOnlyTools(node: Extract<WorkNode, { kind: 'tools' | 'work' }>): boolean {
+  return node.children.every(child => child.kind === 'tool');
 }
 
 export function buildWorkDisclosure(
@@ -102,9 +102,10 @@ export function buildWorkDisclosure(
     while (lastTool >= 0 && !isToolMessage(turn[lastTool].message)) lastTool -= 1;
     const process = turn.slice(1, lastTool + 1);
     if (complete && lastTool > 0 && !process.some(({ message }) => message.role === 'error' || needsReply(message))) {
-      const children = groupTools(process);
+      const children = groupTools(process, false);
       nodes.push(messageNode(turn[0]));
-      nodes.push({ kind: 'work', key: `work:${turn[0].message.messageId}`, steps: countSteps(children), children });
+      if (children.length === 1 && children[0].kind === 'tool') nodes.push(children[0]);
+      else nodes.push({ kind: 'work', key: `work:${turn[0].message.messageId}`, steps: children.length, children });
       nodes.push(...groupTools(turn.slice(lastTool + 1)));
     } else nodes.push(...groupTools(turn));
     start = end;

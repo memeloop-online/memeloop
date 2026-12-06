@@ -378,7 +378,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(3);
   });
 
-  it('expands both completed-work and tool groups before positioning the selected tool', () => {
+  it('expands completed work before positioning the selected tool', () => {
     const messages = [message(0), message(1), message(2), message(3)].map((item, index) => ({
       ...item,
       turnId: 'turn',
@@ -393,7 +393,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /^Conversation timeline:/u }));
     fireEvent.click(screen.getByRole('button', { name: /^user message 2 of 1000000\./u }));
-    expect(nativeCapture.giftedMessageIds).toContain('tools:message-1');
+    expect(nativeCapture.giftedMessageIds).toEqual(['message-3', 'message-2', 'message-1', 'work:message-0', 'message-0']);
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(1);
     mounted.rerender(view());
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(1);

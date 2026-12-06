@@ -51,11 +51,11 @@ describe('work disclosure', () => {
   it('folds process through the last tool, keeping all trailing summaries visible', () => {
     const result = tree([...messages, message('final2', 'assistant', 'More conclusions')]);
     expect(result.map(node => node.kind)).toEqual(['message', 'work', 'message', 'message']);
-    expect(result[1]).toMatchObject({ steps: 2, children: [{ kind: 'message' }, { kind: 'tools', steps: 2 }] });
+    expect(result[1]).toMatchObject({ steps: 3, children: [{ kind: 'message' }, { kind: 'tool' }, { kind: 'tool' }] });
   });
 
   it('does not wrap a single tool or plain text conversation in a tool group', () => {
-    expect(tree([user, tool('a'), final])[1]).toMatchObject({ kind: 'work', children: [{ kind: 'tool' }] });
+    expect(tree([user, tool('a'), final]).map(node => node.kind)).toEqual(['message', 'tool', 'message']);
     expect(tree([user, final]).map(node => node.kind)).toEqual(['message', 'message']);
   });
 
@@ -67,7 +67,7 @@ describe('work disclosure', () => {
 
   it('counts command/result pairs once and separates groups at commentary', () => {
     const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'wiki-search', callId: 'a' }] } });
-    expect(tree([user, call, tool('a'), final])[1]).toMatchObject({ steps: 1 });
+    expect(tree([user, call, tool('a'), final]).map(node => node.kind)).toEqual(['message', 'tool', 'message']);
     expect(tree([user, tool('a'), process, tool('b')], true).map(node => node.kind)).toEqual(['message', 'tool', 'message', 'tool']);
     const agent = { ...call, role: 'agent' as const, content: 'Inspecting the wiki' };
     expect(tree([user, agent, tool('a'), tool('b')], true)[1]).toMatchObject({ kind: 'message', row: { message: agent } });
@@ -77,7 +77,7 @@ describe('work disclosure', () => {
     const question = message('question', 'tool', '', { presentations: [{ kind: 'tool-result', toolName: 'ask-question', detailAvailable: false }] });
     expect(tree([user, tool('a'), question]).map(node => node.kind)).toEqual(['message', 'tool', 'tool']);
     const failed = message('failed', 'tool', 'Failed', { metadata: { toolActivity: [{ kind: 'result', name: 'wiki-search', isError: true }] } });
-    expect(tree([user, failed, final])[1]).toMatchObject({ kind: 'work', children: [{ kind: 'tool', entry: { results: [{ row: { message: failed } }] } }] });
+    expect(tree([user, failed, final])[1]).toMatchObject({ kind: 'tool', entry: { results: [{ row: { message: failed } }] } });
     const error = message('run-error', 'error', 'Failed');
     expect(tree([user, failed, error]).at(-1)).toMatchObject({ kind: 'message', row: { message: error } });
   });
@@ -121,7 +121,7 @@ describe('work disclosure', () => {
     expect(work).not.toHaveAttribute('open');
   });
 
-  it('transitions from live tools to collapsed work and supports all disclosure layers', () => {
+  it('gives completed work one summary and renders each tool result when opened', async () => {
     const view = render(<AgentChatView adapter={adapter(true)} />);
     expect(screen.queryByTestId('work-disclosure')).toBeNull();
     expect(screen.getByTestId('assistant-run-status')).toBeVisible();
@@ -130,17 +130,16 @@ describe('work disclosure', () => {
     const work = screen.getByTestId('work-disclosure');
     expect(work).not.toHaveAttribute('open');
     expect(screen.getByText(final.content)).toBeVisible();
-    fireEvent.click(within(work).getByText('Worked 2 steps'));
+    fireEvent.click(within(work).getByText('Worked 3 steps'));
     expect(work).toHaveAttribute('open');
-    const group = within(work).getByTestId('tool-group-disclosure');
-    expect(group).not.toHaveAttribute('open');
-    fireEvent.click(within(group).getByText('2 tool calls'));
-    expect(group).toHaveAttribute('open');
-    const individual = within(group).getAllByTestId('tool-disclosure')[0];
+    expect(within(work).queryByTestId('tool-group-disclosure')).toBeNull();
+    expect(within(work).getByText(process.content)).toBeVisible();
+    const individual = within(work).getAllByTestId('tool-disclosure')[0];
     expect(individual).not.toHaveAttribute('open');
+    expect(within(individual).queryByTestId('tool-call-result')).toBeNull();
     fireEvent.click(individual.querySelector('summary')!);
     expect(individual).toHaveAttribute('open');
-    expect(within(individual).getByTestId('tool-call-input')).toHaveTextContent('query: test');
+    expect(await within(individual).findByTestId('tool-call-input')).toHaveTextContent('query: test');
     expect(within(individual).getByText('Result a')).toBeVisible();
   });
   it('keeps the first question in a server-bounded page and pairs results from a batch in call order', async () => {
@@ -185,14 +184,12 @@ describe('work disclosure', () => {
     );
     expect(screen.getByText(user.content)).toBeVisible();
     const work = screen.getByTestId('work-disclosure');
-    fireEvent.click(work.querySelector('summary')!);
-    const group = within(work).getByTestId('tool-group-disclosure');
-    fireEvent.click(group.querySelector('summary')!);
-    const [first, second] = within(group).getAllByTestId('tool-disclosure');
+    fireEvent.click(within(work).getByText('9 tool calls'));
+    const [first, second] = within(work).getAllByTestId('tool-disclosure');
     fireEvent.click(first.querySelector('summary')!);
     fireEvent.click(second.querySelector('summary')!);
-    expect(within(first).getByTestId('tool-call-input')).toHaveTextContent('query: a');
-    expect(within(second).getByTestId('tool-call-result')).toHaveTextContent('Second result');
+    expect(await within(first).findByTestId('tool-call-input')).toHaveTextContent('query: a');
+    expect(await within(second).findByTestId('tool-call-result')).toHaveTextContent('Second result');
     expect(within(first).getByText('Preview of large output')).toBeVisible();
     fireEvent.click(within(first).getByRole('button', { name: 'Show details' }));
     expect(await within(first).findByText('Complete first result')).toBeVisible();

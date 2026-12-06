@@ -3,6 +3,7 @@ import type { ConversationMessageListProjection } from 'memeloop';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { MessageContent } from '../chat/content/MessageContent.js';
+import { MessageLinkContext, type MessageLinks } from '../chat/content/messageLinks.js';
 import { normalizeMemeLoopChatError } from '../chat/coreTypes.js';
 import type { MemeLoopChatOperation } from '../chat/coreTypes.js';
 import type { MemeLoopChatErrorPresentation } from '../chat/coreTypes.js';
@@ -210,6 +211,7 @@ export interface AgentChatShellProps extends
   onErrorAction?: (presentation: AgentChatErrorPresentation) => Promise<void>;
   onShellError?: (error: Error, operation: MemeLoopChatOperation) => void;
   renderMessageContent?: AgentChatViewProps['renderMessageContent'];
+  messageLinks?: MessageLinks;
   dialogs?: React.ReactNode;
 }
 
@@ -223,6 +225,7 @@ export function AgentChatShell({
   onErrorAction,
   onShellError,
   renderMessageContent,
+  messageLinks,
   toolResultRenderers,
   dialogs,
   ...chatProps
@@ -258,7 +261,7 @@ export function AgentChatShell({
     />
   ), [diagnosticLabel, onErrorAction, reportShellError]);
 
-  return (
+  const chat = (
     <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <AgentChatView
         {...chatProps}
@@ -320,4 +323,5 @@ export function AgentChatShell({
       {dialogs}
     </Box>
   );
+  return <MessageLinkContext.Provider value={messageLinks}>{chat}</MessageLinkContext.Provider>;
 }

@@ -7,12 +7,12 @@ import { useMemeLoopChatContext } from '../runtime/MemeLoopChatContext.js';
 import type { MemeLoopMessageProps } from '../types.js';
 import type { MemeLoopMessageLabels } from './MemeLoopMessage.js';
 import { ToolCallCard } from './ToolCallCard.js';
-import { buildWorkDisclosure, type WorkNode } from './workDisclosureModel.js';
+import { buildWorkDisclosure, containsOnlyTools, type WorkNode } from './workDisclosureModel.js';
 
 const StyledDetails = styled('details')(({ theme }) => ({
   minWidth: 0,
   borderInlineStart: `2px solid ${theme.palette.divider}`,
-  paddingInlineStart: 12,
+  paddingInlineStart: theme.spacing(1.5),
   '& > summary': {
     cursor: 'pointer',
     color: theme.palette.text.secondary,
@@ -23,10 +23,6 @@ const StyledDetails = styled('details')(({ theme }) => ({
   },
   '&[open] > summary': { marginBottom: 4 },
 }));
-
-export function WorkDetails(props: React.ComponentProps<'details'>) {
-  return <StyledDetails {...props} />;
-}
 
 const MessageRendererContext = React.createContext<React.ReactNode>(null);
 function ResidentMessage() {
@@ -55,14 +51,14 @@ export function WorkDisclosureMessages({ children, labels, activeDetailMessageId
       : node.kind === 'tool'
       ? <ToolCallCard key={node.key} entry={node.entry} labels={labels} activeDetailMessageId={activeDetailMessageId} isRunning={adapter.isRunning} {...toolProps} />
       : (
-        <WorkDetails key={node.key} data-testid={node.kind === 'work' ? 'work-disclosure' : 'tool-group-disclosure'}>
+        <StyledDetails key={node.key} data-testid={node.kind === 'work' ? 'work-disclosure' : 'tool-group-disclosure'}>
           <summary>
-            {node.kind === 'work'
-              ? (labels?.workSteps?.(node.steps) ?? `Worked ${node.steps} steps`)
-              : (labels?.toolSteps?.(node.steps) ?? `${node.steps} tool calls`)}
+            {containsOnlyTools(node)
+              ? (labels?.toolSteps?.(node.steps) ?? `${node.steps} tool calls`)
+              : (labels?.workSteps?.(node.steps) ?? `Worked ${node.steps} steps`)}
           </summary>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>{node.children.map(renderNode)}</Box>
-        </WorkDetails>
+        </StyledDetails>
       );
   return <MessageRendererContext.Provider key={adapter.conversationId} value={children}>{nodes.map(renderNode)}</MessageRendererContext.Provider>;
 }

@@ -384,7 +384,7 @@ describe('native shared chat parity', () => {
     });
   });
 
-  it('shows live status immediately, folds three work levels and keeps final reply visible', () => {
+  it('shows live status and folds completed calls under a single summary', () => {
     const f = fixture();
     f.adapter.isRunning = true;
     const mounted = render(f.view());
@@ -402,12 +402,10 @@ describe('native shared chat parity', () => {
     expect(screen.queryByText('Working…')).not.toBeInTheDocument();
     expect(screen.getByText('Final answer')).toBeInTheDocument();
     expect(screen.queryByText('first result')).not.toBeInTheDocument();
-    const completed = screen.getByRole('button', { name: 'Completed work · 2 steps' });
-    expect(completed).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(completed);
     const tools = screen.getByRole('button', { name: '2 tool calls' });
     expect(tools).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(tools);
+    expect(screen.getAllByRole('button', { name: '2 tool calls' })).toHaveLength(1);
     expect(screen.queryByText('query one')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'search' }));
     expect(screen.getByText('query one')).toBeInTheDocument();
@@ -416,12 +414,11 @@ describe('native shared chat parity', () => {
     fireEvent.click(tools);
     expect(tools).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('button', { name: 'search' })).not.toBeInTheDocument();
-    fireEvent.click(completed);
     expect(screen.queryByText('first result')).not.toBeInTheDocument();
     expect(screen.getByText('Final answer')).toBeInTheDocument();
   });
 
-  it('keeps each failure in its tool card under completed work', () => {
+  it('keeps an isolated failure in its tool card', () => {
     const f = fixture([
       message('user', 'user', 'Question'),
       message('failure', 'tool', 'Permission required', { toolActivity: [{ kind: 'result', name: 'read', isError: true }] }),
@@ -429,7 +426,6 @@ describe('native shared chat parity', () => {
     ]);
     render(f.view());
     expect(screen.getByText('Please authorize access')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Completed work/ }));
     fireEvent.click(screen.getByRole('button', { name: /^read ·/ }));
     expect(screen.getByText('Permission required')).toBeInTheDocument();
   });

@@ -1,7 +1,7 @@
 import { Box } from '@mui/material';
 import Markdown from 'markdown-to-jsx/react';
-import React, { memo, useMemo } from 'react';
-import type { MessageLinks } from './messageLinks.js';
+import React, { memo, useContext, useMemo } from 'react';
+import { MessageLinkContext, type MessageLinks } from './messageLinks.js';
 
 const markdownOptions = {
   disableParsingRawHTML: true,
@@ -10,7 +10,9 @@ const markdownOptions = {
 };
 const streamingOptions = { ...markdownOptions, optimizeForStreaming: true };
 
-export const MarkdownMessage = memo(function MarkdownMessage({ text, streaming, links }: { text: string; streaming: boolean; links?: MessageLinks }) {
+export const MarkdownMessage = memo(function MarkdownMessage({ text, streaming, links: linkOverride }: { text: string; streaming: boolean; links?: MessageLinks }) {
+  const contextLinks = useContext(MessageLinkContext);
+  const links = linkOverride ?? contextLinks;
   const options = useMemo(() => {
     const base = streaming ? streamingOptions : markdownOptions;
     if (!links) return base;

@@ -1,11 +1,11 @@
 import { Skeleton } from '@mui/material';
 import type { ConversationMessageListProjection } from 'memeloop';
-import React from 'react';
+import React, { useContext } from 'react';
 import { getDisplayTruncation } from '../displayBounds.js';
 import { MarkdownMessage } from './MarkdownMessage.js';
 import { MessageContent } from './MessageContent.js';
 import { MessageHtmlFrame } from './MessageHtmlFrame.js';
-import type { MessageLinks } from './messageLinks.js';
+import { MessageLinkContext, type MessageLinks } from './messageLinks.js';
 import { useWikiTextPreview, type WikiTextRenderer } from './useWikiTextPreview.js';
 
 export type MessageRenderFormat = 'wikitext' | 'markdown';
@@ -37,12 +37,14 @@ export function RenderedMessageContent(
     renderHtml,
     wikiRevision = 0,
     onInternalLink,
-    links,
+    links: linkOverride,
     onRenderError,
     messageLabels,
     labels = { document: 'Rendered message' },
   }: RenderedMessageContentProps,
 ) {
+  const contextLinks = useContext(MessageLinkContext);
+  const links = linkOverride ?? contextLinks;
   const truncation = getDisplayTruncation(message);
   const useMessagePresentation = message.role === 'tool' || message.role === 'error' || (message.presentations?.length ?? 0) > 0 ||
     truncation?.contentTruncated === true;

@@ -2,7 +2,7 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutlineOutlin
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
 import { Box, CircularProgress, styled, Typography } from '@mui/material';
-import React from 'react';
+import React, { useState } from 'react';
 
 import { MarkdownMessage } from '../content/MarkdownMessage.js';
 import { MessageContent } from '../content/MessageContent.js';
@@ -15,7 +15,6 @@ import { needsReply, type ToolEntry } from './workDisclosureModel.js';
 
 const Card = styled('details')(({ theme }) => ({
   minWidth: 0,
-  maxWidth: 960,
   border: `1px solid ${theme.palette.divider}`,
   borderRadius: theme.shape.borderRadius,
   background: theme.palette.background.paper,
@@ -73,10 +72,11 @@ export function ToolCallCard({
   const labels = { ...defaultLabels, ...overrides };
   const call = entry.call;
   const input = call?.activity ?? entry.results[0]?.activity;
-  const formattedInput = input?.input !== undefined
+  const [manualOpen, setManualOpen] = useState<boolean>();
+  const open = manualOpen ?? entry.results.some(({ row }) => needsReply(row.message));
+  const formattedInput = open && (input?.input !== undefined
     ? formatToolArgumentPreview(input.input)
-    : formatToolArguments(entry.results[0]?.row.message.metadata?.toolParameters);
-  const resultAttention = entry.results.some(({ row }) => needsReply(row.message));
+    : formatToolArguments(entry.results[0]?.row.message.metadata?.toolParameters));
   const failed = entry.results.some(({ row, activity }) => activity?.isError || row.message.metadata?.isError === true);
   const status = failed
     ? <ErrorOutlineIcon color='error' fontSize='inherit' aria-label={labels.error} />
@@ -94,7 +94,11 @@ export function ToolCallCard({
       data-testid='tool-disclosure'
       data-memeloop-message-id={firstResult?.messageId ?? call?.row.message.messageId}
       data-memeloop-turn-id={firstResult?.turnId ?? call?.row.message.turnId}
-      open={resultAttention || undefined}
+      open={open}
+      onToggle={event => {
+        const expanded = event.currentTarget.open;
+        if (expanded !== open) setManualOpen(expanded);
+      }}
       tabIndex={-1}
     >
       <summary>
@@ -103,56 +107,58 @@ export function ToolCallCard({
         <Typography component='span' variant='caption' color='text.secondary' sx={{ flex: 1 }} noWrap>{toolInputSummary(input?.input)}</Typography>
         {status}
       </summary>
-      <Box sx={{ borderTop: 1, borderColor: 'divider', '& > * + *': { borderTop: 1, borderColor: 'divider' } }}>
-        {inputMessage && input?.inputTruncated
-          ? (
-            <DetailReferencePanel
-              message={inputMessage}
-              labels={labels}
-              loadMessageDetail={loadMessageDetail}
-              toolInput={{ name: input.name, callId: input.callId, index: call?.index ?? 0 }}
-              preview={inputPreview}
-              active={activeDetailMessageId === inputMessage.messageId}
-              onActivate={onActivateDetailDisplay}
-              onOperationError={onOperationError}
-              onObserverError={onObserverError}
-            />
-          )
-          : inputPreview}
-        {entry.results.map(({ row, activity }) => {
-          const message = row.message;
-          const truncation = getDisplayTruncation(message);
-          const renderResult = entry.name === 'wiki-search' && !activity?.isError && message.metadata?.isError !== true
-            ? (body: string) => (
-              <Box sx={{ whiteSpace: 'normal' }}>
-                <MarkdownMessage text={body} streaming={false} />
-              </Box>
+      {open && (
+        <Box sx={{ borderTop: 1, borderColor: 'divider', '& > * + *': { borderTop: 1, borderColor: 'divider' } }}>
+          {inputMessage && input?.inputTruncated
+            ? (
+              <DetailReferencePanel
+                message={inputMessage}
+                labels={labels}
+                loadMessageDetail={loadMessageDetail}
+                toolInput={{ name: input.name, callId: input.callId, index: call?.index ?? 0 }}
+                preview={inputPreview}
+                active={activeDetailMessageId === inputMessage.messageId}
+                onActivate={onActivateDetailDisplay}
+                onOperationError={onOperationError}
+                onObserverError={onObserverError}
+              />
             )
-            : undefined;
-          const preview = (
-            <TextPane data-testid='tool-call-result'>
-              {renderResult
-                ? renderResult(message.content)
-                : <MessageContent message={message} toolResultRenderers={toolResultRenderers} labels={labels} compact />}
-            </TextPane>
-          );
-          return (
-            <DetailReferencePanel
-              key={message.messageId}
-              message={message}
-              labels={labels}
-              loadMessageDetail={truncation?.contentTruncated ? loadMessageDetail : undefined}
-              toolResult
-              renderDetail={renderResult}
-              preview={preview}
-              active={activeDetailMessageId === message.messageId}
-              onActivate={onActivateDetailDisplay}
-              onOperationError={onOperationError}
-              onObserverError={onObserverError}
-            />
-          );
-        })}
-      </Box>
+            : inputPreview}
+          {entry.results.map(({ row, activity }) => {
+            const message = row.message;
+            const truncation = getDisplayTruncation(message);
+            const renderResult = entry.name === 'wiki-search' && !activity?.isError && message.metadata?.isError !== true
+              ? (body: string) => (
+                <Box sx={{ whiteSpace: 'normal' }}>
+                  <MarkdownMessage text={body} streaming={false} />
+                </Box>
+              )
+              : undefined;
+            const preview = (
+              <TextPane data-testid='tool-call-result'>
+                {renderResult
+                  ? renderResult(message.content)
+                  : <MessageContent message={message} toolResultRenderers={toolResultRenderers} labels={labels} compact />}
+              </TextPane>
+            );
+            return (
+              <DetailReferencePanel
+                key={message.messageId}
+                message={message}
+                labels={labels}
+                loadMessageDetail={truncation?.contentTruncated ? loadMessageDetail : undefined}
+                toolResult
+                renderDetail={renderResult}
+                preview={preview}
+                active={activeDetailMessageId === message.messageId}
+                onActivate={onActivateDetailDisplay}
+                onOperationError={onOperationError}
+                onObserverError={onObserverError}
+              />
+            );
+          })}
+        </Box>
+      )}
     </Card>
   );
 }

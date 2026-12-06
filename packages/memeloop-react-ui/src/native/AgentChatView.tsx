@@ -28,7 +28,7 @@ import { boundMessageForDisplay, getDisplayTruncation, resolveDisplayTruncationA
 import { MEMELOOP_MESSAGE_DETAIL_LIMIT, MEMELOOP_MESSAGE_DETAIL_MAX_BYTES, validateMessageDetailPage } from '../chat/messageDetail.js';
 import { notifyMemeLoopObserver, reportMemeLoopObserverFailure } from '../chat/observerErrors.js';
 import { boundedResidentMessages } from '../chat/residentWindow.js';
-import { buildWorkDisclosure, type WorkNode } from '../chat/thread/workDisclosureModel.js';
+import { buildWorkDisclosure, containsOnlyTools, type WorkNode } from '../chat/thread/workDisclosureModel.js';
 import { boundedTimelinePageItems } from '../chat/timelineSampling.js';
 import {
   imageAttachmentReferences,
@@ -874,7 +874,7 @@ export function NativeAgentChatView({
     if (group) {
       return (
         <NativeWorkToggle
-          label={group.kind === 'work' ? labels.completedWork(group.steps) : labels.toolGroup(group.steps)}
+          label={containsOnlyTools(group) ? labels.toolGroup(group.steps) : labels.completedWork(group.steps)}
           expanded={expandedWork.has(group.key)}
           onPress={() => {
             setExpandedWork(current => {

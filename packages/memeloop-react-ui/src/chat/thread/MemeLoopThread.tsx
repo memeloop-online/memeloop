@@ -203,7 +203,7 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
           for (let parent = target.parentElement; parent && parent !== viewport; parent = parent.parentElement) {
             if (parent instanceof HTMLDetailsElement) parent.open = true;
           }
-          // Also reveal the selected tool's command/result disclosure.
+          if (target instanceof HTMLDetailsElement) target.open = true;
           target.querySelectorAll('details').forEach(detail => {
             detail.open = true;
           });

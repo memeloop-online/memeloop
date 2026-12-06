@@ -157,3 +157,4 @@ export { useAui, useAuiState } from '@assistant-ui/react';
 export type { ChatMessage, ChatRole } from 'memeloop';
 export { RenderedMessageContent } from './content/RenderedMessageContent.js';
 export type { MessageRenderFormat, RenderedMessageContentProps } from './content/RenderedMessageContent.js';
+export type { MessageLinks } from './content/messageLinks.js';

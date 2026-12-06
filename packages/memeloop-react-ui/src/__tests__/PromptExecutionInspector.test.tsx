@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import type { PromptPreviewAuditDetailChunk, PromptPreviewAuditEntrySummary, PromptPreviewPreparedExecution } from 'memeloop';
+import type { PortableLlmMessage, PromptPreviewAuditDetailChunk, PromptPreviewAuditEntrySummary, PromptPreviewPreparedExecution } from 'memeloop';
 import { PromptPreviewAuditSessionStore } from 'memeloop';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -33,32 +33,45 @@ const chunk = (): PromptPreviewAuditDetailChunk => ({
 });
 
 describe('single-request prompt inspection', () => {
-  it('shows sampled counts and gaps without pretending the complete range is visible, then pages omitted messages', async () => {
+  it('keeps both views and request details bounded for a tool-heavy context', async () => {
     const store = new PromptPreviewAuditSessionStore({ createSessionId: () => 'sampled', createRevision: () => 'revision' });
+    const toolOutput = ' search'.repeat(500);
+    const messages: PortableLlmMessage[] = [
+      { role: 'system', content: 'System prompt' },
+      ...Array.from({ length: 2_000 }, (_, index) => ({
+        role: 'tool' as const,
+        content: [{ type: 'tool-result' as const, toolCallId: `call-${index}`, toolName: `search-${index}`, output: { type: 'text' as const, value: toolOutput } }],
+      })),
+    ];
     const prepared = store.createSession({
       request: {
         providerId: 'provider',
         logicalModelId: 'model',
         wireModelId: 'model',
         apiMode: 'responses',
-        messages: Array.from({ length: 200 }, (_, index) => ({ role: 'user' as const, content: `Message ${index}` })),
+        messages,
       },
-      sources: Array.from({ length: 200 }, (_, index) => index === 0 ? 'prompt' as const : 'conversation-message' as const),
     });
-    const controller = { getAuditPage: vi.fn(async request => store.getPage(request)), getAuditDetail: vi.fn() };
+    const controller = { getAuditPage: vi.fn(async request => store.getPage(request)), getAuditDetail: vi.fn(async request => store.getDetail(request)) };
     render(<PromptExecutionInspector audit={prepared} controller={controller} />);
-    expect(screen.getByText('50 / 200')).toBeVisible();
-    expect(screen.queryByText('1–200 / 200')).not.toBeInTheDocument();
-    expect(screen.getByTestId('prompt-preview-gap')).toHaveTextContent('… 2–151 …');
+    expect(screen.getByText('50 / 2001')).toBeVisible();
+    expect(screen.getByTestId('prompt-preview-gap')).toHaveTextContent('… 2–1952 …');
     const initial = screen.getAllByTestId('prompt-preview-entry').map(item => item.textContent);
     expect(initial).toHaveLength(50);
     fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
     expect(screen.getAllByTestId('prompt-preview-entry').map(item => item.textContent)).toEqual(initial);
     expect(screen.getByTestId('prompt-preview-gap')).toBeVisible();
+    expect(controller.getAuditDetail).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
-    await screen.findByText('Message 150');
+    await screen.findByText('search-1950: text');
     expect(controller.getAuditPage).toHaveBeenCalledOnce();
-    expect(screen.getAllByTestId('prompt-preview-entry').at(-1)).toHaveTextContent('Message 150');
+    expect(screen.getAllByTestId('prompt-preview-entry')).toHaveLength(50);
+    fireEvent.click(screen.getByRole('button', { name: 'Model request' }));
+    const next = await screen.findByTestId('prompt-preview-audit-detail-next');
+    fireEvent.click(next);
+    await waitFor(() => expect(next).toBeEnabled());
+    expect(controller.getAuditDetail).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('prompt-preview-audit-detail').querySelector('pre')?.textContent?.length).toBeLessThanOrEqual(256 * 1024);
   });
 
   it('preserves the exact entry order through prompt ancestry, history roles and current input', () => {
