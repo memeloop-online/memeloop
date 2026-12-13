@@ -5,20 +5,29 @@ import { createFetchLLMProvider, resolveFetchLLMCallSettings } from '../fetchPro
 import type { PortableLlmRequest } from '../request.js';
 
 const request: PortableLlmRequest = {
-  providerId: 'custom', apiMode: 'chat-completions', logicalModelId: 'chat', wireModelId: 'gpt-6-luna',
-  stream: false, conversationId: 'chat-a', messages: [{ role: 'user', content: 'Hello' }],
+  providerId: 'custom',
+  apiMode: 'chat-completions',
+  logicalModelId: 'chat',
+  wireModelId: 'gpt-6-luna',
+  stream: false,
+  conversationId: 'chat-a',
+  messages: [{ role: 'user', content: 'Hello' }],
   tools: [{ name: 'inspect', description: 'Read', inputSchema: { type: 'object', properties: {} } }],
 };
 
 it('keeps a shared conversation key across mobile, desktop and Responses wire requests', async () => {
   const bodies: Array<{ prompt_cache_key: string; tools: unknown; messages?: unknown[]; input?: unknown[] }> = [];
   const sdk = {
-    apiKey: 'test', baseURL: 'https://example.invalid/v1',
+    apiKey: 'test',
+    baseURL: 'https://example.invalid/v1',
     fetch: async (url: RequestInfo | URL, init?: RequestInit) => {
-      bodies.push(JSON.parse(String(init?.body)));
-      return Response.json(String(url).endsWith('/responses')
-        ? { id: 'resp_1', created_at: 1, model: request.wireModelId, output: [], status: 'completed', usage: { input_tokens: 1, output_tokens: 0 } }
-        : { choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] });
+      const httpRequest = new Request(url, init);
+      bodies.push(await httpRequest.json());
+      return Response.json(
+        httpRequest.url.endsWith('/responses')
+          ? { id: 'resp_1', created_at: 1, model: request.wireModelId, output: [], status: 'completed', usage: { input_tokens: 1, output_tokens: 0 } }
+          : { choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] },
+      );
     },
   };
   const openai = createOpenAI(sdk);
@@ -26,7 +35,9 @@ it('keeps a shared conversation key across mobile, desktop and Responses wire re
   for (const route of ['chat', 'compatible', 'responses']) {
     const apiMode = route === 'responses' ? 'responses' : 'chat-completions';
     const provider = createFetchLLMProvider({
-      name: request.providerId, apiMode, compatibleChat: route === 'compatible',
+      name: request.providerId,
+      apiMode,
+      compatibleChat: route === 'compatible',
       createModel: () => route === 'compatible' ? compatible(request.wireModelId) : openai[route === 'chat' ? 'chat' : 'responses'](request.wireModelId),
     });
     await provider.chat({ ...request, apiMode });
