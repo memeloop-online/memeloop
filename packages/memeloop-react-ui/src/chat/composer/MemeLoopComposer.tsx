@@ -114,7 +114,9 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
     adapter.canContinue === true && !!adapter.continueConversation;
   const actionLabel = isRunning ? labels.cancel : canContinue ? labels.continueConversation : labels.send;
   const continueTurn = () => {
-    void adapter.continueConversation?.().catch((error: unknown) => reportOperationError(error, 'continue-conversation'));
+    void adapter.continueConversation?.().catch((error: unknown) => {
+      reportOperationError(error, 'continue-conversation');
+    });
   };
 
   // Sync host-controlled attachments into the ref that onNew reads.

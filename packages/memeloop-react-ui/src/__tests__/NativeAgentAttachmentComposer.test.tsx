@@ -131,11 +131,15 @@ describe('Native attachment composer', () => {
     render(<NativeAgentChatView adapter={chat} pickAttachment={vi.fn().mockResolvedValue(attachment)} releaseAttachment={releaseAttachment} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />);
     const action = screen.getByRole('button', { name: 'Continue generating' });
     fireEvent.click(screen.getByRole('button', { name: 'Add image' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBe(action));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Send' })).toBe(action);
+    });
     expect(action).toHaveAttribute('data-icon', 'send');
     fireEvent.click(action);
-    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: '', file: attachment }));
-    await waitFor(() => expect(releaseAttachment).toHaveBeenCalledWith(attachment));
+    await waitFor(() => {
+      expect(chat.sendMessage).toHaveBeenCalledWith({ text: '', file: attachment });
+      expect(releaseAttachment).toHaveBeenCalledWith(attachment);
+    });
     expect(continueConversation).not.toHaveBeenCalled();
   });
 

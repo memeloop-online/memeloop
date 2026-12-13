@@ -635,7 +635,9 @@ it('automatically loads selected tool parameters only after opening the card', a
   render(f.view());
   expect(load).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'inspect' }));
-  await waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+  await waitFor(() => {
+    expect(load).toHaveBeenCalledTimes(1);
+  });
   expect(load).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'call' }), expect.objectContaining({ toolInput: { name: 'inspect', callId: 'call-id', index: 0 }, limit: 50, signal: expect.any(AbortSignal) }));
   expect(await screen.findByText('private parameter')).toBeInTheDocument();
 });

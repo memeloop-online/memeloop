@@ -120,7 +120,9 @@ describe('long conversation UI', () => {
   it('focuses a resident answer requested by host conversation navigation', async () => {
     const messages = [message('message-0'), message('message-1', 'assistant')];
     render(<AgentChatView adapter={adapter(messages, { messageFocusRequest: { messageId: 'message-1', requestId: 'host-navigation-1' } })} />);
-    await waitFor(() => expect(document.activeElement?.getAttribute('data-memeloop-message-id')).toBe('message-1'));
+    await waitFor(() => {
+      expect(document.activeElement?.getAttribute('data-memeloop-message-id')).toBe('message-1');
+    });
   });
 
   it('uses the 44px compact timeline at 320/480px and on coarse pointers', () => {
