@@ -1,5 +1,6 @@
 import { assertConversationEditText } from '../agent-management/conversationEditing.js';
 import type { ConversationBranchState, ConversationDraftWrite, ConversationEditSource, ConversationForkRequest } from '../agent-management/conversationEditing.js';
+import { isConversationMentionText } from '../agent-management/conversationMention.js';
 import type { AgentDefinition } from '../agent/types.js';
 import {
   assertCanonicalChatMessageProjection,
@@ -9,7 +10,9 @@ import {
   isConversationEvent,
   MAX_CONVERSATION_EVENT_BYTES,
 } from '../conversation/events.js';
+import type { MessageDetailPageRequest } from '../conversation/messageDetail.js';
 import { buildCanonicalChatMessageParts } from '../conversation/parts.js';
+import { validateMessageDetailRequest } from '../conversation/sqliteMessageDetail.js';
 import type { AttachmentReference, ChatMessage } from '../conversation/types.js';
 import { decodeBase64 } from '../encoding/base64.js';
 import { canonicalJsonBytes } from '../encoding/canonicalJson.js';
@@ -126,6 +129,7 @@ export const AGENT_DEVICE_RPC_METHODS = Object.freeze(
     create: 'memeloop.agent.create',
     send: 'memeloop.agent.send',
     runTurn: 'memeloop.agent.runTurn',
+    continueConversation: 'memeloop.agent.continueConversation',
     getRunStatus: 'memeloop.agent.getRunStatus',
     cancel: 'memeloop.agent.cancel',
     deleteTurn: 'memeloop.chat.deleteTurn',
@@ -134,6 +138,10 @@ export const AGENT_DEVICE_RPC_METHODS = Object.freeze(
     getConversationMeta: 'memeloop.chat.getConversationMeta',
     getMainConversation: 'memeloop.chat.getMainConversation',
     setMainConversation: 'memeloop.chat.setMainConversation',
+    setConversationAvatar: 'memeloop.chat.setConversationAvatar',
+    deliverConversationMention: 'memeloop.chat.deliverConversationMention',
+    sendConversationInbox: 'memeloop.chat.sendConversationInbox',
+    searchMentionableConversations: 'memeloop.chat.searchMentionableConversations',
     loadConversationEditSource: 'memeloop.chat.loadConversationEditSource',
     saveConversationEditDraft: 'memeloop.chat.saveConversationEditDraft',
     forkConversation: 'memeloop.chat.forkConversation',
@@ -216,6 +224,8 @@ export function getAgentDeviceRpcGrantResources<M extends AgentDeviceRpcMethod>(
         conversationId: record.conversationId as string,
         ...(record.definitionId === undefined ? {} : { definitionId: record.definitionId as string }),
       };
+    case AGENT_DEVICE_RPC_METHODS.continueConversation:
+      return { conversationId: record.conversationId as string };
     case AGENT_DEVICE_RPC_METHODS.runTurn:
       return {
         conversationId: record.conversationId as string,
@@ -244,6 +254,10 @@ export function getAgentDeviceRpcGrantResources<M extends AgentDeviceRpcMethod>(
     case AGENT_DEVICE_RPC_METHODS.goalResume:
     case AGENT_DEVICE_RPC_METHODS.goalComplete:
     case AGENT_DEVICE_RPC_METHODS.getConversationMeta:
+    case AGENT_DEVICE_RPC_METHODS.deliverConversationMention:
+    case AGENT_DEVICE_RPC_METHODS.sendConversationInbox:
+    case AGENT_DEVICE_RPC_METHODS.searchMentionableConversations:
+    case AGENT_DEVICE_RPC_METHODS.setConversationAvatar:
     case AGENT_DEVICE_RPC_METHODS.setMainConversation:
     case AGENT_DEVICE_RPC_METHODS.loadConversationEditSource:
     case AGENT_DEVICE_RPC_METHODS.saveConversationEditDraft:
@@ -574,6 +588,8 @@ export type AgentDeviceRpcLoadAroundResponse =
   };
 
 export interface AgentDeviceRpcGetMessageDetailRequest {
+  /** Selected presentation page; omitted for canonical export chunks. */
+  page?: MessageDetailPageRequest;
   conversationId: string;
   messageId: string;
   offset?: number;
@@ -635,6 +651,22 @@ export interface AgentDeviceRpcPullAgentRunLogResponse {
 }
 
 export interface AgentDeviceRpcContract extends AgentInspectionRpcContract {
+  [AGENT_DEVICE_RPC_METHODS.setConversationAvatar]: {
+    request: { conversationId: string; data: string; encoding: 'base64' };
+    response: { conversationId: string; avatar: AttachmentReference };
+  };
+  [AGENT_DEVICE_RPC_METHODS.deliverConversationMention]: {
+    request: { conversationId: string; requestId: string; recipientConversationIds: string[]; text: string };
+    response: { conversationId: string; requestId: string };
+  };
+  [AGENT_DEVICE_RPC_METHODS.sendConversationInbox]: {
+    request: { conversationId: string; targetConversationId: string; deliveryId: string; messageIds: string[]; summarize?: boolean };
+    response: { conversationId: string; targetConversationId: string; deliveryId: string };
+  };
+  [AGENT_DEVICE_RPC_METHODS.searchMentionableConversations]: {
+    request: { conversationId: string; query: string; limit?: number };
+    response: { conversationId: string; items: { conversationId: string; title: string }[] };
+  };
   [AGENT_DEVICE_RPC_METHODS.setMainConversation]: {
     request: { conversationId: string };
     response: { conversation: ConversationMeta };
@@ -669,6 +701,10 @@ export interface AgentDeviceRpcContract extends AgentInspectionRpcContract {
   };
   [AGENT_DEVICE_RPC_METHODS.send]: {
     request: AgentDeviceRpcSendRequest;
+    response: AgentDeviceRpcTurnAcceptedResponse;
+  };
+  [AGENT_DEVICE_RPC_METHODS.continueConversation]: {
+    request: { conversationId: string; requestId: string };
     response: AgentDeviceRpcTurnAcceptedResponse;
   };
   [AGENT_DEVICE_RPC_METHODS.runTurn]: {
@@ -821,6 +857,11 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
       assertOnlyKeys(record, ['requestId', 'turnId', 'conversationId', 'message', 'definitionId', 'userMessage'], 'request');
       assertSendRequest(record, false);
       return;
+    case AGENT_DEVICE_RPC_METHODS.continueConversation:
+      assertOnlyKeys(record, ['conversationId', 'requestId'], 'request');
+      assertIdentifier(record.conversationId, 'request.conversationId');
+      assertIdentifier(record.requestId, 'request.requestId');
+      return;
     case AGENT_DEVICE_RPC_METHODS.runTurn:
       assertOnlyKeys(record, [
         'requestId',
@@ -868,6 +909,42 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
       optionalCursorString(record.cursor, 'request.cursor');
       optionalCursorString(record.seenCursor, 'request.seenCursor');
       optionalDirection(record.direction, 'request.direction');
+      return;
+    case AGENT_DEVICE_RPC_METHODS.deliverConversationMention:
+      assertOnlyKeys(record, ['conversationId', 'requestId', 'recipientConversationIds', 'text'], 'request');
+      assertIdentifier(record.conversationId, 'request.conversationId');
+      assertIdentifier(record.requestId, 'request.requestId');
+      assertArray(record.recipientConversationIds, 'request.recipientConversationIds');
+      if (
+        record.recipientConversationIds.length < 1 || record.recipientConversationIds.length > 20 ||
+        new Set(record.recipientConversationIds).size !== record.recipientConversationIds.length
+      ) fail('request.recipientConversationIds');
+      for (const id of record.recipientConversationIds) assertIdentifier(id, 'request.recipientConversationIds[]');
+      if (!isConversationMentionText(record.text)) fail('request.text');
+      return;
+    case AGENT_DEVICE_RPC_METHODS.sendConversationInbox:
+      assertOnlyKeys(record, ['conversationId', 'targetConversationId', 'deliveryId', 'messageIds', 'summarize'], 'request');
+      assertIdentifier(record.conversationId, 'request.conversationId');
+      assertIdentifier(record.targetConversationId, 'request.targetConversationId');
+      assertIdentifier(record.deliveryId, 'request.deliveryId');
+      assertArray(record.messageIds, 'request.messageIds');
+      if (record.messageIds.length < 1 || record.messageIds.length > 8 || new Set(record.messageIds).size !== record.messageIds.length) fail('request.messageIds');
+      for (const id of record.messageIds) assertIdentifier(id, 'request.messageIds[]');
+      if (record.summarize !== undefined && typeof record.summarize !== 'boolean') fail('request.summarize');
+      return;
+    case AGENT_DEVICE_RPC_METHODS.searchMentionableConversations:
+      assertOnlyKeys(record, ['conversationId', 'query', 'limit'], 'request');
+      assertIdentifier(record.conversationId, 'request.conversationId');
+      if (typeof record.query !== 'string' || record.query.length > 120) fail('request.query');
+      optionalBoundedInteger(record.limit, 'request.limit', 1, 20);
+      return;
+    case AGENT_DEVICE_RPC_METHODS.setConversationAvatar:
+      assertOnlyKeys(record, ['conversationId', 'data', 'encoding'], 'request');
+      assertIdentifier(record.conversationId, 'request.conversationId');
+      if (record.encoding !== 'base64' || typeof record.data !== 'string' || record.data.length === 0 || record.data.length > 4 * Math.ceil(2 * 1024 * 1024 / 3)) {
+        fail('request.data');
+      }
+      decodeBase64(record.data, { maxBytes: 2 * 1024 * 1024 });
       return;
     case AGENT_DEVICE_RPC_METHODS.getConversationMeta:
     case AGENT_DEVICE_RPC_METHODS.setMainConversation:
@@ -969,7 +1046,12 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
       optionalLoadAroundBytes(record.maxBytes, 'request.maxBytes');
       return;
     case AGENT_DEVICE_RPC_METHODS.getMessageDetail:
-      assertOnlyKeys(record, ['conversationId', 'messageId', 'offset'], 'request');
+      assertOnlyKeys(record, ['conversationId', 'messageId', 'offset', 'page'], 'request');
+      if (record.page !== undefined) {
+        validateMessageDetailRequest(record.page as MessageDetailPageRequest);
+        const page = record.page as MessageDetailPageRequest;
+        if (record.offset !== undefined || page.identity.conversationId !== record.conversationId || page.identity.messageId !== record.messageId) fail('request.page.identity');
+      }
       assertIdentifier(record.conversationId, 'request.conversationId');
       assertIdentifier(record.messageId, 'request.messageId');
       optionalBoundedInteger(record.offset, 'request.offset', 0, Number.MAX_SAFE_INTEGER);
@@ -1031,6 +1113,34 @@ export function parseAgentDeviceRpcResponse<M extends AgentDeviceRpcMethod>(
     return value as AgentDeviceRpcResponse<M>;
   }
   switch (method) {
+    case AGENT_DEVICE_RPC_METHODS.deliverConversationMention:
+      assertOnlyKeys(record, ['conversationId', 'requestId'], 'response');
+      assertIdentifier(record.conversationId, 'response.conversationId');
+      assertIdentifier(record.requestId, 'response.requestId');
+      break;
+    case AGENT_DEVICE_RPC_METHODS.sendConversationInbox:
+      assertOnlyKeys(record, ['conversationId', 'targetConversationId', 'deliveryId'], 'response');
+      assertIdentifier(record.conversationId, 'response.conversationId');
+      assertIdentifier(record.targetConversationId, 'response.targetConversationId');
+      assertIdentifier(record.deliveryId, 'response.deliveryId');
+      break;
+    case AGENT_DEVICE_RPC_METHODS.searchMentionableConversations:
+      assertOnlyKeys(record, ['conversationId', 'items'], 'response');
+      assertIdentifier(record.conversationId, 'response.conversationId');
+      assertArray(record.items, 'response.items');
+      if (record.items.length > 20) fail('response.items');
+      for (const item of record.items) {
+        const candidate = asRecord(item, 'response.items[]');
+        assertOnlyKeys(candidate, ['conversationId', 'title'], 'response.items[]');
+        assertIdentifier(candidate.conversationId, 'response.items[].conversationId');
+        if (typeof candidate.title !== 'string' || candidate.title.length > 512) fail('response.items[].title');
+      }
+      break;
+    case AGENT_DEVICE_RPC_METHODS.setConversationAvatar:
+      assertOnlyKeys(record, ['conversationId', 'avatar'], 'response');
+      assertIdentifier(record.conversationId, 'response.conversationId');
+      assertAttachmentReference(record.avatar, 'response.avatar');
+      break;
     case AGENT_DEVICE_RPC_METHODS.setMainConversation:
       assertOnlyKeys(record, ['conversation'], 'response');
       assertConversationMeta(record.conversation, 'response.conversation');
@@ -1092,6 +1202,7 @@ export function parseAgentDeviceRpcResponse<M extends AgentDeviceRpcMethod>(
       break;
     case AGENT_DEVICE_RPC_METHODS.send:
     case AGENT_DEVICE_RPC_METHODS.runTurn:
+    case AGENT_DEVICE_RPC_METHODS.continueConversation:
       assertOnlyKeys(record, ['ok', 'runId', 'requestId', 'turnId', 'conversationId', 'state'], 'response');
       assertTurnAcceptedResponse(record);
       break;
@@ -1281,6 +1392,21 @@ export function assertAgentDeviceRpcResponseCorrelation<M extends AgentDeviceRpc
     typeof responseRecord.seenCursorFound !== 'boolean'
   ) fail('response.seenCursorFound');
   switch (method) {
+    case AGENT_DEVICE_RPC_METHODS.deliverConversationMention:
+      if (responseRecord.conversationId !== requestRecord.conversationId || responseRecord.requestId !== requestRecord.requestId) fail('response.mention');
+      return;
+    case AGENT_DEVICE_RPC_METHODS.sendConversationInbox:
+      for (const key of ['conversationId', 'targetConversationId', 'deliveryId']) {
+        if (responseRecord[key] !== requestRecord[key]) fail(`response.${key}`);
+      }
+      return;
+    case AGENT_DEVICE_RPC_METHODS.searchMentionableConversations:
+      if (responseRecord.conversationId !== requestRecord.conversationId) fail('response.conversationId');
+      if ((responseRecord.items as unknown[]).length > (requestRecord.limit as number | undefined ?? 20)) fail('response.items');
+      return;
+    case AGENT_DEVICE_RPC_METHODS.setConversationAvatar:
+      if (responseRecord.conversationId !== requestRecord.conversationId) fail('response.conversationId');
+      return;
     case AGENT_DEVICE_RPC_METHODS.setMainConversation:
       if ((responseRecord.conversation as ConversationMeta).conversationId !== requestRecord.conversationId) fail('response.conversation.conversationId');
       return;
@@ -1300,6 +1426,11 @@ export function assertAgentDeviceRpcResponseCorrelation<M extends AgentDeviceRpc
         requestRecord.conversationId !== undefined &&
         responseRecord.conversationId !== requestRecord.conversationId
       ) fail('response.conversationId');
+      return;
+    case AGENT_DEVICE_RPC_METHODS.continueConversation:
+      for (const field of ['requestId', 'conversationId']) {
+        if (responseRecord[field] !== requestRecord[field]) fail(`response.${field}`);
+      }
       return;
     case AGENT_DEVICE_RPC_METHODS.send:
     case AGENT_DEVICE_RPC_METHODS.runTurn:
@@ -2073,6 +2204,7 @@ function assertConversationMeta(value: unknown, field: string): asserts value is
   assertIdentifier(record.conversationId, `${field}.conversationId`);
   if (
     typeof record.title !== 'string' || record.title.length > 512 ||
+    (record.shortName !== undefined && (typeof record.shortName !== 'string' || record.shortName.length > 256)) ||
     typeof record.lastMessagePreview !== 'string' || record.lastMessagePreview.length > 2_000 ||
     typeof record.originNodeId !== 'string' ||
     typeof record.definitionId !== 'string' ||
@@ -2144,7 +2276,7 @@ function nullableRunStatus(value: unknown, field: string): void {
   assertIdentifier(record.definitionId, `${field}.definitionId`);
   assertIdentifier(record.requestPeerId, `${field}.requestPeerId`);
   assertIdentifier(record.payloadDigest, `${field}.payloadDigest`);
-  if (!['accepted', 'queued', 'running', 'completed', 'failed', 'cancelled'].includes(record.state as string)) fail(`${field}.state`);
+  if (!['accepted', 'queued', 'running', 'paused', 'completed', 'failed', 'cancelled'].includes(record.state as string)) fail(`${field}.state`);
   assertBoundedInteger(record.acceptedAt, `${field}.acceptedAt`, 0, Number.MAX_SAFE_INTEGER);
   assertBoundedInteger(record.updatedAt, `${field}.updatedAt`, 0, Number.MAX_SAFE_INTEGER);
   optionalBoundedInteger(record.startedAt, `${field}.startedAt`, 0, Number.MAX_SAFE_INTEGER);

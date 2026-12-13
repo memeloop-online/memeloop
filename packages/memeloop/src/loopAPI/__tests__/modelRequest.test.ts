@@ -143,6 +143,27 @@ describe('prepareModelRequest', () => {
       expect(prepared.provenance[index]).toMatchObject({ source: 'prompt', promptPath: [{ id: 'builtin:goal', caption: 'Goal' }] });
       expect(prepared.request.messages.filter(message => message.role === 'user')).toEqual([{ role: 'user', content: 'Verify the deliverable' }]);
       expect(prepared.request.tools).toEqual([expect.objectContaining({ name: 'goal', inputSchema: expect.objectContaining({ required: ['action'] }) })]);
+      history.push({
+        ...history[0],
+        messageId: 'inbox:delivery',
+        turnId: 'inbox:delivery',
+        content: 'Another conversation has news',
+        parts: [{ type: 'text', text: 'Another conversation has news' }],
+        metadata: {
+          conversationInbox: {
+            batchId: 'batch',
+            references: [{
+              sourceConversationId: 'source',
+              sourceTitle: 'Source',
+              messages: [{ messageId: 'source-message', author: 'assistant', preview: 'Another conversation has news' }],
+            }],
+          },
+        },
+      });
+      const withInbox = await prepareAgentModelRequest(context, definition, history, options);
+      expect(withInbox.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(true);
+      expect(withInbox.request.tools?.some(tool => tool.name === 'goal')).toBe(true);
+      expect(JSON.stringify(withInbox.request.messages.at(-1))).toContain('source-message');
       const draft = await prepareAgentModelRequest(context, definition, history, { ...options, inputText: 'Manual draft' });
       expect(draft.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(false);
       expect(draft.request.tools?.some(tool => tool.name === 'goal') ?? false).toBe(false);

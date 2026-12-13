@@ -6,7 +6,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NativeAgentChatView, type NativeMemeLoopChatAdapter, type NativeMemeLoopFileAttachment } from '../native/AgentChatView.js';
 
 interface CapturedGiftedChatProps {
+  text?: string;
+  onInputTextChanged?: (text: string) => void;
+  renderInputToolbar?: (props: object) => React.ReactNode;
   onSend?: (messages: Array<{ text: string }>) => void;
+  renderSend?: (props: { text?: string; onSend: (message: { text?: string }, reset: boolean) => void }) => React.ReactNode;
   renderAccessory?: () => React.ReactNode;
   renderActions?: () => React.ReactNode;
 }
@@ -75,13 +79,16 @@ vi.mock('react-native-paper', async () => ({
 vi.mock('react-native-gifted-chat', async () => {
   const ReactModule = await import('react');
   return {
+    InputToolbar: () => null,
     GiftedChat: (props: CapturedGiftedChatProps) => {
       capture.gifted = props;
       return ReactModule.createElement(
         'div',
         { 'data-testid': 'gifted-chat' },
+        props.renderInputToolbar?.({}),
         props.renderActions?.(),
         props.renderAccessory?.(),
+        props.renderSend?.({ text: props.text, onSend: message => props.onSend?.([{ text: message.text ?? '' }]) }),
       );
     },
   };
@@ -116,6 +123,22 @@ beforeEach(() => {
 });
 
 describe('Native attachment composer', () => {
+  it('keeps an attachment-only send action instead of continuing and releases the sent file', async () => {
+    const attachment = file('attachment-only.png');
+    const releaseAttachment = vi.fn().mockResolvedValue(undefined);
+    const continueConversation = vi.fn().mockResolvedValue(undefined);
+    const chat = { ...adapter(), canContinue: true, continueConversation };
+    render(<NativeAgentChatView adapter={chat} pickAttachment={vi.fn().mockResolvedValue(attachment)} releaseAttachment={releaseAttachment} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />);
+    const action = screen.getByRole('button', { name: 'Continue generating' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add image' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBe(action));
+    expect(action).toHaveAttribute('data-icon', 'send');
+    fireEvent.click(action);
+    await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith({ text: '', file: attachment }));
+    await waitFor(() => expect(releaseAttachment).toHaveBeenCalledWith(attachment));
+    expect(continueConversation).not.toHaveBeenCalled();
+  });
+
   it('selects, replaces, sends and releases host-owned files exactly once', async () => {
     const first = file('first.png');
     const second = file('second.png');
@@ -230,5 +253,41 @@ describe('Native attachment composer', () => {
       expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'attachment-file-too-large' }), 'select-attachment');
     });
     expect(screen.getByText('Try again.')).toBeInTheDocument();
+  });
+});
+
+describe('Native conversation mentions', () => {
+  it('searches, selects by ID and retries inbox delivery without sending to the current conversation', async () => {
+    const chatAdapter = adapter();
+    const deliver = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+    chatAdapter.conversationMentions = {
+      search: vi.fn().mockResolvedValue([{ conversationId: 'recipient-id', title: 'Research' }]),
+      createRequestId: () => 'delivery-request',
+      deliver,
+    };
+    render(<NativeAgentChatView adapter={chatAdapter} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />);
+    act(() => {
+      capture.gifted?.onInputTextChanged?.('Please review @Research');
+    });
+    fireEvent.click(await screen.findByText('Research (recipient-id)'));
+    expect(capture.gifted?.text).toBe('Please review ');
+    act(() => {
+      capture.gifted?.onSend?.([{ text: 'Please review' }]);
+    });
+    await waitFor(() => {
+      expect(capture.gifted?.text).toBe('Please review');
+    });
+    expect(chatAdapter.sendMessage).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Remove recipient Research')).toBeTruthy();
+    act(() => {
+      capture.gifted?.onSend?.([{ text: 'Please review' }]);
+    });
+    await waitFor(() => {
+      expect(capture.gifted?.text).toBe('');
+    });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(deliver.mock.calls[0]).toEqual(deliver.mock.calls[1]);
+    expect(deliver.mock.calls[0][0].recipientConversationIds).toEqual(['recipient-id']);
+    expect(chatAdapter.sendMessage).not.toHaveBeenCalled();
   });
 });

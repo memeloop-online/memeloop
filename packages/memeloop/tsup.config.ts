@@ -27,6 +27,7 @@ export default defineConfig({
   sourcemap: true,
   // Keep optional provider SDKs external to the library build.
   external: [
+    '#tool-script-interpreter',
     '@ai-sdk/anthropic',
     '@ai-sdk/azure',
     '@ai-sdk/cohere',

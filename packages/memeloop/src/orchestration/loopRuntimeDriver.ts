@@ -119,6 +119,10 @@ function routeProvidersThrough(
  * definition store and script workloads through a synthesized AgentAgent
  * profile whose source was resolved (and admitted) upstream.
  */
+export function loopRunConversationId(name: string, namespace = 'default'): string {
+  return `looprun:${namespace}:${name}`;
+}
+
 export function createInProcessLoopRuntimeDriver(
   context: AgentFrameworkContext,
   options: InProcessLoopRuntimeDriverOptions = {},
@@ -126,7 +130,7 @@ export function createInProcessLoopRuntimeDriver(
   return {
     async start(request) {
       const { workload, run } = request;
-      const conversationId = `looprun:${run.metadata.namespace ?? 'default'}:${run.metadata.name}`;
+      const conversationId = loopRunConversationId(run.metadata.name, run.metadata.namespace);
       const message = request.message ?? workload.metadata.name;
       let executionContext = context;
 

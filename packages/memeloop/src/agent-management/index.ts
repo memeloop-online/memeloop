@@ -13,9 +13,9 @@
 
 // ── Types ──────────────────────────────────────────────────────────
 
-export * from './conversationEditing.js';
 export { createAgentDefinitionSaveQueue } from './agentDefinitionSaveQueue.js';
 export type { IAgentDefinitionSaveQueue } from './agentDefinitionSaveQueue.js';
+export * from './conversationEditing.js';
 export * from './goal.js';
 export { GoalCoordinator, waitForGoalRun } from './GoalCoordinator.js';
 export type { GoalCoordinatorOptions } from './GoalCoordinator.js';
@@ -178,3 +178,18 @@ export type {
   RemoteAgentRetryRequest,
   RemoteAgentSynchronizationState,
 } from './RemoteAgentExecutionCoordinator.js';
+
+export * from './conversationInbox.js';
+
+export * from './sqliteConversationInbox.js';
+
+export * from './conversationInboxSummarizer.js';
+
+export * from './conversationInboxMessage.js';
+
+export * from './conversationInboxCoordinator.js';
+
+export type { ConversationMentionInput } from './conversationMention.js';
+
+export { conversationIdentityPrompt, createConversationTitleGenerator, generateTaskConversationTitle, initialConversationTitle, parseConversationIdentity } from './conversationTitle.js';
+export type { ConversationTitleGenerator, GeneratedConversationIdentity } from './conversationTitle.js';

@@ -800,7 +800,7 @@ describe('createAgentDeviceRpcClient', () => {
   });
 
   it('exposes status, cancel, and terminal-aware run log contracts', async () => {
-    const sendRpc = vi.fn(async (_peerId: string, method: string) => {
+    const sendRpc = vi.fn(async (_peerId: string, method: string, _parameters: unknown) => {
       if (method === AGENT_DEVICE_RPC_METHODS.getRunStatus) return { status: status() };
       if (method === AGENT_DEVICE_RPC_METHODS.cancel) return { ok: true, status: status('cancelled') };
       return {

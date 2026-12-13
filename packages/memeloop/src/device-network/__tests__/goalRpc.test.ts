@@ -153,7 +153,7 @@ describe('goal RPC', () => {
     const authorize = vi.fn(async () => true);
     const handler = createAgentRuntimeDeviceRpcHandler({
       storage: storage as AgentRuntimeRpcStorage,
-      runtime: { ...runtime, createAgent: vi.fn() },
+      runtime: { ...runtime, createAgent: vi.fn(), continueConversation: vi.fn() },
       scheduledTaskHandler: vi.fn(),
       goals: coordinator,
       localNodeId: 'desktop',

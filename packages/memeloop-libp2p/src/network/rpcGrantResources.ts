@@ -1,5 +1,11 @@
 import type { DeviceConnectionGrant } from 'memeloop/device-network/portable';
-import { AGENT_DEVICE_RPC_METHODS, deviceConnectionGrantAllowsRpc, isAgentDeviceRpcMethod, parseAgentDeviceRpcGrantResources } from 'memeloop/device-network/portable';
+import {
+  AGENT_DEVICE_RPC_METHODS,
+  assertDeviceRpcRequest,
+  deviceConnectionGrantAllowsRpc,
+  isAgentDeviceRpcMethod,
+  parseAgentDeviceRpcGrantResources,
+} from 'memeloop/device-network/portable';
 import type { Libp2pDeviceNetworkServiceOptions } from './networkTypes.js';
 import { assertRpcGrantResourceIdentifier } from './requestParameters.js';
 
@@ -15,10 +21,15 @@ export async function rpcGrantResources(input: {
   parameters: unknown;
   remotePeerId: string;
   presentedGrant?: DeviceConnectionGrant;
+  rpcMethods?: Libp2pDeviceNetworkServiceOptions['rpcMethods'];
   resolveRunGrantResources?: Libp2pDeviceNetworkServiceOptions['resolveRunGrantResources'];
 }): Promise<RpcGrantResources> {
   if (!isAgentDeviceRpcMethod(input.method)) {
-    throw new Error(`rpc_method_not_found:${input.method}`);
+    assertDeviceRpcRequest(input.method, input.parameters, input.rpcMethods);
+    if (input.presentedGrant && !deviceConnectionGrantAllowsRpc(input.presentedGrant, { method: input.method })) {
+      throw new Error('device_grant_rpc_scope_violation');
+    }
+    return {};
   }
   const asserted = parseAgentDeviceRpcGrantResources(input.method, input.parameters);
   const resources: RpcGrantResources = {

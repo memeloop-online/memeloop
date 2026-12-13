@@ -1,4 +1,4 @@
-import type { DetailReference } from '../conversation/index.js';
+import type { AttachmentReference, DetailReference } from '../conversation/index.js';
 import { CanonicalJsonError, canonicalJsonString } from '../encoding/canonicalJson.js';
 
 /**
@@ -36,6 +36,8 @@ export class ToolResultCanonicalizationError extends Error {
 export interface MemeloopStructuredToolPayload {
   /** Hard-bounded text persisted in the tool message and sent to the model. */
   summary: string;
+  /** Durable image/file references projected into the persisted tool message. */
+  attachments?: AttachmentReference[];
   detailRef?: DetailReference;
   /**
    * When set, `agentToolLoop` pauses after persisting this tool row until
@@ -152,12 +154,13 @@ function canonicalStringFromDetached(value: unknown): string {
 }
 
 function validateStructuredPayload(value: unknown): MemeloopStructuredToolPayload {
-  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['summary', 'detailRef', 'awaitSessionId'])) {
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['summary', 'detailRef', 'awaitSessionId', 'attachments'])) {
     throw new ToolResultCanonicalizationError('invalid_structured_result');
   }
   if (typeof value.summary !== 'string' || value.summary.length === 0) {
     throw new ToolResultCanonicalizationError('invalid_structured_result');
   }
+  const attachments = value.attachments === undefined ? undefined : validateAttachments(value.attachments);
   const detailReference = value.detailRef === undefined
     ? undefined
     : validateDetailReference(value.detailRef);
@@ -170,9 +173,23 @@ function validateStructuredPayload(value: unknown): MemeloopStructuredToolPayloa
     })();
   return {
     summary: truncateToolSummary(value.summary),
+    ...(attachments === undefined ? {} : { attachments }),
     ...(detailReference === undefined ? {} : { detailRef: detailReference }),
     ...(awaitSessionId === undefined ? {} : { awaitSessionId }),
   };
+}
+
+function validateAttachments(value: unknown): AttachmentReference[] {
+  if (!Array.isArray(value) || value.length > 16) throw new ToolResultCanonicalizationError('invalid_structured_result');
+  return value.map(reference => {
+    if (
+      !isPlainRecord(reference) || !hasOnlyKeys(reference, ['contentHash', 'filename', 'mimeType', 'size']) ||
+      typeof reference.contentHash !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(reference.contentHash) ||
+      !boundedText(reference.filename, 1024, false) || !boundedText(reference.mimeType, 256, false) ||
+      typeof reference.size !== 'number' || !Number.isSafeInteger(reference.size) || reference.size <= 0 || reference.size > 64 * 1024 * 1024
+    ) throw new ToolResultCanonicalizationError('invalid_structured_result');
+    return { contentHash: reference.contentHash, filename: reference.filename, mimeType: reference.mimeType, size: reference.size };
+  });
 }
 
 function validateDetailReference(value: unknown): DetailReference {
@@ -186,12 +203,14 @@ function validateDetailReference(value: unknown): DetailReference {
       'fileUri',
       'exitCode',
       'resourceVersion',
+      'messageId',
+      'title',
     ])
   ) throw new ToolResultCanonicalizationError('invalid_detail_reference');
   if (value.type !== 'agent-run' && value.type !== 'terminal-session' && value.type !== 'file') {
     throw new ToolResultCanonicalizationError('invalid_detail_reference');
   }
-  for (const key of ['runId', 'conversationId', 'sessionId', 'nodeId', 'resourceVersion'] as const) {
+  for (const key of ['runId', 'conversationId', 'sessionId', 'nodeId', 'resourceVersion', 'messageId', 'title'] as const) {
     if (value[key] !== undefined && !boundedIdentifier(value[key])) {
       throw new ToolResultCanonicalizationError('invalid_detail_reference');
     }
@@ -209,7 +228,7 @@ function validateDetailReference(value: unknown): DetailReference {
     value.type === 'file' && value.fileUri === undefined
   ) throw new ToolResultCanonicalizationError('invalid_detail_reference');
   const reference: DetailReference = { type: value.type };
-  for (const key of ['runId', 'conversationId', 'sessionId', 'nodeId', 'resourceVersion'] as const) {
+  for (const key of ['runId', 'conversationId', 'sessionId', 'nodeId', 'resourceVersion', 'messageId', 'title'] as const) {
     if (typeof value[key] === 'string') reference[key] = value[key];
   }
   if (typeof value.fileUri === 'string') reference.fileUri = value.fileUri;

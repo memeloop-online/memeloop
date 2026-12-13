@@ -2,7 +2,15 @@ import type { Stream } from '@libp2p/interface';
 import { describe, expect, it, vi } from 'vitest';
 import { handleRpcStream } from '../network/rpcStreamHandler.js';
 
-import { AGENT_DEVICE_RPC_METHODS, type DeviceAuthorizer, type DeviceConnectionGrant, type DeviceRpcHandler, encodeJsonFrame } from 'memeloop';
+import {
+  AGENT_DEVICE_RPC_METHODS,
+  type DeviceAuthorizer,
+  type DeviceConnectionGrant,
+  type DeviceRpcHandler,
+  encodeJsonFrame,
+  WORKSPACE_IMPORT_RPC_METHODS,
+  WORKSPACE_IMPORT_RPC_REGISTRATIONS,
+} from 'memeloop';
 import { type DeviceRpcRunGrantResources, PortableLibp2pDeviceNetworkService } from '../portableLibp2pDeviceNetworkService.js';
 
 const REMOTE_PEER_ID = 'remote-peer';
@@ -42,6 +50,7 @@ async function invokeRpc(input: {
   grant?: DeviceConnectionGrant;
   authorized?: boolean;
   rpcHandler?: DeviceRpcHandler;
+  rpcMethods?: readonly import('memeloop').DeviceRpcMethodRegistration[];
   resolveRunGrantResources?: (
     runId: string,
     remotePeerId: string,
@@ -88,6 +97,7 @@ async function invokeRpc(input: {
     },
     authorizer,
     rpcHandler: input.rpcHandler,
+    rpcMethods: input.rpcMethods,
     resolveRunGrantResources: input.resolveRunGrantResources,
     nodeFactory: async () => {
       throw new Error('node factory must not run');
@@ -103,6 +113,32 @@ async function invokeRpc(input: {
 }
 
 describe('portable inbound RPC grant scopes', () => {
+  it('requires explicit host registration and enforces method grants without Agent resources', async () => {
+    const rpcHandler = vi.fn(async () => ({ version: 1, workspaces: [] }));
+    const method = WORKSPACE_IMPORT_RPC_METHODS.list;
+    const parameters = { version: 1 };
+    const grant: DeviceConnectionGrant = { ...connectionGrant({ methods: [method] }), conversationScope: { mode: 'none' }, definitionScope: { mode: 'none' } };
+    const allowed = await invokeRpc({ method, parameters, grant, rpcHandler, rpcMethods: WORKSPACE_IMPORT_RPC_REGISTRATIONS });
+    expect(allowed.response).toMatchObject({ ok: true, result: { version: 1, workspaces: [] } });
+    const denied = await invokeRpc({
+      method: WORKSPACE_IMPORT_RPC_METHODS.getImportData,
+      parameters: { version: 1, workspaceId: 'wiki' },
+      grant,
+      rpcHandler,
+      rpcMethods: WORKSPACE_IMPORT_RPC_REGISTRATIONS,
+    });
+    expect(denied.response).toMatchObject({ ok: false, error: { code: 'device_grant_rpc_scope_violation' } });
+    const unregistered = await invokeRpc({ method, parameters, grant, rpcHandler });
+    expect(unregistered.response).toMatchObject({ ok: false, error: { code: 'rpc_method_not_found' } });
+    const spoofed = await invokeRpc({
+      method,
+      parameters: { version: 1, remoteMultiaddr: '/ip4/192.168.1.1/tcp/5212' },
+      rpcHandler,
+      rpcMethods: WORKSPACE_IMPORT_RPC_REGISTRATIONS,
+    });
+    expect(spoofed.response).toMatchObject({ ok: false, error: { code: 'workspace_rpc_invalid_request' } });
+    expect(rpcHandler).toHaveBeenCalledOnce();
+  });
   it('rejects unauthorized peers before dispatch', async () => {
     const rpcHandler = vi.fn(async () => ({ ok: true }));
 

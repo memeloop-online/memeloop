@@ -196,6 +196,7 @@ async function fixture(options: {
     scheduledTaskHandler: vi.fn(),
     runtime: {
       createAgent: vi.fn(),
+      continueConversation: vi.fn(),
       cancelRun: vi.fn(),
       getRunStatus: vi.fn(),
       sendMessage: async input => {

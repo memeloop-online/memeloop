@@ -6,6 +6,9 @@
  */
 
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
+import { CONVERSATION_READ_TOOL_ID, CONVERSATION_SEND_TOOL_ID } from '../tools/builtins/conversationInbox.js';
+import { defaultHostToolIds } from '../tools/defaultToolCapabilities.js';
+import { RUN_TOOL_SCRIPT_ID } from '../tools/toolScript/schema.js';
 import type { AgentLoopDefinition, AgentLoopGenerator, AgentLoopInput, LoopPlugin, LoopProfile, LoopProfilePluginEntry } from './types.js';
 
 export type LoopPluginSelection = string | LoopProfilePluginEntry;
@@ -620,6 +623,15 @@ export class LoopRegistryImpl implements LoopRegistry {
     context: { [key: string]: unknown },
   ): { [key: string]: unknown } {
     const allowed = this.profileToolIds(profile);
+    // Keep registered defaults reachable when a saved selection changes between rounds;
+    // model request projection applies the current enablement and availability.
+    for (const toolId of defaultHostToolIds(profile, context, false)) allowed.add(toolId);
+    // Registration reachability is independent of selection. The admitted script's
+    // inbox capability decides whether these tools enter an actual model request.
+    if (context.conversationInbox) {
+      allowed.add(CONVERSATION_SEND_TOOL_ID);
+      allowed.add(CONVERSATION_READ_TOOL_ID);
+    }
 
     const cache = new Map<object, object>();
     const scope = (candidate: unknown): unknown => {
@@ -634,6 +646,13 @@ export class LoopRegistryImpl implements LoopRegistry {
         const getSchema = this.findDataMethod(candidate, 'getToolParameterSchema');
         const getMetadata = this.findDataMethod(candidate, 'getToolMetadata');
         const getEffect = this.findDataMethod(candidate, 'getToolEffect');
+        const canCallFromScript = this.findDataMethod(candidate, 'canCallFromScript');
+        const getToolCallNames = this.findDataMethod(candidate, 'getToolCallNames');
+        for (const id of [...allowed]) {
+          const names = getToolCallNames?.call(candidate, id);
+          if (Array.isArray(names)) for (const name of names) if (typeof name === 'string') allowed.add(name);
+        }
+        if ([...allowed].some(id => canCallFromScript?.call(candidate, id) === true)) allowed.add(RUN_TOOL_SCRIPT_ID);
         scoped = Object.freeze({
           getTool: (id: string): unknown => allowed.has(id) ? getTool.call(candidate, id) : undefined,
           listTools: (): string[] => {
@@ -649,6 +668,9 @@ export class LoopRegistryImpl implements LoopRegistry {
           getToolParameterSchema: (id: string): unknown => allowed.has(id) ? getSchema?.call(candidate, id) : undefined,
           getToolMetadata: (id: string): unknown => allowed.has(id) ? getMetadata?.call(candidate, id) : undefined,
           getToolEffect: (id: string): unknown => allowed.has(id) ? getEffect?.call(candidate, id) : undefined,
+          ...(canCallFromScript === undefined ? {} : {
+            canCallFromScript: (id: string, parameters?: Record<string, unknown>): boolean => allowed.has(id) && canCallFromScript.call(candidate, id, parameters) === true,
+          }),
         });
       } else {
         const map = Object.create(null) as Record<string, unknown>;

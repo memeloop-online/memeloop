@@ -67,6 +67,9 @@ export function registerCoreNodeTools(registry: OwnedToolRegistry): () => void {
       lspConfigSchema,
       'read',
     ));
+    for (const id of [FILE_READ_TOOL_ID, FILE_WRITE_TOOL_ID, FILE_EDIT_TOOL_ID, GREP_TOOL_ID, GLOB_TOOL_ID]) {
+      registry.setToolScriptAccess?.(id, true);
+    }
   } catch (error) {
     disposeOwnedToolRegistrations(cleanups);
     throw error;

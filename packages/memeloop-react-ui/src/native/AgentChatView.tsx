@@ -1,3 +1,4 @@
+import { hasVisibleMessageBody } from '../chat/messageIdentityVisibility.js';
 /**
  * NativeAgentChatView — React Native chat surface for MemeLoop adapters.
  *
@@ -10,7 +11,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 // Optional peer resolved by React Native hosts and shimmed for package builds.
 
 import { FlatList, I18nManager, Image, Modal, Pressable, Text, TextInput, useWindowDimensions, View } from 'react-native';
-import { Bubble, GiftedChat, type IMessage, InputToolbar, Send, type User } from 'react-native-gifted-chat';
+import { Bubble, GiftedChat, type IMessage, InputToolbar, type User } from 'react-native-gifted-chat';
 import { Button, IconButton, Menu, useTheme } from 'react-native-paper';
 
 import { type MemeLoopAttachmentPolicy, MemeLoopAttachmentValidationError, type MemeLoopFileAttachment, validateWebFileAttachment } from '../chat/attachmentValidation.js';
@@ -27,9 +28,13 @@ import type {
 import { boundMessageForDisplay, getDisplayTruncation, resolveDisplayTruncationAction } from '../chat/displayBounds.js';
 import { MEMELOOP_MESSAGE_DETAIL_LIMIT, MEMELOOP_MESSAGE_DETAIL_MAX_BYTES, validateMessageDetailPage } from '../chat/messageDetail.js';
 import { notifyMemeLoopObserver, reportMemeLoopObserverFailure } from '../chat/observerErrors.js';
+import { isIncomingConversationMessage, resolveMessageParticipant, resolveMessageParticipants } from '../chat/participants.js';
 import { boundedResidentMessages } from '../chat/residentWindow.js';
-import { buildWorkDisclosure, containsOnlyTools, type WorkNode } from '../chat/thread/workDisclosureModel.js';
+import { defaultToolWorkLabels } from '../chat/thread/toolWorkLabels.js';
+import { buildWorkDisclosure, isToolMessage, toolContainsMessage, workGroupLabel, type WorkNode } from '../chat/thread/workDisclosureModel.js';
 import { boundedTimelinePageItems } from '../chat/timelineSampling.js';
+import { timelineEntryLabel, timelineTurnMarkers, timelineTurnPreview } from '../chat/timelineTurns.js';
+import { useConversationMentions } from '../chat/useConversationMentions.js';
 import {
   imageAttachmentReferences,
   MEMELOOP_VISIBLE_ATTACHMENT_MAX_BYTES,
@@ -42,6 +47,7 @@ import type { MemeLoopVisibleAttachmentHydrationResult } from '../chat/visibleAt
 import { subscribeVisibleAttachmentHydration } from '../chat/visibleAttachmentHydrationStore.js';
 import { type NativeAgentChatLabels, resolveNativeAgentChatLabels, resolveNativeTimelineLabels } from './agentChatLabels.js';
 import { NativeMessageActions, NativeMessageEditor } from './MessageEditor.js';
+import { NativeParticipantIdentity } from './ParticipantIdentity.js';
 import { NativeToolCard, NativeWorkToggle, visibleWorkNodes, workNodeTimestamp } from './workDisclosure.js';
 
 export interface NativeAgentChatViewProps {
@@ -122,8 +128,9 @@ interface ActiveAttachmentPicker {
   token: symbol;
 }
 
-function toGiftedMessage(message: ConversationMessageListProjection, labels: NativeAgentChatLabels): IMessage {
-  const isUser = message.role === 'user';
+function toGiftedMessage(message: ConversationMessageListProjection, labels: NativeAgentChatLabels, participants?: MemeLoopChatAdapter['participants']): IMessage {
+  const participant = resolveMessageParticipant(message, participants, labels);
+  const isUser = message.role === 'user' && !isIncomingConversationMessage(message);
   const truncation = getDisplayTruncation(message);
   return {
     _id: message.messageId,
@@ -132,8 +139,9 @@ function toGiftedMessage(message: ConversationMessageListProjection, labels: Nat
       : message.content,
     createdAt: message.timestamp,
     user: {
-      _id: isUser ? 'user' : 'agent',
-      name: isUser ? labels.user : labels.agent,
+      _id: isUser ? 'user' : participant.conversationId ?? participant.id,
+      name: participant.name,
+      avatar: participant.avatarUrl,
     } satisfies User,
   };
 }
@@ -172,6 +180,23 @@ export function NativeAgentChatView({
   releaseAttachment,
   attachmentPolicy,
 }: NativeAgentChatViewProps): React.ReactElement {
+  const [composerText, setComposerText] = useState('');
+  const composerConversation = useRef({ id: adapter.conversationId });
+  if (composerConversation.current.id !== adapter.conversationId) composerConversation.current = { id: adapter.conversationId };
+  const mentions = useConversationMentions(adapter.conversationId, adapter.conversationMentions, composerText);
+  useEffect(() => {
+    setComposerText('');
+    setSendPending(false);
+  }, [adapter.conversationId]);
+  const appliedDraft = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const draft = adapter.composerDraft;
+    if (!draft || draft.conversationId !== adapter.conversationId || appliedDraft.current === draft.requestId) return;
+    appliedDraft.current = draft.requestId;
+    setComposerText(previous => [previous, draft.text].filter(Boolean).join('\n\n'));
+    draft.onApplied?.();
+  }, [adapter.composerDraft, adapter.conversationId]);
+
   const [detail, setDetail] = useState<LoadedDetail | undefined>(undefined);
   const [detailLoading, setDetailLoading] = useState(false);
   const [localError, setLocalError] = useState<Error | undefined>(undefined);
@@ -234,21 +259,28 @@ export function NativeAgentChatView({
   const workNodes = useMemo(() =>
     buildWorkDisclosure(residentMessages.map((message, index) => ({ message, index })), {
       isRunning: adapter.isRunning,
+      hasMoreBefore: adapter.hasMoreBefore,
       hasMoreAfter: adapter.hasMoreAfter ?? false,
-    }), [residentMessages, adapter.isRunning, adapter.hasMoreAfter]);
+    }), [residentMessages, adapter.isRunning, adapter.hasMoreBefore, adapter.hasMoreAfter]);
   const visibleNodes = useMemo(() => visibleWorkNodes(workNodes, expandedWork), [workNodes, expandedWork]);
   const groupById = useMemo(() => new Map(visibleNodes.filter(node => node.kind !== 'message').map(node => [node.key, node])), [visibleNodes]);
   const messages = useMemo(() =>
     visibleNodes.map(node =>
       node.kind === 'message'
-        ? toGiftedMessage(node.row.message, labels)
+        ? toGiftedMessage(node.row.message, labels, adapter.participants)
         : { _id: node.key, text: '', createdAt: workNodeTimestamp(node), user: { _id: 'agent', name: labels.agent } }
-    ).reverse(), [visibleNodes, labels]);
+    ).reverse(), [visibleNodes, labels, adapter.participants]);
   const messageById = useMemo(() => new Map(residentMessages.map(message => [message.messageId, message])), [residentMessages]);
   const timelineEntries = useMemo(() => boundedTimelinePageItems(adapter.timeline?.items ?? []), [adapter.timeline?.items]);
+  const timelineMarkers = useMemo(() => timelineTurnMarkers(timelineEntries), [timelineEntries]);
+  const selectedToolTimelineEntry = timelineEntries.find(entry => entry.entryIndex === selectedTimelineEntry?.entryIndex);
+  const revealToolMessageId = selectedToolTimelineEntry?.kind === 'message' ? selectedToolTimelineEntry.messageId : adapter.windowAnchorMessageId;
   const activeTimelineEntry = timelineEntries.find(entry => entry.entryIndex === selectedTimelineEntry?.entryIndex) ??
     timelineEntries.find(entry => entry.kind === 'message' && entry.messageId === adapter.windowAnchorMessageId) ??
     timelineEntries.at(-1);
+  const activeMarker = activeTimelineEntry?.kind === 'message'
+    ? timelineMarkers.find(entry => entry.kind === 'message' && entry.turnId === activeTimelineEntry.turnId)
+    : activeTimelineEntry;
 
   const reportOperationError = useCallback((error: unknown, operation: MemeLoopChatOperation) => {
     const normalized = normalizeMemeLoopChatError(error);
@@ -356,6 +388,32 @@ export function NativeAgentChatView({
     }
     setVisibleMessageIds(next);
   }, []);
+
+  const historyBeforeRequest = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => {
+    historyBeforeRequest.current?.abort();
+    historyBeforeRequest.current = undefined;
+    historyGesture.current = false;
+    historyScrollOffset.current = 0;
+  }, [adapter.conversationId]);
+  const timelineGesture = useRef(false);
+  const timelineScrollOffset = useRef(0);
+  const historyGesture = useRef(false);
+  const historyScrollOffset = useRef(0);
+  const loadHistory = useCallback((direction: 'before' | 'after') => {
+    const load = direction === 'before' ? adapter.loadMoreBefore : adapter.loadMoreAfter;
+    const hasMore = direction === 'before' ? adapter.hasMoreBefore : adapter.hasMoreAfter;
+    if (!historyGesture.current) return;
+    if (!hasMore || !load || adapter.isLoadingMoreBefore || adapter.isLoadingMoreAfter || historyBeforeRequest.current) return;
+    historyGesture.current = false;
+    const controller = new AbortController();
+    historyBeforeRequest.current = controller;
+    void Promise.resolve().then(() => { controller.signal.throwIfAborted(); return load(controller.signal); }).catch((error: unknown) => {
+      if (!controller.signal.aborted) reportOperationError(error, direction === 'before' ? 'load-more-before' : 'load-more-after');
+    }).finally(() => {
+      if (historyBeforeRequest.current === controller) historyBeforeRequest.current = undefined;
+    });
+  }, [adapter, reportOperationError]);
 
   const runOperation = useCallback(async (
     operation: MemeLoopChatOperation,
@@ -498,6 +556,17 @@ export function NativeAgentChatView({
       });
   }, [abortActiveTimelineOperation, reportOperationError]);
 
+  const loadTimelineEdge = (direction: 'before' | 'after') => {
+    const timeline = adapter.timeline;
+    const cursor = direction === 'before' ? timelineEntries[0]?.cursor : timelineEntries.at(-1)?.cursor;
+    const load = direction === 'before' ? adapter.loadTimelineBefore : adapter.loadTimelineAfter;
+    const hasMore = direction === 'before' ? timeline?.hasMoreBefore : timeline?.hasMoreAfter;
+    if (!timelineGesture.current || activeTimelineOperationReference.current || adapter.isLoadingTimelineBefore || adapter.isLoadingTimelineAfter || !timeline || !hasMore || !cursor || !load) return;
+    timelineGesture.current = false;
+    runTimelineOperation(direction === 'before' ? 'load-timeline-before' : 'load-timeline-after', signal => load(cursor, timeline.revision, signal));
+  };
+
+
   const abortActiveMessageExport = useCallback(() => {
     const active = activeMessageExportReference.current;
     if (!active) return;
@@ -552,7 +621,7 @@ export function NativeAgentChatView({
     if (completed?.conversationId === adapter.conversationId && completed.messageId === targetMessageId && completed.selection === selectedTimelineEntry) return;
     const toolNode = visibleNodes.find(node =>
       node.kind === 'tool' &&
-      (node.entry.call?.row.message.messageId === targetMessageId || node.entry.results.some(({ row }) => row.message.messageId === targetMessageId))
+      toolContainsMessage(node.entry, targetMessageId)
     );
     const index = messages.findIndex(message => message._id === (toolNode?.key ?? targetMessageId));
     if (index < 0) {
@@ -561,8 +630,7 @@ export function NativeAgentChatView({
         nodes.some(node => {
           if (node.kind === 'message') return node.row.message.messageId === targetMessageId;
           if (node.kind === 'tool') {
-            return node.entry.call?.row.message.messageId === targetMessageId ||
-              node.entry.results.some(({ row }) => row.message.messageId === targetMessageId);
+            return toolContainsMessage(node.entry, targetMessageId);
           }
           if (find(node.children)) {
             parents.push(node.key);
@@ -703,23 +771,29 @@ export function NativeAgentChatView({
 
   const handleSend = useCallback(
     (giftedMessages: IMessage[]) => {
+      const generation = composerConversation.current;
       const text = giftedMessages[0]?.text ?? '';
       const attachment = selectedAttachmentReference.current;
       if (!text.trim() && !attachment) return;
       setSendPending(true);
-      void runOperation('send-message', () =>
-        adapter.sendMessage({
+      void runOperation('send-message', async () => {
+        if (mentions.selected.length > 0 && attachment) throw new Error('Remove attachments before delivering to a conversation inbox');
+        if (await mentions.send(text)) return;
+        await adapter.sendMessage({
           text,
           ...(attachment ? { file: attachment } : {}),
-        })).then(sent => {
-          if (sent && attachment && selectedAttachmentReference.current === attachment) {
-            replaceSelectedAttachment(undefined);
-          }
-        }).finally(() => {
-          setSendPending(false);
         });
+      }).then(sent => {
+        if (composerConversation.current !== generation) return;
+        setComposerText(sent ? '' : text);
+        if (sent && attachment && selectedAttachmentReference.current === attachment) {
+          replaceSelectedAttachment(undefined);
+        }
+      }).finally(() => {
+        if (composerConversation.current === generation) setSendPending(false);
+      });
     },
-    [adapter, replaceSelectedAttachment, runOperation],
+    [adapter, mentions.send, replaceSelectedAttachment, runOperation],
   );
 
   const handleDelete = useCallback(
@@ -856,16 +930,18 @@ export function NativeAgentChatView({
       return (
         <NativeToolCard
           entry={group.entry}
+          loadMessageDetail={adapter.loadMessageDetail}
+          history={adapter}
+          participants={adapter.participants}
+          revealMessageId={revealToolMessageId}
+          onOpenToolConversation={adapter.onOpenToolConversation}
           labels={labels}
           failureLabel={genericErrorPresentation.title}
           renderResult={message => (
             <>
-              {detail?.messageId === message.messageId && detail.pages.some(page => page.length > 0)
-                ? null
-                : renderMessageContent
-                ? renderMessageContent(message, false)
-                : <Text style={{ color: colors.onSurface }}>{message.content}</Text>}
-              {getDisplayTruncation(message)?.contentTruncated && renderFooter({ currentMessage: toGiftedMessage(message, labels) })}
+              {renderMessageContent ? renderMessageContent(message, false) : <Text selectable style={{ color: colors.onSurface }}>{message.content}</Text>}
+              {resolveDisplayTruncationAction(message, { detail: adapter.loadMessageDetail !== undefined, export: adapter.exportMessage !== undefined }) === 'export' &&
+                renderFooter({ currentMessage: toGiftedMessage(message, labels) })}
             </>
           )}
         />
@@ -874,7 +950,7 @@ export function NativeAgentChatView({
     if (group) {
       return (
         <NativeWorkToggle
-          label={containsOnlyTools(group) ? labels.toolGroup(group.steps) : labels.completedWork(group.steps)}
+          label={workGroupLabel(group, labels.toolGroup, labels.completedWork, labels.loadedToolCalls ?? defaultToolWorkLabels.loadedToolCalls)}
           expanded={expandedWork.has(group.key)}
           onPress={() => {
             setExpandedWork(current => {
@@ -912,11 +988,12 @@ export function NativeAgentChatView({
         </View>
       );
     }
+    if (!hasVisibleMessageBody(message, adapter.isMessageStreaming?.(message.messageId) ?? false)) return null;
     const body = (
       <View style={{ paddingHorizontal: 10, paddingVertical: 6 }}>
         {renderMessageContent
-          ? renderMessageContent(message, message.role === 'user')
-          : <Text style={{ color: message.role === 'user' ? colors.onPrimaryContainer : colors.onSurface }}>{giftedMessage.text}</Text>}
+          ? renderMessageContent(message, message.role === 'user' && !isIncomingConversationMessage(message))
+          : <Text style={{ color: message.role === 'user' && !isIncomingConversationMessage(message) ? colors.onPrimaryContainer : colors.onSurface }}>{giftedMessage.text}</Text>}
       </View>
     );
     return body;
@@ -928,6 +1005,7 @@ export function NativeAgentChatView({
     expandedWork,
     detail,
     groupById,
+    revealToolMessageId,
     colors,
     genericErrorPresentation,
     labels,
@@ -951,7 +1029,25 @@ export function NativeAgentChatView({
   const renderBubble = useCallback((props: { currentMessage?: IMessage }) => {
     const message = props.currentMessage ? messageById.get(props.currentMessage._id) : undefined;
     if (!message) return <Bubble {...props} wrapperStyle={bubbleTheme} timeTextStyle={bubbleTimeTheme} />;
-    if (message.role !== 'user' || !adapter.editing) {
+    const hasBody = hasVisibleMessageBody(message, adapter.isMessageStreaming?.(message.messageId) ?? false);
+    if (!hasBody && adapter.isMessageStreaming?.(message.messageId) && !message.reasoning && !isToolMessage(message)) return null;
+    const withIdentity = (bubble: React.ReactNode) => (
+      <View style={{ alignItems: message.role === 'user' && !isIncomingConversationMessage(message) ? 'flex-end' : 'flex-start', maxWidth: '100%' }}>
+        {hasBody && (message.role === 'user' || message.role === 'assistant') &&
+          resolveMessageParticipants(message, adapter.participants, labels).map(participant => (
+            <NativeParticipantIdentity
+              key={'identity:' + adapter.conversationId + ':' + message.messageId + ':' + participant.id}
+              conversationId={adapter.conversationId}
+              participant={participant}
+              participants={adapter.participants}
+              onError={reportOperationError}
+              onObserverError={adapter.onObserverError}
+            />
+          ))}
+        {bubble}
+      </View>
+    );
+    if (message.role !== 'user' || isIncomingConversationMessage(message) || !adapter.editing) {
       const action = (icon: string, label: string, onPress: () => void, unavailable = false) => (
         <IconButton
           icon={icon}
@@ -960,12 +1056,12 @@ export function NativeAgentChatView({
           onPress={onPress}
         />
       );
-      return (
+      return withIdentity(
         <NativeMessageActions
           key={`${adapter.conversationId}:${message.messageId}`}
           messageId={message.messageId}
           closeLabel={labels.close}
-          side={message.role === 'user' ? 'right' : 'left'}
+          side={message.role === 'user' && !isIncomingConversationMessage(message) ? 'right' : 'left'}
           renderBubble={reveal => <Bubble {...props} wrapperStyle={bubbleTheme} timeTextStyle={bubbleTimeTheme} onPress={reveal} onLongPress={reveal} />}
           actions={
             <>
@@ -977,10 +1073,10 @@ export function NativeAgentChatView({
               }, disabled || adapter.isRunning)}
             </>
           }
-        />
+        />,
       );
     }
-    return (
+    return withIdentity(
       <NativeMessageEditor
         key={`${adapter.conversationId}:${message.messageId}`}
         messageId={message.messageId}
@@ -996,7 +1092,7 @@ export function NativeAgentChatView({
           }
           : undefined}
         renderBubble={reveal => <Bubble {...props} wrapperStyle={bubbleTheme} timeTextStyle={bubbleTimeTheme} onPress={reveal} onLongPress={reveal} />}
-      />
+      />,
     );
   }, [adapter, bubbleTheme, bubbleTimeTheme, disabled, labels, messageById, onCopyMessage, reportOperationError, runOperation]);
 
@@ -1058,11 +1154,7 @@ export function NativeAgentChatView({
         {adapter.timeline && activeTimelineEntry && (
           <IconButton
             icon='history'
-            accessibilityLabel={`${timelineLabels.navigation}: ${
-              activeTimelineEntry.kind === 'compaction'
-                ? timelineLabels.compacted(activeTimelineEntry.compactedMessageCount)
-                : timelineLabels.message(activeTimelineEntry.entryIndex + 1, adapter.timeline.totalEntries, activeTimelineEntry.role)
-            }`}
+            accessibilityLabel={`${timelineLabels.navigation}: ${timelineEntryLabel(activeMarker ?? activeTimelineEntry, adapter.timeline, timelineLabels)}`}
             onPress={() => {
               setTimelineOpen(true);
             }}
@@ -1095,9 +1187,59 @@ export function NativeAgentChatView({
       <GiftedChat
         messageContainerRef={messageListReference}
         messages={messages}
+        text={composerText}
+        onInputTextChanged={setComposerText}
         onSend={handleSend}
-        renderSend={props => <Send {...props} label={labels.send} textStyle={{ color: colors.primary }} sendButtonProps={{ accessibilityLabel: labels.send }} />}
-        renderInputToolbar={props => <InputToolbar {...props} containerStyle={{ backgroundColor: colors.surface, borderTopColor: colors.outline }} />}
+        alwaysShowSend
+        renderSend={props => {
+          const canContinue = !adapter.isRunning && !composerText.trim() && !selectedAttachment && adapter.canContinue === true && !!adapter.continueConversation;
+          const label = adapter.isRunning ? labels.stopGenerating : canContinue ? labels.continueConversation : labels.send;
+          return (
+            <IconButton
+              icon={adapter.isRunning ? 'stop' : canContinue ? 'play' : 'send'}
+              accessibilityLabel={label}
+              disabled={!adapter.isRunning && (disabled || adapter.isLoading || sendPending || (!canContinue && !props.text?.trim() && !selectedAttachment))}
+              onPress={() => {
+                if (adapter.isRunning) void runOperation('cancel', adapter.cancel);
+                else if (canContinue) void runOperation('continue-conversation', () => adapter.continueConversation!());
+                else props.onSend?.({ text: props.text?.trim() ?? '' }, true);
+              }}
+            />
+          );
+        }}
+        renderInputToolbar={props => (
+          <View>
+            {mentions.selected.map(item => (
+              <Pressable
+                key={item.conversationId}
+                accessibilityRole='button'
+                accessibilityLabel={'Remove recipient ' + item.title}
+                onPress={() => {
+                  mentions.remove(item.conversationId);
+                }}
+              >
+                <Text style={{ color: colors.primary, padding: 8 }}>{'@' + item.title + ' ×'}</Text>
+              </Pressable>
+            ))}
+            {mentions.open && (
+              <View accessibilityLabel='Conversations'>
+                {mentions.results.map(item => (
+                  <Pressable
+                    key={item.conversationId}
+                    accessibilityRole='button'
+                    onPress={() => {
+                      setComposerText(mentions.select(item));
+                    }}
+                  >
+                    <Text style={{ color: colors.onSurface, padding: 8 }}>{item.title + ' (' + item.conversationId + ')'}</Text>
+                  </Pressable>
+                ))}
+                {mentions.error !== undefined && <Text>Unable to search conversations</Text>}
+              </View>
+            )}
+            <InputToolbar {...props} containerStyle={{ backgroundColor: colors.surface, borderTopColor: colors.outline }} />
+          </View>
+        )}
         textInputStyle={{ color: colors.onSurface, backgroundColor: colors.surfaceVariant, borderRadius: 20, paddingHorizontal: 12 }}
         placeholderTextColor={colors.onSurfaceVariant}
         user={{ _id: 'user' }}
@@ -1168,7 +1310,21 @@ export function NativeAgentChatView({
             </View>
           )
           : undefined}
+        handleOnScroll={event => {
+            const { contentOffset, contentSize, layoutMeasurement } = event;
+            const previous = historyScrollOffset.current;
+            historyScrollOffset.current = contentOffset.y;
+            if (contentOffset.y > previous && contentSize.height - layoutMeasurement.height - contentOffset.y < 160) loadHistory('before');
+            else if (contentOffset.y < previous && contentOffset.y < 160) loadHistory('after');
+        }}
         listViewProps={{
+          // The list is inverted: its end is the oldest resident message.
+          onScrollBeginDrag: () => { historyGesture.current = true; },
+          onEndReached: () => { loadHistory('before'); },
+          onStartReached: () => { loadHistory('after'); },
+          onStartReachedThreshold: 0.25,
+          onEndReachedThreshold: 0.25,
+          maintainVisibleContentPosition: { minIndexForVisible: 0 },
           onViewableItemsChanged,
           viewabilityConfig: { itemVisiblePercentThreshold: 1 },
           onLayout: positionTimelineSelection,
@@ -1181,34 +1337,31 @@ export function NativeAgentChatView({
         inverted
         loadEarlier={adapter.hasMoreBefore}
         isLoadingEarlier={adapter.isLoadingMoreBefore}
-        loadEarlierLabel={timelineLabels.loadEarlier}
-        onLoadEarlier={() => {
-          if (adapter.loadMoreBefore) void runOperation('load-more-before', adapter.loadMoreBefore);
-        }}
+        renderLoadEarlier={() => adapter.isLoadingMoreBefore ? <Text accessibilityRole='progressbar'>{loadingMessage}</Text> : null}
+        onLoadEarlier={() => { loadHistory('before'); }}
       />
-      {adapter.hasMoreAfter && adapter.loadMoreAfter && (
-        <Pressable
-          accessibilityRole='button'
-          accessibilityLabel={timelineLabels.loadLater}
-          disabled={adapter.isLoadingMoreAfter}
-          onPress={() => {
-            void runOperation('load-more-after', adapter.loadMoreAfter!);
-          }}
-          style={{ alignSelf: 'center', minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8 }}
-        >
-          <Text style={{ color: colors.primary }}>{timelineLabels.loadLater}</Text>
-        </Pressable>
-      )}
       {(adapter.pendingNewMessageCount ?? 0) > 0 && adapter.jumpToLatest && (
         <Pressable
           accessibilityRole='button'
-          accessibilityLabel={timelineLabels.newMessages(adapter.pendingNewMessageCount ?? 0)}
+          accessibilityLabel={timelineLabels.newMessages(adapter.pendingNewMessageCount!)}
+          accessibilityHint={timelineLabels.backToLatest}
           onPress={() => {
-            void runOperation('jump-to-latest', adapter.jumpToLatest!);
+            void runOperation('jump-to-latest', async () => {
+              historyBeforeRequest.current?.abort();
+              const controller = new AbortController();
+              historyBeforeRequest.current = controller;
+              historyGesture.current = false;
+              try {
+                await adapter.jumpToLatest!(controller.signal);
+                if (!controller.signal.aborted) messageListReference.current?.scrollToOffset({ animated: false, offset: 0 });
+              } finally {
+                if (historyBeforeRequest.current === controller) historyBeforeRequest.current = undefined;
+              }
+            });
           }}
           style={{ alignSelf: 'center', minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 }}
         >
-          <Text style={{ color: colors.primary }}>{timelineLabels.newMessages(adapter.pendingNewMessageCount ?? 0)}</Text>
+          <Text style={{ color: colors.primary }}>{timelineLabels.newMessages(adapter.pendingNewMessageCount!)}</Text>
         </Pressable>
       )}
       {adapter.timeline && activeTimelineEntry && (
@@ -1278,51 +1431,28 @@ export function NativeAgentChatView({
                   </View>
                 )}
                 <FlatList
-                  data={timelineEntries}
+                  data={timelineMarkers}
                   keyExtractor={entry => entry.cursor}
-                  ListHeaderComponent={adapter.timeline.hasMoreBefore && adapter.loadTimelineBefore
-                    ? (
-                      <Pressable
-                        accessibilityRole='button'
-                        accessibilityLabel={timelineLabels.loadEarlier}
-                        disabled={adapter.isLoadingTimelineBefore}
-                        onPress={() => {
-                          const cursor = timelineEntries[0]?.cursor;
-                          if (cursor) runTimelineOperation('load-timeline-before', signal => adapter.loadTimelineBefore!(cursor, adapter.timeline!.revision, signal));
-                        }}
-                        style={{ minHeight: 44, justifyContent: 'center', alignItems: 'center' }}
-                      >
-                        <Text style={{ color: colors.primary }}>{timelineLabels.loadEarlier}</Text>
-                      </Pressable>
-                    )
-                    : undefined}
-                  ListFooterComponent={adapter.timeline.hasMoreAfter && adapter.loadTimelineAfter
-                    ? (
-                      <Pressable
-                        accessibilityRole='button'
-                        accessibilityLabel={timelineLabels.loadLater}
-                        disabled={adapter.isLoadingTimelineAfter}
-                        onPress={() => {
-                          const cursor = timelineEntries.at(-1)?.cursor;
-                          if (cursor) runTimelineOperation('load-timeline-after', signal => adapter.loadTimelineAfter!(cursor, adapter.timeline!.revision, signal));
-                        }}
-                        style={{ minHeight: 44, justifyContent: 'center', alignItems: 'center' }}
-                      >
-                        <Text style={{ color: colors.primary }}>{timelineLabels.loadLater}</Text>
-                      </Pressable>
-                    )
-                    : undefined}
+                  maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+                  onScrollBeginDrag={() => { timelineGesture.current = true; }}
+                  onStartReached={() => { loadTimelineEdge('before'); }}
+                  onEndReached={() => { loadTimelineEdge('after'); }}
+                  onScroll={event => {
+                    const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+                    const previous = timelineScrollOffset.current;
+                    timelineScrollOffset.current = contentOffset.y;
+                    if (contentOffset.y < previous && contentOffset.y < 160) loadTimelineEdge('before');
+                    else if (contentOffset.y > previous && contentSize.height - layoutMeasurement.height - contentOffset.y < 160) loadTimelineEdge('after');
+                  }}
                   renderItem={({ item: entry }) => (
                     <Pressable
                       accessibilityRole='button'
-                      accessibilityLabel={entry.kind === 'compaction'
-                        ? `${timelineLabels.compacted(entry.compactedMessageCount)}. ${labels.timelineTimestamp(entry.timestamp)}. ${entry.summaryPreview}`
-                        : [
-                          timelineLabels.message(entry.entryIndex + 1, adapter.timeline!.totalEntries, entry.role),
-                          labels.timelineTimestamp(entry.timestamp),
-                          `${entry.actorLabel}: ${entry.preview}`,
-                        ].filter(Boolean).join('. ')}
-                      accessibilityState={{ selected: activeTimelineEntry.entryIndex === entry.entryIndex }}
+                      accessibilityLabel={[
+                        timelineEntryLabel(entry, adapter.timeline!, timelineLabels),
+                        labels.timelineTimestamp(entry.timestamp),
+                        timelineTurnPreview(entry),
+                      ].filter(Boolean).join('. ')}
+                      accessibilityState={{ selected: activeMarker?.entryIndex === entry.entryIndex }}
                       onPress={() => {
                         setTimelineSelection({ conversationId: adapter.conversationId, entryIndex: entry.entryIndex });
                         setTimelineOpen(false);
@@ -1340,20 +1470,18 @@ export function NativeAgentChatView({
                         paddingHorizontal: 8,
                         paddingVertical: 6,
                         borderRadius: 8,
-                        backgroundColor: activeTimelineEntry.entryIndex === entry.entryIndex ? colors.primaryContainer : colors.surface,
+                        backgroundColor: activeMarker?.entryIndex === entry.entryIndex ? colors.primaryContainer : colors.surface,
                       }}
                     >
-                      <Text style={{ color: activeTimelineEntry.entryIndex === entry.entryIndex ? colors.onPrimaryContainer : colors.onSurface, fontSize: 12, fontWeight: '600' }}>
-                        {entry.kind === 'compaction'
-                          ? timelineLabels.compacted(entry.compactedMessageCount)
-                          : timelineLabels.message(entry.entryIndex + 1, adapter.timeline!.totalEntries, entry.role)}
+                      <Text style={{ color: activeMarker?.entryIndex === entry.entryIndex ? colors.onPrimaryContainer : colors.onSurface, fontSize: 12, fontWeight: '600' }}>
+                        {timelineEntryLabel(entry, adapter.timeline!, timelineLabels)}
                       </Text>
                       <Text style={{ color: colors.onSurfaceVariant, fontSize: 11 }}>
                         {labels.timelineTimestamp(entry.timestamp)}
                       </Text>
-                      <Text numberOfLines={largeText ? undefined : 2} style={{ color: colors.onSurface, fontSize: 12 }}>
-                        {entry.kind === 'compaction' ? entry.summaryPreview : `${entry.actorLabel}: ${entry.preview}`}
-                      </Text>
+                      {!!timelineTurnPreview(entry) && (
+                        <Text numberOfLines={largeText ? undefined : 2} style={{ color: colors.onSurface, fontSize: 12 }}>{timelineTurnPreview(entry)}</Text>
+                      )}
                     </Pressable>
                   )}
                 />

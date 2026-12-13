@@ -362,7 +362,7 @@ describe('NativeAgentChatView timeline cancellation', () => {
         genericErrorPresentation={genericErrorPresentation}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Conversation timeline: assistant message 1 of 2' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Conversation timeline: Turn 1 of 1' }));
     const seek = screen.getByRole('button', { name: 'Seek conversation timeline' });
 
     fireEvent.click(seek);

@@ -11,6 +11,8 @@ import type {
   DeviceRelayReservationToken,
   DeviceStreamOptions,
   DeviceSyncOptions,
+  LocalPairedDeviceConnection,
+  LocalPairedDeviceConnectionOptions,
   LocalPairingRequestOptions,
   MemeLoopDuplexStream,
   MemeLoopProtocol,
@@ -19,13 +21,15 @@ import type {
   TrustedDeviceRecord,
 } from 'memeloop/device-network/portable';
 import { ChatSyncEngine, Libp2pDeviceSyncTransport, LocalTrustDeviceAuthorizer, PeerNodeSyncAdapter } from 'memeloop/device-network/portable';
+import { assertDeviceRpcRequest } from 'memeloop/device-network/portable';
 import { defaultListen, emptyCapabilities } from './network/deviceDefaults.js';
 import { privateKeyFromIdentity } from './network/deviceIdentity.js';
+import { deviceAgentVersion, isPrivateLanIPv4, lanWebSocketAddresses, parseDeviceAgentVersion } from './network/lanDiscovery.js';
 import { strictPairingMultiaddrs, strictPeerBoundMultiaddrs } from './network/networkAddresses.js';
 import type { Libp2pDeviceNetworkServiceOptions } from './network/networkTypes.js';
 import { PairingCoordinator } from './network/pairingCoordinator.js';
 import { sendRpc, syncWithDevice } from './network/peerRequests.js';
-import { ORCHESTRATION_PROTOCOL, PAIRING_PROTOCOL, RPC_PROTOCOL, SYNC_PROTOCOL } from './network/protocolConstants.js';
+import { ORCHESTRATION_PROTOCOL, PAIRING_MAX_MULTIADDRS, PAIRING_PROTOCOL, RPC_PROTOCOL, SYNC_PROTOCOL } from './network/protocolConstants.js';
 import { RelayReservationManager } from './network/relayReservationManager.js';
 import type { VerifiedRelayReservation } from './network/relayTypes.js';
 import { validateRelayReservationVerificationOptions } from './network/relayValidation.js';
@@ -86,7 +90,11 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
 
   private readonly trustedDevices = new Map<string, TrustedDeviceRecord>();
 
+  private readonly lanDialAddresses = new Map<string, string[]>();
+  private readonly lanDialAttempts = new Map<string, number>();
+
   private readonly explicitPairingAddresses = new Map<string, string[]>();
+  private readonly pendingPairedDialAddresses = new Set<string[]>();
 
   private readonly bootstrapMultiaddrs = new Set<string>();
 
@@ -178,6 +186,8 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   public async stop(): Promise<void> {
     const node = this.libp2p;
     this.libp2p = undefined;
+    this.lanDialAddresses.clear();
+    this.lanDialAttempts.clear();
     try {
       if (node) await node.stop();
     } finally {
@@ -226,6 +236,49 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
 
   public requestLocalPairing(peerId: string, options: LocalPairingRequestOptions = {}): Promise<PairingSession> {
     return this.pairing.requestLocalPairing(peerId, options);
+  }
+
+  /** Verify a user-selected route for an existing local pairing without sending pairing frames. */
+  public async connectLocalPairedDevice(peerId: string, options: LocalPairedDeviceConnectionOptions): Promise<LocalPairedDeviceConnection> {
+    const { signal } = options;
+    const checkTrust = async () => {
+      signal?.throwIfAborted();
+      const record = this.trustedDevices.get(peerId);
+      if (record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined) throw new Error('device_not_locally_paired');
+      if (!await this.authorizer.canOpenProtocol({ remotePeerId: peerId, protocol: RPC_PROTOCOL, direction: 'outbound' })) throw new Error('device_not_trusted');
+      signal?.throwIfAborted();
+      // Authorization may await a host policy while the pairing is removed.
+      const current = this.trustedDevices.get(peerId);
+      if (current?.trustMode !== 'local-pairing' || current.revokedAt !== undefined || current.publicKeyMultibase !== record.publicKeyMultibase) {
+        throw new Error('device_not_locally_paired');
+      }
+    };
+    await checkTrust();
+    const addresses = strictPairingMultiaddrs(peerId, options.multiaddrs);
+    const savedAddresses = strictPairingMultiaddrs(peerId, options.retainedMultiaddrs ?? []);
+    if (addresses.length === 0) throw new Error('invalid_pairing_address');
+    this.pendingPairedDialAddresses.add(addresses);
+    try {
+      // Explicit addresses plus force prevent an old LAN connection from making a new Tailnet route appear successful.
+      const connection = await this.requireNode().dial(addresses.map(address => multiaddr(address)), { force: true, ...(signal ? { signal } : {}) });
+      try {
+        await checkTrust();
+        if (connection.remotePeer.toString() !== peerId) throw new Error('pairing_address_peer_id_mismatch');
+        const observed = connection.remoteAddr.toString();
+        const address = strictPairingMultiaddrs(peerId, [/\/p2p\/[^/]+$/u.test(observed) ? observed : observed + '/p2p/' + peerId])[0];
+        const retained = [...new Set([address, ...(this.explicitPairingAddresses.get(peerId) ?? []), ...savedAddresses])].slice(0, PAIRING_MAX_MULTIADDRS);
+        this.explicitPairingAddresses.set(peerId, retained);
+        const device = this.discoveredDevices.get(peerId);
+        if (device) device.multiaddrs = [...new Set([...retained, ...(device.multiaddrs ?? [])])];
+        this.emitDevices();
+        return { peerId, multiaddrs: retained };
+      } catch (error) {
+        await connection.close().catch(() => undefined);
+        throw error;
+      }
+    } finally {
+      this.pendingPairedDialAddresses.delete(addresses);
+    }
   }
 
   public acceptPairing(sessionId: string): Promise<void> {
@@ -308,6 +361,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     parameters: unknown,
     options: DeviceStreamOptions = {},
   ): Promise<T> {
+    assertDeviceRpcRequest(method, parameters, this.options.rpcMethods);
     return sendRpc<T>(this, peerId, method, parameters, options);
   }
 
@@ -431,6 +485,53 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     return this.relay.clearRelayReservation(signal);
   }
 
+  /** Connect a native DNS-SD result as an untrusted peer. Noise verifies the TXT peer ID. */
+  public async discoverLanPeer(peerId: string, addresses: readonly string[], displayName = 'TidGi Desktop'): Promise<boolean> {
+    const node = this.requireNode();
+    const validated = lanWebSocketAddresses(peerId, addresses);
+    if (peerId === node.peerId.toString()) return false;
+    const current = this.discoveredDevices.get(peerId);
+    const record = this.trustedDevices.get(peerId);
+    const online = node.getConnections(peerIdFromString(peerId)).length > 0;
+    if (!current && this.discoveredDevices.size >= 128) return false;
+    this.discoveredDevices.set(peerId, {
+      peerId,
+      displayName: record?.deviceName ?? (online ? current?.displayName : undefined) ?? displayName.slice(0, 80),
+      platform: record?.platform ?? current?.platform ?? 'desktop',
+      trustMode: record?.trustMode ?? 'local-pairing',
+      trusted: record !== undefined && record.revokedAt === undefined,
+      reachability: { state: online ? 'online' : 'nearby', paths: ['lan'] },
+      capabilities: current?.capabilities ?? emptyCapabilities,
+      multiaddrs: validated,
+      lastSeen: Date.now(),
+    });
+    this.emitDevices();
+    if (online) return true;
+    if (this.lanDialAddresses.size >= 4 || this.lanDialAddresses.has(peerId)) return false;
+    const now = Date.now();
+    if (now - (this.lanDialAttempts.get(peerId) ?? 0) < 30_000) return false;
+    for (const [id, attemptedAt] of this.lanDialAttempts) {
+      if (now - attemptedAt >= 30_000) this.lanDialAttempts.delete(id);
+    }
+    if (this.lanDialAttempts.size >= 64 && !this.lanDialAttempts.has(peerId)) return false;
+    this.lanDialAttempts.set(peerId, now);
+    this.lanDialAddresses.set(peerId, validated);
+    try {
+      await node.dial(validated.map(address => multiaddr(address)), { signal: AbortSignal.timeout(8_000) });
+      return true;
+    } finally {
+      this.lanDialAddresses.delete(peerId);
+    }
+  }
+
+  /** Native DNS-SD removal must not leave stale unpaired devices in Nearby. */
+  public forgetLanPeer(peerId: string): void {
+    if (!this.discoveredDevices.has(peerId)) return;
+    if (this.trustedDevices.has(peerId) || this.libp2p?.getConnections(peerIdFromString(peerId)).length) return;
+    this.discoveredDevices.delete(peerId);
+    this.emitDevices();
+  }
+
   public getMultiaddrs(): string[] {
     return this.libp2p?.getMultiaddrs().map((address) => address.toString()) ?? [];
   }
@@ -441,6 +542,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     const privateKey = await privateKeyFromIdentity(this.options.identity);
     const listen = this.options.listen ?? defaultListen;
     return await this.options.nodeFactory({
+      agentVersion: deviceAgentVersion(this.options.identity),
       isPreferredDialAddress: address => {
         const peerId = multiaddr(address).getComponents().at(-1)?.value;
         if (!peerId) return false;
@@ -451,7 +553,10 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       isExplicitDialAddress: address => {
         const transportAddress = (value: string) => value.replace(/\/p2p\/[^/]+$/u, '');
         const target = transportAddress(address);
-        for (const addresses of this.explicitPairingAddresses.values()) {
+        for (const addresses of this.lanDialAddresses.values()) {
+          if (addresses.some(value => transportAddress(value) === target)) return true;
+        }
+        for (const addresses of [...this.explicitPairingAddresses.values(), ...this.pendingPairedDialAddresses]) {
           if (addresses.some(value => transportAddress(value) === target)) return true;
         }
         for (const peerId of this.trustedDevices.keys()) {
@@ -485,24 +590,59 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       const detail = event.detail;
       const peerId = detail.id.toString();
       const trustedRecord = this.trustedDevices.get(peerId);
+      const current = this.discoveredDevices.get(peerId);
       this.discoveredDevices.set(peerId, {
         peerId,
-        displayName: trustedRecord?.deviceName ?? peerId,
-        platform: trustedRecord?.platform ?? 'cli',
+        displayName: trustedRecord?.deviceName ?? current?.displayName ?? peerId,
+        platform: trustedRecord?.platform ?? current?.platform ?? 'cli',
         trustMode: trustedRecord?.trustMode ?? 'local-pairing',
         trusted: trustedRecord !== undefined,
         reachability: {
-          state: 'nearby',
+          state: current?.reachability.state === 'online' ? 'online' : 'nearby',
           paths: ['lan'],
         },
         capabilities: emptyCapabilities,
-        multiaddrs: detail.multiaddrs.map((address) => address.toString()),
+        multiaddrs: current?.multiaddrs?.length ? current.multiaddrs : detail.multiaddrs.map((address) => address.toString()),
         lastSeen: Date.now(),
       });
       this.emitDevices();
       if (this.options.autoDialDiscoveredPeers === true && detail.multiaddrs.length > 0) {
         void node.dial(detail.multiaddrs).catch(() => undefined);
       }
+    });
+    node.addEventListener('peer:identify', (event) => {
+      if (this.libp2p !== node) return;
+      const detail = event.detail;
+      const metadata = parseDeviceAgentVersion(detail.agentVersion);
+      const components = detail.connection.remoteAddr.getComponents();
+      const host = components[0];
+      // Inbound mobile connections have no advertised listening address. Identify
+      // on this authenticated LAN connection lets the desktop offer pairing back.
+      if (!metadata || host?.name !== 'ip4' || !isPrivateLanIPv4(host.value ?? '') || components.some(component => component.name === 'p2p-circuit')) return;
+      const peerId = detail.peerId.toString();
+      if (!this.discoveredDevices.has(peerId) && this.discoveredDevices.size >= 128) return;
+      const record = this.trustedDevices.get(peerId);
+      const current = this.discoveredDevices.get(peerId);
+      const multiaddrs = detail.listenAddrs.slice(0, 8).flatMap(address => {
+        if (address.getComponents()[0]?.value !== host.value) return [];
+        const bound = address.toString().replace(/\/p2p\/[^/]+$/u, '') + '/p2p/' + peerId;
+        try {
+          return lanWebSocketAddresses(peerId, [bound]);
+        } catch {
+          return [];
+        }
+      });
+      this.discoveredDevices.set(peerId, {
+        peerId,
+        ...metadata,
+        trustMode: record?.trustMode ?? 'local-pairing',
+        trusted: record !== undefined && record.revokedAt === undefined,
+        reachability: { state: 'online', paths: ['lan'] },
+        capabilities: current?.capabilities ?? emptyCapabilities,
+        multiaddrs,
+        lastSeen: Date.now(),
+      });
+      this.emitDevices();
     });
     node.addEventListener('peer:connect', (event) => {
       this.markPeerOnline(event.detail);
@@ -547,7 +687,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
           return;
         }
         if (stream.protocol === RPC_PROTOCOL) {
-          await handleRpcStream({ authorizer: this.authorizer, options: this.options }, stream, remotePeerId);
+          await handleRpcStream({ authorizer: this.authorizer, options: this.options }, stream, remotePeerId, connection.remoteAddr.toString());
           return;
         }
         if (stream.protocol === ORCHESTRATION_PROTOCOL) {
@@ -607,8 +747,10 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   private rememberConnectedPairingAddress(peerId: string): void {
     const retained = this.explicitPairingAddresses.get(peerId);
     if (!retained) return;
-    const connection = this.libp2p?.getConnections(peerIdFromString(peerId))
-      .find(connection => connection.direction === 'outbound' && connection.status === 'open');
+    const connections = this.libp2p?.getConnections(peerIdFromString(peerId))
+      .filter(connection => connection.direction === 'outbound' && connection.status === 'open') ?? [];
+    const transportAddress = (address: string) => address.replace(/\/p2p\/[^/]+$/u, '');
+    const connection = connections.find(candidate => transportAddress(candidate.remoteAddr.toString()) === transportAddress(retained[0])) ?? connections[0];
     if (!connection) return;
     const address = connection.remoteAddr.toString();
     this.explicitPairingAddresses.set(peerId, [address, ...retained.filter(value => value !== address)]);

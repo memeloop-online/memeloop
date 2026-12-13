@@ -14,7 +14,7 @@ import type {
 import type { ConversationMeta } from '../../sync/protocol.js';
 import type { FullAgentStorage } from '../../types.js';
 import { AGENT_DEVICE_RPC_LIMITS, AGENT_DEVICE_RPC_METHODS } from '../agentDeviceRpc.js';
-import { createAgentDeviceRpcClient } from '../agentDeviceRpcClient.js';
+import { createAgentDeviceRpcClient, readAgentRpcMessageDetailPage } from '../agentDeviceRpcClient.js';
 import { type AgentRuntimeDeviceRpcHandlerOptions, type AgentRuntimeRpcStorage, createAgentRuntimeDeviceRpcHandler } from '../agentRuntimeRpcHandler.js';
 import { DEVICE_CONNECTION_GRANT_MAX_TTL_MS } from '../deviceGrantMessages.js';
 import { SCHEDULED_TASK_RPC_LIMITS } from '../scheduledTaskRpc.js';
@@ -168,6 +168,7 @@ function storage(overrides: Partial<FullAgentStorage> = {}): AgentRuntimeRpcStor
 function runtime(overrides: Partial<MemeLoopRuntime> = {}): AgentRuntimeDeviceRpcHandlerOptions['runtime'] {
   return {
     createAgent: vi.fn().mockResolvedValue({ conversationId: CONVERSATION_ID }),
+    continueConversation: vi.fn().mockResolvedValue({ runId: 'run-continued', requestId: 'continue-1', turnId: 'turn-1', conversationId: CONVERSATION_ID, state: 'accepted' }),
     sendMessage: vi.fn().mockResolvedValue({
       runId: 'run-1',
       requestId: 'request-1',
@@ -194,6 +195,23 @@ function createTrustedHandler(
 }
 
 describe('agent runtime RPC handler', () => {
+  it('continues through an authenticated body-free RPC and rejects fabricated user text', async () => {
+    const execution = runtime();
+    const authorize = vi.fn().mockResolvedValue(true);
+    const handler = createAgentRuntimeDeviceRpcHandler({ runtime: execution, storage: storage(), scheduledTaskHandler: vi.fn(), authorize });
+    const sendRpc = vi.fn(async (_peer: string, method: string, parameters: unknown) => handler({ remotePeerId: REMOTE_PEER_ID, method, parameters }));
+    const client = createAgentDeviceRpcClient({ peerId: 'desktop', sendRpc });
+    const request = { conversationId: CONVERSATION_ID, requestId: 'continue-1' };
+    await expect(client.continueConversation(request)).resolves.toMatchObject({ turnId: 'turn-1', runId: 'run-continued' });
+    expect(execution.continueConversation).toHaveBeenCalledWith({ ...request, requestPeerId: REMOTE_PEER_ID });
+    expect(execution.sendMessage).not.toHaveBeenCalled();
+    expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ permission: 'agent.execute', conversationId: CONVERSATION_ID }));
+    await expect(client.continueConversation({ ...request, message: 'continue' } as typeof request)).rejects.toThrow();
+    expect(execution.continueConversation).toHaveBeenCalledTimes(1);
+    authorize.mockResolvedValue(false);
+    await expect(client.continueConversation(request)).rejects.toThrow('rpc_permission_denied');
+    expect(execution.continueConversation).toHaveBeenCalledTimes(1);
+  });
   it('queries live conversation workflow capability through the scoped client and distinguishes legacy hosts', async () => {
     const get = vi.fn().mockResolvedValue({ goal: true });
     const authorize = vi.fn().mockResolvedValue(true);
@@ -1445,3 +1463,38 @@ function messagePageCursor(value: Pick<ChatMessage, 'timestamp' | 'lamportClock'
     messageId: value.messageId,
   };
 }
+
+it('authorizes selected detail pages by conversation and never reads canonical ranges', async () => {
+  const readMessageDetailPage = vi.fn().mockResolvedValue({ text: 'only selected 漢🙂', itemCount: 1, truncated: false });
+  const readMessageDetailRange = vi.fn();
+  const authorize = vi.fn().mockResolvedValue(true);
+  const handler = createAgentRuntimeDeviceRpcHandler({
+    runtime: runtime(),
+    storage: storage({ readMessageDetailPage, readMessageDetailRange }),
+    scheduledTaskHandler: vi.fn(),
+    authorize,
+  });
+  const sendRpc = vi.fn(async (_peer: string, method: string, parameters: unknown) => handler({ remotePeerId: REMOTE_PEER_ID, method, parameters }));
+  const client = createAgentDeviceRpcClient({ peerId: 'desktop', sendRpc });
+  const source = message(1);
+  const { conversationId, messageId, turnId, originNodeId, originSequence, timestamp, lamportClock } = source;
+  const request = {
+    identity: { conversationId, messageId, turnId, originNodeId, originSequence, timestamp, lamportClock },
+    maxBytes: 32768,
+    toolInput: { name: 'inspect', callId: 'selected', index: 0 },
+  };
+  await expect(readAgentRpcMessageDetailPage(client, request)).resolves.toMatchObject({ text: 'only selected 漢🙂' });
+  expect(readMessageDetailPage).toHaveBeenCalledTimes(1);
+  expect(readMessageDetailRange).not.toHaveBeenCalled();
+  expect(authorize).toHaveBeenLastCalledWith(expect.objectContaining({ permission: 'agent.read', conversationId }));
+  await expect(client.getMessageDetail({ conversationId: 'other', messageId, page: request })).rejects.toThrow();
+  expect(readMessageDetailPage).toHaveBeenCalledTimes(1);
+  authorize.mockResolvedValue(false);
+  await expect(readAgentRpcMessageDetailPage(client, request)).rejects.toThrow('rpc_permission_denied');
+  expect(readMessageDetailPage).toHaveBeenCalledTimes(1);
+  authorize.mockResolvedValue(true);
+  readMessageDetailPage.mockImplementation(async (input: { maxBytes: number }) => ({ text: 'x'.repeat(input.maxBytes - 256), itemCount: 1, truncated: false }));
+  const encoded = await client.getMessageDetail({ conversationId, messageId, page: request });
+  expect(new TextEncoder().encode(JSON.stringify(encoded)).byteLength).toBeLessThanOrEqual(32768);
+  expect(readMessageDetailPage).toHaveBeenLastCalledWith(expect.objectContaining({ maxBytes: 24 * 1024 - 256 }), { signal: undefined });
+});

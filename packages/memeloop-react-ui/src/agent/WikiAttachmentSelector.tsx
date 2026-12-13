@@ -237,7 +237,11 @@ export function WikiAttachmentSelector({
                     ? <AttachFileIcon fontSize='small' />
                     : <LibraryBooksIcon fontSize='small' />}
                 </ListItemIcon>
-                <ListItemText sx={{ overflowWrap: 'anywhere' }} primary={optionLabel(option)} secondary={optionDescription(option) || undefined} />
+                <ListItemText
+                  sx={{ overflowWrap: 'anywhere', '& .MuiListItemText-secondary': { fontSize: '0.75rem', lineHeight: 1.4 } }}
+                  primary={optionLabel(option)}
+                  secondary={optionDescription(option) || undefined}
+                />
               </Box>
             );
           }}

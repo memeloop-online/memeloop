@@ -14,6 +14,7 @@ const nativeCapture = vi.hoisted(() => ({
   isRTL: false,
   styles: [] as unknown[],
   timelineEntryCount: 0,
+  timelineList: {} as { onScrollBeginDrag?: () => void; onStartReached?: () => void; onEndReached?: () => void },
   send: vi.fn(),
   scrollToIndex: vi.fn(),
   scrollToOffset: vi.fn(),
@@ -77,13 +78,17 @@ vi.mock('react-native', async () => {
     visible ? ReactModule.createElement('div', { 'data-testid': 'native-modal' }, children) : null;
   const TextInput = ({ accessibilityLabel, style }: { accessibilityLabel?: string; style?: unknown }) =>
     ReactModule.createElement('input', { 'aria-label': accessibilityLabel, 'data-native-style': recordStyle(style) });
-  const FlatList = <ItemT,>({ data, ListFooterComponent, ListHeaderComponent, renderItem }: {
+  const FlatList = <ItemT,>({ data, ListFooterComponent, ListHeaderComponent, renderItem, ...edges }: {
+    onScrollBeginDrag?: () => void;
+    onStartReached?: () => void;
+    onEndReached?: () => void;
     data: readonly ItemT[];
     ListFooterComponent?: React.ReactNode;
     ListHeaderComponent?: React.ReactNode;
     renderItem: (info: { item: ItemT; index: number }) => React.ReactNode;
   }) => {
     nativeCapture.timelineEntryCount = data.length;
+    nativeCapture.timelineList = edges;
     return ReactModule.createElement(
       ReactModule.Fragment,
       undefined,
@@ -133,7 +138,7 @@ vi.mock('react-native-gifted-chat', async () => {
       nativeCapture.giftedMessageIds = messages.map(message => message._id);
       nativeCapture.listViewProps = listViewProps;
       nativeCapture.composerProps = { textInputProps, textInputStyle };
-      return ReactModule.createElement('div', { 'data-testid': 'gifted-chat' }, renderSend?.({ text: 'hello', onSend: nativeCapture.send }), renderInputToolbar?.({}));
+      return ReactModule.createElement('div', { 'data-testid': 'gifted-chat' }, renderSend?.({ text: ' hello ', onSend: nativeCapture.send }), renderInputToolbar?.({}));
     },
   };
 });
@@ -169,7 +174,8 @@ function timelineEntry(index: number): ConversationTimelineMessageEntry {
     turnId: `message-${index}`,
     role: 'user',
     actorId: 'user',
-    actorLabel: 'You',
+    actorLabel: 'device:opaque-id',
+    turnConclusionPreview: `Final answer ${index}`,
     preview: `remember ${index}`,
   };
 }
@@ -216,6 +222,25 @@ function renderNative(chatAdapter: MemeLoopChatAdapter): ReturnType<typeof rende
 }
 
 describe('NativeAgentChatView timeline accessibility', () => {
+  it('continues an empty native composer without sending text, and switches to stop while running', async () => {
+    const continueConversation = vi.fn().mockResolvedValue(undefined);
+    const chat = { ...adapter([], []), canContinue: true, continueConversation, hasMoreAfter: true, isAtLiveTail: false, windowAnchorMessageId: 'old-anchor' };
+    const view = renderNative(chat);
+    const primaryAction = screen.getByRole('button', { name: 'Continue generating' });
+    expect(primaryAction).toHaveAttribute('data-icon', 'play');
+    expect(primaryAction).toBeEmptyDOMElement();
+    fireEvent.click(primaryAction);
+    await act(async () => {});
+    expect(continueConversation).toHaveBeenCalledTimes(1);
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    view.rerender(<NativeAgentChatView adapter={{ ...chat, isRunning: true }} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />);
+    const stop = screen.getByRole('button', { name: 'Stop generating' });
+    expect(stop).toBe(primaryAction);
+    expect(stop).toHaveAttribute('data-icon', 'stop');
+    fireEvent.click(stop);
+    await act(async () => {});
+    expect(chat.cancel).toHaveBeenCalledTimes(1);
+  });
   it.each([undefined, '发送'])('localizes the send button and preserves GiftedChat send/reset behavior (%s)', send => {
     render(
       <NativeAgentChatView
@@ -226,7 +251,8 @@ describe('NativeAgentChatView timeline accessibility', () => {
       />,
     );
     const button = screen.getByRole('button', { name: send ?? 'Send' });
-    expect(button).toHaveTextContent(send ?? 'Send');
+    expect(button).toHaveAttribute('data-icon', 'send');
+    expect(button).toBeEmptyDOMElement();
     fireEvent.click(button);
     expect(nativeCapture.send).toHaveBeenCalledWith({ text: 'hello' }, true);
   });
@@ -250,7 +276,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     expect(nativeCapture.composerProps.textInputStyle).toMatchObject({ color: themeColors.onSurface, backgroundColor: themeColors.surfaceVariant });
     expect(nativeCapture.styles).toContainEqual(expect.objectContaining({ backgroundColor: themeColors.surface, borderTopColor: themeColors.outline }));
 
-    const navigation = screen.getByRole('button', { name: 'Conversation timeline: user message 1 of 1000000' });
+    const navigation = screen.getByRole('button', { name: 'Conversation timeline: Turn 1 of 1000000' });
     fireEvent.click(navigation);
     expect(nativeCapture.styles).toContainEqual(expect.objectContaining({
       flexDirection: 'row-reverse',
@@ -266,7 +292,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
       backgroundColor: themeColors.primaryContainer,
       minHeight: 44,
     }));
-    expect(screen.getByText('You: remember 0')).not.toHaveAttribute('data-number-of-lines');
+    expect(screen.getByText('Final answer 0')).not.toHaveAttribute('data-number-of-lines');
   });
 
   it.each([1, 2])('keeps compact target and history menus reachable at font scale %s', fontScale => {
@@ -285,7 +311,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     expect(screen.getByText('A conversation title that wraps on a narrow phone')).toBeVisible();
     const local = screen.getByRole('button', { name: longDeviceName });
     expect(local.parentElement?.parentElement).toHaveAttribute('data-native-style', JSON.stringify({ flexShrink: 1, minWidth: 0 }));
-    const navigation = screen.getByRole('button', { name: 'Conversation timeline: user message 1 of 1000000' });
+    const navigation = screen.getByRole('button', { name: 'Conversation timeline: Turn 1 of 1000000' });
     expect(screen.queryByRole('menuitem', { name: 'Remote' })).not.toBeInTheDocument();
     fireEvent.click(local);
     fireEvent.click(screen.getByRole('menuitem', { name: 'Remote' }));
@@ -298,16 +324,17 @@ describe('NativeAgentChatView timeline accessibility', () => {
     expect(screen.getByTestId('native-modal')).toBeVisible();
   });
 
-  it('announces and displays one exact message actor and preview', () => {
+  it('announces the final answer for a turn and omits device identities', () => {
     renderNative(adapter([message(0)], [timelineEntry(0)]));
-    fireEvent.click(screen.getByRole('button', { name: 'Conversation timeline: user message 1 of 1000000' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Conversation timeline: Turn 1 of 1000000' }));
 
-    const rowLabel = 'user message 1 of 1000000. When 1700000000000. You: remember 0';
+    const rowLabel = 'Turn 1 of 1000000. When 1700000000000. Final answer 0';
     const row = screen.getByRole('button', { name: rowLabel });
     expect(row).toHaveAttribute('aria-pressed', 'true');
     expect(JSON.parse(row.getAttribute('data-native-style') ?? '{}')).toMatchObject({ minHeight: 44 });
     expect(screen.getByText('When 1700000000000')).toBeInTheDocument();
-    expect(screen.getByText('You: remember 0')).toBeInTheDocument();
+    expect(screen.getByText('Final answer 0')).toBeInTheDocument();
+    expect(screen.queryByText('device:opaque-id')).not.toBeInTheDocument();
   });
 
   it('keeps native message and timeline views bounded for a million-entry conversation', () => {
@@ -317,9 +344,9 @@ describe('NativeAgentChatView timeline accessibility', () => {
     ));
 
     expect(nativeCapture.giftedMessageCount).toBe(50);
-    fireEvent.click(screen.getByRole('button', { name: 'Conversation timeline: user message 50 of 1000000' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Conversation timeline: Turn 50 of 1000000' }));
     expect(nativeCapture.timelineEntryCount).toBe(50);
-    expect(screen.getAllByRole('button', { name: /^user message \d+ of 1000000\./u })).toHaveLength(50);
+    expect(screen.getAllByRole('button', { name: /^Turn \d+ of 1000000\./u })).toHaveLength(50);
   });
 
   it('positions a timeline request once across streamed updates and permits selecting the same entry again', () => {
@@ -328,7 +355,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     const mounted = render(view());
     const select = (index: number) => {
       fireEvent.click(screen.getByRole('button', { name: /^Conversation timeline:/u }));
-      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^user message ${index + 1} of 1000000\\.`) }));
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^Turn ${index + 1} of 1000000\\.`) }));
     };
     select(0);
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(1);
@@ -351,7 +378,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     const view = () => <NativeAgentChatView adapter={chatAdapter} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />;
     const mounted = render(view());
     fireEvent.click(screen.getByRole('button', { name: /^Conversation timeline:/u }));
-    fireEvent.click(screen.getByRole('button', { name: /^user message 1 of 1000000\./u }));
+    fireEvent.click(screen.getByRole('button', { name: /^Turn 1 of 1000000\./u }));
     expect(nativeCapture.scrollToIndex).not.toHaveBeenCalled();
     chatAdapter = { ...chatAdapter, messages: [message(0), message(1)] };
     mounted.rerender(view());
@@ -387,13 +414,13 @@ describe('NativeAgentChatView timeline accessibility', () => {
     const chatAdapter = adapter(messages, [timelineEntry(1)]);
     const view = () => <NativeAgentChatView adapter={chatAdapter} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />;
     const mounted = render(view());
-    expect(nativeCapture.giftedMessageIds).toEqual(['message-3', 'work:message-0', 'message-0']);
+    expect(nativeCapture.giftedMessageIds).toEqual(['message-3', 'tools:long-chat:turn:tail', 'message-0']);
     nativeCapture.scrollToIndex.mockImplementation(({ index }: { index: number }) => {
       expect(nativeCapture.giftedMessageIds[index]).toBe('message-1');
     });
     fireEvent.click(screen.getByRole('button', { name: /^Conversation timeline:/u }));
-    fireEvent.click(screen.getByRole('button', { name: /^user message 2 of 1000000\./u }));
-    expect(nativeCapture.giftedMessageIds).toEqual(['message-3', 'message-2', 'message-1', 'work:message-0', 'message-0']);
+    fireEvent.click(screen.getByRole('button', { name: /^Turn 2 of 1000000\./u }));
+    expect(nativeCapture.giftedMessageIds).toEqual(['message-3', 'message-2', 'message-1', 'tools:long-chat:turn:tail', 'message-0']);
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(1);
     mounted.rerender(view());
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(1);
@@ -407,7 +434,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     const view = () => <NativeAgentChatView adapter={chatAdapter} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />;
     render(view());
     fireEvent.click(screen.getByRole('button', { name: /^Conversation timeline:/u }));
-    fireEvent.click(screen.getByRole('button', { name: /^user message 1 of 1000000\./u }));
+    fireEvent.click(screen.getByRole('button', { name: /^Turn 1 of 1000000\./u }));
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(1);
     expect(chatAdapter.onObserverError).toHaveBeenCalledTimes(1);
     act(() => nativeCapture.listViewProps?.onLayout?.());
@@ -423,7 +450,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     );
     renderNative(chatAdapter);
     fireEvent.click(screen.getByRole('button', { name: /^Conversation timeline:/u }));
-    fireEvent.click(screen.getByRole('button', { name: /^user message 1 of 1000000\./u }));
+    fireEvent.click(screen.getByRole('button', { name: /^Turn 1 of 1000000\./u }));
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(1);
     expect(nativeCapture.scrollToOffset).toHaveBeenCalledWith({ animated: false, offset: 320 });
     act(() =>
@@ -433,4 +460,24 @@ describe('NativeAgentChatView timeline accessibility', () => {
     act(() => nativeCapture.listViewProps?.onContentSizeChange?.());
     expect(nativeCapture.scrollToIndex).toHaveBeenCalledTimes(2);
   });
+  it('pages either timeline edge once per gesture without mounting page buttons', async () => {
+    const chatAdapter = adapter([message(1)], [timelineEntry(1)]);
+    chatAdapter.timeline = { ...chatAdapter.timeline!, hasMoreBefore: true, hasMoreAfter: true };
+    chatAdapter.loadTimelineBefore = vi.fn(async () => {});
+    chatAdapter.loadTimelineAfter = vi.fn(async () => {});
+    render(<NativeAgentChatView adapter={chatAdapter} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Conversation timeline:/u }));
+    expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Load later messages' })).toBeNull();
+    await act(async () => { nativeCapture.timelineList.onStartReached?.(); nativeCapture.timelineList.onEndReached?.(); });
+    expect(chatAdapter.loadTimelineBefore).not.toHaveBeenCalled();
+    expect(chatAdapter.loadTimelineAfter).not.toHaveBeenCalled();
+    await act(async () => { nativeCapture.timelineList.onScrollBeginDrag?.(); nativeCapture.timelineList.onEndReached?.(); nativeCapture.timelineList.onStartReached?.(); });
+    expect(chatAdapter.loadTimelineAfter).toHaveBeenCalledTimes(1);
+    await act(async () => { nativeCapture.timelineList.onEndReached?.(); });
+    expect(chatAdapter.loadTimelineAfter).toHaveBeenCalledTimes(1);
+    await act(async () => { nativeCapture.timelineList.onScrollBeginDrag?.(); nativeCapture.timelineList.onStartReached?.(); });
+    expect(chatAdapter.loadTimelineBefore).toHaveBeenCalledTimes(1);
+  });
+
 });

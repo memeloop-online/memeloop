@@ -179,36 +179,33 @@ describe('agentToolLoop branch coverage', () => {
     expect(stops).toEqual([{ conversationId: 'c-cancel', reason: 'cancelled' }]);
   });
 
-  it('runs AgentStop with max-iterations reason', async () => {
+  it('runs beyond previous host and internal round limits until the provider finishes', async () => {
     const stops: Array<Record<string, unknown>> = [];
-    const { context } = createBase([], async function*() {
-      yield '<tool_use name="echo">{"x":1}</tool_use>';
+    let round = 0;
+    const { context, storageMessages } = createBase([], async function*() {
+      round += 1;
+      yield round <= 300 ? '<tool_use name="echo">{"x":' + String(round) + '}</tool_use>' : 'finished';
     });
-    context.agentToolLoop = { maxIterations: 1, textToolCallProtocolEnabled: true };
+    context.agentToolLoop = { textToolCallProtocolEnabled: true };
     registerHook('AgentStart', async () => ({ allowed: true }));
     registerHook('AgentStop', async (_ctx, data) => {
       stops.push(data);
       return { allowed: true };
     });
-
-    for await (
-      const _ of createAgentToolLoopRunner(context)({
-        conversationId: 'c-max',
-        message: 'hi',
-      })
-    ) {
-      /* drain */
+    for await (const _ of createAgentToolLoopRunner(context)({ conversationId: 'long-conversation', message: 'hi' })) {
+      // The deterministic provider finishes after 300 distinct tool calls.
     }
-
-    expect(stops).toEqual([{ conversationId: 'c-max', reason: 'max-iterations' }]);
-  });
+    expect(round).toBe(301);
+    expect(storageMessages.filter(message => message.role === 'tool')).toHaveLength(300);
+    expect(stops).toEqual([{ conversationId: 'long-conversation', reason: 'completed' }]);
+  }, 30_000);
 
   it('handles permission ask -> deny and persists denied tool result', async () => {
+    let responseRound = 0;
     const { context, storageMessages } = createBase([], async function*() {
-      yield '<tool_use name="echo">{"x":1}</tool_use>';
+      yield responseRound++ === 0 ? '<tool_use name="echo">{"x":1}</tool_use>' : 'done';
     });
     context.agentToolLoop = {
-      maxIterations: 2,
       textToolCallProtocolEnabled: true,
       toolPermissions: {
         default: 'allow',
@@ -231,10 +228,11 @@ describe('agentToolLoop branch coverage', () => {
   });
 
   it('lets PreToolUse request approval before registry tool execution', async () => {
+    let responseRound = 0;
     const { context, storageMessages } = createBase([], async function*() {
-      yield '<tool_use name="echo">{"x":1}</tool_use>';
+      yield responseRound++ === 0 ? '<tool_use name="echo">{"x":1}</tool_use>' : 'done';
     });
-    context.agentToolLoop = { maxIterations: 2, textToolCallProtocolEnabled: true };
+    context.agentToolLoop = { textToolCallProtocolEnabled: true };
     registerHook('PreToolUse', async () => ({ allowed: true, permissionAction: 'ask' }));
 
     const steps: AgentLoopStep[] = [];
@@ -265,7 +263,7 @@ describe('agentToolLoop branch coverage', () => {
         yield 'done';
       }
     });
-    context.agentToolLoop = { maxIterations: 2, textToolCallProtocolEnabled: true };
+    context.agentToolLoop = { textToolCallProtocolEnabled: true };
     context.tools.getTool = vi.fn().mockReturnValue(async (parameters: Record<string, unknown>) => {
       seenParameters.push(parameters);
       return { result: `x:${String(parameters.x)}` };
@@ -313,7 +311,7 @@ describe('agentToolLoop branch coverage', () => {
         round += 1;
         yield round === 1 ? '<tool_use name="echo">{"x":1}</tool_use>' : 'done';
       });
-      context.agentToolLoop = { maxIterations: 2, textToolCallProtocolEnabled: true };
+      context.agentToolLoop = { textToolCallProtocolEnabled: true };
       const execute = vi.fn(async () => ({ result: 'must-not-run' }));
       context.tools.getTool = vi.fn().mockReturnValue(execute);
       registerHook('PreToolUse', async () => ({
@@ -355,7 +353,7 @@ describe('agentToolLoop branch coverage', () => {
       round += 1;
       yield round === 1 ? '<tool_use name="echo">{"x":1}</tool_use>' : 'done';
     });
-    context.agentToolLoop = { maxIterations: 2, textToolCallProtocolEnabled: true };
+    context.agentToolLoop = { textToolCallProtocolEnabled: true };
     const execute = vi.fn(async () => ({ result: 'must-not-run' }));
     context.tools.getTool = vi.fn().mockReturnValue(execute);
     registerHook('PreToolUse', async () => ({
@@ -393,10 +391,10 @@ describe('agentToolLoop branch coverage', () => {
 <tool_use name="echo">{"x":1}</tool_use>
 </parallel_tool_calls>`;
       } else {
-        yield '<tool_use name="echo">{"x":1}</tool_use>';
+        yield round <= 3 ? '<tool_use name="echo">{"x":1}</tool_use>' : 'done';
       }
     });
-    context.agentToolLoop = { maxIterations: 4, doomLoopThreshold: 2, textToolCallProtocolEnabled: true };
+    context.agentToolLoop = { doomLoopThreshold: 2, textToolCallProtocolEnabled: true };
     const steps: AgentLoopStep[] = [];
     for await (
       const s of createAgentToolLoopRunner(context)({
@@ -424,11 +422,10 @@ describe('agentToolLoop branch coverage', () => {
     const execute = vi.fn(async () => ({ result: 'unchanged result' }));
     const { context, storageMessages } = createBase([], async function*() {
       page += 1;
-      yield `<tool_use name="echo">{"page":${page}}</tool_use>`;
+      yield page <= 4 ? `<tool_use name="echo">{"page":${page}}</tool_use>` : 'done';
     });
     context.tools.getTool = vi.fn().mockReturnValue(execute);
     context.agentToolLoop = {
-      maxIterations: 10,
       doomLoopThreshold: 3,
       doomLoopSameToolThreshold: 4,
       textToolCallProtocolEnabled: true,
@@ -525,7 +522,7 @@ describe('agentToolLoop branch coverage', () => {
         prompts: [],
         plugins: [...promptPlugins.keys()].map(toolId => ({ id: toolId, toolId })),
       });
-    context.agentToolLoop = { maxIterations: 3, fallbackRegistryTools };
+    context.agentToolLoop = { fallbackRegistryTools };
     const steps: AgentLoopStep[] = [];
     const run = async () => {
       for await (const step of createAgentToolLoopRunner(context)({ conversationId: 'mixed-batch', message: 'run tools', runId: `run-${requests}` })) steps.push(step);
@@ -650,7 +647,6 @@ describe('agentToolLoop branch coverage', () => {
         plugins: [{ toolId: 'doom-loop-plugin', id: 'p1', 'doom-loop-pluginParam': {} }],
       });
     context.agentToolLoop = {
-      maxIterations: 10,
       doomLoopThreshold: 3,
       fallbackRegistryTools: false,
       textToolCallProtocolEnabled: true,
@@ -722,7 +718,6 @@ describe('agentToolLoop branch coverage', () => {
         ],
       });
     context.agentToolLoop = {
-      maxIterations: 10,
       doomLoopThreshold: 3,
       doomLoopSameToolThreshold: 4,
       fallbackRegistryTools: true,

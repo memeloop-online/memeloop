@@ -148,6 +148,7 @@ function normalizeResolvedLoopProfile(value: unknown): LoopProfile {
       ? { systemPrompt: definition.systemPrompt }
       : {}),
     ...(tools ? { tools } : {}),
+    ...(Array.isArray(definition.agentTools) ? { agentTools: definition.agentTools as LoopProfile['agentTools'] } : {}),
     ...(modelConfig ? { modelConfig } : {}),
     ...(definition.agentFrameworkConfig && typeof definition.agentFrameworkConfig === 'object'
       ? { agentFrameworkConfig: definition.agentFrameworkConfig as LoopProfile['agentFrameworkConfig'] }

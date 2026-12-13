@@ -25,10 +25,14 @@ describe('resolveLoopProfileCapabilities', () => {
         'mcpForward',
         'spawnAgent',
         'ask-question',
+        'conversation_send',
+        'conversation_readMessages',
       ]),
     });
 
     expect(profile.id).toBe('memeloop:general-assistant');
+    expect(profile.tools).not.toContain('generateImage');
+    expect(profile.tools).not.toContain('updateAvatar');
     expect(profile.systemPrompt).toContain('Treat every host capability as optional');
     expect(profile.systemPrompt).not.toMatch(/wiki/i);
   });
@@ -45,7 +49,7 @@ describe('resolveLoopProfileCapabilities', () => {
       })
     ).toThrowError(expect.objectContaining({
       code: LOOP_PROFILE_TOOL_CAPABILITY_MISSING,
-      missingToolIds: ['ask-question', 'mcpForward'],
+      missingToolIds: ['ask-question', 'conversation_readMessages', 'conversation_send', 'mcpForward'],
     }));
 
     try {
@@ -70,6 +74,8 @@ describe('resolveLoopProfileCapabilities', () => {
         'mcpForward',
         'spawnAgent',
         'ask-question',
+        'conversation_send',
+        'conversation_readMessages',
       ]),
     });
 

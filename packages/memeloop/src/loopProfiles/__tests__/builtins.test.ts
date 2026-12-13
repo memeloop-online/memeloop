@@ -12,6 +12,8 @@ describe('built-in loop profile tool configuration', () => {
       'builtin:mcp-forward',
       'builtin:spawn-agent',
       'builtin:ask-question',
+      'builtin:conversation-send',
+      'builtin:conversation-inbox-read',
     ]);
     expect(defaultProfile?.agentTools?.map((tool) => tool.toolId)).toEqual([
       'mcpClient',

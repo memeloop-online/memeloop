@@ -166,7 +166,7 @@ function timelineActorText(
 
 function timelinePreviewText(
   record: OwnDescriptors,
-  key: 'summaryPreview' | 'preview',
+  key: 'summaryPreview' | 'preview' | 'turnConclusionPreview',
   state: { bytes: number },
   maximumBytes: number,
   allowEmpty: boolean,
@@ -192,7 +192,7 @@ function validateEntry(
   exactKeys(
     record,
     kind === 'message'
-      ? [...commonKeys, 'messageId', 'turnId', 'turnIndex', 'role', 'actorId', 'actorLabel', 'preview']
+      ? [...commonKeys, 'messageId', 'turnId', 'turnIndex', 'role', 'actorId', 'actorLabel', 'preview', 'turnConclusionPreview']
       : [...commonKeys, 'turnIndex', 'summaryPreview', 'compactedMessageCount', 'compactedTurnCount'],
     kind,
   );
@@ -234,6 +234,7 @@ function validateEntry(
       actorId: timelineActorText(record, 'actorId', state, maximumBytes),
       actorLabel: timelineActorText(record, 'actorLabel', state, maximumBytes),
       preview: timelinePreviewText(record, 'preview', state, maximumBytes, true),
+      ...(record.turnConclusionPreview === undefined ? {} : { turnConclusionPreview: timelinePreviewText(record, 'turnConclusionPreview', state, maximumBytes, true) }),
     };
     Object.freeze(result);
     ensureCanonicalValueWithinBudget(result, MAX_TIMELINE_MESSAGE_ENTRY_BYTES, 'message entry');

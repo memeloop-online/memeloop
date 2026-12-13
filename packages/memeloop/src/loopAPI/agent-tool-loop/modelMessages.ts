@@ -5,12 +5,18 @@ import { type PreparedModelRequest, prepareModelRequest, type ResolvedAgentModel
 import type { PortableLlmFilePart, PortableLlmJsonValue, PortableLlmMessage, PortableLlmToolDefinition } from '../../llm/request.js';
 import { PORTABLE_LLM_REQUEST_LIMITS } from '../../llm/request.js';
 import { promptConcatStream } from '../../promptUtilities/promptConcat.js';
+import { matchAllToolCallings } from '../../promptUtilities/responsePatternUtility.js';
 import type { PromptNode, PromptPluginConfig } from '../../promptUtilities/types.js';
 import { filterOldMessagesByDuration } from '../../promptUtilities/utilities.js';
+import { CONVERSATION_READ_TOOL_ID, CONVERSATION_SEND_TOOL_ID } from '../../tools/builtins/conversationInbox.js';
 import { GOAL_SYSTEM_PROMPT, GOAL_TOOL_ID, goalConfigSchema } from '../../tools/builtins/goal.js';
+import { GENERATE_IMAGE_TOOL_ID, UPDATE_AVATAR_TOOL_ID } from '../../tools/builtins/imageTools.js';
+import { defaultHostToolIds, disabledBuiltinToolIds } from '../../tools/defaultToolCapabilities.js';
 import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
+import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../../types.js';
 import type { LoopProfile } from '../types.js';
+import { compileConversationInboxModelContent } from './inboxModelContent.js';
 
 export type LlmRequestMessage = PortableLlmMessage;
 
@@ -70,7 +76,8 @@ async function buildLlmPromptProjection(
   const fw = definition.agentFrameworkConfig as
     | { prompts?: unknown[]; plugins?: unknown[] }
     | undefined;
-  const latestUser = [...history].reverse().find(message => message.role === 'user');
+  // Inbox deliveries are quoted conversation data, not a new user turn.
+  const latestUser = [...history].reverse().find(message => message.role === 'user' && message.metadata?.conversationInbox === undefined);
   const goal = inputText === undefined && latestUser && context.goals
     ? await context.goals.get(latestUser.conversationId)
     : null;
@@ -78,9 +85,10 @@ async function buildLlmPromptProjection(
     ? { id: 'builtin:goal', caption: 'Goal', role: 'system', text: GOAL_SYSTEM_PROMPT }
     : undefined;
   const maxHistoryAgeMs = context.agentToolLoop?.maxHistoryAgeMs ?? 0;
+  const modelHistory = history.filter(message => !message.parts.some(part => (part.type === 'tool-call' || part.type === 'tool-result') && part.parentCallId !== undefined));
   const historyForPrompt = maxHistoryAgeMs > 0
-    ? filterOldMessagesByDuration(history, maxHistoryAgeMs)
-    : history;
+    ? filterOldMessagesByDuration(modelHistory, maxHistoryAgeMs)
+    : modelHistory;
   const historyMessages: PortableLlmMessage[] = [];
   const historyProvenance: PromptPreviewEntryProvenance[] = [];
   const attachmentBudget = { totalBytes: 0 };
@@ -239,12 +247,34 @@ export async function prepareAgentModelRequest(
   const messagesWithInput = options.inputText === undefined
     ? messages
     : [...messages, { role: 'user' as const, content: options.inputText }];
-  const toolNames = definition.tools.filter(name => name !== GOAL_TOOL_ID);
+  const workflowCapabilities = context.workflowCapabilities ??
+    await context.loopRegistry?.getLoop(definition.loopId ?? definition.agentFrameworkID ?? 'agent-tool-loop')?.resolveCapabilities?.({
+      profile: definition,
+      scriptPolicy: context.loopScriptPolicy,
+    }) ?? {};
+  const disabledTools = disabledBuiltinToolIds(definition);
+  const imageGenerationAvailable = context.imageTools !== undefined && (await context.imageTools.canGenerateImage?.() ?? true);
+  const toolNames = [...new Set([...definition.tools, ...defaultHostToolIds(definition, { ...context, workflowCapabilities })])].filter(name =>
+    name !== GOAL_TOOL_ID && !disabledTools.has(name) &&
+    (name !== GENERATE_IMAGE_TOOL_ID || imageGenerationAvailable) &&
+    (name !== UPDATE_AVATAR_TOOL_ID || context.imageTools !== undefined) &&
+    (context.conversationInbox !== undefined || (name !== CONVERSATION_SEND_TOOL_ID && name !== CONVERSATION_READ_TOOL_ID))
+  );
   if (projection.goalScoped) toolNames.push(GOAL_TOOL_ID);
   const tools = mergeModelToolDefinitions(
     buildModelToolDefinitions(context, toolNames),
-    projection.modelTools,
+    projection.modelTools.filter(tool =>
+      !disabledTools.has(tool.name) &&
+      (tool.name !== GENERATE_IMAGE_TOOL_ID || imageGenerationAvailable) &&
+      (tool.name !== UPDATE_AVATAR_TOOL_ID || context.imageTools !== undefined)
+    ),
   );
+  if (
+    tools.some(tool => context.tools.canCallFromScript?.(tool.name) === true) && context.tools.hasTool?.(RUN_TOOL_SCRIPT_ID) &&
+    !tools.some(tool => tool.name === RUN_TOOL_SCRIPT_ID)
+  ) {
+    tools.push(...buildModelToolDefinitions(context, [RUN_TOOL_SCRIPT_ID]));
+  }
   const prepared = prepareModelRequest({
     route: options.route,
     messages: messagesWithInput,
@@ -280,7 +310,7 @@ function buildModelToolDefinitions(
   toolNames: readonly string[],
 ) {
   return toolNames.map(name => {
-    const registeredSchema = name === GOAL_TOOL_ID ? goalConfigSchema : context.tools.getToolParameterSchema?.(name);
+    const registeredSchema = name === GOAL_TOOL_ID ? goalConfigSchema : name === RUN_TOOL_SCRIPT_ID ? runToolScriptSchema : context.tools.getToolParameterSchema?.(name);
     return {
       name,
       inputSchema: registeredSchema === undefined
@@ -328,16 +358,47 @@ async function chatMessageToModelMessage(
       ].join('\n'),
     };
   }
-  const parts = getChatMessageParts(message);
+  if (message.role === 'user') {
+    const inboxContent = compileConversationInboxModelContent(message.metadata?.conversationInbox);
+    if (inboxContent !== undefined) return { role: 'user', content: inboxContent };
+  }
+  const savedParts = getChatMessageParts(message);
+  // Older text-protocol turns saved the tool results but omitted structured
+  // assistant calls. Recover the deterministic IDs in the model projection;
+  // reconciliation below retains only calls with actual saved results.
+  const legacyCalls = message.role === 'assistant' && context.agentToolLoop?.textToolCallProtocolEnabled === true &&
+      !savedParts.some(part => part.type === 'tool-call')
+    ? matchAllToolCallings(message.content).calls.map((call, index) => ({
+      type: 'tool-call' as const,
+      toolCallId: `${message.messageId}:text:${index}`,
+      toolName: call.toolId,
+      arguments: call.parameters,
+    }))
+    : [];
+  const parts = [...savedParts, ...legacyCalls];
   if (message.role === 'tool') {
+    const localImages: (AttachmentReference & { localPath?: string })[] = [];
+    for (const part of parts) {
+      if (part.type !== 'attachment' || !part.attachment.mimeType.startsWith('image/')) continue;
+      const localPath = await context.imageTools?.resolveLocalImagePath?.({ conversationId: message.conversationId, contentHash: part.attachment.contentHash }, { signal });
+      signal?.throwIfAborted();
+      localImages.push({ ...part.attachment, ...(localPath ? { localPath } : {}) });
+    }
     const results = parts.filter(part => part.type === 'tool-result').map(part => {
       if (!part.toolCallId) throw new Error('tool result is missing its toolCallId');
       const payload = part.payload;
+      // This device-local projection is never written back to the synced ChatMessage.
+      const localImageResult = localImages.length > 0
+        ? {
+          type: part.isError ? 'error-text' as const : 'text' as const,
+          value: (payload === undefined ? part.result : JSON.stringify(payload)) + '\nImage attachments on this device: ' + JSON.stringify(localImages),
+        }
+        : undefined;
       return {
         type: 'tool-result' as const,
         toolCallId: part.toolCallId,
         toolName: part.toolName,
-        output: payload === undefined
+        output: localImageResult ?? (payload === undefined
           ? {
             type: part.isError ? 'error-text' as const : 'text' as const,
             value: part.result,
@@ -345,7 +406,7 @@ async function chatMessageToModelMessage(
           : {
             type: part.isError ? 'error-json' as const : 'json' as const,
             value: payload as PortableLlmJsonValue,
-          },
+          }),
       };
     });
     if (results.length === 0) throw new Error('tool message has no structured tool results');
@@ -375,6 +436,15 @@ async function chatMessageToModelMessage(
         input: part.arguments as PortableLlmJsonValue,
       });
     } else if (part.type === 'attachment') {
+      if (context.imageTools && part.attachment.mimeType.startsWith('image/')) {
+        const localPath = await context.imageTools.resolveLocalImagePath?.({ conversationId: message.conversationId, contentHash: part.attachment.contentHash }, { signal });
+        signal?.throwIfAborted();
+        content.push({
+          type: 'text',
+          text: 'Image attachment reference for tools: ' +
+            JSON.stringify({ contentHash: part.attachment.contentHash, filename: part.attachment.filename, ...(localPath ? { localPath } : {}) }),
+        });
+      }
       content.push(await attachmentToModelPart(context, part.attachment, attachmentBudget, signal));
     } else if (part.type === 'tool-result') {
       throw new Error('tool-result parts require role=tool');

@@ -137,6 +137,9 @@ export function registerFileTools(
       fileToolSchemas[FILE_TAIL_ID],
       'read',
     ));
+    for (const id of [FILE_READ_ID, FILE_WRITE_ID, FILE_LIST_ID, FILE_SEARCH_ID, FILE_TAIL_ID]) {
+      registry.setToolScriptAccess?.(id, true);
+    }
   } catch (error) {
     disposeOwnedToolRegistrations(cleanups);
     throw error;

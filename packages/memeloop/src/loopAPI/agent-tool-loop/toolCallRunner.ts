@@ -1,4 +1,4 @@
-import { type DetailReference } from '../../conversation/index.js';
+import { type AttachmentReference, type DetailReference } from '../../conversation/index.js';
 import type { AgentOrchestrationClient, OrchestrationResourceReference } from '../../orchestration/client.js';
 import { reconcileUnknownEffect } from '../../orchestration/drivers/unknownEffect.js';
 import { OrchestrationError } from '../../orchestration/errors.js';
@@ -14,10 +14,11 @@ import { appendLocalMessageEvent } from './localMessageEvent.js';
 import { evaluateToolProgressGuard, observeToolProgress, type ToolProgressGuardState } from './toolProgressGuard.js';
 import type { PendingToolCall } from './toolUseGate.js';
 
-type ToolRunRow = {
+export type ToolRunRow = {
   text: string;
   isError: boolean;
   payload?: unknown;
+  attachments?: AttachmentReference[];
   detailRef?: DetailReference;
   awaitSessionId?: string;
 };
@@ -250,6 +251,7 @@ function canonicalToolRunRow(raw: unknown): ToolRunRow {
   const canonical = canonicalizeToolResult(raw);
   return {
     text: canonical.summary,
+    ...(canonical.attachments === undefined ? {} : { attachments: canonical.attachments }),
     isError: canonical.isError,
     ...(canonical.payload === undefined ? {} : { payload: canonical.payload }),
     ...(canonical.detailRef === undefined ? {} : { detailRef: canonical.detailRef }),
@@ -257,7 +259,7 @@ function canonicalToolRunRow(raw: unknown): ToolRunRow {
   };
 }
 
-async function executeWithGuards(
+export async function executeWithGuards(
   context: AgentFrameworkContext,
   conversationId: string,
   recentToolCalls: string[],
@@ -323,6 +325,7 @@ async function persistToolResult(
           ...(row.payload === undefined ? {} : { payload: row.payload }),
           ...(row.detailRef === undefined ? {} : { detailRef: row.detailRef }),
         },
+        ...(row.attachments ?? []).map(attachment => ({ type: 'attachment' as const, attachment })),
       ],
       ...(row.detailRef === undefined ? {} : { detailRef: row.detailRef }),
       metadata: {
@@ -416,6 +419,7 @@ export async function* runRegistryToolCalls(options: {
   guardAlreadyChecked?: boolean;
   signal?: AbortSignal;
   runId?: string;
+  executeCall?: (call: PendingToolCall, invocation: ToolInvocationContext) => Promise<ToolRunRow>;
 }): AsyncGenerator<AgentLoopStep, void, unknown> {
   const {
     context,
@@ -474,7 +478,7 @@ export async function* runRegistryToolCalls(options: {
         async (call, callIndex): Promise<CompletedToolCall> => ({
           call,
           callIndex,
-          ...(await executeWithGuards(context, conversationId, recentToolCalls, call, invocation)),
+          ...(await (options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation))),
         }),
       ),
     );
@@ -524,7 +528,7 @@ export async function* runRegistryToolCalls(options: {
   const results: CompletedToolCall[] = [];
   for (const [callIndex, call] of calls.entries()) {
     signal?.throwIfAborted();
-    const row = await executeWithGuards(context, conversationId, recentToolCalls, call, invocation);
+    const row = await (options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation));
     const completed = { call, callIndex, ...row };
     results.push(completed);
     yield toolStep(completed, false);

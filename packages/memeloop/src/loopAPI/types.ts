@@ -71,6 +71,7 @@ export type AgentLoopGenerator = AsyncIterable<AgentLoopStep>;
 
 /** Features explicitly supported by a loaded MJS workflow. */
 export interface LoopScriptCapabilities {
+  readonly inbox?: boolean;
   readonly goal?: boolean;
   readonly composerActions?: readonly WorkflowComposerAction[];
 }

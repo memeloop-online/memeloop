@@ -1,12 +1,14 @@
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import LibraryBooksIcon from '@mui/icons-material/LibraryBooks';
-import PersonIcon from '@mui/icons-material/Person';
-import SmartToyIcon from '@mui/icons-material/SmartToy';
-import { Alert, Avatar, Box, Button, Chip, CircularProgress, Collapse, Paper, styled } from '@mui/material';
+import { Alert, Box, Button, Chip, CircularProgress, Collapse, Paper, styled } from '@mui/material';
 import React, { useMemo } from 'react';
+import { hasVisibleMessageBody } from '../messageIdentityVisibility.js';
+import { isIncomingConversationMessage, resolveMessageParticipants } from '../participants.js';
 import { DetailReferencePanel } from './DetailReferencePanel.js';
 import { MessageEditor, type MessageEditorLabels } from './MessageEditor.js';
 import { MessageToolbar } from './MessageToolbar.js';
+import { ParticipantIdentity } from './ParticipantIdentity.js';
+import type { ToolWorkLabels } from './toolWorkLabels.js';
 import { isToolMessage } from './workDisclosureModel.js';
 
 import { MessageContent } from '../content/MessageContent.js';
@@ -429,23 +431,11 @@ const AgentContainer = styled(Box, {
   transition: opacity 0.3s ease-in-out;
 `;
 
-function MessageAvatar({ isUser }: { isUser: boolean }) {
-  return (
-    <Avatar
-      sx={{
-        backgroundColor: (theme) => (isUser ? theme.palette.primary.main : theme.palette.grey[400]),
-        color: (theme) => (isUser ? theme.palette.primary.contrastText : theme.palette.getContrastText(theme.palette.grey[400])),
-      }}
-    >
-      {isUser ? <PersonIcon /> : <SmartToyIcon />}
-    </Avatar>
-  );
-}
-
-export interface MemeLoopMessageLabels extends MessageContentLabels {
+export interface MemeLoopMessageLabels extends MessageContentLabels, Partial<ToolWorkLabels> {
   workSteps?: (count: number) => string;
   toolSteps?: (count: number) => string;
   toolOutput?: string;
+  toolInput?: string;
   editing?: Partial<MessageEditorLabels>;
   attachmentAlt: string;
   attachmentLoadFailed: string;
@@ -488,6 +478,7 @@ export const defaultLabels: MemeLoopMessageLabels = {
   error: 'Error',
   toolResult: 'Tool result',
   toolOutput: 'Result',
+  toolInput: 'Command / arguments',
   toolCall: toolName => `Tool call: ${toolName}`,
   truncated: (count, capability) =>
     `Message shortened for display (${String(count)} characters).${
@@ -633,6 +624,8 @@ function ReasoningPanel({
 // ── Main component ───────────────────────────────────────────────────────────
 
 export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
+  conversationId,
+  participants,
   message,
   editing,
   editingDisabled,
@@ -660,7 +653,8 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
     exportAbortControllerReference.current = undefined;
   }, []);
   const labels = { ...defaultLabels, ...labelOverrides };
-  const isUser = message.role === 'user';
+  const incomingConversation = isIncomingConversationMessage(message);
+  const isUser = message.role === 'user' && !incomingConversation;
   const file = useMemo(() => getFileAttachment(message), [message]);
   const hydrationEnabled = !file && !!loadVisibleAttachments && messageNeedsVisibleAttachmentHydration(message);
   const { error: attachmentHydrationError, hydration, reportError: reportAttachmentHydrationError, rootReference } = useVisibleAttachmentHydration(
@@ -684,6 +678,7 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
   const wikiTiddlers = useMemo(() => getWikiTiddlers(message), [message]);
   const hasAttachments = !!(file || hydration?.attachments.length || wikiTiddlers.length > 0);
 
+  const hasBody = hasVisibleMessageBody(message, isStreaming) || hasAttachments;
   const content = (
     <>
       {hasAttachments && (
@@ -713,8 +708,8 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
         active={detailDisplayActive}
         onActivate={onActivateDetailDisplay}
         preview={(
-          isUser || message.content.trim().length > 0 ||
-          (messageReasoningProjection(message) === undefined && !(message.role === 'assistant' && isToolMessage(message))) ||
+          isUser || hasBody ||
+          (message.role !== 'assistant' && messageReasoningProjection(message) === undefined && !isToolMessage(message)) ||
           message.presentations?.some(presentation => !presentation.truncated) === true
         ) && (
           <Box data-testid={!isUser && isStreaming ? 'assistant-streaming-text' : undefined}>
@@ -778,7 +773,7 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
     : (
       <>
         {renderUserSurface(content)}
-        <MessageToolbar>{renderTurnActions?.(message)}</MessageToolbar>
+        <MessageToolbar>{!incomingConversation && renderTurnActions?.(message)}</MessageToolbar>
       </>
     );
 
@@ -796,10 +791,21 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
         <Box sx={{ minWidth: 0 }}>
           {expired ? <ExpiredRoot>{editableContent}</ExpiredRoot> : editableContent}
         </Box>
-        <MessageAvatar isUser />
+        {hasBody && resolveMessageParticipants(message, participants).map(participant => (
+          <ParticipantIdentity
+            key={(conversationId ?? message.conversationId) + ':' + participant.id}
+            conversationId={conversationId ?? message.conversationId}
+            participant={participant}
+            participants={participants}
+            onError={onOperationError}
+            onObserverError={onObserverError}
+          />
+        ))}
       </Root>
     );
   }
+
+  if (isStreaming && !hasBody && !messageReasoningProjection(message) && !isToolMessage(message)) return null;
 
   return (
     <Root
@@ -810,13 +816,22 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
       data-memeloop-message-id={message.messageId}
       data-memeloop-turn-id={message.turnId}
     >
-      <MessageAvatar isUser={false} />
+      {hasBody && resolveMessageParticipants(message, participants).map(participant => (
+        <ParticipantIdentity
+          key={(conversationId ?? message.conversationId) + ':' + participant.id}
+          conversationId={conversationId ?? message.conversationId}
+          participant={participant}
+          participants={participants}
+          onError={onOperationError}
+          onObserverError={onObserverError}
+        />
+      ))}
       <AgentContainer
         $expired={expired}
-        data-testid={message.role === 'assistant' ? 'assistant-message' : undefined}
+        data-testid={incomingConversation ? 'incoming-conversation-message' : message.role === 'assistant' ? 'assistant-message' : undefined}
       >
         {content}
-        <MessageToolbar>{renderTurnActions?.(message)}</MessageToolbar>
+        <MessageToolbar>{!incomingConversation && renderTurnActions?.(message)}</MessageToolbar>
       </AgentContainer>
     </Root>
   );

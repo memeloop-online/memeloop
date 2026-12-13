@@ -178,7 +178,9 @@ function isLoopScriptCapabilities(value: unknown): value is LoopScriptCapabiliti
   try {
     const prototype = Reflect.getPrototypeOf(value);
     if (prototype !== null && prototype !== Object.prototype) return false;
-    if (Reflect.ownKeys(value).some(key => key !== 'goal' && key !== 'composerActions')) return false;
+    if (Reflect.ownKeys(value).some(key => key !== 'goal' && key !== 'inbox' && key !== 'composerActions')) return false;
+    const inbox = readDataProperty(value, 'inbox');
+    if (inbox === undefined || (inbox.present && typeof inbox.value !== 'boolean')) return false;
     const goal = readDataProperty(value, 'goal');
     const supportsGoal = goal?.present === true && goal.value === true;
     const actions = readDataProperty(value, 'composerActions');
@@ -216,6 +218,7 @@ function readExportedCapabilities(moduleExports: unknown): LoopScriptCapabilitie
   if (!isLoopScriptCapabilities(candidate)) throw new TypeError('Invalid agent workflow capabilities.');
   return Object.freeze({
     ...(candidate.goal === undefined ? {} : { goal: candidate.goal }),
+    ...(candidate.inbox === undefined ? {} : { inbox: candidate.inbox }),
     ...(candidate.composerActions === undefined ? {} : {
       composerActions: Object.freeze(
         candidate.composerActions.map(({ id, kind, label, fieldLabel, description, handler }) =>

@@ -96,6 +96,7 @@ export {
   messageCursor,
   normalizeMessagePageLimit,
   projectConversationMessageForList,
+  boundConversationMessageProjectionForList,
   projectTransientConversationMessageForList,
   readConversationFullContentMessagePage,
   readConversationMessagePage,
@@ -146,3 +147,15 @@ export { readConversationToolActivity } from './storage/toolActivity.js';
 export type { ConversationToolActivity } from './storage/toolActivity.js';
 export type * from './types.js';
 export * from './userMessageAdmission.js';
+
+export { createAttachmentImageToolHost } from './tools/attachmentImageToolHost.js';
+export type { AttachmentImageToolHostOptions, ImageGenerationProviderInput } from './tools/attachmentImageToolHost.js';
+
+export { isConversationInboxDisabled } from './tools/defaultToolCapabilities.js';
+
+export * from './conversation/sqliteMessageDetail.js';
+export * from './conversation/messageDetail.js';
+
+export * from './conversation/turnConclusion.js';
+
+export { lightweightToolListProjectionSql } from './storage/toolListProjection.js';

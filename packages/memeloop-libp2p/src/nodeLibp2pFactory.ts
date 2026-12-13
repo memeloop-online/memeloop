@@ -29,6 +29,7 @@ export const createNodeLibp2p: Libp2pNodeFactory = async (options) => {
     ...(options.enableMdns ? [mdns({ serviceTag: 'memeloop' })] : []),
   ];
   return await createLibp2p({
+    nodeInfo: { userAgent: options.agentVersion },
     connectionManager: { addressSorter: preferredDialAddressSorter(options.isPreferredDialAddress) },
     privateKey: options.privateKey,
     addresses: {

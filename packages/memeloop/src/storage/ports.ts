@@ -1,5 +1,6 @@
 import type { AgentDefinition, AgentInstanceMeta } from '../agent/types.js';
 import type { AttachmentReference, ChatMessage, ConversationCompactionEvent, ConversationEvent, ConversationEventCursor, ConversationEventDraft } from '../conversation/index.js';
+import type { MessageDetailPageRequest, MessageDetailTextPage } from '../conversation/messageDetail.js';
 import type { CanonicalJsonValue } from '../encoding/canonicalJson.js';
 import type { IMChannelBinding } from '../im/protocol.js';
 import type { ConversationMeta } from '../sync/protocol.js';
@@ -329,6 +330,8 @@ export interface ConversationTimelineMessageEntry extends ConversationTimelineEn
   actorId: string;
   actorLabel: string;
   preview: string;
+  /** Final AI body after the turn's last tool activity. Empty means no conclusion; absent is a legacy source. */
+  turnConclusionPreview?: string;
 }
 
 /** A visible semantic compaction summary; coverage-only checkpoints never appear. */
@@ -506,6 +509,8 @@ export interface ConversationEventStore {
     callOptions?: ConversationReadCallOptions,
   ): Promise<ConversationMessageIdentity | null>;
   /** Bounded persisted canonical-JSON byte range for detail/export streaming. */
+  readMessageDetailPage?(request: MessageDetailPageRequest, options?: ConversationReadCallOptions): Promise<MessageDetailTextPage | null>;
+
   readMessageDetailRange?(
     conversationId: string,
     messageId: string,
@@ -557,6 +562,15 @@ export interface ConversationEventStore {
 
 /** Conversation directory/metadata rows (sync and peer metadata). */
 export interface ConversationDirectoryStore {
+  /** Atomically replace a title only while its original persisted event and text still match. */
+  setConversationTitleIfUnchanged?(input: {
+    conversationId: string;
+    expectedTitle: string;
+    expectedTitleEventId: string;
+    title: string;
+    shortName?: string;
+    originNodeId: string;
+  }): Promise<boolean>;
   upsertConversationMetadata(meta: ConversationMeta): Promise<void>;
   /** Read the conversation metadata row used to resolve `definitionId`. */
   getConversationMeta(

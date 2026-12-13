@@ -3,15 +3,20 @@ import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutlineOutlined';
 import { Box, CircularProgress, styled, Typography } from '@mui/material';
 import React, { useState } from 'react';
+import type { MemeLoopParticipants } from '../participants.js';
+import { ToolConversationIdentity } from './ToolConversationIdentity.js';
+import { defaultToolWorkLabels, toolCardTitle } from './toolWorkLabels.js';
 
 import { MarkdownMessage } from '../content/MarkdownMessage.js';
 import { MessageContent } from '../content/MessageContent.js';
 import { getDisplayTruncation } from '../displayBounds.js';
-import { formatToolArgumentPreview, formatToolArguments } from '../toolArguments.js';
+import { formatToolArgumentPreview, formatToolArguments, formatToolResultDetail } from '../toolArguments.js';
 import type { MemeLoopMessageProps } from '../types.js';
 import { DetailReferencePanel } from './DetailReferencePanel.js';
 import { defaultLabels, type MemeLoopMessageLabels } from './MemeLoopMessage.js';
-import { needsReply, type ToolEntry } from './workDisclosureModel.js';
+import type { ToolHistory } from './toolHistory.js';
+import { ToolHistoryControls } from './ToolHistoryControls.js';
+import { toolConversationReferences, type ToolEntry, toolNeedsReply, type ToolWorkNavigation } from './workDisclosureModel.js';
 
 const Card = styled('details')(({ theme }) => ({
   minWidth: 0,
@@ -51,12 +56,17 @@ function toolInputSummary(input: string | undefined): string {
   }
 }
 
-type CardProps = Pick<MemeLoopMessageProps, 'loadMessageDetail' | 'toolResultRenderers' | 'onOperationError' | 'onObserverError' | 'onActivateDetailDisplay'> & {
-  entry: ToolEntry;
-  labels?: Partial<MemeLoopMessageLabels>;
-  activeDetailMessageId?: string;
-  isRunning: boolean;
-};
+type CardProps =
+  & Pick<MemeLoopMessageProps, 'loadMessageDetail' | 'toolResultRenderers' | 'onOperationError' | 'onObserverError' | 'onActivateDetailDisplay'>
+  & ToolWorkNavigation
+  & {
+    entry: ToolEntry;
+    history?: ToolHistory;
+    participants?: MemeLoopParticipants;
+    labels?: Partial<MemeLoopMessageLabels>;
+    activeDetailMessageId?: string;
+    isRunning: boolean;
+  };
 
 export function ToolCallCard({
   entry,
@@ -68,12 +78,15 @@ export function ToolCallCard({
   onActivateDetailDisplay,
   activeDetailMessageId,
   isRunning,
+  onOpenToolConversation,
+  history,
+  participants,
 }: CardProps) {
-  const labels = { ...defaultLabels, ...overrides };
+  const labels = { ...defaultToolWorkLabels, ...defaultLabels, ...overrides };
   const call = entry.call;
   const input = call?.activity ?? entry.results[0]?.activity;
   const [manualOpen, setManualOpen] = useState<boolean>();
-  const open = manualOpen ?? entry.results.some(({ row }) => needsReply(row.message));
+  const open = manualOpen ?? toolNeedsReply(entry);
   const formattedInput = open && (input?.input !== undefined
     ? formatToolArgumentPreview(input.input)
     : formatToolArguments(entry.results[0]?.row.message.metadata?.toolParameters));
@@ -92,6 +105,8 @@ export function ToolCallCard({
   return (
     <Card
       data-testid='tool-disclosure'
+      data-memeloop-history-anchor={entry.key}
+      data-tool-call-id={call?.activity.callId ?? entry.unloadedCallId}
       data-memeloop-message-id={firstResult?.messageId ?? call?.row.message.messageId}
       data-memeloop-turn-id={firstResult?.turnId ?? call?.row.message.turnId}
       open={open}
@@ -103,28 +118,64 @@ export function ToolCallCard({
     >
       <summary>
         <ChevronRightIcon className='tool-chevron' fontSize='small' color='action' />
-        <Typography variant='body2' sx={{ fontWeight: 600 }} noWrap>{entry.name ?? labels.toolResult}</Typography>
-        <Typography component='span' variant='caption' color='text.secondary' sx={{ flex: 1 }} noWrap>{toolInputSummary(input?.input)}</Typography>
+        <Typography variant='body2' sx={{ fontWeight: 600 }} noWrap>{toolCardTitle(entry, labels, labels.toolResult)}</Typography>
+        <Typography component='span' variant='caption' color='text.secondary' sx={{ flex: 1 }} noWrap>
+          {entry.children?.length
+            ? '· ' + (history?.hasMoreBefore || history?.hasMoreAfter ? labels.loadedToolCalls(entry.children.length) : labels.directToolCalls(entry.children.length))
+            : toolInputSummary(input?.input)}
+        </Typography>
         {status}
       </summary>
       {open && (
-        <Box sx={{ borderTop: 1, borderColor: 'divider', '& > * + *': { borderTop: 1, borderColor: 'divider' } }}>
-          {inputMessage && input?.inputTruncated
-            ? (
-              <DetailReferencePanel
-                message={inputMessage}
+        <ToolHistoryControls history={entry.unloadedCallId || entry.children?.length ? history : undefined} labels={labels}>
+          {(inputPreview || input?.inputTruncated) && (
+            <Box role='group' aria-label={labels.toolInput} sx={{ minWidth: 0 }}>
+              {inputMessage && input?.inputTruncated
+                ? (
+                  <DetailReferencePanel
+                    message={inputMessage}
+                    labels={labels}
+                    loadMessageDetail={loadMessageDetail}
+                    toolInput={{ name: input.name, callId: input.callId, index: call?.index ?? 0 }}
+                    preview={inputPreview}
+                    autoLoad
+                    renderDetail={text => formatToolArgumentPreview(text)}
+                    onOperationError={onOperationError}
+                    onObserverError={onObserverError}
+                  />
+                )
+                : inputPreview}
+            </Box>
+          )}
+          {toolConversationReferences(entry).map(reference => (
+            <ToolConversationIdentity
+              key={JSON.stringify(reference)}
+              reference={reference}
+              participants={participants}
+              onOpenToolConversation={onOpenToolConversation}
+              onError={onOperationError}
+              onObserverError={onObserverError}
+            />
+          ))}
+          {entry.children?.map(child => (
+            <Box key={child.key} sx={{ paddingInlineStart: 2, paddingBlock: 0.5 }}>
+              <ToolCallCard
+                entry={child}
+                history={history}
+                participants={participants}
                 labels={labels}
+                isRunning={isRunning}
                 loadMessageDetail={loadMessageDetail}
-                toolInput={{ name: input.name, callId: input.callId, index: call?.index ?? 0 }}
-                preview={inputPreview}
-                active={activeDetailMessageId === inputMessage.messageId}
-                onActivate={onActivateDetailDisplay}
+                toolResultRenderers={toolResultRenderers}
                 onOperationError={onOperationError}
                 onObserverError={onObserverError}
+                onActivateDetailDisplay={onActivateDetailDisplay}
+                activeDetailMessageId={activeDetailMessageId}
+                onOpenToolConversation={onOpenToolConversation}
               />
-            )
-            : inputPreview}
-          {entry.results.map(({ row, activity }) => {
+            </Box>
+          ))}
+          {entry.results.map(({ row, activity }, resultIndex) => {
             const message = row.message;
             const truncation = getDisplayTruncation(message);
             const renderResult = entry.name === 'wiki-search' && !activity?.isError && message.metadata?.isError !== true
@@ -142,22 +193,23 @@ export function ToolCallCard({
               </TextPane>
             );
             return (
-              <DetailReferencePanel
-                key={message.messageId}
-                message={message}
-                labels={labels}
-                loadMessageDetail={truncation?.contentTruncated ? loadMessageDetail : undefined}
-                toolResult
-                renderDetail={renderResult}
-                preview={preview}
-                active={activeDetailMessageId === message.messageId}
-                onActivate={onActivateDetailDisplay}
-                onOperationError={onOperationError}
-                onObserverError={onObserverError}
-              />
+              <Box key={`${message.messageId}:${resultIndex}`} sx={{ minWidth: 0 }}>
+                <Typography variant='caption' color='text.secondary' sx={{ fontWeight: 600, px: 1.5 }}>{labels.toolOutput}</Typography>
+                <DetailReferencePanel
+                  message={message}
+                  labels={labels}
+                  loadMessageDetail={truncation?.contentTruncated ? loadMessageDetail : undefined}
+                  toolResult
+                  renderDetail={renderResult ?? formatToolResultDetail}
+                  preview={preview}
+                  autoLoad
+                  onOperationError={onOperationError}
+                  onObserverError={onObserverError}
+                />
+              </Box>
             );
           })}
-        </Box>
+        </ToolHistoryControls>
       )}
     </Card>
   );

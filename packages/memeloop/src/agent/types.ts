@@ -99,7 +99,7 @@ export interface AgentDefinition {
   // JSON Schema object; kept as unknown to avoid tight coupling
   promptSchema?: unknown;
   /**
-   * TidGi-Desktop / memeloop：prompt 树、插件、maxIterations 等（结构见 memeloop prompt 类型）
+   * TidGi-Desktop / memeloop：prompt 树、插件等（结构见 memeloop prompt 类型）
    * Typed as `AgentFrameworkConfig` so all hosts share a single canonical shape.
    */
   agentFrameworkConfig?: AgentFrameworkConfig;

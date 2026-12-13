@@ -52,7 +52,7 @@ function runtimeContext(options: {
       network: { start: async () => undefined, stop: async () => undefined },
       localNodeId: 'runtime-plugin-test-node',
       loopRegistry: options.loopRegistry,
-      agentToolLoop: { maxIterations: 16 },
+      agentToolLoop: {},
     },
   };
 }

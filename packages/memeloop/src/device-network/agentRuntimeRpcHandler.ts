@@ -1,4 +1,5 @@
 import type { ConversationEditingPort } from '../agent-management/conversationEditing.js';
+import type { ConversationInboxSend } from '../agent-management/conversationInbox.js';
 import type { GoalClient } from '../agent-management/goal.js';
 import type { AgentDefinition } from '../agent/types.js';
 import type { ChatMessage, ConversationMessageEvent, ConversationTombstoneEvent } from '../conversation/index.js';
@@ -19,6 +20,7 @@ import type {
   GetFullContentMessagePageOptions,
   GetMessagePageOptions,
 } from '../storage/ports.js';
+import type { ImageToolHost } from '../tools/builtins/imageTools.js';
 import type { FullAgentStorage } from '../types.js';
 import {
   AGENT_DEVICE_RPC_LIMITS,
@@ -93,10 +95,17 @@ export interface AgentRuntimeRpcRetryTurnResult {
 }
 
 export interface AgentRuntimeDeviceRpcHandlerOptions {
-  runtime: Pick<MemeLoopRuntime, 'createAgent' | 'sendMessage' | 'getRunStatus' | 'cancelRun'>;
+  runtime: Pick<MemeLoopRuntime, 'createAgent' | 'sendMessage' | 'continueConversation' | 'getRunStatus' | 'cancelRun'>;
   storage: AgentRuntimeRpcStorage;
   /** Existing durable edit store; fork publication must be atomic and idempotent. */
   conversationEditing?: ConversationEditingPort;
+  imageTools?: Pick<ImageToolHost, 'uploadAvatar'>;
+  /** The authenticated host's existing inbox and bounded conversation search; never a separate mobile queue. */
+  conversationInbox?: {
+    deliver?(input: { requestId: string; sourceConversationId: string; recipientConversationIds: readonly string[]; text: string }): Promise<void>;
+    send(input: ConversationInboxSend): Promise<unknown>;
+    search(input: { conversationId: string; query: string; limit: number; signal?: AbortSignal }): Promise<{ conversationId: string; title: string }[]>;
+  };
   promptPreview?: AgentPromptInspectionHost;
   conversationModelParameters?: ConversationModelParametersHost;
   conversationWorkflowCapabilities?: ConversationWorkflowCapabilitiesHost;
@@ -156,6 +165,7 @@ const RPC_METHOD_PERMISSION: Readonly<Record<string, AgentRuntimeRpcPermission>>
   [AGENT_DEVICE_RPC_METHODS.create]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.send]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.runTurn]: 'agent.execute',
+  [AGENT_DEVICE_RPC_METHODS.continueConversation]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.getRunStatus]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.cancel]: 'agent.cancel',
   [AGENT_DEVICE_RPC_METHODS.deleteTurn]: 'agent.cancel',
@@ -164,6 +174,10 @@ const RPC_METHOD_PERMISSION: Readonly<Record<string, AgentRuntimeRpcPermission>>
   [AGENT_DEVICE_RPC_METHODS.getConversationMeta]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.getMainConversation]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.setMainConversation]: 'agent.execute',
+  [AGENT_DEVICE_RPC_METHODS.setConversationAvatar]: 'agent.execute',
+  [AGENT_DEVICE_RPC_METHODS.deliverConversationMention]: 'agent.execute',
+  [AGENT_DEVICE_RPC_METHODS.sendConversationInbox]: 'agent.execute',
+  [AGENT_DEVICE_RPC_METHODS.searchMentionableConversations]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.loadConversationEditSource]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.saveConversationEditDraft]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.forkConversation]: 'agent.execute',
@@ -234,6 +248,73 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
       ...resources,
     });
     switch (method) {
+      case AGENT_DEVICE_RPC_METHODS.setConversationAvatar: {
+        const request = parameters as AgentDeviceRpcRequest<typeof method>;
+        if (!options.imageTools?.uploadAvatar) throw new Error('avatar_upload_host_unavailable');
+        const { avatar } = await options.imageTools.uploadAvatar({ conversationId: request.conversationId, data: decodeBase64(request.data, { maxBytes: 2 * 1024 * 1024 }) }, {
+          signal,
+        });
+        return validatedResponse(method, { conversationId: request.conversationId, avatar }, request);
+      }
+      case AGENT_DEVICE_RPC_METHODS.deliverConversationMention: {
+        const request = parameters as AgentDeviceRpcRequest<typeof method>;
+        if (!options.conversationInbox?.deliver) throw new Error('conversation_inbox_host_unavailable');
+        for (const conversationId of request.recipientConversationIds) {
+          await authorizeRpc(options, { remotePeerId, method, permission, presentedGrant, conversationId }, true);
+          const target = await resolveAuthorizationResources(options, method, { conversationId }, undefined, signal);
+          await authorizeRpc(options, { remotePeerId, method, permission, presentedGrant, ...target });
+        }
+        signal?.throwIfAborted();
+        await options.conversationInbox.deliver({
+          sourceConversationId: request.conversationId,
+          requestId: request.requestId,
+          recipientConversationIds: request.recipientConversationIds,
+          text: request.text,
+        });
+        return { conversationId: request.conversationId, requestId: request.requestId };
+      }
+      case AGENT_DEVICE_RPC_METHODS.sendConversationInbox: {
+        const request = parameters as AgentDeviceRpcRequest<typeof method>;
+        if (!options.conversationInbox) throw new Error('conversation_inbox_host_unavailable');
+        await authorizeRpc(options, { remotePeerId, method, permission, presentedGrant, conversationId: request.targetConversationId }, true);
+        const target = await resolveAuthorizationResources(options, method, { conversationId: request.targetConversationId }, undefined, signal);
+        await authorizeRpc(options, { remotePeerId, method, permission, presentedGrant, ...target });
+        signal?.throwIfAborted();
+        await options.conversationInbox.send({
+          sourceConversationId: request.conversationId,
+          targetConversationId: request.targetConversationId,
+          deliveryId: request.deliveryId,
+          messageIds: request.messageIds,
+          summarize: request.summarize,
+          signal,
+        });
+        return { conversationId: request.conversationId, targetConversationId: request.targetConversationId, deliveryId: request.deliveryId };
+      }
+      case AGENT_DEVICE_RPC_METHODS.searchMentionableConversations: {
+        const request = parameters as AgentDeviceRpcRequest<typeof method>;
+        if (!options.conversationInbox) throw new Error('conversation_inbox_host_unavailable');
+        const limit = request.limit ?? 20;
+        const candidates = await options.conversationInbox.search({ ...request, limit, signal });
+        // Validate the bounded host result before inspecting any candidate resources.
+        parseAgentDeviceRpcResponse(method, { conversationId: request.conversationId, items: candidates });
+        const items = [];
+        const seen = new Set<string>([request.conversationId]);
+        for (const candidate of candidates.slice(0, limit)) {
+          signal?.throwIfAborted();
+          if (seen.has(candidate.conversationId)) continue;
+          seen.add(candidate.conversationId);
+          try {
+            await authorizeRpc(options, { remotePeerId, method, permission, presentedGrant, conversationId: candidate.conversationId }, true);
+            const target = await resolveAuthorizationResources(options, method, { conversationId: candidate.conversationId }, undefined, signal);
+            await authorizeRpc(options, { remotePeerId, method, permission, presentedGrant, ...target });
+            items.push(candidate);
+          } catch (error) {
+            signal?.throwIfAborted();
+            if (!(error instanceof Error) || (error.message !== 'rpc_resource_not_found' && !error.message.startsWith('rpc_permission_denied:'))) throw error;
+          }
+        }
+        return { conversationId: request.conversationId, items };
+      }
       case AGENT_DEVICE_RPC_METHODS.goalGet:
       case AGENT_DEVICE_RPC_METHODS.goalStart:
       case AGENT_DEVICE_RPC_METHODS.goalPause:
@@ -436,6 +517,11 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         });
         return validatedResponse(method, { ok: true, ...handle }, request);
       }
+      case AGENT_DEVICE_RPC_METHODS.continueConversation: {
+        const request = parameters as AgentDeviceRpcRequest<typeof method>;
+        const handle = await options.runtime.continueConversation({ ...request, requestPeerId: remotePeerId });
+        return validatedResponse(method, { ok: true, ...handle }, request);
+      }
       case AGENT_DEVICE_RPC_METHODS.runTurn: {
         const request = parameters as AgentDeviceRpcRunTurnRequest;
         if (request.conversation && request.conversation.definitionId !== request.definitionId) {
@@ -614,6 +700,17 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
       }
       case AGENT_DEVICE_RPC_METHODS.getMessageDetail: {
         const request = parameters as AgentDeviceRpcGetMessageDetailRequest;
+        if (request.page) {
+          if (!options.storage.readMessageDetailPage) throw new Error('message_detail_page_unsupported');
+          // Base64 expands by 4/3; reserve its envelope inside a 32 KiB RPC page.
+          const presentationBudget = Math.min(request.page.maxBytes, 24 * 1024 - 256);
+          const page = await options.storage.readMessageDetailPage({ ...request.page, maxBytes: presentationBudget }, { signal });
+          signal?.throwIfAborted();
+          if (page === null) return validatedResponse(method, { found: false }, request);
+          const bytes = new TextEncoder().encode(JSON.stringify(page));
+          if (bytes.byteLength > presentationBudget) throw new Error('message_detail_page_exceeds_budget');
+          return validatedResponse(method, { found: true, encoding: 'base64-json', data: bytesToBase64(bytes), offset: 0, totalBytes: bytes.byteLength }, request);
+        }
         const range = await options.storage.readMessageDetailRange(
           request.conversationId,
           request.messageId,

@@ -14,6 +14,11 @@ it('uses current canonical conversation model and framework overrides for previe
     completeFromRun: vi.fn(),
     blockFromRun: vi.fn(),
   };
+  const conversationInbox = {
+    send: vi.fn().mockResolvedValue({ targetConversationId: 'recipient' }),
+    readMessages: vi.fn(),
+    freeze: vi.fn().mockResolvedValue({ deliveries: [] }),
+  };
   const registry = new ProviderRegistry();
   registry.register({ ownerId: 'test', kind: 'host' }, provider, {
     models: [
@@ -29,6 +34,7 @@ it('uses current canonical conversation model and framework overrides for previe
     providerRegistry: registry,
     llmProvider: provider,
     goals,
+    conversationInbox,
     modelGateway: { routeLoops: false },
     config: {
       defaultModelConfig: { providerId: 'real', modelId: 'global' },
@@ -52,6 +58,13 @@ it('uses current canonical conversation model and framework overrides for previe
   });
   try {
     expect(runtime.context.goals).toBe(goals);
+    expect(runtime.context.conversationInbox).toBe(conversationInbox);
+    const send = runtime.toolRegistry.getTool('conversation_send');
+    if (typeof send !== 'function') throw new Error('conversation send tool missing');
+    await send({ conversationId: 'recipient', deliveryId: 'delivery', messageIds: ['source-message'] }, { conversationId: 'conversation' });
+    expect(conversationInbox.send).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceConversationId: 'conversation', targetConversationId: 'recipient', messageIds: ['source-message'] }),
+    );
     // Exercise the real creation order: profile resolution precedes metadata.
     expect(await runtime.storage.getConversationMeta('conversation')).toBeNull();
     const created = await runtime.runtime.createAgent({ definitionId: 'definition', conversationId: 'conversation' });

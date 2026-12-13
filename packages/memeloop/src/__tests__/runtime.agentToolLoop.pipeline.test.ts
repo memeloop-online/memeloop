@@ -70,11 +70,16 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     context: AgentFrameworkContext;
     storage: TestStorage;
     llmRounds: { value: number };
+    requests: unknown[];
+    toolCalls: { value: number };
   } {
     const llmRounds = { value: 0 };
+    const requests: unknown[] = [];
+    const toolCalls = { value: 0 };
     const llmProvider: ILLMProvider = {
       name: 'scripted',
-      async *chat() {
+      async *chat(request) {
+        requests.push(JSON.parse(JSON.stringify(request)));
         llmRounds.value += 1;
         if (llmRounds.value === 1) {
           yield textDelta('<tool_use name="e2eEcho">{"text":"pipeline"}</tool_use>');
@@ -97,7 +102,10 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       registerTool: vi.fn(),
       getTool: vi.fn().mockImplementation((id: string) => {
         if (id === 'e2eEcho') {
-          return async (args: Record<string, unknown>) => ({ result: `echo:${String(args.text)}` });
+          return async (args: Record<string, unknown>) => {
+            toolCalls.value += 1;
+            return { result: `echo:${String(args.text)}` };
+          };
         }
         return undefined;
       }),
@@ -111,7 +119,6 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       syncAdapters: [],
       network: { start: vi.fn(), stop: vi.fn() },
       agentToolLoop: {
-        maxIterations: 8,
         textToolCallProtocolEnabled: true,
         isCancelled: (cid) => conversationCancellation.has(cid),
       },
@@ -121,8 +128,80 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     }, llmProvider);
     const runLocal = createAgentToolLoopRunner(context);
     context.runAgentToolLoop = runLocal;
-    return { context, storage, llmRounds };
+    return { context, storage, llmRounds, requests, toolCalls };
   }
+
+  it('continues a completed turn with saved tool results and no synthetic user message', async () => {
+    const { context, storage, llmRounds, requests, toolCalls } = buildContextWithEchoTool();
+    context.runAgentToolLoop = createAgentToolLoopRunner(context);
+    const runtime = createMemeLoopRuntime(context, { allowEphemeralRunState: true });
+    const { conversationId } = await runtime.createAgent({ definitionId: 'memeloop:general-assistant' });
+    await expect(runtime.continueConversation({ conversationId, requestId: 'empty-continue' })).rejects.toThrow('conversation_continue_unavailable');
+    const first = await runtime.sendMessage({ conversationId, message: 'please use echo', requestId: 'original' });
+    await vi.waitFor(async () => {
+      expect((await runtime.getRunStatus(first.runId))?.state).toBe('completed');
+    });
+    expect(toolCalls.value).toBe(1);
+    expect(llmRounds.value).toBe(2);
+    const continued = await runtime.continueConversation({ conversationId, requestId: 'continue-once' });
+    expect(continued.turnId).toBe(first.turnId);
+    expect(continued.runId).not.toBe(first.runId);
+    await vi.waitFor(async () => {
+      expect((await runtime.getRunStatus(continued.runId))?.state).toBe('completed');
+    });
+    expect(toolCalls.value).toBe(1);
+    expect(llmRounds.value).toBe(3);
+    expect(JSON.stringify(requests[2])).toContain('echo:pipeline');
+    expect(JSON.stringify(requests[2])).toContain('please use echo');
+    expect(storage.state.messages.filter(message => message.role === 'user')).toHaveLength(1);
+    expect(await runtime.continueConversation({ conversationId, requestId: 'continue-once' })).toEqual(continued);
+    expect(llmRounds.value).toBe(3);
+    const completedContinuation = await runtime.continueConversation({ conversationId, requestId: 'continue-completed' });
+    await vi.waitFor(async () => {
+      expect((await runtime.getRunStatus(completedContinuation.runId))?.state).toBe('completed');
+    });
+    expect(toolCalls.value).toBe(1);
+    expect(llmRounds.value).toBe(4);
+    expect(storage.state.messages.filter(message => message.role === 'user')).toHaveLength(1);
+  });
+
+  it('continues a legacy completed run whose last saved message is a tool result', async () => {
+    const { context, storage, llmRounds, requests, toolCalls } = buildContextWithEchoTool();
+    context.runAgentToolLoop = createAgentToolLoopRunner(context);
+    const run = context.runAgentToolLoop;
+    let legacyRun = true;
+    context.runAgentToolLoop = async function*(input) {
+      for await (const step of run(input)) {
+        if (legacyRun && storage.state.messages.at(-1)?.role === 'tool') {
+          legacyRun = false;
+          return;
+        }
+        yield step;
+      }
+    };
+    const runtime = createMemeLoopRuntime(context, { allowEphemeralRunState: true });
+    const { conversationId } = await runtime.createAgent({ definitionId: 'memeloop:general-assistant' });
+    const old = await runtime.sendMessage({ conversationId, message: 'please use echo', requestId: 'legacy' });
+    await vi.waitFor(async () => {
+      expect((await runtime.getRunStatus(old.runId))?.state).toBe('completed');
+    });
+    expect(storage.state.messages.at(-1)?.role).toBe('tool');
+    // Legacy text-tool protocol persisted only assistant text, with tool
+    // results already carrying the deterministic call identity.
+    for (const message of storage.state.messages) {
+      if (message.role === 'assistant') message.parts = message.parts.filter(part => part.type !== 'tool-call');
+    }
+    const continued = await runtime.continueConversation({ conversationId, requestId: 'legacy-continue' });
+    await vi.waitFor(async () => {
+      expect((await runtime.getRunStatus(continued.runId))?.state).toBe('completed');
+    });
+    expect(continued.turnId).toBe(old.turnId);
+    expect(llmRounds.value).toBe(2);
+    expect(toolCalls.value).toBe(1);
+    expect(JSON.stringify(requests[1])).toContain('echo:pipeline');
+    expect(storage.state.messages.filter(message => message.role === 'user')).toHaveLength(1);
+    expect(storage.getMessagePage).toHaveBeenCalledWith(conversationId, { limit: 1, maxBytes: 262144 });
+  });
 
   it('sendMessage runs AgentToolLoop tool loop and persists user, tool, and assistant messages', async () => {
     const { context, storage, llmRounds } = buildContextWithEchoTool();
@@ -282,7 +361,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       tools,
       syncAdapters: [],
       network: { start: vi.fn(), stop: vi.fn() },
-      agentToolLoop: { maxIterations: 8, textToolCallProtocolEnabled: true },
+      agentToolLoop: { textToolCallProtocolEnabled: true },
       localNodeId: 'profile-node',
       loopRegistry,
     }, llmProvider);
@@ -365,7 +444,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       tools,
       syncAdapters: [],
       network: { start: vi.fn(), stop: vi.fn() },
-      agentToolLoop: { maxIterations: 2 },
+      agentToolLoop: {},
       localNodeId: 'script-node',
       loopRegistry,
     }, llmProvider);
@@ -453,7 +532,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       tools,
       syncAdapters: [],
       network: { start: vi.fn(), stop: vi.fn() },
-      agentToolLoop: { maxIterations: 2 },
+      agentToolLoop: {},
       loopScriptPolicy: {
         allowSource: true,
         scriptLoadGate: { admitScriptLoad: () => ({ allowed: true, trustClass: 'trusted' as const }) },
@@ -588,7 +667,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       tools,
       syncAdapters: [],
       network: { start: vi.fn(), stop: vi.fn() },
-      agentToolLoop: { maxIterations: 2 },
+      agentToolLoop: {},
       localNodeId: 'bundled-parent-node',
       loopRegistry,
       loopCheckpoints,

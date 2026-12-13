@@ -8,9 +8,10 @@ import { rpcGrantResources } from './rpcGrantResources.js';
 import { readJsonMessage, writeJsonMessage } from './streamIO.js';
 
 export async function handleRpcStream(
-  host: { authorizer: DeviceAuthorizer; options: Pick<Libp2pDeviceNetworkServiceOptions, 'rpcHandler' | 'resolveRunGrantResources'> },
+  host: { authorizer: DeviceAuthorizer; options: Pick<Libp2pDeviceNetworkServiceOptions, 'rpcHandler' | 'rpcMethods' | 'resolveRunGrantResources'> },
   stream: Stream,
   remotePeerId: string,
+  remoteMultiaddr?: string,
 ): Promise<void> {
   const requestAbort = new AbortController();
   let responseFinished = false;
@@ -45,6 +46,7 @@ export async function handleRpcStream(
       remotePeerId,
       presentedGrant: request.grant,
       resolveRunGrantResources: host.options.resolveRunGrantResources,
+      rpcMethods: host.options.rpcMethods,
     });
     if (request.grant) {
       if (
@@ -68,6 +70,7 @@ export async function handleRpcStream(
     if (!host.options.rpcHandler) throw new Error('rpc_handler_not_configured');
     const result = await host.options.rpcHandler({
       remotePeerId,
+      remoteMultiaddr,
       method: request.method,
       parameters: request.params,
       presentedGrant: request.grant,

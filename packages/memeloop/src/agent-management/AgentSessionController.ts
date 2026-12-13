@@ -32,6 +32,7 @@ import {
   parseAgentConversationRetryTurnResponse,
   parseAgentConversationTurnDetailResponse,
 } from './conversationCommands.js';
+import { encodeAgentConversationCursor } from './conversationStorageAdapter.js';
 export type { AgentSessionListener, AgentSessionSnapshot } from './agentSessionSnapshot.js';
 import type {
   AgentAttachmentInput,
@@ -154,6 +155,8 @@ export class AgentSessionController {
   private pageLoadToken: symbol | null = null;
   private activeSeek: SessionSeekOperation | null = null;
   private windowGeneration = 0;
+  private continuationTailCursor?: ReturnType<typeof messageCursor>;
+  private continuationRefreshToken = 0;
 
   constructor(options: AgentSessionControllerOptions) {
     this.options = {
@@ -418,7 +421,7 @@ export class AgentSessionController {
         startCursor: messages[0] ? messageCursor(messages[0]) : this.snapshot.startCursor,
         endCursor: messages.at(-1) ? messageCursor(messages.at(-1)!) : this.snapshot.endCursor,
         previousCursor: page.previousCursor,
-        nextCursor: wasTrimmed ? page.nextCursor : this.snapshot.nextCursor,
+        nextCursor: wasTrimmed ? this.trimmedBoundaryCursor(messages, page, 'after') : this.snapshot.nextCursor,
         revision: page.revision,
         ...this.pageBoundaryAnchorFields(messages, page.items, 'before'),
       });
@@ -527,7 +530,7 @@ export class AgentSessionController {
         hasMoreAfter: page.hasMoreAfter,
         startCursor: messages[0] ? messageCursor(messages[0]) : this.snapshot.startCursor,
         endCursor: messages.at(-1) ? messageCursor(messages.at(-1)!) : this.snapshot.endCursor,
-        previousCursor: wasTrimmed ? page.previousCursor : this.snapshot.previousCursor,
+        previousCursor: wasTrimmed ? this.trimmedBoundaryCursor(messages, page, 'before') : this.snapshot.previousCursor,
         nextCursor: page.nextCursor,
         revision: page.revision,
         pendingNewMessageCount: page.hasMoreAfter
@@ -654,6 +657,36 @@ export class AgentSessionController {
         error: safeErrorFromUnknown(error_, { fallback: 'Conversation turn detail failed' }),
       });
       return undefined;
+    } finally {
+      linked.cleanup();
+    }
+  }
+
+  /** Read one visible timeline message without replacing the tool/history window. */
+  async readTimelineMessage(
+    messageId: string,
+    turnId: string,
+    cursor: string | undefined,
+    callOptions: AgentSessionSeekCallOptions,
+  ): Promise<AgentConversationMessageProjection | undefined> {
+    const context = this.activeGeneration;
+    if (!context) return undefined;
+    const linked = linkAbortSignals(context.abortController.signal, callOptions.signal);
+    const request = {
+      conversationId: context.conversationId,
+      focus: { kind: 'message' as const, messageId, turnId, ...(cursor === undefined ? {} : { cursor }) },
+      expectedRevision: callOptions.expectedRevision,
+      maxMessages: 1,
+      maxBytes: 32 * 1024,
+    };
+    try {
+      linked.signal.throwIfAborted();
+      const raw = await this.options.conversationClient.getMessageWindowAround(request, { signal: linked.signal });
+      linked.signal.throwIfAborted();
+      if (!this.isCurrent(context)) return undefined;
+      const result = this.normalizeMessageWindowResult(raw, request);
+      if (result.reset) return undefined;
+      return result.items.find(message => message.messageId === messageId);
     } finally {
       linked.cleanup();
     }
@@ -794,6 +827,25 @@ export class AgentSessionController {
 
   // ── Actions ───────────────────────────────────────────────────
 
+  get canContinue(): boolean {
+    return !!this.options.conversationClient.continueConversation && !this.snapshot.loading &&
+      this.activeGeneration !== null && this.snapshot.agent?.status.state !== 'working' &&
+      this.snapshot.continuationTurnId !== undefined;
+  }
+
+  async continueConversation(requestId: string): Promise<void> {
+    const context = this.requireActiveMutationContext();
+    this.emitPartial({ error: null });
+    try {
+      const client = this.options.conversationClient;
+      if (!client.continueConversation || !this.canContinue) throw new Error('conversation_continue_unavailable');
+      await client.continueConversation(context.conversationId, requestId, { signal: context.abortController.signal });
+      this.assertMutationGeneration(context);
+    } catch (error_) {
+      throw this.recordMutationFailure(error_, context);
+    }
+  }
+
   /** Send a user message. */
   async sendMessage(
     content: string,
@@ -889,6 +941,12 @@ export class AgentSessionController {
   // ── Private helpers ───────────────────────────────────────────
 
   private emitPartial(partial: Partial<AgentSessionSnapshot>): void {
+    if (partial.messages && partial.hasMoreAfter === false) {
+      const tail = partial.messages.at(-1);
+      this.continuationTailCursor = tail ? messageCursor(tail) : undefined;
+      this.continuationRefreshToken += 1;
+      partial = { ...partial, continuationTurnId: this.continuationTarget(tail) };
+    }
     this.snapshot = createImmutableSessionSnapshot(this.snapshot, partial);
     for (const listener of [...this.listeners]) this.safeNotify(listener);
   }
@@ -902,6 +960,8 @@ export class AgentSessionController {
   }
 
   private beginGeneration(target: AgentSessionTarget): SessionGeneration {
+    this.continuationTailCursor = undefined;
+    this.continuationRefreshToken += 1;
     this.generation += 1;
     this.activeGeneration?.abortController.abort();
     this.cancelActiveSeek();
@@ -1569,6 +1629,33 @@ export class AgentSessionController {
     return false;
   }
 
+  private continuationTarget(message?: AgentConversationMessageProjection): string | undefined {
+    return message && ['assistant', 'tool', 'agent', 'error'].includes(message.role) ? message.turnId : undefined;
+  }
+
+  /** Read only one tail projection without moving the user's historical viewport. */
+  private async refreshContinuationTail(context: SessionGeneration): Promise<void> {
+    if (!this.options.conversationClient.continueConversation) return;
+    const token = ++this.continuationRefreshToken;
+    this.emitPartial({ continuationTurnId: undefined });
+    try {
+      const raw = await this.options.conversationClient.getMessagePage(context.conversationId, {
+        limit: 1,
+        direction: 'backward',
+        maxBytes: this.projectionPageByteBudget(),
+      }, { signal: context.abortController.signal });
+      if (!this.isCurrent(context) || token !== this.continuationRefreshToken) return;
+      const page = this.normalizeMessagePageResult(raw, context.conversationId, 1, undefined);
+      if (page.reset || page.hasMoreAfter) throw new Error('invalid_continuation_tail_page');
+      const tail = page.items.at(-1);
+      this.continuationTailCursor = tail ? messageCursor(tail) : undefined;
+      this.emitPartial({ continuationTurnId: this.continuationTarget(tail) });
+    } catch (error) {
+      if (!this.isCurrent(context) || token !== this.continuationRefreshToken) return;
+      this.emitPartial({ error: safeErrorFromUnknown(error, { fallback: 'Conversation continuation status failed' }) });
+    }
+  }
+
   private handleAgentUpdate(context: SessionGeneration, update: Partial<AgentRuntimeView>): void {
     if (!this.isCurrent(context)) return;
     if (this.snapshot.agent) {
@@ -1620,6 +1707,7 @@ export class AgentSessionController {
         const duplicateAppendTarget = update.reason === 'append' &&
           context.countedAppendRevisions.has(update.revision);
         const duplicateTarget = update.revision === knownRevision || duplicateAppendTarget;
+        if (!duplicateTarget && this.snapshot.hasMoreAfter) void this.refreshContinuationTail(context);
         if (!duplicateTarget && update.previousRevision !== knownRevision) {
           // A predecessor already observed in this generation identifies a
           // late overlapping edge (for example r2 after an r2->r3 edge arrived
@@ -1719,6 +1807,11 @@ export class AgentSessionController {
       }
       context.bufferedMessagesTrimmed ||= trimmed;
       return;
+    }
+    if (!this.continuationTailCursor || compareMessageCursor(messageCursor(message), this.continuationTailCursor) >= 0) {
+      this.continuationTailCursor = messageCursor(message);
+      this.continuationRefreshToken += 1;
+      this.emitPartial({ continuationTurnId: this.continuationTarget(message) });
     }
     if (this.snapshot.revision !== update.revision) {
       this.acceptInvalidationRevision(context, update.revision);
@@ -1831,7 +1924,7 @@ export class AgentSessionController {
         startCursor: messages[0] ? messageCursor(messages[0]) : this.snapshot.startCursor,
         endCursor: messages.at(-1) ? messageCursor(messages.at(-1)!) : this.snapshot.endCursor,
         previousCursor: page.previousCursor,
-        nextCursor: merged.trimmed ? page.nextCursor : this.snapshot.nextCursor,
+        nextCursor: merged.trimmed ? this.trimmedBoundaryCursor(messages, page, 'after') : this.snapshot.nextCursor,
         revision: page.revision,
         ...this.pageBoundaryAnchorFields(messages, page.items, 'before'),
       });
@@ -1846,12 +1939,33 @@ export class AgentSessionController {
       hasMoreAfter: page.hasMoreAfter,
       startCursor: messages[0] ? messageCursor(messages[0]) : this.snapshot.startCursor,
       endCursor: messages.at(-1) ? messageCursor(messages.at(-1)!) : this.snapshot.endCursor,
-      previousCursor: merged.trimmed ? page.previousCursor : this.snapshot.previousCursor,
+      previousCursor: merged.trimmed ? this.trimmedBoundaryCursor(messages, page, 'before') : this.snapshot.previousCursor,
       nextCursor: page.nextCursor,
       revision: page.revision,
       pendingNewMessageCount: page.hasMoreAfter ? this.snapshot.pendingNewMessageCount : 0,
       ...this.pageBoundaryAnchorFields(messages, page.items, 'after'),
     });
+  }
+
+  /** Re-encode the retained edge, which can fall inside the previous resident page. */
+  private trimmedBoundaryCursor(
+    messages: readonly AgentConversationMessageProjection[],
+    page: AgentConversationMessagePageSuccess,
+    direction: 'before' | 'after',
+  ): string | undefined {
+    const edge = direction === 'before' ? messages[0] : messages.at(-1);
+    if (edge === undefined) return undefined;
+    const pageEdge = direction === 'before' ? page.items[0] : page.items.at(-1);
+    // Preserve host-issued cursors when no interior boundary needs synthesizing.
+    if (edge.messageId === pageEdge?.messageId) {
+      const cursor = direction === 'before' ? page.previousCursor : page.nextCursor;
+      if (cursor !== undefined) return cursor;
+    }
+    return this.options.conversationClient.createMessageBoundaryCursor?.(
+      edge,
+      page.revision,
+      direction === 'before' ? 'backward' : 'forward',
+    ) ?? encodeAgentConversationCursor(page.revision, messageCursor(edge));
   }
 
   private acceptInvalidationRevision(context: SessionGeneration, revision: string): void {

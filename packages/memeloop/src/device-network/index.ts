@@ -30,3 +30,5 @@ export * from './types.js';
 // Keep the bounded message-page reader available on the device-network
 // subpath used by sync hosts; it never falls back to unbounded history reads.
 export { readConversationMessagePage } from '../storage/conversationPaging.js';
+export * from './registeredDeviceRpc.js';
+export * from './workspaceImportRpc.js';

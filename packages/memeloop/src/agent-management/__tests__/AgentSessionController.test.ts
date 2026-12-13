@@ -186,6 +186,42 @@ function conversationClient(
 }
 
 describe('AgentSessionController generation safety', () => {
+  it('reads one indexed context message without changing the resident window and fences aborts', async () => {
+    const resident = message('context', 101);
+    const neighbor = message('context', 3);
+    const getMessageWindowAround = vi.fn(async (request: AgentConversationMessageWindowRequest) => ({
+      reset: false as const,
+      conversationId: 'context',
+      revision: request.expectedRevision,
+      focus: { kind: 'message' as const, messageId: neighbor.messageId, turnId: neighbor.turnId, cursor: 'timeline-cursor' },
+      recenterAnchor: { messageId: neighbor.messageId, turnId: neighbor.turnId },
+      items: [neighbor],
+      hasMoreBefore: false,
+      hasMoreAfter: false,
+    }));
+    const controller = new AgentSessionController({
+      agentInstanceClient: instanceClient(),
+      conversationClient: conversationClient({ getMessagePage: async () => page([resident]), getMessageWindowAround }),
+    });
+    await controller.start(target('context'));
+    const snapshot = controller.getSnapshot();
+    expect(await controller.readTimelineMessage(neighbor.messageId, neighbor.turnId, 'timeline-cursor', { expectedRevision: 'revision-context' })).toEqual(neighbor);
+    expect(getMessageWindowAround).toHaveBeenCalledWith({
+      conversationId: 'context',
+      focus: { kind: 'message', messageId: neighbor.messageId, turnId: neighbor.turnId, cursor: 'timeline-cursor' },
+      expectedRevision: 'revision-context',
+      maxMessages: 1,
+      maxBytes: 32 * 1024,
+    }, { signal: expect.any(AbortSignal) });
+    expect(controller.getSnapshot()).toBe(snapshot);
+    const abort = new AbortController();
+    abort.abort();
+    await expect(controller.readTimelineMessage(neighbor.messageId, neighbor.turnId, 'timeline-cursor', { expectedRevision: 'revision-context', signal: abort.signal })).rejects
+      .toThrow();
+    expect(getMessageWindowAround).toHaveBeenCalledTimes(1);
+    controller.stop();
+  });
+
   it('uses subscriptions without silently polling by default', async () => {
     vi.useFakeTimers();
     try {
@@ -660,7 +696,10 @@ describe('AgentSessionController bounded paging', () => {
     });
     const controller = new AgentSessionController({
       agentInstanceClient: instanceClient(),
-      conversationClient: conversationClient({ getMessagePage }),
+      conversationClient: conversationClient({
+        getMessagePage,
+        createMessageBoundaryCursor: (edge, _revision, direction) => `${direction}-${edge.originSequence}`,
+      }),
     });
 
     await controller.start(target('bounded'));
@@ -679,6 +718,15 @@ describe('AgentSessionController bounded paging', () => {
     expect(getMessagePage.mock.calls.some(call => call[1].direction === 'forward' && call[1].cursor !== undefined)).toBe(true);
     expect(getMessagePage.mock.calls.slice(1).every(call => call[1].expectedRevision === 'revision-bounded')).toBe(true);
     expect(getMessagePage.mock.calls.every(call => call[1].limit <= 50 && call[1].maxBytes === 256 * 1024)).toBe(true);
+    await controller.loadMoreBefore(16);
+    expect(controller.getSnapshot().messages[0]?.originSequence).toBe(535);
+    expect(controller.getSnapshot().messages.at(-1)?.originSequence).toBe(584);
+    await controller.loadMoreAfter(16);
+    expect(controller.getSnapshot().messages[0]?.originSequence).toBe(551);
+    expect(controller.getSnapshot().messages.at(-1)?.originSequence).toBe(600);
+    await controller.loadMoreBefore(16);
+    expect(controller.getSnapshot().messages[0]?.originSequence).toBe(535);
+    expect(controller.getSnapshot().messages.at(-1)?.originSequence).toBe(584);
     controller.stop();
   });
 
@@ -2743,5 +2791,149 @@ describe('AgentSessionController typed scoped operations', () => {
     expect(values.isDisjointFrom(new Set(['one']))).toBe(true);
     union.add('mutated-result');
     expect(values.has('mutated-result')).toBe(false);
+  });
+});
+
+describe('continuation uses the conversation tail independently of history paging', () => {
+  function setup(tailSequence = 10) {
+    const id = 'continue-history';
+    let latest = message(id, tailSequence);
+    let revision = 'revision-1';
+    let onMessage: (update: AgentConversationUpdate) => void = () => {};
+    let onAgent: (update: Partial<AgentRuntimeView>) => void = () => {};
+    const continueConversation = vi.fn(async () => {});
+    const getMessagePage = vi.fn(async (_id: string, options: AgentConversationMessagePageOptions) => {
+      if (options.cursor) return page([message(id, 7), message(id, 8)], true, true, id, revision);
+      return page(options.limit === 1 ? [latest] : [message(id, tailSequence - 1), latest], true, false, id, revision);
+    });
+    const controller = new AgentSessionController({
+      maxResidentMessages: 2,
+      agentInstanceClient: instanceClient({
+        subscribeToUpdates: (_id, listener) => {
+          onAgent = listener;
+          return () => {};
+        },
+      }),
+      conversationClient: conversationClient({
+        continueConversation,
+        getMessagePage,
+        subscribeToMessages: (_id, listener) => {
+          onMessage = listener;
+          return () => {};
+        },
+        getMessageWindowAround: async request => ({
+          reset: false,
+          conversationId: id,
+          revision: request.expectedRevision,
+          focus: { kind: 'message', messageId: message(id, 3).messageId, turnId: message(id, 3).turnId },
+          recenterAnchor: { messageId: message(id, 3).messageId, turnId: message(id, 3).turnId },
+          items: [message(id, 3)],
+          hasMoreBefore: true,
+          hasMoreAfter: true,
+          previousCursor: 'before-anchor',
+          nextCursor: 'after-anchor',
+        }),
+      }),
+    });
+    return {
+      controller,
+      id,
+      continueConversation,
+      getMessagePage,
+      state: (state: 'working' | 'idle') => {
+        onAgent({ status: { state } });
+      },
+      projection: (sequence: number) => {
+        onMessage(projectionUpdate(message(id, sequence), revision));
+      },
+      append: (sequence: number, reason: 'append' | 'tombstone' = 'append') => {
+        const previousRevision = revision;
+        revision = 'revision-' + String(sequence);
+        latest = message(id, sequence);
+        onMessage(
+          reason === 'append'
+            ? { kind: 'invalidated', conversationId: id, previousRevision, revision, reason, appendedMessageCount: 1 }
+            : { kind: 'invalidated', conversationId: id, previousRevision, revision, reason },
+        );
+      },
+    };
+  }
+
+  it('continues the actual last turn from older and anchored pages without inserting a user message or moving the viewport', async () => {
+    const f = setup();
+    await f.controller.start(target(f.id));
+    expect(f.controller.canContinue).toBe(true);
+    expect(f.controller.getSnapshot().continuationTurnId).toBe(message(f.id, 10).turnId);
+    await f.controller.loadMoreBefore();
+    expect(f.controller.getSnapshot().hasMoreAfter).toBe(true);
+    expect(f.controller.getSnapshot().messages.at(-1)?.messageId).toBe(message(f.id, 8).messageId);
+    expect(f.controller.canContinue).toBe(true);
+    await f.controller.seekToMessage(message(f.id, 3).messageId, message(f.id, 3).turnId, undefined, { expectedRevision: 'revision-1' });
+    expect(f.controller.getSnapshot().messages[0]?.role).toBe('user');
+    expect(f.controller.getSnapshot().continuationTurnId).toBe(message(f.id, 10).turnId);
+    await f.controller.continueConversation('continue-actual-tail');
+    expect(f.continueConversation).toHaveBeenCalledWith(f.id, 'continue-actual-tail', { signal: expect.any(AbortSignal) });
+    expect(f.controller.getSnapshot().messages[0]?.messageId).toBe(message(f.id, 3).messageId);
+    f.state('working');
+    expect(f.controller.canContinue).toBe(false);
+    f.state('idle');
+    expect(f.controller.canContinue).toBe(true);
+    f.controller.stop();
+    expect(f.controller.canContinue).toBe(false);
+  });
+
+  it('does not offer continue for a user tail just because an older page ends in an assistant', async () => {
+    const f = setup(11);
+    await f.controller.start(target(f.id));
+    await f.controller.loadMoreBefore();
+    expect(f.controller.getSnapshot().messages.at(-1)?.role).toBe('assistant');
+    expect(f.controller.canContinue).toBe(false);
+    await expect(f.controller.continueConversation('invalid')).rejects.toThrow();
+    expect(f.continueConversation).not.toHaveBeenCalled();
+    f.controller.stop();
+  });
+
+  it('refreshes only one tail projection for durable off-page updates and preserves the historical anchor', async () => {
+    const f = setup();
+    await f.controller.start(target(f.id));
+    await f.controller.seekToMessage(message(f.id, 3).messageId, message(f.id, 3).turnId, undefined, { expectedRevision: 'revision-1' });
+    f.append(11);
+    await vi.waitFor(() => {
+      expect(f.controller.getSnapshot().revision).toBe('revision-11');
+    });
+    expect(f.controller.canContinue).toBe(false);
+    f.append(12);
+    await vi.waitFor(() => {
+      expect(f.controller.canContinue).toBe(true);
+    });
+    expect(f.controller.getSnapshot().continuationTurnId).toBe(message(f.id, 12).turnId);
+    expect(f.controller.getSnapshot().messages[0]?.messageId).toBe(message(f.id, 3).messageId);
+    expect(f.getMessagePage.mock.calls.filter(([, options]) => options.limit === 1)).toHaveLength(2);
+    f.projection(2);
+    expect(f.controller.getSnapshot().continuationTurnId).toBe(message(f.id, 12).turnId);
+    f.append(9, 'tombstone');
+    await vi.waitFor(() => {
+      expect(f.controller.getSnapshot().revision).toBe('revision-9');
+    });
+    expect(f.controller.canContinue).toBe(false);
+    expect(f.controller.getSnapshot().messages[0]?.messageId).toBe(message(f.id, 3).messageId);
+    f.controller.stop();
+  });
+  it('ignores an old tail refresh after switching conversations', async () => {
+    const f = setup();
+    await f.controller.start(target(f.id));
+    await f.controller.seekToMessage(message(f.id, 3).messageId, message(f.id, 3).turnId, undefined, { expectedRevision: 'revision-1' });
+    const pending = deferred<AgentConversationMessagePageSuccess>();
+    f.getMessagePage.mockImplementationOnce(async () => pending.promise);
+    f.append(11);
+    f.getMessagePage.mockImplementation(async id => page([message(id, 20)], false, false, id, 'new-revision'));
+    await f.controller.start(target('new-conversation'));
+    expect(f.controller.getSnapshot().continuationTurnId).toBe(message('new-conversation', 20).turnId);
+    pending.resolve(page([message(f.id, 11)], true, false, f.id, 'revision-11'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(f.controller.canContinue).toBe(true);
+    expect(f.controller.getSnapshot().continuationTurnId).toBe(message('new-conversation', 20).turnId);
+    f.controller.stop();
   });
 });

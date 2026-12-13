@@ -48,6 +48,7 @@ export {
   messageCursor,
   normalizeMessagePageLimit,
   projectConversationMessageForList,
+  boundConversationMessageProjectionForList,
   projectTransientConversationMessageForList,
   readConversationFullContentMessagePage,
   readConversationMessagePage,
@@ -181,3 +182,5 @@ export type { PromptConcatPluginPreview, PromptConcatStreamState } from './promp
 export * from './promptUtilities/responsePatternUtility.js';
 export type { AgentFrameworkConfig, AgentPromptDescription, IPrompt, PromptNode, PromptPluginConfig } from './promptUtilities/types.js';
 export * from './tools/index.js';
+
+export { lightweightToolListProjectionSql } from './storage/toolListProjection.js';

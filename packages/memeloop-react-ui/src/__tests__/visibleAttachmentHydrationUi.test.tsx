@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { ConversationMessageListProjection } from 'memeloop';
 import React, { StrictMode } from 'react';
@@ -287,7 +287,10 @@ describe('visible durable image hydration UI', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:first-image');
     expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: 'object URL allocation failed' }));
-    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    const attachmentSurface = screen.getByTestId('user-message-surface');
+    expect(within(attachmentSurface).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(attachmentSurface).queryByTestId('message-image-attachment')).not.toBeInTheDocument();
+    expect(screen.getByTestId('participant-identicon')).toBeInTheDocument();
   });
 
   it('releases and revokes when hidden, then performs a fresh read when visible again', async () => {

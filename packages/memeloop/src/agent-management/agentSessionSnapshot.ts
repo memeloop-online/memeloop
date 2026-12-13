@@ -25,6 +25,8 @@ export interface AgentSessionSnapshot {
   readonly windowAnchorTurnId?: string;
   readonly windowAnchorMessageId?: string;
   readonly pendingNewMessageCount: number;
+  /** Continue target from the actual conversation tail, independent of the resident history window. */
+  readonly continuationTurnId?: string;
 }
 
 export type AgentSessionListener = (snapshot: AgentSessionSnapshot) => void;
@@ -365,5 +367,6 @@ export function createImmutableSessionSnapshot(
     windowAnchorTurnId: read('windowAnchorTurnId'),
     windowAnchorMessageId: read('windowAnchorMessageId'),
     pendingNewMessageCount: read('pendingNewMessageCount'),
+    continuationTurnId: changed('continuationTurnId') ? partial.continuationTurnId : previous?.continuationTurnId,
   });
 }

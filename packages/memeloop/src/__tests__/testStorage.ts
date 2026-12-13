@@ -61,6 +61,7 @@ export function createTestStorage(
         originClock: Math.max(previous?.originClock ?? 0, event.lamportClock),
         definitionId: previous?.definitionId ?? '',
         instanceDelta: previous?.instanceDelta,
+        ...(previous?.avatar === undefined ? {} : { avatar: previous.avatar }),
         isUserInitiated: previous?.isUserInitiated ?? message.role === 'user',
         sourceChannel: previous?.sourceChannel,
       });
@@ -74,6 +75,7 @@ export function createTestStorage(
       state.conversations.set(event.conversationId, {
         conversationId: event.conversationId,
         title: event.patch.title ?? previous?.title ?? '',
+        ...(event.patch.avatar === undefined ? previous?.avatar === undefined ? {} : { avatar: previous.avatar } : { avatar: event.patch.avatar }),
         lastMessagePreview: previous?.lastMessagePreview ?? '',
         lastMessageTimestamp: previous?.lastMessageTimestamp ?? event.timestamp,
         messageCount: previous?.messageCount ?? 0,

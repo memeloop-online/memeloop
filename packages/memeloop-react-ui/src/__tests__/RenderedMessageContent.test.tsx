@@ -1,5 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom/vitest';
+import { createTheme, ThemeProvider } from '@mui/material';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ConversationMessageListProjection } from 'memeloop';
 import { describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,22 @@ const message: ConversationMessageListProjection = {
 };
 
 describe('rich message rendering', () => {
+  it('keeps a user projection readable while its host Wiki renderer is pending', async () => {
+    let complete!: (html: string) => void;
+    const renderHtml = vi.fn(() =>
+      new Promise<string>(resolve => {
+        complete = resolve;
+      })
+    );
+    render(<RenderedMessageContent message={{ ...message, role: 'user', content: 'E2E_TOOL_TURN_QUESTION' }} preferredFormat='wikitext' renderHtml={renderHtml} />);
+    expect(screen.getByText('E2E_TOOL_TURN_QUESTION')).toBeVisible();
+    expect(renderHtml).toHaveBeenCalledWith('E2E_TOOL_TURN_QUESTION', expect.any(AbortSignal));
+    await act(async () => {
+      complete('<p>E2E_TOOL_TURN_QUESTION</p>');
+    });
+    expect(screen.getByTitle('Rendered message')).toBeInTheDocument();
+  });
+
   it('opens the same destination that Markdown shows in the link tooltip', () => {
     const open = vi.fn();
     const url = 'tidgi://wiki/#:Review';
@@ -189,3 +206,28 @@ describe('rich message rendering', () => {
     expect(screen.getByText("''wiki bold''")).toBeInTheDocument();
   });
 });
+
+for (const mode of ['light', 'dark'] as const) {
+  it('uses surface foreground for incoming model-user HTML in ' + mode + ' theme', () => {
+    const theme = createTheme({ palette: { mode } });
+    const incoming = {
+      ...message,
+      role: 'user' as const,
+      contentType: 'text/html',
+      content: '<p>MENTION_ROUTING_PAYLOAD</p>',
+      metadata: { conversationInbox: { references: [{ sourceConversationId: 'source' }] } },
+    };
+    render(
+      <ThemeProvider theme={theme}>
+        <RenderedMessageContent message={incoming} />
+      </ThemeProvider>,
+    );
+    const frame = screen.getByTestId<HTMLIFrameElement>('rendered-message');
+    const document = frame.contentDocument!;
+    document.body.innerHTML = '<main id="message-body"></main>';
+    fireEvent.load(frame);
+    expect(document.documentElement.style.getPropertyValue('--message-color')).toBe(theme.palette.text.primary);
+    expect(document.documentElement.style.getPropertyValue('--message-link-color')).toBe(mode === 'dark' ? theme.palette.primary.light : theme.palette.primary.main);
+    expect(incoming.role).toBe('user');
+  });
+}

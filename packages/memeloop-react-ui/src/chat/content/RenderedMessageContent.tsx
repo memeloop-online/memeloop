@@ -1,7 +1,7 @@
-import { Skeleton } from '@mui/material';
 import type { ConversationMessageListProjection } from 'memeloop';
 import React, { useContext } from 'react';
 import { getDisplayTruncation } from '../displayBounds.js';
+import { isIncomingConversationMessage } from '../participants.js';
 import { MarkdownMessage } from './MarkdownMessage.js';
 import { MessageContent } from './MessageContent.js';
 import { MessageHtmlFrame } from './MessageHtmlFrame.js';
@@ -12,6 +12,8 @@ export type MessageRenderFormat = 'wikitext' | 'markdown';
 
 export interface RenderedMessageContentProps {
   message: ConversationMessageListProjection;
+  /** Visual ownership; model history may retain user for incoming conversation messages. */
+  isUser?: boolean;
   isStreaming?: boolean;
   preferredFormat?: MessageRenderFormat;
   renderHtml?: WikiTextRenderer;
@@ -32,6 +34,7 @@ function declaredFormat(contentType: string | undefined): MessageRenderFormat | 
 export function RenderedMessageContent(
   {
     message,
+    isUser = message.role === 'user' && !isIncomingConversationMessage(message),
     isStreaming = false,
     preferredFormat = 'markdown',
     renderHtml,
@@ -51,7 +54,7 @@ export function RenderedMessageContent(
   if (useMessagePresentation) return <MessageContent message={message} labels={messageLabels} />;
   const format = declaredFormat(message.contentType) ?? preferredFormat;
   if (format === 'markdown') return <MarkdownMessage text={message.content} streaming={isStreaming} links={links} />;
-  const frameProps = { isUser: message.role === 'user', title: labels.document, onInternalLink, onRenderError, links };
+  const frameProps = { isUser, title: labels.document, onInternalLink, onRenderError, links };
   if (format === 'html') return <MessageHtmlFrame html={message.content} {...frameProps} />;
   return (
     <WikiTextMessage
@@ -75,6 +78,6 @@ function WikiTextMessage({ text, streaming, render, revision, frame, source }: {
 }) {
   const preview = useWikiTextPreview(render, text, streaming, revision, frame.onRenderError);
   if (preview?.html !== undefined) return <MessageHtmlFrame html={preview.html} {...frame} />;
-  if (render && preview === undefined) return <Skeleton aria-busy='true' width='60%' animation={false} />;
+  // Keep the bounded source readable while the host's rich renderer is pending.
   return source;
 }

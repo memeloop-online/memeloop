@@ -11,3 +11,8 @@ export * from './structuredToolArguments.js';
 export * from './structuredToolResult.js';
 export * from './toolRegistry.js';
 export * from './types.js';
+
+export { disabledBuiltinToolIds, isConversationInboxDisabled } from './defaultToolCapabilities.js';
+
+export { createAttachmentImageToolHost, imageMimeType, readAuthorizedImageAttachment } from './attachmentImageToolHost.js';
+export type { AttachmentImageToolHostOptions, ImageGenerationProviderInput } from './attachmentImageToolHost.js';

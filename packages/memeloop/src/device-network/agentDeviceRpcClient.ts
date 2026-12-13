@@ -1,3 +1,4 @@
+import type { MessageDetailPageRequest, MessageDetailTextPage } from '../conversation/messageDetail.js';
 import type { ChatMessage } from '../conversation/types.js';
 import { decodeBase64 } from '../encoding/base64.js';
 import {
@@ -145,6 +146,10 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
   const getConversationMeta = bind(AGENT_DEVICE_RPC_METHODS.getConversationMeta);
   const getMainConversation = bindOptional(AGENT_DEVICE_RPC_METHODS.getMainConversation, () => ({}));
   const setMainConversation = bind(AGENT_DEVICE_RPC_METHODS.setMainConversation);
+  const setConversationAvatar = bind(AGENT_DEVICE_RPC_METHODS.setConversationAvatar);
+  const deliverConversationMention = bind(AGENT_DEVICE_RPC_METHODS.deliverConversationMention);
+  const sendConversationInbox = bind(AGENT_DEVICE_RPC_METHODS.sendConversationInbox);
+  const searchMentionableConversations = bind(AGENT_DEVICE_RPC_METHODS.searchMentionableConversations);
   const loadConversationEditSource = bind(AGENT_DEVICE_RPC_METHODS.loadConversationEditSource);
   const saveConversationEditDraft = bind(AGENT_DEVICE_RPC_METHODS.saveConversationEditDraft);
   const forkConversation = bind(AGENT_DEVICE_RPC_METHODS.forkConversation);
@@ -279,6 +284,7 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
     createAgent,
     send,
     runTurn,
+    continueConversation: bind(AGENT_DEVICE_RPC_METHODS.continueConversation),
     prepareStartTurn,
     startTurn,
     getRunStatus,
@@ -288,6 +294,10 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
     listConversations,
     getMainConversation,
     setMainConversation,
+    setConversationAvatar,
+    deliverConversationMention,
+    sendConversationInbox,
+    searchMentionableConversations,
     loadConversationEditSource,
     saveConversationEditDraft,
     forkConversation,
@@ -441,3 +451,18 @@ function base64ToBytes(value: string): Uint8Array {
 // Ensure mapped DTOs remain visible in generated declarations without forcing
 // hosts to import the contract map directly.
 export type { AgentDeviceRpcContract };
+
+/** A single selected field page over the existing conversation-authorized detail RPC. */
+export async function readAgentRpcMessageDetailPage(
+  client: Pick<AgentDeviceRpcClient, 'getMessageDetail'>,
+  request: MessageDetailPageRequest,
+  options: { signal?: AbortSignal } = {},
+): Promise<MessageDetailTextPage | null> {
+  options.signal?.throwIfAborted();
+  const response = await client.getMessageDetail({ conversationId: request.identity.conversationId, messageId: request.identity.messageId, page: request }, options);
+  options.signal?.throwIfAborted();
+  if (!response.found) return null;
+  const bytes = decodeBase64(response.data, { maxBytes: Math.min(request.maxBytes, 32 * 1024) });
+  if (response.offset !== 0 || response.nextOffset !== undefined || response.totalBytes !== bytes.byteLength) throw new Error('invalid_message_detail_page_chunk');
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as MessageDetailTextPage;
+}

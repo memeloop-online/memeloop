@@ -117,6 +117,12 @@ function adapter(messages: readonly ConversationMessageListProjection[], overrid
 }
 
 describe('long conversation UI', () => {
+  it('focuses a resident answer requested by host conversation navigation', async () => {
+    const messages = [message('message-0'), message('message-1', 'assistant')];
+    render(<AgentChatView adapter={adapter(messages, { messageFocusRequest: { messageId: 'message-1', requestId: 'host-navigation-1' } })} />);
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-memeloop-message-id')).toBe('message-1'));
+  });
+
   it('uses the 44px compact timeline at 320/480px and on coarse pointers', () => {
     expect(shouldUseCompactTimeline(320, false)).toBe(true);
     expect(shouldUseCompactTimeline(480, false)).toBe(true);
@@ -135,7 +141,7 @@ describe('long conversation UI', () => {
       />,
     );
     const navigation = screen.getByRole('navigation', { name: 'Conversation timeline' });
-    expect(within(navigation).getAllByRole('button')).toHaveLength(51);
+    expect(within(navigation).getAllByRole('button')).toHaveLength(50);
     expect(navigation.firstElementChild).toHaveStyle({ height: `${100_000 * 24}px` });
     navigation.scrollTop = 99_950 * 24;
     fireEvent.scroll(navigation);
@@ -344,7 +350,7 @@ describe('long conversation UI', () => {
       resolvePage();
       await pending;
     });
-    fireEvent.scroll(navigation);
+    fireEvent.wheel(navigation, { deltaY: -100 });
     await waitFor(() => {
       expect(loadEarlier).toHaveBeenCalledTimes(2);
     });
@@ -366,7 +372,7 @@ describe('long conversation UI', () => {
         onLoadEarlier={oldLoad}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    fireEvent.wheel(screen.getByTestId('conversation-timeline'), { deltaY: -100 });
     await waitFor(() => {
       expect(oldLoad).toHaveBeenCalledTimes(1);
     });
@@ -383,7 +389,7 @@ describe('long conversation UI', () => {
     await waitFor(() => {
       expect(oldSignal?.aborted).toBe(true);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    fireEvent.wheel(screen.getByTestId('conversation-timeline'), { deltaY: -100 });
     await waitFor(() => {
       expect(newLoad).toHaveBeenCalledTimes(1);
     });
@@ -392,7 +398,7 @@ describe('long conversation UI', () => {
       resolveOld();
       await oldPending;
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    fireEvent.wheel(screen.getByTestId('conversation-timeline'), { deltaY: -100 });
     expect(newLoad).toHaveBeenCalledTimes(1);
   });
 
@@ -635,22 +641,25 @@ describe('long conversation UI', () => {
 
   it('shows a single touch marker for the turn and jumps to its question', async () => {
     const onJump = vi.fn();
-    const page = { ...timeline(2), totalTurns: 1, items: [timelineEntry(0), timelineEntry(1, 'assistant', 'message-0')] };
+    const turn = { ...timelineEntry(0), actorLabel: 'device:opaque-id', turnConclusionPreview: 'Final answer after tool execution' };
+    const page = { ...timeline(2), totalTurns: 1, items: [turn, timelineEntry(1, 'assistant', 'message-0')] };
     render(<ConversationTimelineRail conversationId='long-conversation' timeline={page} onJump={onJump} />);
     const compactButton = screen.getByTestId('compact-conversation-timeline');
     expect(compactButton).toHaveStyle({ minWidth: '44px', minHeight: '44px' });
     fireEvent.click(compactButton);
-    const question = await screen.findByText('User prompt 0');
-    expect(screen.queryByText('Assistant reply 1')).not.toBeInTheDocument();
-    fireEvent.click(question);
+    const conclusion = await screen.findByText('Final answer after tool execution');
+    expect(screen.queryByText('User prompt 0')).not.toBeInTheDocument();
+    expect(screen.queryByText(turn.actorLabel)).not.toBeInTheDocument();
+    fireEvent.click(conclusion);
     expect(onJump).toHaveBeenCalledWith(expect.objectContaining({ kind: 'message', messageId: 'message-0', turnId: 'message-0' }));
   });
 
-  it('exposes a bounded exact message preview, actor, and host-formatted time on marker focus', async () => {
+  it('shows the bounded turn conclusion and time on focus, even if only the question is on this page', async () => {
     const page = timeline(1);
     page.items = [{
       ...timelineEntry(0),
-      preview: `Remember this location ${'x'.repeat(200)}`,
+      turnConclusionPreview: `Remember this location ${'x'.repeat(200)}`,
+      actorLabel: 'node:opaque',
     }];
     render(
       <ConversationTimelineRail
@@ -668,7 +677,8 @@ describe('long conversation UI', () => {
     expect(await screen.findByText('August 26, 2026 at 12:34')).toBeInTheDocument();
     const prompt = screen.getByText(/^Remember this location x+…$/u);
     expect(prompt.textContent).toHaveLength(121);
-    expect(screen.getByText('User')).toBeInTheDocument();
+    expect(screen.queryByText('node:opaque')).not.toBeInTheDocument();
+    expect(screen.queryByText('User prompt 0')).not.toBeInTheDocument();
   });
 
   it('starts a tail window at the newest timeline marker and keeps long content top-reachable', async () => {
@@ -942,7 +952,7 @@ describe('long conversation UI', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    fireEvent.wheel(screen.getByTestId('conversation-viewport'), { deltaY: -100 });
     expect(await screen.findByTestId('chat-operation-error')).toHaveTextContent('The operation could not be completed.');
     expect(screen.getByTestId('chat-operation-error')).not.toHaveTextContent('paging offline');
   });
@@ -962,26 +972,35 @@ describe('long conversation UI', () => {
       <AgentChatView adapter={adapter([message('message-1')], { conversationId: 'A', hasMoreBefore: true, loadMoreBefore: loadA })} />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
-    expect(loadA).toHaveBeenCalledTimes(1);
+    fireEvent.wheel(screen.getByTestId('conversation-viewport'), { deltaY: -100 });
+    await waitFor(() => {
+      expect(loadA).toHaveBeenCalledTimes(1);
+    });
     rerender(
       <AgentChatView adapter={adapter([message('message-2')], { conversationId: 'B', hasMoreBefore: true, loadMoreBefore: loadB })} />,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
-    expect(loadB).toHaveBeenCalledTimes(1);
+    fireEvent.wheel(screen.getByTestId('conversation-viewport'), { deltaY: -100 });
+    await waitFor(() => {
+      expect(loadB).toHaveBeenCalledTimes(1);
+    });
 
     await act(async () => {
       resolveA();
       await requestA;
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
-    expect(loadB).toHaveBeenCalledTimes(1);
+    fireEvent.wheel(screen.getByTestId('conversation-viewport'), { deltaY: -100 });
+    await waitFor(() => {
+      expect(loadB).toHaveBeenCalledTimes(1);
+    });
 
     await act(async () => {
       resolveB();
       await requestB;
+      await new Promise<void>(resolve => requestAnimationFrame(() => {
+        resolve();
+      }));
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    fireEvent.wheel(screen.getByTestId('conversation-viewport'), { deltaY: -100 });
     await waitFor(() => {
       expect(loadB).toHaveBeenCalledTimes(2);
     });

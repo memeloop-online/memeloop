@@ -28,6 +28,7 @@ function definition(source: string, loopId = 'agent-tool-loop'): AgentDefinition
 describe('selected MJS workflow capabilities', () => {
   it('reads the default assistant capability from its admitted builtin script', async () => {
     await expect(resolveAgentLoopCapabilities(context(), { definitionId: 'memeloop:general-assistant' })).resolves.toEqual({
+      inbox: true,
       goal: true,
       composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal' }],
     });

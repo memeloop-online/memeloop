@@ -10,6 +10,7 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 export default defineConfig({
   resolve: {
     alias: {
+      "#tool-script-interpreter": "@jitl/quickjs-asmjs-mjs-release-sync",
       "@memeloop/protocol": `${root}/packages/memeloop-protocol/src`,
       memeloop: `${root}/packages/memeloop/src`,
     },

@@ -21,6 +21,7 @@ export default defineConfig({
   dts: false,
   sourcemap: true,
   external: [
+    '#tool-script-interpreter',
     '@ai-sdk/anthropic',
     '@ai-sdk/azure',
     '@ai-sdk/cohere',

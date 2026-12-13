@@ -1,3 +1,19 @@
+import {
+  CONVERSATION_READ_TOOL_ID,
+  CONVERSATION_SEND_TOOL_ID,
+  conversationReadImpl,
+  conversationReadSchema,
+  conversationSendImpl,
+  conversationSendSchema,
+} from '../../tools/builtins/conversationInbox.js';
+import {
+  GENERATE_IMAGE_TOOL_ID,
+  generateImageConfigSchema,
+  generateImageImpl,
+  UPDATE_AVATAR_TOOL_ID,
+  updateAvatarConfigSchema,
+  updateAvatarImpl,
+} from '../../tools/builtins/imageTools.js';
 /**
  * Builtin tool plugins — registers core tools as LoopPlugin entries.
  *
@@ -26,6 +42,7 @@ import { getRemoteAgentToolId, remoteAgentConfigSchema, remoteAgentImpl } from '
 import { getSpawnAgentToolId, spawnAgentConfigSchema, spawnAgentImpl } from '../../tools/builtins/spawnAgent.js';
 import { getTaskToolId, taskToolConfigSchema, taskToolImpl } from '../../tools/builtins/task.js';
 import type { BuiltinToolContext, BuiltinToolImpl } from '../../tools/builtins/types.js';
+import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 
 // ─── Plugin id constants ───────────────────────────────────────────
 
@@ -37,7 +54,12 @@ export const PLUGIN_REMOTE_AGENT = 'builtin:remote-agent';
 export const PLUGIN_ASK_QUESTION = 'builtin:ask-question';
 export const PLUGIN_ASK_USER_QUESTION = 'builtin:ask-user-question';
 export const PLUGIN_TASK = 'builtin:task';
+export const PLUGIN_CONVERSATION_SEND = 'builtin:conversation-send';
+export const PLUGIN_CONVERSATION_READ = 'builtin:conversation-inbox-read';
 export const PLUGIN_GOAL = 'builtin:goal';
+export const PLUGIN_TOOL_SCRIPT = 'builtin:tool-script';
+export const PLUGIN_GENERATE_IMAGE = 'builtin:generate-image';
+export const PLUGIN_UPDATE_AVATAR = 'builtin:update-avatar';
 
 export const BUILTIN_TOOL_PLUGIN_IDS = [
   PLUGIN_MCP_CLIENT,
@@ -49,6 +71,11 @@ export const BUILTIN_TOOL_PLUGIN_IDS = [
   PLUGIN_ASK_USER_QUESTION,
   PLUGIN_TASK,
   PLUGIN_GOAL,
+  PLUGIN_TOOL_SCRIPT,
+  PLUGIN_GENERATE_IMAGE,
+  PLUGIN_UPDATE_AVATAR,
+  PLUGIN_CONVERSATION_SEND,
+  PLUGIN_CONVERSATION_READ,
 ] as const;
 
 interface BuiltinToolPluginOptions {
@@ -58,6 +85,8 @@ interface BuiltinToolPluginOptions {
   metadata: { displayName: string; description: string };
   implementation: BuiltinToolImpl;
   effect?: ToolOperationEffect;
+  available?: (context: BuiltinToolContext) => boolean;
+  scriptCallable?: boolean;
 }
 
 type RegisterOwnedTool = (
@@ -68,6 +97,7 @@ type RegisterOwnedTool = (
 ) => () => boolean;
 
 interface BuiltinToolRegistry extends Pick<IToolRegistry, 'registerTool' | 'getTool' | 'listTools'> {
+  setToolScriptAccess?: IToolRegistry['setToolScriptAccess'];
   unregisterTool?: IToolRegistry['unregisterTool'];
   registerOwnedTool?: RegisterOwnedTool;
 }
@@ -99,7 +129,7 @@ function isBuiltinToolRegistry(value: unknown): value is BuiltinToolRegistry {
   if (!hasMethod(value, 'registerTool') || !hasMethod(value, 'getTool') || !hasMethod(value, 'listTools')) {
     return false;
   }
-  for (const key of ['unregisterTool', 'registerOwnedTool'] as const) {
+  for (const key of ['unregisterTool', 'registerOwnedTool', 'setToolScriptAccess'] as const) {
     const candidate = readPluginProperty(value, key);
     if (candidate === MISSING_PLUGIN_PROPERTY || (candidate !== undefined && typeof candidate !== 'function')) {
       return false;
@@ -157,6 +187,7 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
       if (!registry) return undefined;
 
       const builtinContext: BuiltinToolContext = context;
+      if (options.available && !options.available(builtinContext)) return undefined;
       const implementation = (
         arguments_: Record<string, unknown>,
         invocation?: ToolInvocationContext,
@@ -183,6 +214,7 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
         })();
       let unregisterSchema: (() => boolean) | undefined;
       try {
+        if (options.scriptCallable) registry.setToolScriptAccess?.(options.toolId, true);
         if (builtinContext.toolSchemas?.getToolParameterSchema(options.toolId) === undefined) {
           unregisterSchema = builtinContext.toolSchemas?.registerOwnedToolParameterSchema(
             options.toolId,
@@ -203,6 +235,44 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
 }
 
 const builtinToolPlugins: LoopPlugin[] = [
+  createBuiltinToolPlugin({
+    id: PLUGIN_GENERATE_IMAGE,
+    scriptCallable: true,
+    available: context => Boolean(context.imageTools),
+    toolId: GENERATE_IMAGE_TOOL_ID,
+    schema: generateImageConfigSchema,
+    metadata: { displayName: 'Generate Image', description: 'Generate images or edit conversation image attachments. Returns persistent image attachments.' },
+    implementation: generateImageImpl,
+  }),
+  createBuiltinToolPlugin({
+    id: PLUGIN_UPDATE_AVATAR,
+    scriptCallable: true,
+    available: context => Boolean(context.imageTools),
+    toolId: UPDATE_AVATAR_TOOL_ID,
+    effect: 'update',
+    schema: updateAvatarConfigSchema,
+    metadata: { displayName: 'Update Avatar', description: 'Use an image attachment as this conversation agent’s avatar.' },
+    implementation: updateAvatarImpl,
+  }),
+  createBuiltinToolPlugin({
+    id: PLUGIN_CONVERSATION_SEND,
+    toolId: CONVERSATION_SEND_TOOL_ID,
+    effect: 'update',
+    schema: conversationSendSchema,
+    metadata: {
+      displayName: 'Send conversation message',
+      description: 'Send a message to an existing conversation accessible to this user. Busy recipients receive it in their next inbox batch.',
+    },
+    implementation: conversationSendImpl,
+  }),
+  createBuiltinToolPlugin({
+    id: PLUGIN_CONVERSATION_READ,
+    toolId: CONVERSATION_READ_TOOL_ID,
+    effect: 'read',
+    schema: conversationReadSchema,
+    metadata: { displayName: 'Read conversation messages', description: 'Read a bounded window of actual history from an accessible conversation using source message IDs.' },
+    implementation: conversationReadImpl,
+  }),
   createBuiltinToolPlugin({
     id: PLUGIN_MCP_CLIENT,
     toolId: getMcpClientToolId(),
@@ -262,6 +332,14 @@ const builtinToolPlugins: LoopPlugin[] = [
       description: 'Block until the user answers (via memeloop.agent.resolveQuestion RPC). Args: question, conversationId, optional timeoutMs.',
     },
     implementation: askQuestionImpl,
+  }),
+  createBuiltinToolPlugin({
+    id: PLUGIN_TOOL_SCRIPT,
+    toolId: RUN_TOOL_SCRIPT_ID,
+    schema: runToolScriptSchema,
+    metadata: { displayName: 'Run tool script', description: 'Run JavaScript using the active application tools, returning one concise result.' },
+    implementation: async () => ({ error: 'runToolScript requires an active agent tool-loop turn' }),
+    effect: 'execute',
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_GOAL,

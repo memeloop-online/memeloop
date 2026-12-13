@@ -5,6 +5,7 @@ import { responseConcat } from '../../promptUtilities/responseConcat.js';
 import { matchAllToolCallings, type ToolCallingMatch } from '../../promptUtilities/responsePatternUtility.js';
 import { AGENT_RUN_ERROR_MESSAGE_KEYS, AgentRunFailure, createAgentRunError } from '../../runState.js';
 import { createHooksWithPlugins, resolvePromptPluginMap, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
+import { RUN_TOOL_SCRIPT_ID } from '../../tools/toolScript/schema.js';
 import type { DefineToolAgentFrameworkContext } from '../../tools/types.js';
 import type { AgentFrameworkContext, AgentInstanceModel } from '../../types.js';
 import { assertPendingAgentUserMessageWithinLimits, normalizeAgentUserMessageForAdmission } from '../../userMessageAdmission.js';
@@ -18,9 +19,8 @@ import { inferDefinitionId, resolveAgentDefinitionModel } from './modelMessages.
 import { NativeModelStreamAccumulator, type NativeModelTransientStreamSnapshot } from './nativeStreamAccumulator.js';
 import { runRegistryToolCalls } from './toolCallRunner.js';
 import { createToolProgressGuardState, evaluateToolProgressGuard, fingerprintToolCalls, observeToolProgress } from './toolProgressGuard.js';
+import { createToolScriptExecutor } from './toolScriptExecution.js';
 import { gateToolCallsWithPreToolUse, normalizePendingToolCalls } from './toolUseGate.js';
-
-const DEFAULT_MAX_ITERATIONS = 256;
 
 function checkpointFailure(cause: unknown, retryable: boolean): AgentRunFailure {
   const failure = new AgentRunFailure(createAgentRunError({
@@ -243,11 +243,6 @@ function toolCallHandledInAgentMessages(
   );
 }
 
-function resolveMaxIterations(context: AgentFrameworkContext): number {
-  const configured = context.agentToolLoop?.maxIterations;
-  return configured != null && configured > 0 ? configured : DEFAULT_MAX_ITERATIONS;
-}
-
 function isPositiveSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
@@ -319,10 +314,9 @@ async function blockRepeatedPluginToolCalls(
   return { blocked: true, message };
 }
 
-export function createAgentToolLoopState(context: AgentFrameworkContext): AgentToolLoopState {
+export function createAgentToolLoopState(): AgentToolLoopState {
   return {
     iteration: 0,
-    maxIterations: resolveMaxIterations(context),
     recentToolCalls: [],
     toolProgressGuard: createToolProgressGuardState(),
     agentStarted: false,
@@ -514,15 +508,6 @@ export async function* runAgentToolLoopIteration(
   const fallbackRegistry = options.fallbackRegistryTools !== false;
   const checkpointOptions = options.sessionCheckpoint;
   input.signal?.throwIfAborted();
-  if (state.iteration >= state.maxIterations) {
-    yield finishAgentToolLoopThinking(state, 'max-iterations', {
-      status: 'max-iterations',
-      conversationId: input.conversationId,
-      maxIterations: state.maxIterations,
-    });
-    return { action: 'stop', reason: 'max-iterations' };
-  }
-
   if (state.iteration > 0) {
     await refreshAgentToolLoopDefinition(context, input, state);
   }
@@ -789,14 +774,14 @@ export async function* runAgentToolLoopIteration(
             ? []
             : [{ type: 'reasoning' as const, text: assistantReasoning }]),
           ...(assistantText.length === 0 ? [] : [{ type: 'text' as const, text: assistantText }]),
-          ...normalizedNativeCalls.map((call) => ({
+          ...calls.map((call) => ({
             type: 'tool-call' as const,
             toolCallId: call.toolCallId!,
             toolName: call.toolId,
             arguments: call.parameters,
           })),
         ],
-        toolCalls: normalizedNativeCalls.map((call) => ({
+        toolCalls: calls.map((call) => ({
           id: call.toolCallId!,
           toolName: call.toolId,
           arguments: call.parameters,
@@ -948,7 +933,7 @@ export async function* runAgentToolLoopIteration(
     return { action: 'stop', reason: 'completed' };
   }
 
-  if (!fallbackRegistry && hasPlugins) {
+  if (!fallbackRegistry && hasPlugins && pending.some(call => call.toolId !== RUN_TOOL_SCRIPT_ID)) {
     if (nativeCalls.length > 0) throw new Error('Tool plugins did not complete all requested tool calls');
     return { action: 'continue' };
   }
@@ -971,6 +956,13 @@ export async function* runAgentToolLoopIteration(
   }
 
   yield* runRegistryToolCalls({
+    executeCall: createToolScriptExecutor({
+      context: hookContext,
+      parentMessage: assistantMessage,
+      definition,
+      tools: prepared.request.tools ?? [],
+      recentToolCalls: state.recentToolCalls,
+    }),
     context,
     agentToolLoopOptions: options,
     conversationId: input.conversationId,

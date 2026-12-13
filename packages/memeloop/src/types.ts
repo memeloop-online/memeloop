@@ -1,3 +1,5 @@
+import type { ConversationInbox } from './agent-management/conversationInbox.js';
+import type { ConversationTitleGenerator } from './agent-management/conversationTitle.js';
 import type { GoalToolHost } from './agent-management/goal.js';
 import type { AgentProfileRegistry } from './agent/agentProfileRegistry.js';
 import type { AgentDefinition, AgentModelConfig } from './agent/types.js';
@@ -8,6 +10,7 @@ import type { AgentRunError, AgentRunStateStore } from './runState.js';
 import type { Sha256HexProvider } from './storage/atomicAgentRetry.js';
 import type { FullAgentStorage } from './storage/ports.js';
 import type { ConversationMeta } from './sync/protocol.js';
+import type { ImageToolHost } from './tools/builtins/imageTools.js';
 
 import type { ProviderRegistryResolver } from './llm/providerRegistry.js';
 import type { PortableLlmRequest } from './llm/request.js';
@@ -15,7 +18,7 @@ import type { PortableLlmStreamPart } from './llm/response.js';
 import type { HookExecutionRegistry } from './loopAPI/hooks/types.js';
 import type { LoopRegistry } from './loopAPI/registry.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, LoopCheckpointScope } from './loopAPI/types.js';
-import type { LoopScriptCheckpointStore } from './loopAPI/types.js';
+import type { LoopScriptCapabilities, LoopScriptCheckpointStore } from './loopAPI/types.js';
 import type { ControlStore } from './orchestration/controlStore.js';
 import type { CheckpointStore } from './storage/sessionStorage.js';
 import type { ToolApprovalBroker } from './tools/approval.js';
@@ -65,6 +68,12 @@ export interface ToolInvocationContext {
 
 /* eslint-disable @typescript-eslint/no-redundant-type-constituents */
 export interface IToolRegistry {
+  /** Host-authoritative script capability. Only explicitly approved application/external tools may be nested. */
+  /** Model-facing names owned by one host tool declaration. */
+  getToolCallNames?: (id: string) => readonly string[];
+  canCallFromScript?: (id: string, parameters?: Record<string, unknown>) => boolean;
+  /** Explicit trusted-host opt-in, bound to the current tool registration. */
+  setToolScriptAccess?: (id: string, allowed: boolean) => void;
   /** Register a runtime-owned tool and receive an ownership-safe disposer. */
   registerOwnedTool?: (
     id: string,
@@ -111,8 +120,6 @@ export interface INetworkService {
 }
 
 export interface AgentToolLoopOptions {
-  /** Maximum LLM-to-tool round-trips. `0` means unlimited, still capped internally. */
-  maxIterations?: number;
   /** Whether to parse `<tool_use>` / `<function_call>` and execute through `IToolRegistry` (default true). */
   enableToolLoop?: boolean;
   /** Explicitly enable the XML/text tool-call protocol for providers without native calls. */
@@ -205,6 +212,12 @@ export interface AgentToolLoopOptions {
 }
 
 export interface AgentFrameworkContext {
+  /** Optional explicit title/free-model capability; never falls back to the execution model. */
+  generateConversationTitle?: ConversationTitleGenerator;
+  /** Optional host-backed image generation and per-conversation avatar storage. */
+  imageTools?: ImageToolHost;
+  /** Same-user, existing-conversation messaging, authorized and persisted by the host. */
+  conversationInbox?: ConversationInbox;
   /** Host-persisted goal lifecycle, shared by local and remote conversation controls. */
   goals?: GoalToolHost;
   storage: FullAgentStorage;
@@ -240,6 +253,8 @@ export interface AgentFrameworkContext {
   hooks?: HookExecutionRegistry;
   /** Runtime-local loop/profile/plugin registry. Runtime factories install builtins into this instance. */
   loopRegistry?: LoopRegistry;
+  /** Capabilities of the admitted workflow executing this invocation; shared by inbox projection and model tools. */
+  workflowCapabilities?: LoopScriptCapabilities;
   /** Runtime-local schema and prompt-plugin catalogs. */
   toolSchemas?: ToolSchemaRegistry;
   promptPlugins?: Map<string, PromptConcatTool>;
@@ -346,6 +361,7 @@ export interface AgentInstanceMetadata {
   id: string;
   agentDefId: string;
   name?: string;
+  shortName?: string;
   status: AgentInstanceLatestStatus;
   created: Date;
   modified?: Date;
@@ -366,6 +382,7 @@ export type AgentInstanceMetadataUpdate = Partial<
 export interface AgentInstanceModel extends Omit<AgentDefinition, 'name'> {
   agentDefId: string;
   name?: string;
+  shortName?: string;
   agentFrameworkConfig?: AgentFrameworkConfig;
   messages: ChatMessage[];
   status: AgentInstanceLatestStatus;

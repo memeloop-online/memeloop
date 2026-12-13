@@ -24,6 +24,8 @@ export interface ToolCall {
 }
 
 export interface ChatToolCallPart {
+  /** Parent script call; child traces are durable but excluded from model history. */
+  parentCallId?: string;
   type: 'tool-call';
   toolCallId: string;
   toolName: string;
@@ -40,6 +42,9 @@ export interface DetailReference {
   runId?: string;
   /** Delegated agent / spawn / remote conversation id */
   conversationId?: string;
+  /** Final child message anchor and display title for conversation navigation. */
+  messageId?: string;
+  title?: string;
   /** Terminal session id (often paired with `terminal:<sessionId>` conversation) */
   sessionId?: string;
   /** Node that holds the detail payload */
@@ -57,6 +62,7 @@ export interface ChatAttachmentPart {
 }
 
 export interface ChatToolResultPart {
+  parentCallId?: string;
   type: 'tool-result';
   toolCallId?: string;
   toolName: string;

@@ -4,6 +4,8 @@ import { copyFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { createMessageTextDetailLoader, MEMELOOP_MESSAGE_DETAIL_LIMIT, MEMELOOP_MESSAGE_DETAIL_MAX_BYTES } from '../../../../memeloop-react-ui/src/chat/messageDetail.js';
+import { buildWorkDisclosure, type ToolEntry, type WorkNode } from '../../../../memeloop-react-ui/src/chat/thread/workDisclosureModel.js';
 
 import { buildConversationTimelinePage, canonicalJsonString, ChatSyncEngine, isConversationEvent, messageToConversationEvent, versionVectorKey } from 'memeloop';
 import type { AgentDefinition, AgentRunRecord, AttachmentReference, ChatMessage, ChatSyncPeer, ConversationEvent, ConversationMeta, VersionRange } from 'memeloop';
@@ -929,7 +931,7 @@ describe('SQLiteAgentStorage', () => {
     expect(byId.get('list-reasoning')?.metadata?.displayTruncation).toBeUndefined();
     expect(byId.get('list-tool')?.metadata?.displayTruncation).toMatchObject({
       omittedFields: ['parts'],
-      contentTruncated: false,
+      contentTruncated: true,
     });
   });
 
@@ -2750,4 +2752,227 @@ describe('SQLiteAgentStorage', () => {
     expect(page.hasMoreBefore).toBe(false);
     expect(page.hasMoreAfter).toBe(false);
   });
+});
+
+it('pages only the selected persisted tool field with Unicode and legacy rows', async () => {
+  const storage = new SQLiteAgentStorage();
+  const content = '漢🙂'.repeat(210000);
+  const selected = createMessage({
+    messageId: 'detail',
+    role: 'tool',
+    content,
+    parts: [{ type: 'tool-result', toolName: 'inspect', toolCallId: 'selected', parameters: { query: 'selected 漢🙂'.repeat(9000) }, result: content }],
+  });
+  await persistMessages(storage, [selected, createMessage({ messageId: 'sibling', originSequence: 2, lamportClock: 2, content: 'private sibling' })]);
+  const { conversationId, messageId, turnId, originNodeId, originSequence, timestamp, lamportClock } = selected;
+  const request = { identity: { conversationId, messageId, turnId, originNodeId, originSequence, timestamp, lamportClock }, maxBytes: 32768, toolResult: true };
+  const first = await storage.readMessageDetailPage(request);
+  expect(first?.text).not.toContain('private sibling');
+  expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(32768);
+  expect(first?.truncated).toBe(true);
+  const input = await storage.readMessageDetailPage({ ...request, toolResult: false, toolInput: { name: 'inspect', callId: 'selected', index: 0 } });
+  expect(input?.text).toContain('query: selected 漢🙂');
+  await expect(storage.readMessageDetailPage({ ...request, cursor: input!.nextCursor })).rejects.toThrow();
+  let text = first!.text;
+  let cursor = first!.nextCursor;
+  while (cursor) {
+    const page = await storage.readMessageDetailPage({ ...request, cursor });
+    text += page!.text;
+    cursor = page!.nextCursor;
+  }
+  expect(text).toBe(content);
+  const db = (storage as unknown as { db: Database.Database }).db;
+  const small = createMessage({
+    messageId: 'small',
+    originSequence: 3,
+    lamportClock: 3,
+    role: 'tool',
+    content: 'ok',
+    parts: [{ type: 'tool-result', toolName: 'inspect', toolCallId: 'small-call', parameters: { command: 'echo 🙂', nested: { enabled: true } }, result: 'ok' }],
+  });
+  await persistMessages(storage, [small, createMessage({ messageId: 'hidden', originSequence: 4, lamportClock: 4, hidden: true, content })]);
+  expect(db.prepare('SELECT messageId FROM message_display_details ORDER BY messageId').all()).toEqual([{ messageId: 'detail' }]);
+  const smallIdentity = {
+    conversationId: small.conversationId,
+    messageId: small.messageId,
+    turnId: small.turnId,
+    originNodeId: small.originNodeId,
+    originSequence: small.originSequence,
+    timestamp: small.timestamp,
+    lamportClock: small.lamportClock,
+  };
+  expect((await storage.readMessageDetailPage({ identity: smallIdentity, maxBytes: 32768, toolInput: { name: 'inspect', callId: 'small-call', index: 0 } }))?.text).toBe(
+    'command: echo 🙂\nnested:\n  enabled: true',
+  );
+  db.prepare('DELETE FROM message_display_details WHERE messageId = ?').run(messageId);
+  expect((await storage.readMessageDetailPage(request))?.text).toBe(first!.text);
+  expect(await storage.readMessageDetailPage({ ...request, identity: { ...request.identity, conversationId: 'other' } })).toBeNull();
+});
+
+it('reads final turn conclusions outside the selected SQLite timeline page', async () => {
+  const storage = new SQLiteAgentStorage();
+  const messages = Array.from(
+    { length: 6 },
+    (_, index) =>
+      createMessage({
+        messageId: `conclusion-${index}`,
+        turnId: 'conclusion-0',
+        timestamp: index + 1,
+        lamportClock: index + 1,
+        role: index === 0 ? 'user' : 'assistant',
+        content: index === 5 ? '最终答复' : 'private tool payload',
+      }),
+  );
+  await persistMessages(storage, messages);
+  const first = await storage.getConversationTimelinePage('c1', { limit: 2, maxBytes: 65536, aroundEntryIndex: 0 });
+  expect(first.reset).toBe(false);
+  if (first.reset) throw new Error('unexpected reset');
+  expect(first.items).toHaveLength(2);
+  expect(first.items.every(entry => entry.kind === 'message' && entry.turnConclusionPreview === '最终答复')).toBe(true);
+  expect(first.items.some(entry => entry.entryId === 'conclusion-5')).toBe(false);
+  await persistMessages(storage, [
+    createMessage({ messageId: 'conclusion-6', turnId: 'conclusion-0', timestamp: 7, lamportClock: 7, role: 'tool', content: 'private tool payload' }),
+  ]);
+  const pending = await storage.getConversationTimelinePage('c1', { limit: 2, maxBytes: 65536, aroundEntryIndex: 0 });
+  if (pending.reset) throw new Error('unexpected reset');
+  expect(pending.items.every(entry => entry.kind === 'message' && entry.turnConclusionPreview === '')).toBe(true);
+  storage.close();
+});
+
+it('keeps tool result and parameters out of a normal SQLite message page', async () => {
+  const storage = new SQLiteAgentStorage();
+  const body = 'private-output'.repeat(100000);
+  await persistMessages(storage, [
+    createMessage({
+      messageId: 'large-tool',
+      role: 'tool',
+      content: body,
+      parts: [{ type: 'tool-result', toolName: 'inspect', toolCallId: 'call', result: body, parameters: { query: 'private-input' } }],
+    }),
+  ]);
+  const page = await storage.getMessagePage('c1', { limit: 50, maxBytes: 256 * 1024 });
+  if (page.reset) throw new Error('unexpected reset');
+  expect(page.items[0].content).toBe('');
+  expect(JSON.stringify(page)).not.toContain('private-');
+  expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(2048);
+  expect(page.items[0].metadata?.toolActivity).toEqual([{ kind: 'result', name: 'inspect', callId: 'call', inputTruncated: true }]);
+  storage.close();
+});
+
+it.each([24, 100])('preserves the 24th native call and reads its own input from %i persisted results', async count => {
+  const storage = new SQLiteAgentStorage();
+  const calls = Array.from(
+    { length: count },
+    (_, index) => ({
+      type: 'tool-call' as const,
+      toolName: 'inspect',
+      toolCallId: `call-${index + 1}`,
+      arguments: { title: `title-${index + 1}`, query: count === 100 && index === 23 ? 'argument-24'.repeat(4000) : `argument-${index + 1}` },
+    }),
+  );
+  const batch = createMessage({ messageId: 'batch', turnId: 'root', role: 'assistant', timestamp: 2, lamportClock: 2, content: '', parts: calls });
+  await persistMessages(storage, [
+    createMessage({ messageId: 'root', turnId: 'root', timestamp: 1, lamportClock: 1 }),
+    batch,
+    ...calls.map((call, index) =>
+      createMessage({
+        messageId: `result-${index + 1}`,
+        turnId: 'root',
+        role: 'tool',
+        timestamp: index + 3,
+        lamportClock: index + 3,
+        content: `output-${index + 1}`,
+        parts: [{
+          type: 'tool-result',
+          toolName: call.toolName,
+          toolCallId: call.toolCallId,
+          parameters: call.arguments,
+          result: `output-${index + 1}`,
+          ...(count === 24
+            ? { payload: { conversationRef: { conversationId: `target-${index + 1}`, messageId: `anchor-${index + 1}`, title: `Target ${index + 1}` } } }
+            : {
+              detailRef: {
+                type: 'agent-run' as const,
+                runId: `run-${index + 1}`,
+                conversationId: `target-${index + 1}`,
+                messageId: `anchor-${index + 1}`,
+                title: `Target ${index + 1}`,
+              },
+            }),
+        }],
+      })
+    ),
+  ]);
+  let page = await storage.getMessagePage('c1', { limit: 50, maxBytes: 256 * 1024 });
+  if (page.reset) throw new Error('unexpected reset');
+  const loadedResults = new Set(page.items.filter(item => item.role === 'tool').map(item => item.messageId));
+  if (count === 100) {
+    expect(page.items.some(item => item.messageId === 'result-24')).toBe(false);
+    page = await storage.getMessagePage('c1', { limit: 50, maxBytes: 256 * 1024, before: page.startCursor, expectedRevision: page.revision });
+    if (page.reset) throw new Error('unexpected reset');
+  }
+  for (const item of page.items) if (item.role === 'tool') loadedResults.add(item.messageId);
+  expect(loadedResults.size).toBe(count);
+  const entries = (nodes: readonly WorkNode[]): ToolEntry[] => nodes.flatMap(node => node.kind === 'tool' ? [node.entry] : node.kind === 'message' ? [] : entries(node.children));
+  const cards = entries(buildWorkDisclosure(page.items.map((message, index) => ({ message, index })), { isRunning: false, hasMoreAfter: page.hasMoreAfter }));
+  const selected = cards.find(entry => entry.results.some(result => result.activity?.callId === 'call-24'));
+  expect(selected).toBeDefined();
+  expect(selected!.call).toBeUndefined();
+  const result = selected!.results[0];
+  expect(result.activity).toMatchObject({
+    name: 'inspect',
+    callId: 'call-24',
+    inputTruncated: true,
+    conversationRef: { conversationId: 'target-24', messageId: 'anchor-24', title: 'Target 24' },
+  });
+  const read = vi.spyOn(storage, 'readMessageDetailPage');
+  const loader = createMessageTextDetailLoader(request => storage.readMessageDetailPage(request));
+  const detail = await loader(result.row.message, {
+    limit: MEMELOOP_MESSAGE_DETAIL_LIMIT,
+    maxBytes: MEMELOOP_MESSAGE_DETAIL_MAX_BYTES,
+    signal: new AbortController().signal,
+    toolInput: { name: 'inspect', callId: 'call-24', index: 0 },
+  });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith(
+    expect.objectContaining({ identity: expect.objectContaining({ messageId: 'result-24' }), toolInput: { name: 'inspect', callId: 'call-24', index: 0 } }),
+  );
+  expect(detail?.text).toContain('argument-24');
+  expect(Buffer.byteLength(detail!.text)).toBeLessThanOrEqual(32768);
+  let inputText = detail!.text;
+  let cursor = detail?.nextCursor;
+  while (cursor) {
+    const continuation = await loader(result.row.message, {
+      limit: MEMELOOP_MESSAGE_DETAIL_LIMIT,
+      maxBytes: MEMELOOP_MESSAGE_DETAIL_MAX_BYTES,
+      signal: new AbortController().signal,
+      cursor,
+      toolInput: { name: 'inspect', callId: 'call-24', index: 0 },
+    });
+    expect(Buffer.byteLength(continuation!.text)).toBeLessThanOrEqual(32768);
+    inputText += continuation!.text;
+    cursor = continuation?.nextCursor;
+  }
+  expect(inputText).toContain(`query: ${calls[23].arguments.query}`);
+  expect(inputText).toContain('title: title-24');
+  expect(inputText.length).toBe(`query: ${calls[23].arguments.query}\ntitle: title-24`.length);
+  const batchDetail = await storage.readMessageDetailPage({ identity: batch, maxBytes: 32768, toolInput: { name: 'inspect', callId: 'call-24', index: 23 } });
+  expect(batchDetail?.text).toBe(detail?.text);
+  expect(page.items.length).toBeLessThanOrEqual(50);
+  expect(JSON.stringify(page)).not.toContain('argument-24');
+  read.mockRestore();
+  storage.close();
+});
+
+
+it('retains a bounded prefix of tool identities when verbose IDs exceed the activity byte budget', async () => {
+  const storage = new SQLiteAgentStorage();
+  await persistMessages(storage, [createMessage({ role: 'assistant', content: '', parts: Array.from({ length: 16 }, (_, index) => ({ type: 'tool-call' as const, toolName: 'inspect', toolCallId: `${index}-${'c'.repeat(490)}`, parentCallId: 'p'.repeat(490), arguments: {} })) })]);
+  const page = await storage.getMessagePage('c1', { limit: 50, maxBytes: 256 * 1024 });
+  if (page.reset) throw new Error('unexpected reset');
+  const activity = page.items[0].metadata?.toolActivity as Array<{ name: string; callId: string }>;
+  expect(activity.length).toBeGreaterThan(0);
+  expect(activity.length).toBeLessThan(16);
+  expect(activity[0]).toMatchObject({ name: 'inspect', callId: `0-${'c'.repeat(490)}` });
+  storage.close();
 });

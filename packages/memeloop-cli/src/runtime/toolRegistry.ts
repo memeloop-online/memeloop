@@ -9,6 +9,7 @@ export class ToolRegistry implements IToolRegistry {
   private readonly effects = new Map<string, ToolOperationEffect>();
   private readonly parameterSchemas = new Map<string, unknown>();
   private readonly promptPlugins = new Map<string, PromptConcatTool>();
+  private readonly scriptTools = new Set<string>();
   private readonly owners = new Map<string, symbol>();
   private permission: ToolPermissionConfig | undefined;
 
@@ -67,6 +68,7 @@ export class ToolRegistry implements IToolRegistry {
     parameterSchema: unknown,
     effect: ToolOperationEffect,
   ): void {
+    this.scriptTools.delete(id);
     this.tools.set(id, impl);
     this.effects.set(id, effect);
     if (parameterSchema !== undefined) {
@@ -76,12 +78,23 @@ export class ToolRegistry implements IToolRegistry {
     }
   }
 
+  canCallFromScript(id: string): boolean {
+    return this.scriptTools.has(id) && this.getTool(id) !== undefined;
+  }
+
+  setToolScriptAccess(id: string, allowed: boolean): void {
+    if (!this.tools.has(id)) throw new Error(`Tool is not registered: ${id}`);
+    if (allowed) this.scriptTools.add(id);
+    else this.scriptTools.delete(id);
+  }
+
   hasTool(id: string): boolean {
     return this.tools.has(id);
   }
 
   unregisterTool(id: string): boolean {
     this.owners.delete(id);
+    this.scriptTools.delete(id);
     this.effects.delete(id);
     this.parameterSchemas.delete(id);
     this.promptPlugins.delete(id);
