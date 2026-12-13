@@ -178,6 +178,10 @@ export function ToolCallCard({
           {entry.results.map(({ row, activity }, resultIndex) => {
             const message = row.message;
             const truncation = getDisplayTruncation(message);
+            // A complete presentation owns the interaction even when its raw JSON is paged.
+            const hasPresentation = message.presentations?.some(item =>
+              !item.truncated && item.payload !== undefined && (item.toolName === 'ask-question' || toolResultRenderers?.[item.toolName])
+            );
             const renderResult = entry.name === 'wiki-search' && !activity?.isError && message.metadata?.isError !== true
               ? (body: string) => (
                 <Box sx={{ whiteSpace: 'normal' }}>
@@ -198,7 +202,7 @@ export function ToolCallCard({
                 <DetailReferencePanel
                   message={message}
                   labels={labels}
-                  loadMessageDetail={truncation?.contentTruncated ? loadMessageDetail : undefined}
+                  loadMessageDetail={truncation?.contentTruncated && !hasPresentation ? loadMessageDetail : undefined}
                   toolResult
                   renderDetail={renderResult ?? formatToolResultDetail}
                   preview={preview}
