@@ -3,12 +3,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ConversationMessageListProjection } from 'memeloop';
 import { boundConversationMessageProjectionForDisplay } from '../displayBounds.js';
+import { isIncomingConversationMessage } from '../participants.js';
 import { boundedResidentMessages } from '../residentWindow.js';
 import type { MemeLoopChatOperation, WebMemeLoopChatAdapter, WikiTiddlerAttachment } from '../types.js';
 
 /** Pending attachments that the composer collects before sending. */
 export interface PendingAttachments {
   file?: File;
+  sendToMentionedConversations?: (text: string) => Promise<boolean>;
   wikiTiddlers: readonly WikiTiddlerAttachment[];
   clearHostAttachments?: () => void;
   restoreComposerDraft?: (text: string) => void;
@@ -23,7 +25,7 @@ export interface PendingAttachments {
  * omit it entirely.
  */
 function convertMessage(message: ConversationMessageListProjection, isStreaming: boolean): ThreadMessageLike {
-  const role: 'user' | 'assistant' = message.role === 'user' ? 'user' : 'assistant';
+  const role: 'user' | 'assistant' = message.role === 'user' && !isIncomingConversationMessage(message) ? 'user' : 'assistant';
   const base: ThreadMessageLike = {
     id: message.messageId,
     role,
@@ -94,11 +96,14 @@ export function useMemeLoopRuntime(
       setSubmission({ generation, token });
       try {
         clearOperationError?.();
-        await adapter.sendMessage({
-          text,
-          file: pending.file,
-          wikiTiddlers: pending.wikiTiddlers.length > 0 ? pending.wikiTiddlers : undefined,
-        });
+        const delivered = await pending.sendToMentionedConversations?.(text);
+        if (!delivered) {
+          await adapter.sendMessage({
+            text,
+            file: pending.file,
+            wikiTiddlers: pending.wikiTiddlers.length > 0 ? pending.wikiTiddlers : undefined,
+          });
+        }
       } catch (error) {
         // ExternalThread clears the composer optimistically before dispatch.
         // Restore through the mounted composer bridge and keep attachments.
@@ -164,14 +169,22 @@ export function useMemeLoopRuntime(
 
   const projectedMessages = useMemo(
     () =>
-      boundedResidentMessages(
+      (adapter.loadMoreBefore && adapter.loadMoreAfter ? adapter.messages : boundedResidentMessages(
         adapter.messages,
         adapter.residentMessageLimit,
         adapter.windowAnchorMessageId,
         adapter.residentContentByteLimit,
         adapter.residentRenderRowLimit,
-      ).map(projectRuntimeMessageForDisplay),
-    [adapter.messages, adapter.residentContentByteLimit, adapter.residentMessageLimit, adapter.residentRenderRowLimit, adapter.windowAnchorMessageId],
+      )).map(projectRuntimeMessageForDisplay),
+    [
+      adapter.messages,
+      adapter.loadMoreAfter,
+      adapter.loadMoreBefore,
+      adapter.residentContentByteLimit,
+      adapter.residentMessageLimit,
+      adapter.residentRenderRowLimit,
+      adapter.windowAnchorMessageId,
+    ],
   );
 
   const runtime = useExternalStoreRuntime<ConversationMessageListProjection>({

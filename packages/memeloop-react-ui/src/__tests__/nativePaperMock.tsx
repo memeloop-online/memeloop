@@ -18,8 +18,8 @@ export const nativePaperControls = {
   Button: ({ children, onPress, disabled }: { children?: React.ReactNode; onPress?: () => void; disabled?: boolean }) => (
     <button disabled={disabled} onClick={onPress}>{children}</button>
   ),
-  IconButton: ({ accessibilityLabel, onPress, disabled }: { accessibilityLabel?: string; onPress?: () => void; disabled?: boolean }) => (
-    <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress} />
+  IconButton: ({ accessibilityLabel, icon, onPress, disabled }: { accessibilityLabel?: string; icon?: string; onPress?: () => void; disabled?: boolean }) => (
+    <button aria-label={accessibilityLabel} data-icon={icon} disabled={disabled} onClick={onPress} />
   ),
   Menu: Object.assign(
     ({ anchor, visible, children, onDismiss }: { anchor: React.ReactNode; visible: boolean; children?: React.ReactNode; onDismiss: () => void }) => (

@@ -1,8 +1,18 @@
+export {
+  GENERATE_IMAGE_TOOL_ID,
+  generateImageConfigSchema,
+  generateImageImpl,
+  type ImageToolHost,
+  UPDATE_AVATAR_TOOL_ID,
+  updateAvatarConfigSchema,
+  updateAvatarImpl,
+} from './imageTools.js';
 import { BUILTIN_TOOL_PLUGIN_IDS, registerBuiltinToolPlugins } from '../../loopAPI/plugins/builtinToolsPlugin.js';
 import { registerBuiltinPromptPlugins } from '../../promptUtilities/builtinPromptPlugins.js';
 import type { IToolRegistry } from '../../types.js';
 import type { BuiltinToolContext } from './types.js';
 
+export { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../toolScript/schema.js';
 export { ASK_QUESTION_TOOL_ID, askQuestionConfigSchema, askQuestionImpl } from './askQuestion.js';
 export { ASK_USER_QUESTION_TOOL_ID, askUserQuestionConfigSchema, askUserQuestionImpl } from './askUserQuestion.js';
 export { GOAL_TOOL_ID, goalConfigSchema, goalImpl } from './goal.js';
@@ -14,7 +24,6 @@ export { QUESTION_WAIT_LIMITS, QuestionWaitBroker } from './questionWaitRegistry
 export { getRemoteAgentToolId, remoteAgentConfigSchema, remoteAgentImpl, remoteAgentListImpl } from './remoteAgent.js';
 export { getSpawnAgentToolId, spawnAgentConfigSchema, spawnAgentImpl } from './spawnAgent.js';
 export { getTaskToolId, taskToolConfigSchema, taskToolImpl } from './task.js';
-export { InMemoryTodoStateStore, TODO_WRITE_TOOL_ID, type TodoItem, type TodoStateStore, todoWriteConfigSchema, todoWriteImpl } from './todoWrite.js';
 export type { BuiltinToolContext, BuiltinToolImpl } from './types.js';
 
 /**
@@ -38,3 +47,5 @@ export function registerBuiltinTools(registry: IToolRegistry, context: BuiltinTo
     ...BUILTIN_TOOL_PLUGIN_IDS,
   ]);
 }
+
+export * from './conversationInbox.js';

@@ -5,6 +5,7 @@ import type {
   DeviceNetworkListenOptions,
   DeviceOrchestrationStreamHandler,
   DeviceRpcHandler,
+  DeviceRpcMethodRegistration,
   DeviceTrustStore,
   FullAgentStorage,
   LocalDeviceIdentity,
@@ -24,6 +25,8 @@ export interface Libp2pDeviceNetworkServiceOptions {
   autoDialDiscoveredPeers?: boolean;
   syncStorage?: FullAgentStorage;
   rpcHandler?: DeviceRpcHandler;
+  /** Explicit host contracts accepted for outbound validation and inbound dispatch. */
+  rpcMethods?: readonly DeviceRpcMethodRegistration[];
   /**
    * Resolve a run to its durable, authenticated owner and resources. Cloud
    * grants cannot authorize run-id-only RPCs without this binding.
@@ -54,6 +57,7 @@ export interface RelayReservationVerificationOptions {
 }
 
 export interface Libp2pNodeFactoryOptions {
+  agentVersion?: string;
   /** Prefer a retained successful pairing route over newly advertised addresses. */
   isPreferredDialAddress?: (address: string) => boolean;
   /** Destinations explicitly selected for pairing or belonging to a trusted peer. */

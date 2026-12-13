@@ -1,6 +1,8 @@
+import AddIcon from '@mui/icons-material/Add';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
 import LibraryBooksIcon from '@mui/icons-material/LibraryBooks';
 import { Autocomplete, Box, createFilterOptions, IconButton, ListItemIcon, ListItemText, Popover, TextField, Tooltip } from '@mui/material';
+import type { PopperProps } from '@mui/material/Popper';
 import React, { useEffect, useRef, useState } from 'react';
 
 import { normalizeMemeLoopChatError } from '../chat/coreTypes.js';
@@ -21,11 +23,34 @@ interface FileAttachmentOption {
   tiddlerTitle: string;
 }
 
-type AttachmentOption = WikiAttachmentOption | FileAttachmentOption;
+export interface ComposerAction {
+  id: string;
+  label: string;
+  description?: string;
+  icon?: React.ReactNode;
+  disabled?: boolean;
+  run: (draft: string) => void;
+}
+
+interface ActionOption {
+  id: string;
+  kind: 'action';
+  action: ComposerAction;
+}
+
+type AttachmentOption = WikiAttachmentOption | FileAttachmentOption | ActionOption;
+
+function optionLabel(option: AttachmentOption) {
+  return 'action' in option ? option.action.label : option.tiddlerTitle;
+}
+
+function optionDescription(option: AttachmentOption) {
+  return 'action' in option ? option.action.description : option.workspaceName;
+}
 
 const filterAttachmentOptions = createFilterOptions<AttachmentOption>({
   limit: 50,
-  stringify: option => `${option.tiddlerTitle} ${option.workspaceName}`,
+  stringify: option => [optionLabel(option), optionDescription(option)].join(' '),
 });
 
 function isFileAttachmentOption(option: AttachmentOption): option is FileAttachmentOption {
@@ -40,6 +65,7 @@ export interface WikiAttachmentSelectorLabels {
 }
 
 export interface WikiAttachmentSelectorProps extends AttachmentPickerControls {
+  actions?: readonly ComposerAction[];
   loadOptions: (signal: AbortSignal) => Promise<readonly WikiAttachmentOption[]>;
   onSelect: (attachment: WikiTiddlerAttachment) => void;
   labels: WikiAttachmentSelectorLabels;
@@ -56,12 +82,18 @@ interface AutocompleteInputCompatibilityProps {
   };
 }
 
+function InlineOptions({ children, className }: PopperProps) {
+  return <div className={className} style={{ position: 'static', width: '100%' }}>{typeof children !== 'function' && children}</div>;
+}
+
 export function WikiAttachmentSelector({
   disabled,
   openFilePicker,
   loadOptions,
   onSelect,
   labels,
+  actions,
+  getDraft,
   onError,
   onObserverError,
 }: WikiAttachmentSelectorProps) {
@@ -77,7 +109,11 @@ export function WikiAttachmentSelector({
     workspaceName: '',
     tiddlerTitle: labels.addFile,
   };
-  const attachmentOptions: readonly AttachmentOption[] = [fileAttachmentOption, ...options];
+  const attachmentOptions: readonly AttachmentOption[] = [
+    ...(disabled ? [] : [fileAttachmentOption]),
+    ...(actions?.map((action): ActionOption => ({ kind: 'action', id: `action:${action.id}`, action })) ?? []),
+    ...(disabled ? [] : options),
+  ];
 
   useEffect(() => () => requestReference.current?.abort(), []);
 
@@ -86,9 +122,10 @@ export function WikiAttachmentSelector({
     setAnchorElement(undefined);
   };
   const openPicker = (anchor: HTMLElement) => {
+    setAnchorElement(anchor);
+    if (disabled) return;
     const controller = new AbortController();
     requestReference.current = controller;
-    setAnchorElement(anchor);
     setOptions([]);
     setLoading(true);
     void loadOptions(controller.signal).then(items => {
@@ -113,7 +150,7 @@ export function WikiAttachmentSelector({
         <span>
           <IconButton
             size='small'
-            disabled={disabled}
+            disabled={disabled && !actions?.some(action => !action.disabled)}
             data-testid='agent-attach-button'
             aria-label={labels.addAttachment}
             aria-expanded={open}
@@ -122,7 +159,7 @@ export function WikiAttachmentSelector({
               else openPicker(event.currentTarget);
             }}
           >
-            <AttachFileIcon data-testid='attach-icon' />
+            {actions ? <AddIcon /> : <AttachFileIcon data-testid='attach-icon' />}
           </IconButton>
         </span>
       </Tooltip>
@@ -130,25 +167,34 @@ export function WikiAttachmentSelector({
         open={open}
         anchorEl={anchorElement}
         onClose={close}
-        anchorOrigin={{ horizontal: 'left', vertical: 'bottom' }}
+        anchorOrigin={{ horizontal: 'left', vertical: 'top' }}
+        transformOrigin={{ horizontal: 'left', vertical: 'bottom' }}
+        slotProps={{ paper: { sx: { width: 360 } } }}
       >
         <Autocomplete<AttachmentOption>
           open
           autoFocus
+          autoHighlight
           size='small'
           loading={loading}
           options={attachmentOptions}
-          sx={{ width: 'min(360px, calc(100vw - 24px))', p: 1.5 }}
+          sx={{ p: 1.5 }}
           filterOptions={filterAttachmentOptions}
           getOptionKey={option => option.id}
-          getOptionLabel={option => option.tiddlerTitle}
+          getOptionLabel={optionLabel}
+          getOptionDisabled={option => 'action' in option && option.action.disabled === true}
           isOptionEqualToValue={(option, value) => option.id === value.id}
           noOptionsText={labels.noOptions}
+          slots={{ popper: InlineOptions }}
+          onClose={(_event, reason) => {
+            if (reason === 'escape') close();
+          }}
           onChange={(_event, option) => {
             if (!option) return;
             close();
             try {
-              if (isFileAttachmentOption(option)) openFilePicker();
+              if ('action' in option) option.action.run(getDraft?.() ?? '');
+              else if (isFileAttachmentOption(option)) openFilePicker();
               else onSelect({ workspaceName: option.workspaceName, tiddlerTitle: option.tiddlerTitle });
             } catch (error) {
               notifyMemeLoopObserver(
@@ -179,21 +225,31 @@ export function WikiAttachmentSelector({
           }}
           renderOption={(properties, option) => {
             const { key, ...rest } = properties;
-            const testId = isFileAttachmentOption(option)
+            const testId = 'action' in option
+              ? option.action.id
+              : isFileAttachmentOption(option)
               ? 'attachment-option-image-AddImage'
               : `attachment-option-tiddler-${option.tiddlerTitle}`;
             return (
               <Box component='li' key={key} {...rest} data-testid={testId}>
                 <ListItemIcon>
-                  <LibraryBooksIcon fontSize='small' />
+                  {'action' in option ? option.action.icon : isFileAttachmentOption(option)
+                    ? <AttachFileIcon fontSize='small' />
+                    : <LibraryBooksIcon fontSize='small' />}
                 </ListItemIcon>
-                <ListItemText primary={option.tiddlerTitle} secondary={option.workspaceName || undefined} />
+                <ListItemText
+                  sx={{ overflowWrap: 'anywhere', '& .MuiListItemText-secondary': { fontSize: '0.75rem', lineHeight: 1.4 } }}
+                  primary={optionLabel(option)}
+                  secondary={optionDescription(option) || undefined}
+                />
               </Box>
             );
           }}
           slotProps={{
+            paper: { sx: { boxShadow: 'none', mt: 0.5 } },
             listbox: {
               'data-testid': 'attachment-listbox',
+              sx: { maxHeight: 'min(320px, 45vh)' },
             } as React.HTMLAttributes<HTMLUListElement> & { 'data-testid': string },
           }}
         />

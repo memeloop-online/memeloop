@@ -4,13 +4,57 @@ import { boundConversationMessageProjectionForList, projectConversationMessageFo
 import { projectConversationToolActivity, readConversationToolActivity } from '../toolActivity.js';
 
 describe('bounded tool activity', () => {
+  it.each(
+    [
+      ['spawn-agent', { summary: 'Child answer' }, 'Child answer'],
+      ['conversation_send', { delivery: { messages: [{ preview: 'Question' }] } }, 'Question'],
+      ['conversation_readMessages', { items: [{ content: 'Question' }, { content: 'Answer' }] }, 'Question\n\nAnswer'],
+    ] as const,
+  )('separates %s display text from the model result and anchor', (toolName, output, expected) => {
+    const conversationRef = { conversationId: 'target', title: 'Project', messageId: 'anchor' };
+    const payload = { ...output, conversationRef };
+    const content = JSON.stringify(payload);
+    const source: ChatMessage = {
+      messageId: 'result',
+      conversationId: 'source',
+      turnId: 'turn',
+      originNodeId: 'node',
+      originSequence: 1,
+      timestamp: 1,
+      lamportClock: 1,
+      role: 'tool',
+      content,
+      parts: [{ type: 'tool-result', toolName, toolCallId: 'call', result: content, payload }],
+    };
+    const row = projectConversationMessageForList(source, 48000);
+    expect(row.content).toBe(expected);
+    expect(readConversationToolActivity(row.metadata?.toolActivity)[0].conversationRef).toEqual(conversationRef);
+    expect(source.content).toBe(content);
+  });
   it('projects commands and results with stable invocation identity', () => {
     expect(projectConversationToolActivity([
-      { type: 'tool-call', toolCallId: 'one', toolName: 'exec', arguments: { command: 'pwd' } },
-      { type: 'tool-result', toolCallId: 'one', toolName: 'exec', parameters: { command: 'pwd' }, result: 'output', isError: true },
+      { type: 'tool-call', toolCallId: 'one', parentCallId: 'script', toolName: 'read', arguments: { title: 'p' } },
+      {
+        type: 'tool-result',
+        toolCallId: 'one',
+        parentCallId: 'script',
+        toolName: 'read',
+        parameters: { title: 'p' },
+        result: 'output',
+        payload: { conversationRef: { conversationId: 'b', messageId: 'm', title: 'Research' } },
+        isError: true,
+      },
     ])).toEqual([
-      { kind: 'call', name: 'exec', callId: 'one', input: '{"command":"pwd"}' },
-      { kind: 'result', name: 'exec', callId: 'one', input: '{"command":"pwd"}', isError: true },
+      { kind: 'call', name: 'read', callId: 'one', parentCallId: 'script', input: '{"title":"p"}' },
+      {
+        kind: 'result',
+        name: 'read',
+        callId: 'one',
+        parentCallId: 'script',
+        input: '{"title":"p"}',
+        isError: true,
+        conversationRef: { conversationId: 'b', messageId: 'm', title: 'Research' },
+      },
     ]);
   });
   it('bounds large arguments, excessive calls, and malformed metadata', () => {
@@ -54,4 +98,25 @@ describe('bounded tool activity', () => {
     }, 48000);
     expect(spoofed.metadata).toBeUndefined();
   });
+});
+
+it('keeps only tool metadata when the host supports bounded detail reads', () => {
+  const source: ChatMessage = {
+    messageId: 'm',
+    turnId: 't',
+    conversationId: 'c',
+    originNodeId: 'n',
+    originSequence: 1,
+    timestamp: 1,
+    lamportClock: 1,
+    role: 'tool',
+    content: 'private-output'.repeat(100000),
+    parts: [{ type: 'tool-result', toolName: 'inspect', toolCallId: 'call', result: 'private-output'.repeat(100000), parameters: { query: 'private-input' } }],
+  };
+  const row = projectConversationMessageForList(source, 256 * 1024, { detailAvailable: true });
+  expect(row.content).toBe('');
+  expect(JSON.stringify(row)).not.toContain('private-');
+  expect(Buffer.byteLength(JSON.stringify(row))).toBeLessThan(2048);
+  expect(row.metadata?.displayTruncation).toMatchObject({ contentTruncated: true, capability: 'detail' });
+  expect(readConversationToolActivity(row.metadata?.toolActivity)).toEqual([{ kind: 'result', name: 'inspect', callId: 'call', inputTruncated: true }]);
 });

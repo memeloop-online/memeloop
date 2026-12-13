@@ -8,6 +8,7 @@ import {
   canonicalConversationEventBytes,
   compareConversationLoopCheckpointEvents,
   CONVERSATION_EVENT_LIMITS,
+  conversationEventAttachmentReferences,
   isConversationEvent,
   MAX_CONVERSATION_EVENT_BYTES,
   normalizeCanonicalConversationEvent,
@@ -31,6 +32,27 @@ const messageEvent = {
 } as const;
 
 describe('isConversationEvent', () => {
+  it('carries portable avatar references through canonical metadata events and attachment discovery', () => {
+    const reference = { contentHash: 'sha256:' + 'a'.repeat(64), filename: 'avatar.png', mimeType: 'image/png', size: 68 };
+    const event = {
+      eventId: 'avatar-1',
+      conversationId: 'conversation-1',
+      originNodeId: 'node-a',
+      originSequence: 1,
+      lamportClock: 1,
+      timestamp: 1,
+      kind: 'metadataPatch',
+      patch: { avatar: reference },
+    };
+    const normalized = normalizeCanonicalConversationEvent(event);
+    expect(conversationEventAttachmentReferences(normalized)).toEqual([reference]);
+    expect(normalizeCanonicalConversationEvent({ ...event, patch: { avatar: null } })).toMatchObject({ patch: { avatar: null } });
+    expect(conversationEventAttachmentReferences(normalizeCanonicalConversationEvent({ ...event, patch: { avatar: null } }))).toEqual([]);
+    expect(isConversationEvent({ ...event, patch: { avatar: 'data:image/png;base64,abc' } })).toBe(false);
+    expect(isConversationEvent({ ...event, patch: { avatar: { ...reference, localPath: 'C:/private/avatar.png' } } })).toBe(false);
+    expect(isConversationEvent({ ...event, patch: { avatar: { ...reference, contentHash: 'invalid' } } })).toBe(false);
+  });
+
   it('accepts a canonical message event', () => {
     expect(isConversationEvent(messageEvent)).toBe(true);
   });

@@ -122,11 +122,12 @@ export function projectSemanticModelContext(
     SEMANTIC_MODEL_CONTEXT_LIMITS.retainedSummaryBytes,
   );
 
-  const perMessageBytes = messages.length === 0
+  const modelMessages = messages.filter(message => !message.parts.some(part => (part.type === 'tool-call' || part.type === 'tool-result') && part.parentCallId !== undefined));
+  const perMessageBytes = modelMessages.length === 0
     ? SEMANTIC_MODEL_CONTEXT_LIMITS.maximumProjectedMessageBytes
     : Math.min(
       SEMANTIC_MODEL_CONTEXT_LIMITS.maximumProjectedMessageBytes,
-      Math.max(1_024, Math.floor((SEMANTIC_MODEL_CONTEXT_LIMITS.projectionBytes - 1_024) / messages.length)),
+      Math.max(1_024, Math.floor((SEMANTIC_MODEL_CONTEXT_LIMITS.projectionBytes - 1_024) / modelMessages.length)),
     );
   const projection: SemanticModelContextProjection = {
     schema: 'memeloop.semantic-model-context.v1',
@@ -134,7 +135,7 @@ export function projectSemanticModelContext(
       priorSummaryCount: priorSummaries.length,
       rule: 'prior summaries are authoritative semantic memory and must be carried forward',
     },
-    messages: messages.map((message, ordinal) => projectMessage(message, ordinal, perMessageBytes)),
+    messages: modelMessages.map((message, ordinal) => projectMessage(message, ordinal, perMessageBytes)),
   };
   assertProjectionBound(projection);
   return projection;

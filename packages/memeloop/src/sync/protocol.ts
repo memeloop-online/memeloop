@@ -1,4 +1,5 @@
 import type { ConversationEvent, ConversationEventCursor } from '../conversation/index.js';
+import type { AttachmentReference } from '../conversation/types.js';
 
 /** Highest contiguous originSequence for each conversation+origin pair. */
 export type VersionVector = Record<string, number>;
@@ -35,6 +36,8 @@ export function parseVersionVectorKey(
 export interface ConversationMeta {
   conversationId: string;
   title: string;
+  shortName?: string;
+  avatar?: AttachmentReference | null;
   lastMessagePreview: string;
   lastMessageTimestamp: number;
   messageCount: number;
@@ -57,6 +60,7 @@ export function isConversationMeta(value: unknown): value is ConversationMeta {
   return (
     typeof o.conversationId === 'string' &&
     typeof o.title === 'string' &&
+    (o.shortName === undefined || (typeof o.shortName === 'string' && o.shortName.length <= 256)) &&
     typeof o.originNodeId === 'string' &&
     typeof o.originClock === 'number' &&
     typeof o.definitionId === 'string' &&

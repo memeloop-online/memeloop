@@ -4,9 +4,12 @@ import type { ConversationEditingAdapter, ConversationMessageListProjection } fr
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NativeAgentChatView, type NativeMemeLoopChatAdapter } from '../native/AgentChatView.js';
+import { twentyToolHistory } from './fixtures/twentyToolHistory.js';
 
 const nativeBack = vi.hoisted(() => ({
   platform: { OS: 'web' },
+  historyList: {} as { onScrollBeginDrag?: () => void; onStartReached?: () => void; onEndReached?: () => void; maintainVisibleContentPosition?: { minIndexForVisible: number } },
+  colors: { onSurface: '#202020', onPrimaryContainer: '#ffffff' },
   addEventListener: vi.fn(),
   remove: vi.fn(),
 }));
@@ -44,6 +47,7 @@ vi.mock('react-native', () => {
     BackHandler: { addEventListener: nativeBack.addEventListener },
     View,
     Text: View,
+    ScrollView: View,
     Image: View,
     StyleSheet: { create: (styles: object) => styles },
     TouchableWithoutFeedback: ({ children, onPress, onLongPress }: {
@@ -95,7 +99,7 @@ vi.mock('react-native', () => {
 });
 vi.mock('react-native-paper', async () => ({
   ...(await import('./nativePaperMock.js')).nativePaperControls,
-  useTheme: () => ({ colors: {} }),
+  useTheme: () => ({ colors: nativeBack.colors }),
 }));
 // Use the real Bubble renderer below; unrelated media leaves are native-only.
 vi.mock('react-native-gifted-chat/src/QuickReplies', () => ({ QuickReplies: () => null }));
@@ -143,8 +147,12 @@ vi.mock('react-native-gifted-chat', async () => {
       renderCustomView?: (props: { currentMessage: { _id: string } }) => React.ReactNode;
       renderBubble?: (props: unknown) => React.ReactNode;
       extraData?: object;
+      listViewProps?: typeof nativeBack.historyList;
       shouldUpdateMessage?: RowProps['shouldUpdateMessage'];
-    }) => <div>{messages.map(currentMessage => <Row key={currentMessage._id} currentMessage={currentMessage} {...props} />)}</div>,
+    }) => {
+      nativeBack.historyList = props.listViewProps ?? {};
+      return <div>{messages.map(currentMessage => <Row key={currentMessage._id} currentMessage={currentMessage} {...props} />)}</div>;
+    },
   };
 });
 
@@ -383,7 +391,7 @@ describe('native shared chat parity', () => {
     });
   });
 
-  it('shows live status immediately, folds three work levels and keeps final reply visible', () => {
+  it('shows live status and folds completed calls under a single summary', () => {
     const f = fixture();
     f.adapter.isRunning = true;
     const mounted = render(f.view());
@@ -401,12 +409,10 @@ describe('native shared chat parity', () => {
     expect(screen.queryByText('Working…')).not.toBeInTheDocument();
     expect(screen.getByText('Final answer')).toBeInTheDocument();
     expect(screen.queryByText('first result')).not.toBeInTheDocument();
-    const completed = screen.getByRole('button', { name: 'Completed work · 2 steps' });
-    expect(completed).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(completed);
     const tools = screen.getByRole('button', { name: '2 tool calls' });
     expect(tools).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(tools);
+    expect(screen.getAllByRole('button', { name: '2 tool calls' })).toHaveLength(1);
     expect(screen.queryByText('query one')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'search' }));
     expect(screen.getByText('query one')).toBeInTheDocument();
@@ -415,21 +421,20 @@ describe('native shared chat parity', () => {
     fireEvent.click(tools);
     expect(tools).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByRole('button', { name: 'search' })).not.toBeInTheDocument();
-    fireEvent.click(completed);
     expect(screen.queryByText('first result')).not.toBeInTheDocument();
     expect(screen.getByText('Final answer')).toBeInTheDocument();
   });
 
-  it('keeps tool errors visible rather than hiding them in completed work', () => {
+  it('keeps an isolated failure in its tool card', () => {
     const f = fixture([
       message('user', 'user', 'Question'),
       message('failure', 'tool', 'Permission required', { toolActivity: [{ kind: 'result', name: 'read', isError: true }] }),
       message('reply', 'assistant', 'Please authorize access'),
     ]);
     render(f.view());
-    expect(screen.getByText('Permission required')).toBeInTheDocument();
     expect(screen.getByText('Please authorize access')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Completed work/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^read ·/ }));
+    expect(screen.getByText('Permission required')).toBeInTheDocument();
   });
 
   it('shows empty-content tool calls through the real Bubble custom-view path', () => {
@@ -443,7 +448,7 @@ describe('native shared chat parity', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText('{"filter":"[title[$:/language]]"}')).not.toBeInTheDocument();
     fireEvent.click(toggle);
-    expect(screen.getByText('{"filter":"[title[$:/language]]"}')).toBeInTheDocument();
+    expect(screen.getByText('filter: [title[$:/language]]')).toBeInTheDocument();
     fireEvent.click(toggle);
     expect(screen.queryByText('{"filter":"[title[$:/language]]"}')).not.toBeInTheDocument();
   });
@@ -474,4 +479,165 @@ describe('native shared chat parity', () => {
     }
     expect(screen.getAllByRole('button', { name: 'Export full message' })).toHaveLength(1);
   });
+});
+
+it('wires participant navigation and updated names through native message rows', async () => {
+  const f = fixture([message('user', 'user', 'Hi'), message('reply', 'assistant', 'Hello')]);
+  const onOpen = vi.fn();
+  f.adapter.participants = { user: { id: 'self', name: 'Alice' }, agent: { id: 'agent', name: 'Researcher' }, onOpen };
+  const view = render(f.view());
+  fireEvent.click(screen.getByRole('button', { name: 'Open Researcher' }));
+  await waitFor(() => {
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining(f.adapter.participants!.agent!), expect.objectContaining({ conversationId: 'chat' }));
+  });
+  expect(screen.getByText('Alice')).toBeInTheDocument();
+  f.adapter.participants = { ...f.adapter.participants, agent: { id: 'agent', name: 'Reviewer' } };
+  view.rerender(f.view());
+  expect(screen.getByRole('button', { name: 'Open Reviewer' })).toBeInTheDocument();
+  expect(screen.queryByText('Researcher')).not.toBeInTheDocument();
+});
+
+it('routes tool conversation links through the shared native adapter', async () => {
+  const f = fixture([
+    message('user', 'user', 'Launch task'),
+    message('result', 'tool', 'Task launched', {
+      toolActivity: [{ kind: 'result', name: 'task', conversationRef: { conversationId: 'child', messageId: 'opening', title: 'Child task' } }],
+    }),
+  ]);
+  f.adapter.onOpenToolConversation = vi.fn();
+  render(f.view());
+  fireEvent.click(screen.getByRole('button', { name: 'task' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Open Child task' }));
+  await waitFor(() => {
+    expect(f.adapter.onOpenToolConversation).toHaveBeenCalledWith({ conversationId: 'child', messageId: 'opening', title: 'Child task' });
+  });
+});
+
+it('renders incoming conversation model-user turns as source messages without a local editor', () => {
+  const f = fixture([
+    message('inbox', 'user', 'A source message', { conversationInbox: { references: [{ sourceConversationId: 'source', sourceTitle: 'Source conversation' }] } }),
+  ]);
+  render(f.view());
+  expect(screen.getByText('Source conversation')).toBeInTheDocument();
+  fireEvent.contextMenu(screen.getByTestId('bubble-inbox'));
+  expect(screen.queryByRole('button', { name: 'Edit and branch' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  expect(f.editing.loadSource).not.toHaveBeenCalled();
+});
+
+for (const [mode, foreground] of [['light', '#202020'], ['dark', '#eeeeee']]) {
+  it('uses native surface foreground for incoming model-user text in ' + mode, () => {
+    nativeBack.colors.onSurface = foreground;
+    const incoming = message('inbox-color', 'user', 'Incoming readable text', { conversationInbox: { references: [{ sourceConversationId: 'source' }] } });
+    const f = fixture([incoming]);
+    render(f.view());
+    expect(screen.getByText('Incoming readable text')).toHaveStyle({ color: foreground });
+    expect(incoming.role).toBe('user');
+  });
+}
+
+it('does not flash a native speaker for empty output or fragmented tool protocol', () => {
+  const f = fixture([message('stream', 'assistant', '')]);
+  f.adapter.isRunning = true;
+  f.adapter.isMessageStreaming = id => id === 'stream';
+  const view = render(f.view());
+  for (const content of ['', '<', '<function_', '<function_call name="search">']) {
+    f.adapter.messages = [message('stream', 'assistant', content)];
+    view.rerender(f.view());
+    expect(screen.queryByTestId('message-participant')).not.toBeInTheDocument();
+  }
+  f.adapter.messages = [message('stream', 'assistant', '', { toolActivity: [{ kind: 'call', name: 'search', callId: 'call' }] })];
+  view.rerender(f.view());
+  expect(screen.queryByTestId('message-participant')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'search' })).toBeVisible();
+  f.adapter.messages = [message('stream', 'assistant', 'Actual answer')];
+  view.rerender(f.view());
+  expect(screen.getByTestId('message-participant')).toBeVisible();
+  expect(screen.getByText('Actual answer')).toBeVisible();
+});
+
+
+describe('native history paging', () => {
+  it('keeps a twenty-call group expanded across a partial-to-complete Core projection', () => {
+    const data = twentyToolHistory();
+    const f = fixture(data.latest.items);
+    f.adapter.hasMoreBefore = true;
+    const view = render(f.view());
+    const toggle = screen.getByRole('button', { name: '20 loaded direct calls' });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    const tool = screen.getAllByRole('button', { name: 'inspect' })[0];
+    fireEvent.click(tool);
+    expect(screen.getByText('Checked document 20')).toBeVisible();
+    f.adapter.messages = data.earlier.items;
+    view.rerender(f.view());
+    expect(screen.getByRole('button', { name: '20 tool calls' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByRole('button', { name: 'inspect' }).some(node => node.getAttribute('aria-expanded') === 'true')).toBe(true);
+  });
+
+  it('uses the inverted list edge for one cancellable request and enables native anchoring', async () => {
+    const f = fixture();
+    const load = vi.fn((_signal?: AbortSignal) => new Promise<void>(() => {}));
+    f.adapter.hasMoreBefore = true;
+    f.adapter.loadMoreBefore = load;
+    const view = render(f.view());
+    expect(nativeBack.historyList.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+    expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
+    act(() => { nativeBack.historyList.onScrollBeginDrag?.(); for (let index = 0; index < 12; index++) nativeBack.historyList.onEndReached?.(); });
+    await waitFor(() => { expect(load).toHaveBeenCalledTimes(1); });
+    const signal = load.mock.calls[0][0];
+    f.adapter.conversationId = 'other';
+    view.rerender(f.view());
+    expect(signal?.aborted).toBe(true);
+    act(() => { nativeBack.historyList.onScrollBeginDrag?.(); nativeBack.historyList.onEndReached?.(); });
+    await waitFor(() => { expect(load).toHaveBeenCalledTimes(2); });
+    view.unmount();
+    expect(load.mock.calls[1][0]?.aborted).toBe(true);
+  });
+  it('bounds both inverted edges to one page per gesture and exposes direct tail return', async () => {
+    const f = fixture();
+    const before = vi.fn(async () => {});
+    const after = vi.fn(async () => {});
+    const jump = vi.fn(async () => {});
+    Object.assign(f.adapter, { hasMoreBefore: true, hasMoreAfter: true, isAtLiveTail: false, loadMoreBefore: before, loadMoreAfter: after, jumpToLatest: jump });
+    const view = render(f.view());
+    act(() => { nativeBack.historyList.onEndReached?.(); nativeBack.historyList.onStartReached?.(); });
+    expect(before).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Load later messages' })).toBeNull();
+    act(() => { nativeBack.historyList.onScrollBeginDrag?.(); nativeBack.historyList.onStartReached?.(); nativeBack.historyList.onEndReached?.(); });
+    await waitFor(() => { expect(after).toHaveBeenCalledTimes(1); });
+    await act(async () => {});
+    act(() => { for (let index = 0; index < 12; index++) { nativeBack.historyList.onStartReached?.(); nativeBack.historyList.onEndReached?.(); } });
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(before).not.toHaveBeenCalled();
+    act(() => { nativeBack.historyList.onScrollBeginDrag?.(); nativeBack.historyList.onEndReached?.(); });
+    await waitFor(() => { expect(before).toHaveBeenCalledTimes(1); });
+    expect(screen.queryByRole('button', { name: 'Back to latest' })).toBeNull();
+    f.adapter.pendingNewMessageCount = 1;
+    await act(async () => { view.rerender(f.view()); });
+    fireEvent.click(screen.getByRole('button', { name: '1 new message' }));
+    await waitFor(() => { expect(jump).toHaveBeenCalledTimes(1); });
+    expect(after).toHaveBeenCalledTimes(1);
+    expect(before).toHaveBeenCalledTimes(1);
+  });
+
+});
+
+
+it('automatically loads selected tool parameters only after opening the card', async () => {
+  const f = fixture([
+    message('user', 'user', 'Question'),
+    message('call', 'assistant', '', { toolActivity: [{ kind: 'call', name: 'inspect', callId: 'call-id', inputTruncated: true }] }),
+  ]);
+  const load = vi.fn(async () => ({ text: 'private parameter', itemCount: 1, truncated: false }));
+  f.adapter.loadMessageDetail = load;
+  render(f.view());
+  expect(load).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'inspect' }));
+  await waitFor(() => {
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+  expect(load).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'call' }), expect.objectContaining({ toolInput: { name: 'inspect', callId: 'call-id', index: 0 }, limit: 50, signal: expect.any(AbortSignal) }));
+  expect(await screen.findByText('private parameter')).toBeInTheDocument();
 });

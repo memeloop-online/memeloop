@@ -6,6 +6,7 @@ import type { ConversationTimelineLabels, MemeLoopChatOperation } from '../coreT
 import { notifyMemeLoopObserver } from '../observerErrors.js';
 import type { MemeLoopObserverErrorHandler } from '../observerErrors.js';
 import { boundedTimelinePageItems, TIMELINE_MARKER_HEIGHT, timelineEntryOffset, timelineMarkerOffsets, timelineScrollHeight } from '../timelineSampling.js';
+import { timelineEntryLabel as entryLabel, timelineTurnMarkers, timelineTurnPreview } from '../timelineTurns.js';
 
 export { boundedTimelinePageItems, MAX_RESIDENT_TIMELINE_ENTRIES, timelineEntryOffset, timelineMarkerOffsets, timelineScrollHeight } from '../timelineSampling.js';
 
@@ -14,8 +15,6 @@ const defaultLabels: ConversationTimelineLabels = {
   turn: (index, total) => `Turn ${index} of ${total}`,
   message: (index, total, role) => `${role} message ${index} of ${total}`,
   compacted: count => `${count} earlier messages compacted`,
-  loadEarlier: 'Load earlier messages',
-  loadLater: 'Load later messages',
   seek: 'Seek conversation timeline',
   close: 'Close',
   newMessages: count => `${count} new message${count === 1 ? '' : 's'}`,
@@ -54,31 +53,6 @@ function boundedPreview(value: string | undefined, maximum = 120): string | unde
   return `${result}…`;
 }
 
-function entryPreview(entry: ConversationTimelineEntry): string {
-  return entry.kind === 'compaction' ? entry.summaryPreview : entry.preview;
-}
-
-function entryLabel(
-  entry: ConversationTimelineEntry,
-  timeline: ConversationTimelinePageSuccess,
-  labels: ConversationTimelineLabels,
-): string {
-  if (entry.kind === 'compaction') return labels.compacted(entry.compactedMessageCount);
-  if (entry.turnIndex !== undefined && labels.turn) return labels.turn(entry.turnIndex + 1, timeline.totalTurns);
-  return labels.message(entry.entryIndex + 1, timeline.totalEntries, entry.role);
-}
-
-function timelineMarkers(items: readonly ConversationTimelineEntry[]): ConversationTimelineEntry[] {
-  const turns = new Map<string, Extract<ConversationTimelineEntry, { kind: 'message' }>>();
-  for (const entry of items) {
-    if (entry.kind !== 'message') continue;
-    if (entry.role === 'user' || !turns.has(entry.turnId)) {
-      turns.set(entry.turnId, entry);
-    }
-  }
-  return items.filter(entry => entry.kind === 'compaction' || turns.get(entry.turnId) === entry);
-}
-
 function TimelineCard({
   entry,
   timeline,
@@ -104,13 +78,8 @@ function TimelineCard({
           {formatTimestamp(entry.timestamp)}
         </Typography>
       )}
-      <Typography variant='body2' sx={{ mt: 0.25, whiteSpace: 'pre-wrap' }}>
-        {boundedPreview(entryPreview(entry))}
-      </Typography>
-      {entry.kind === 'message' && (
-        <Typography variant='caption' color='text.secondary' sx={{ display: 'block', mt: 0.5 }}>
-          {entry.actorLabel}
-        </Typography>
+      {timelineTurnPreview(entry) && (
+        <Typography variant='body2' sx={{ mt: 0.25, whiteSpace: 'pre-wrap' }}>{boundedPreview(timelineTurnPreview(entry))}</Typography>
       )}
       {alternatives && <Typography variant='caption' color='secondary.main' sx={{ display: 'block' }}>{alternatives}</Typography>}
     </Box>
@@ -185,6 +154,10 @@ export function ConversationTimelineRail({
   const theme = useTheme();
   const labels = { ...defaultLabels, ...labelOverrides };
   const navigationReference = useRef<HTMLElement>(null);
+  const navigationScrollTop = useRef<number | undefined>(undefined);
+  const compactScrollReference = useRef<HTMLDivElement>(null);
+  const compactScrollTop = useRef(0);
+  const compactHistoryAnchor = useRef<{ key: string; offset: number } | undefined>(undefined);
   const scrollFrameReference = useRef<number | undefined>(undefined);
   const rangeLoadTimeoutReference = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const pendingFocusReference = useRef<PendingFocus>(undefined);
@@ -198,7 +171,7 @@ export function ConversationTimelineRail({
   const [compactSummary, setCompactSummary] = useState<Extract<ConversationTimelineEntry, { kind: 'compaction' }> | undefined>(undefined);
   const [compactSeekEntryIndex, setCompactSeekEntryIndex] = useState(0);
   const items = useMemo(() => boundedTimelinePageItems(timeline.items), [timeline.items]);
-  const markers = useMemo(() => timelineMarkers(items), [items]);
+  const markers = useMemo(() => timelineTurnMarkers(items), [items]);
   const complete = !timeline.hasMoreBefore && !timeline.hasMoreAfter;
   const scrollHeight = timelineScrollHeight(complete ? markers.length : timeline.totalEntries);
   const markerOffsets = useMemo(() => {
@@ -349,6 +322,7 @@ export function ConversationTimelineRail({
     const marker = complete ? activeEntry : items[loadedIndex];
     const offset = (marker ? markerOffsets.get(marker.cursor) : undefined) ?? timelineEntryOffset(knownEntryIndex, timeline.totalEntries);
     navigation.scrollTop = Math.max(0, offset - navigation.clientHeight / 2);
+    navigationScrollTop.current = navigation.scrollTop;
     if (loadedIndex >= 0 || !onLoadAround || loading) {
       if (loadedIndex >= 0) lastRecenterRequestReference.current = undefined;
       return;
@@ -421,6 +395,27 @@ export function ConversationTimelineRail({
     );
   };
 
+  const loadCompactPage = (viewport: HTMLElement, direction: 'before' | 'after') => {
+    const top = viewport.getBoundingClientRect().top;
+    const anchor = [...viewport.querySelectorAll<HTMLElement>('[data-timeline-entry-index]')].find(node => node.getBoundingClientRect().bottom > top);
+    if (anchor) compactHistoryAnchor.current = { key: anchor.dataset.timelineEntryIndex!, offset: anchor.getBoundingClientRect().top - top };
+    if (direction === 'before') loadPreviousPage();
+    else loadNextPage();
+  };
+  useEffect(() => {
+    if (!compactHistoryAnchor.current) return;
+    const frame = requestAnimationFrame(() => {
+      const viewport = compactScrollReference.current;
+      const anchor = compactHistoryAnchor.current;
+      if (!viewport || !anchor) return;
+      const node = [...viewport.querySelectorAll<HTMLElement>('[data-timeline-entry-index]')].find(node => node.dataset.timelineEntryIndex === anchor.key);
+      if (node) viewport.scrollTop += node.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset;
+      compactScrollTop.current = viewport.scrollTop;
+      compactHistoryAnchor.current = undefined;
+    });
+    return () => { cancelAnimationFrame(frame); };
+  }, [items]);
+
   const renderEntryButton = (entry: ConversationTimelineEntry, index: number) => {
     const active = activeMessageId !== undefined && entry.kind === 'message' && entry === activeEntry;
     const inViewport = normalizedVisibleEntryRange !== undefined &&
@@ -445,6 +440,7 @@ export function ConversationTimelineRail({
           type='button'
           aria-current={active ? 'location' : undefined}
           aria-label={[entryLabel(entry, timeline, labels), alternatives].filter(Boolean).join(' · ')}
+          aria-description={boundedPreview(timelineTurnPreview(entry)) || undefined}
           aria-posinset={entry.kind === 'message' && entry.turnIndex !== undefined ? entry.turnIndex + 1 : undefined}
           aria-setsize={entry.kind === 'message' && entry.turnIndex !== undefined ? timeline.totalTurns : undefined}
           data-timeline-entry-index={entry.entryIndex}
@@ -548,19 +544,27 @@ export function ConversationTimelineRail({
         component='nav'
         aria-label={labels.navigation}
         data-testid='conversation-timeline'
+        onWheel={event => {
+          const navigation = event.currentTarget;
+          if (event.deltaY < 0 && navigation.scrollTop <= firstLoadedOffset + 160) loadPreviousPage();
+          else if (event.deltaY > 0 && navigation.scrollTop + navigation.clientHeight >= lastLoadedOffset - 160) loadNextPage();
+        }}
         onScroll={event => {
           if (scrollFrameReference.current !== undefined) return;
           const navigation = event.currentTarget;
           scrollFrameReference.current = requestAnimationFrame(() => {
             scrollFrameReference.current = undefined;
+            const previous = navigationScrollTop.current;
+            navigationScrollTop.current = navigation.scrollTop;
+            if (previous === navigation.scrollTop) return;
             const approximateEntryIndex = timeline.totalEntries <= 1
               ? 0
               : Math.round(navigation.scrollTop / Math.max(1, scrollHeight - TIMELINE_MARKER_HEIGHT) * (timeline.totalEntries - 1));
             if (firstEntry && lastEntry && (approximateEntryIndex < firstEntry.entryIndex || approximateEntryIndex > lastEntry.entryIndex)) {
               loadAroundDebounced(approximateEntryIndex);
             } else {
-              if (timeline.hasMoreBefore && navigation.scrollTop <= firstLoadedOffset + 160) loadPreviousPage();
-              if (timeline.hasMoreAfter && navigation.scrollTop + navigation.clientHeight >= lastLoadedOffset - 160) loadNextPage();
+              if ((previous === undefined || navigation.scrollTop < previous) && timeline.hasMoreBefore && navigation.scrollTop <= firstLoadedOffset + 160) loadPreviousPage();
+              else if (timeline.hasMoreAfter && navigation.scrollTop + navigation.clientHeight >= lastLoadedOffset - 160) loadNextPage();
             }
           });
         }}
@@ -613,53 +617,7 @@ export function ConversationTimelineRail({
               }}
             />
           )}
-          {timeline.hasMoreBefore && onLoadEarlier && (
-            <Box
-              component='button'
-              type='button'
-              aria-label={labels.loadEarlier}
-              disabled={loadingBefore}
-              onClick={loadPreviousPage}
-              sx={{
-                position: 'absolute',
-                insetBlockStart: Math.max(0, firstLoadedOffset - 24),
-                width: 24,
-                minHeight: 24,
-                p: 0,
-                border: 0,
-                borderRadius: 1,
-                bgcolor: 'background.paper',
-                color: 'text.primary',
-                zIndex: 1,
-              }}
-            >
-              ↑
-            </Box>
-          )}
           {markers.map(renderEntryButton)}
-          {timeline.hasMoreAfter && onLoadLater && (
-            <Box
-              component='button'
-              type='button'
-              aria-label={labels.loadLater}
-              disabled={loadingAfter}
-              onClick={loadNextPage}
-              sx={{
-                position: 'absolute',
-                insetBlockStart: Math.min(scrollHeight - 24, lastLoadedOffset + 24),
-                width: 24,
-                minHeight: 24,
-                p: 0,
-                border: 0,
-                borderRadius: 1,
-                bgcolor: 'background.paper',
-                color: 'text.primary',
-                zIndex: 1,
-              }}
-            >
-              ↓
-            </Box>
-          )}
         </Box>
         {loading && <CircularProgress size={14} aria-label={labels.navigation} sx={{ position: 'absolute', insetInlineStart: 7, insetBlockStart: 0 }} />}
       </Box>
@@ -700,7 +658,23 @@ export function ConversationTimelineRail({
         }}
         anchorOrigin={{ horizontal: 'right', vertical: 'bottom' }}
         transformOrigin={{ horizontal: 'right', vertical: 'top' }}
-        slotProps={{ paper: { sx: { width: 'min(320px, calc(100vw - 32px))', maxHeight: '70vh', p: 1 } } }}
+        slotProps={{ paper: {
+          ref: compactScrollReference,
+          tabIndex: 0,
+          onScroll: (event: React.UIEvent<HTMLDivElement>) => {
+            const viewport = event.currentTarget;
+            const previous = compactScrollTop.current;
+            compactScrollTop.current = viewport.scrollTop;
+            if (viewport.scrollTop < previous && viewport.scrollTop < 80) loadCompactPage(viewport, 'before');
+            else if (viewport.scrollTop > previous && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 80) loadCompactPage(viewport, 'after');
+          },
+          onWheel: (event: React.WheelEvent<HTMLDivElement>) => {
+            const viewport = event.currentTarget;
+            if (event.deltaY < 0 && viewport.scrollTop < 80) loadCompactPage(viewport, 'before');
+            else if (event.deltaY > 0 && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 80) loadCompactPage(viewport, 'after');
+          },
+          sx: { width: 'min(320px, calc(100vw - 32px))', maxHeight: '70vh', p: 1 },
+        } }}
       >
         <Typography variant='subtitle2' sx={{ px: 1, py: 0.5 }}>{labels.navigation}</Typography>
         {compactSummary
@@ -738,9 +712,6 @@ export function ConversationTimelineRail({
                   sx={{ width: '100%', minHeight: 44 }}
                 />
               )}
-              {timeline.hasMoreBefore && onLoadEarlier && (
-                <Box component='button' type='button' disabled={loadingBefore} onClick={loadPreviousPage} sx={{ width: '100%', minHeight: 44 }}>{labels.loadEarlier}</Box>
-              )}
               {markers.map(entry => {
                 const inViewport = normalizedVisibleEntryRange !== undefined &&
                   entry.entryIndex >= normalizedVisibleEntryRange.start &&
@@ -751,6 +722,7 @@ export function ConversationTimelineRail({
                     component='button'
                     type='button'
                     aria-current={activeMessageId !== undefined && entry.kind === 'message' && entry === activeEntry ? 'location' : undefined}
+                    data-timeline-entry-index={entry.entryIndex}
                     data-timeline-message-id={entry.kind === 'message' ? entry.messageId : undefined}
                     data-in-viewport={inViewport ? 'true' : undefined}
                     onClick={() => {
@@ -777,14 +749,10 @@ export function ConversationTimelineRail({
                     }}
                   >
                     <Typography variant='caption'>{entryLabel(entry, timeline, labels)}</Typography>
-                    <Typography variant='body2' noWrap>{boundedPreview(entryPreview(entry))}</Typography>
-                    {entry.kind === 'message' && <Typography variant='caption' color='text.secondary' noWrap>{entry.actorLabel}</Typography>}
+                    {timelineTurnPreview(entry) && <Typography variant='body2' sx={{ whiteSpace: 'pre-wrap' }}>{boundedPreview(timelineTurnPreview(entry))}</Typography>}
                   </Box>
                 );
               })}
-              {timeline.hasMoreAfter && onLoadLater && (
-                <Box component='button' type='button' disabled={loadingAfter} onClick={loadNextPage} sx={{ width: '100%', minHeight: 44 }}>{labels.loadLater}</Box>
-              )}
             </>
           )}
       </Popover>

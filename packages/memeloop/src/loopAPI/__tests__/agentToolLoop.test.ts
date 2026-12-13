@@ -106,7 +106,7 @@ describe('createAgentToolLoopRunner', () => {
     }));
     context.resolveAgentDefinition = resolveAgentDefinition;
 
-    const state = createAgentToolLoopState(context);
+    const state = createAgentToolLoopState();
     state.definitionId = 'profile:live-prompt';
     const input = {
       conversationId: 'live-prompt-chat',
@@ -549,7 +549,7 @@ describe('createAgentToolLoopRunner', () => {
           start: vi.fn().mockResolvedValue(undefined),
           stop: vi.fn().mockResolvedValue(undefined),
         },
-        agentToolLoop: { maxIterations: 8, textToolCallProtocolEnabled: true },
+        agentToolLoop: { textToolCallProtocolEnabled: true },
         localNodeId: 'test-node',
       },
       llmProvider,
@@ -596,7 +596,7 @@ describe('createAgentToolLoopRunner', () => {
     const execute = vi.fn(async () => ({ result: 'must-not-run' }));
     context.tools.getTool = vi.fn().mockReturnValue(execute);
     context.tools.listTools = vi.fn().mockReturnValue(['echo']);
-    context.agentToolLoop = { maxIterations: 2 };
+    context.agentToolLoop = {};
 
     for await (
       const _ of createAgentToolLoopRunner(context)({
@@ -670,7 +670,6 @@ describe('createAgentToolLoopRunner', () => {
           stop: vi.fn().mockResolvedValue(undefined),
         },
         agentToolLoop: {
-          maxIterations: 8,
           sessionCheckpoint: { enabled: true, store: checkpointStore },
         },
         localNodeId: 'test-node',
@@ -711,7 +710,6 @@ describe('createAgentToolLoopRunner', () => {
     const logger = { warn: vi.fn() };
     context.logger = logger;
     context.agentToolLoop = {
-      maxIterations: 4,
       sessionCheckpoint: { enabled: true },
     };
 
@@ -774,7 +772,6 @@ describe('createAgentToolLoopRunner', () => {
     const logger = { warn: vi.fn() };
     context.logger = logger;
     context.agentToolLoop = {
-      maxIterations: 4,
       sessionCheckpoint: { enabled: true, store: checkpointStore },
     };
 
@@ -853,7 +850,7 @@ describe('createAgentToolLoopRunner', () => {
           start: vi.fn().mockResolvedValue(undefined),
           stop: vi.fn().mockResolvedValue(undefined),
         },
-        agentToolLoop: { maxIterations: 8, textToolCallProtocolEnabled: true },
+        agentToolLoop: { textToolCallProtocolEnabled: true },
         localNodeId: 'test-node',
       },
       llmProvider,
@@ -927,7 +924,7 @@ describe('createAgentToolLoopRunner', () => {
             start: vi.fn().mockResolvedValue(undefined),
             stop: vi.fn().mockResolvedValue(undefined),
           },
-          agentToolLoop: { maxIterations: 8, textToolCallProtocolEnabled: true },
+          agentToolLoop: { textToolCallProtocolEnabled: true },
           localNodeId: 'test-node',
           logger: { warn: vi.fn() },
         },
@@ -1010,7 +1007,7 @@ describe('createAgentToolLoopRunner', () => {
           start: vi.fn().mockResolvedValue(undefined),
           stop: vi.fn().mockResolvedValue(undefined),
         },
-        agentToolLoop: { maxIterations: 8, waitForTerminalSession, textToolCallProtocolEnabled: true },
+        agentToolLoop: { waitForTerminalSession, textToolCallProtocolEnabled: true },
         localNodeId: 'test-node',
       },
       llmProvider,
@@ -1055,7 +1052,7 @@ describe('createAgentToolLoopRunner', () => {
           start: vi.fn().mockResolvedValue(undefined),
           stop: vi.fn().mockResolvedValue(undefined),
         },
-        agentToolLoop: { maxIterations: 4 },
+        agentToolLoop: {},
         localNodeId: 'test-node',
       },
       llmProvider,
@@ -1076,9 +1073,14 @@ describe('createAgentToolLoopRunner', () => {
 
   it('applies tool permission deny by wildcard', async () => {
     const messageLog: import('../../conversation/index.js').ChatMessage[] = [];
+    let round = 0;
     const llmProvider: ILLMProvider = {
       name: 'mock',
       async *chat() {
+        if (++round > 2) {
+          yield textDelta('done');
+          return;
+        }
         yield textDelta('<tool_use name="terminal.execute">{"command":"echo hi"}</tool_use>');
       },
     };
@@ -1099,7 +1101,6 @@ describe('createAgentToolLoopRunner', () => {
           stop: vi.fn().mockResolvedValue(undefined),
         },
         agentToolLoop: {
-          maxIterations: 2,
           textToolCallProtocolEnabled: true,
           toolPermissions: { rules: [{ pattern: 'terminal.*', action: 'deny' }] },
         },
@@ -1119,9 +1120,14 @@ describe('createAgentToolLoopRunner', () => {
 
   it('applies tool permission deny in parallel calls', async () => {
     const messageLog: import('../../conversation/index.js').ChatMessage[] = [];
+    let round = 0;
     const llmProvider: ILLMProvider = {
       name: 'mock',
       async *chat() {
+        if (++round > 2) {
+          yield textDelta('done');
+          return;
+        }
         yield textDelta(
           '<function_calls parallel="true"><tool_use name="terminal.execute">{"command":"echo a"}</tool_use><tool_use name="terminal.execute">{"command":"echo b"}</tool_use></function_calls>',
         );
@@ -1144,7 +1150,6 @@ describe('createAgentToolLoopRunner', () => {
           stop: vi.fn().mockResolvedValue(undefined),
         },
         agentToolLoop: {
-          maxIterations: 2,
           textToolCallProtocolEnabled: true,
           toolPermissions: { rules: [{ pattern: 'terminal.*', action: 'deny' }] },
         },

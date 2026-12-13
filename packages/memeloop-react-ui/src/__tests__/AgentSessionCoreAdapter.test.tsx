@@ -175,6 +175,10 @@ describe('useAgentSessionCoreAdapter', () => {
 
   it('projects before and after loading independently', async () => {
     const fake = fakeController();
+    fake.emit({ messages: Array.from({ length: 50 }, (_, index) => ({
+      messageId: 'row-' + String(index), turnId: 'turn', conversationId: 'conversation', role: 'assistant' as const,
+      content: 'Row ' + String(index), timestamp: index, lamportClock: index, originNodeId: 'fixture', originSequence: index + 1,
+    })) });
     let adapter!: MemeLoopChatAdapter;
     function Consumer() {
       adapter = useAgentSessionCoreAdapter({ conversationId: 'conversation', createId: () => 'request' });
@@ -191,6 +195,7 @@ describe('useAgentSessionCoreAdapter', () => {
       beforeOperation = adapter.loadMoreBefore!();
     });
     expect(screen.getByText('before:-')).toBeInTheDocument();
+    expect(fake.controller.loadMoreBefore).toHaveBeenCalledWith(16, { signal: undefined });
     await act(async () => {
       fake.before.resolve(undefined);
       await beforeOperation;
@@ -202,6 +207,7 @@ describe('useAgentSessionCoreAdapter', () => {
       afterOperation = adapter.loadMoreAfter!();
     });
     expect(screen.getByText('-:after')).toBeInTheDocument();
+    expect(fake.controller.loadMoreAfter).toHaveBeenCalledWith(16, { signal: undefined });
     await act(async () => {
       fake.after.resolve(undefined);
       await afterOperation;
@@ -364,4 +370,52 @@ describe('useAgentSessionCoreAdapter', () => {
     });
     expect(setExecutionTarget).toHaveBeenCalledWith(executionTargets[0].value, { restartCurrentTurn: true });
   });
+});
+
+it('keeps host participant identities and actions live in the session adapter', () => {
+  const { controller } = fakeController();
+  let current: MemeLoopChatAdapter | undefined;
+  const onOpen = vi.fn();
+  function Harness({ name }: { name: string }) {
+    current = useAgentSessionCoreAdapter({ conversationId: 'chat', createId: () => 'id', participants: { agent: { id: 'agent', name }, onOpen } });
+    return null;
+  }
+  const view = render(
+    <AgentSessionProvider controller={controller}>
+      <Harness name='First' />
+    </AgentSessionProvider>,
+  );
+  expect(current?.participants?.agent?.name).toBe('First');
+  view.rerender(
+    <AgentSessionProvider controller={controller}>
+      <Harness name='Second' />
+    </AgentSessionProvider>,
+  );
+  expect(current?.participants?.agent?.name).toBe('Second');
+  expect(current?.participants?.onOpen).toBe(onOpen);
+});
+
+it('keeps tool conversation navigation live in the session adapter', () => {
+  const { controller } = fakeController();
+  let current: MemeLoopChatAdapter | undefined;
+  const first = vi.fn();
+  const second = vi.fn();
+  function Harness({ navigate }: { navigate: NonNullable<MemeLoopChatAdapter['onOpenToolConversation']> }) {
+    current = useAgentSessionCoreAdapter({ conversationId: 'chat', createId: () => 'id', onOpenToolConversation: navigate });
+    return null;
+  }
+  const view = render(
+    <AgentSessionProvider controller={controller}>
+      <Harness navigate={first} />
+    </AgentSessionProvider>,
+  );
+  expect(current?.onOpenToolConversation).toBe(first);
+  view.rerender(
+    <AgentSessionProvider controller={controller}>
+      <Harness navigate={second} />
+    </AgentSessionProvider>,
+  );
+  current?.onOpenToolConversation?.({ conversationId: 'child' });
+  expect(first).not.toHaveBeenCalled();
+  expect(second).toHaveBeenCalledWith({ conversationId: 'child' });
 });

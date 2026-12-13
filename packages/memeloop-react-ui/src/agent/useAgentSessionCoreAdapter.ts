@@ -1,5 +1,5 @@
 import type { AgentAttachmentInput } from 'memeloop';
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import type { ConversationTimelineWindowController } from '../chat/ConversationTimelineWindowController.js';
 import type { MemeLoopChatAdapter, MemeLoopSendMessageInput, MessageDetailLoader, WikiTiddlerAttachment } from '../chat/coreTypes.js';
@@ -23,6 +23,9 @@ export type AgentSessionCoreChatAdapter<TInput extends MemeLoopSendMessageInput 
 
 export interface AgentSessionCoreAdapterOptions<TInput extends MemeLoopSendMessageInput = MemeLoopSendMessageInput> {
   conversationId: string;
+  participants?: MemeLoopChatAdapter['participants'];
+  conversationMentions?: MemeLoopChatAdapter['conversationMentions'];
+  onOpenToolConversation?: MemeLoopChatAdapter['onOpenToolConversation'];
   timelineController?: ConversationTimelineWindowController;
   createId: () => string;
   /** Host-owned local/remote execution choices layered onto the shared session. */
@@ -62,10 +65,15 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
   options: AgentSessionCoreAdapterOptions<TInput>,
 ): AgentSessionCoreChatAdapter<TInput> {
   const { controller, snapshot } = useAgentSession();
+  const [continuing, setContinuing] = useState(false);
+  const continuingReference = useRef(false);
   const {
     conversationId,
     activeExecutionTarget,
     createId,
+    conversationMentions,
+    participants,
+    onOpenToolConversation,
     executionTargets,
     exportConversation,
     exportMessage,
@@ -156,6 +164,18 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     }
   }, [controller, conversationId, prepareSendMessage]);
 
+  const continueConversation = useCallback(async (): Promise<void> => {
+    if (continuingReference.current) return;
+    continuingReference.current = true;
+    setContinuing(true);
+    try {
+      await controller.continueConversation(createId());
+    } finally {
+      continuingReference.current = false;
+      setContinuing(false);
+    }
+  }, [controller, createId]);
+
   const cancel = useCallback(async (): Promise<void> => {
     activeSendReference.current?.controller.abort(new Error('agent session send cancelled'));
     activeSendReference.current = undefined;
@@ -164,6 +184,7 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
 
   return useMemo((): AgentSessionCoreChatAdapter<TInput> => ({
     conversationId,
+    conversationMentions,
     messages: snapshot.messages,
     timeline: timelineSnapshot?.page,
     hasMoreBefore: snapshot.hasMoreBefore,
@@ -172,14 +193,21 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     isLoadingMoreAfter: snapshot.loadingMoreAfter,
     loadMoreBefore: async signal => {
       signal?.throwIfAborted();
-      await controller.loadMoreBefore(MEMELOOP_INITIAL_MESSAGE_PAGE_LIMIT, { signal });
+      // Retain enough of the current window for the visible scroll anchor to survive trimming.
+      await controller.loadMoreBefore(Math.max(1, Math.min(MEMELOOP_INITIAL_MESSAGE_PAGE_LIMIT, Math.floor(snapshot.messages.length / 3))), { signal });
       signal?.throwIfAborted();
     },
     loadMoreAfter: async signal => {
       signal?.throwIfAborted();
-      await controller.loadMoreAfter(MEMELOOP_INITIAL_MESSAGE_PAGE_LIMIT, { signal });
+      await controller.loadMoreAfter(Math.max(1, Math.min(MEMELOOP_INITIAL_MESSAGE_PAGE_LIMIT, Math.floor(snapshot.messages.length / 3))), { signal });
       signal?.throwIfAborted();
     },
+    readTurnRoot: typeof controller.readTimelineMessage === 'function'
+      ? (turnId, expectedRevision, signal) => controller.readTimelineMessage(turnId, turnId, undefined, { expectedRevision, signal })
+      : undefined,
+    readTimelineMessage: typeof controller.readTimelineMessage === 'function'
+      ? (entry, expectedRevision, signal) => controller.readTimelineMessage(entry.messageId, entry.turnId, entry.cursor, { expectedRevision, signal })
+      : undefined,
     loadAround: (messageId, turnId, cursor, expectedRevision, signal) => controller.seekToMessage(messageId, turnId, cursor, { expectedRevision, signal }).then(() => undefined),
     loadTimelineBefore: timelineController
       ? async (cursor, revision, signal) => {
@@ -207,11 +235,15 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     isLoadingTimelineAfter: timelineSnapshot?.loadingKind === 'after',
     windowAnchorTurnId: snapshot.windowAnchorTurnId,
     windowAnchorMessageId: snapshot.windowAnchorMessageId,
-    isRunning: snapshot.agent?.status.state === 'working',
+    isRunning: continuing || snapshot.agent?.status.state === 'working',
+    canContinue: !continuing && controller.canContinue,
+    continueConversation,
     isLoading: snapshot.loading,
     isMessageStreaming: messageId => snapshot.streamingMessageIds.has(messageId),
     isAtLiveTail: !snapshot.hasMoreAfter,
     pendingNewMessageCount: snapshot.pendingNewMessageCount,
+    participants,
+    onOpenToolConversation,
     executionTargets,
     activeExecutionTarget,
     setExecutionTarget,
@@ -236,11 +268,14 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     exportMessage,
     onError,
   }), [
+    conversationMentions,
     cancel,
     controller,
     conversationId,
     activeExecutionTarget,
     createId,
+    participants,
+    onOpenToolConversation,
     executionTargets,
     exportConversation,
     exportMessage,
@@ -248,6 +283,8 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     loadMessageReasoning,
     onError,
     sendMessage,
+    continuing,
+    continueConversation,
     setExecutionTarget,
     snapshot,
     timelineController,

@@ -162,6 +162,8 @@ export class MemeLoopRuntimeShutdownError extends Error {
 export interface MemeLoopRuntime {
   createAgent(options: CreateAgentOptions): Promise<{ conversationId: string }>;
   sendMessage(options: SendMessageOptions): Promise<MemeLoopRunHandle>;
+  /** Continue the latest persisted turn without appending a synthetic user message. */
+  continueConversation(options: { conversationId: string; requestId?: string; requestPeerId?: string }): Promise<MemeLoopRunHandle>;
   /** Indexed, durable, idempotent retry that never accepts caller-supplied message content. */
   retryTurn(options: RetryTurnOptions): Promise<MemeLoopRetryTurnResult>;
   getRunStatus(runId: string): Promise<MemeLoopRunStatus | undefined>;
@@ -1188,7 +1190,9 @@ export function createMemeLoopRuntime(
       ? {
         owned: () => ownsRunExecution(runId),
         running: async () => transitionRun(runId, 'running'),
-        acceptStep: (step: AgentLoopStep) => output.accept(step),
+        acceptStep: (step: AgentLoopStep) => {
+          return output.accept(step);
+        },
         completed: async () => {
           await output.flush();
           if (shuttingDown || runCancellation.has(runId)) {
@@ -1570,6 +1574,29 @@ export function createMemeLoopRuntime(
       if (preflightError) throw new AgentRunFailure(preflightError);
     }
     return { definitionId, resolvedProfile: resolvedProfile ?? undefined, resolvedModelRoute };
+  }
+
+  const continuationAdmissions = new Map<string, Promise<unknown>>();
+
+  async function continueConversationImpl(options: { conversationId: string; requestId?: string; requestPeerId?: string }): Promise<MemeLoopRunHandle> {
+    await recovery;
+    const requestPeerId = options.requestPeerId?.trim() || requireLocalNodeId(context);
+    const existing = options.requestId ? await runStateStore.getByRequest(requestPeerId, options.requestId) : undefined;
+    if (existing && existing.conversationId !== options.conversationId) throw new Error('conversation_continue_conflict');
+    const active = await runStateStore.listActive();
+    if (active.some(run => run.conversationId === options.conversationId && run.runId !== existing?.runId)) throw new Error('conversation_continue_busy');
+    const page = await context.storage.getMessagePage(options.conversationId, { limit: 1, maxBytes: 262144 });
+    if (page.reset || !page.items.length) throw new Error('conversation_continue_unavailable');
+    const latest = page.items[0];
+    if (!existing && (latest.role === 'user' || latest.hidden)) throw new Error('conversation_continue_unavailable');
+    const turnId = existing?.turnId ?? latest.turnId;
+    const root = assertRetryUserRoot(await context.storage.getMessageById?.(options.conversationId, turnId) ?? null, options.conversationId, turnId);
+    return sendMessageImpl({
+      ...options,
+      turnId: root.turnId,
+      message: root.content,
+      userMessage: root,
+    });
   }
 
   async function sendMessageImpl(options: SendMessageOptions): Promise<MemeLoopRunHandle> {
@@ -1958,6 +1985,17 @@ export function createMemeLoopRuntime(
   return {
     createAgent(options) {
       return withActiveOperation(() => createAgentImpl(options));
+    },
+    continueConversation(options) {
+      return withActiveOperation(() => {
+        const previous = continuationAdmissions.get(options.conversationId) ?? Promise.resolve();
+        const admission = previous.catch(() => undefined).then(() => continueConversationImpl(options));
+        continuationAdmissions.set(options.conversationId, admission);
+        void admission.finally(() => {
+          if (continuationAdmissions.get(options.conversationId) === admission) continuationAdmissions.delete(options.conversationId);
+        }).catch(() => undefined);
+        return admission;
+      });
     },
     sendMessage(options) {
       return withActiveOperation(() => sendMessageImpl(options));

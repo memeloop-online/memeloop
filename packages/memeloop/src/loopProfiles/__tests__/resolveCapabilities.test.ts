@@ -25,11 +25,14 @@ describe('resolveLoopProfileCapabilities', () => {
         'mcpForward',
         'spawnAgent',
         'ask-question',
-        'todoWrite',
+        'conversation_send',
+        'conversation_readMessages',
       ]),
     });
 
     expect(profile.id).toBe('memeloop:general-assistant');
+    expect(profile.tools).not.toContain('generateImage');
+    expect(profile.tools).not.toContain('updateAvatar');
     expect(profile.systemPrompt).toContain('Treat every host capability as optional');
     expect(profile.systemPrompt).not.toMatch(/wiki/i);
   });
@@ -46,7 +49,7 @@ describe('resolveLoopProfileCapabilities', () => {
       })
     ).toThrowError(expect.objectContaining({
       code: LOOP_PROFILE_TOOL_CAPABILITY_MISSING,
-      missingToolIds: ['ask-question', 'mcpForward', 'todoWrite'],
+      missingToolIds: ['ask-question', 'conversation_readMessages', 'conversation_send', 'mcpForward'],
     }));
 
     try {
@@ -71,7 +74,8 @@ describe('resolveLoopProfileCapabilities', () => {
         'mcpForward',
         'spawnAgent',
         'ask-question',
-        'todoWrite',
+        'conversation_send',
+        'conversation_readMessages',
       ]),
     });
 
@@ -79,7 +83,7 @@ describe('resolveLoopProfileCapabilities', () => {
     expect(Object.isFrozen(profile.agentTools)).toBe(true);
     expect(Object.isFrozen(profile.agentTools?.[0]?.parameters)).toBe(true);
     expect(() => profile.agentTools?.push({ toolId: 'wikiSearch' })).toThrow();
-    expect(loopRegistry.getProfile(profile.id)?.agentTools).toHaveLength(4);
+    expect(loopRegistry.getProfile(profile.id)?.agentTools).toHaveLength(3);
   });
 
   it('does not invoke accessors returned by a third-party loop registry', () => {

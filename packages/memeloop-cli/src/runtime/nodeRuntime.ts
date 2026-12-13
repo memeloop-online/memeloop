@@ -325,6 +325,12 @@ export interface NodeRuntimeOptions {
   getAgentDefinition?: (definitionId: string) => Promise<AgentDefinition | undefined>;
   /** Host-owned durable goal continuation, installed before run recovery. */
   goals?: AgentFrameworkContext['goals'];
+  /** Host-owned inbox must be present before builtin tools capture their context. */
+  conversationInbox?: AgentFrameworkContext['conversationInbox'];
+  /** Explicit optional title/free-model capability. */
+  generateConversationTitle?: AgentFrameworkContext['generateConversationTitle'];
+  /** Host image transport and durable avatar updates, shared by local and remote turns. */
+  imageTools?: AgentFrameworkContext['imageTools'] | ((storage: FullAgentStorage) => NonNullable<AgentFrameworkContext['imageTools']>);
   /**
    * Trust class of this node (from `--mode` / worker enrollment). Drives the
    * default script load gate: generated scripts are admitted under this
@@ -1070,7 +1076,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
 
   const agentToolLoopConfig: CoreAgentToolLoopOptions = {
     ...agentToolLoopOverrides,
-    maxIterations: options.agentToolLoop?.maxIterations ?? 32,
     autoCompact: options.agentToolLoop?.autoCompact ?? {
       recentTurnsToKeep: 32,
       maxTokens: 128_000,
@@ -1237,6 +1242,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     logger,
     loopScriptPolicy: options.loopScriptPolicy ?? defaultLoopScriptPolicy,
     goals: options.goals,
+    conversationInbox: options.conversationInbox,
+    generateConversationTitle: options.generateConversationTitle,
+    imageTools: typeof options.imageTools === 'function' ? options.imageTools(storage) : options.imageTools,
     // Plan 24.14: scripts deploy through ctx.scriptClient; trust class and
     // interface ceilings stay host-bound here, never script-controlled. The
     // ControlStore-backed facade lets the scheduler bind deployments.

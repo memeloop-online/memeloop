@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { conversationTurnConclusionText } from '../../conversation/turnConclusion.js';
+import { AGENT_DEVICE_RPC_METHODS, parseAgentDeviceRpcResponse } from '../../device-network/agentDeviceRpc.js';
 
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import type {
@@ -245,6 +247,25 @@ describe('conversation message paging', () => {
 });
 
 describe('independent reasoning projections', () => {
+  it('keeps inbox sender links through paging without copying the full inbox snapshot', () => {
+    const source = {
+      ...message(0, 'user'),
+      metadata: {
+        conversationInbox: {
+          batchId: 'batch',
+          references: [
+            { sourceConversationId: 'a', sourceTitle: 'Research', messages: [{ messageId: 'm', preview: 'x'.repeat(200) }] },
+          ],
+        },
+      },
+    };
+    const projection = projectConversationMessageForList(source, 16 * 1024);
+    expect(projection.metadata?.conversationInbox).toEqual({
+      references: [{ sourceConversationId: 'a', sourceTitle: 'Research', messageId: 'm' }],
+    });
+    assertConversationMessageProjection(projection, source.conversationId);
+  });
+
   it('keeps persisted reasoning page-addressable without shortening a fully represented answer', () => {
     const source: ChatMessage = {
       ...message(1, 'assistant'),
@@ -444,6 +465,16 @@ describe('revisioned conversation timeline pages', () => {
       }),
     ]);
     expect(page.items[0]).not.toHaveProperty('turnIndex');
+  });
+
+  it('excludes hidden canonical receipts from interactive and full-content history pages', () => {
+    const visible = message(1, 'user');
+    const receipt = { ...message(2, 'assistant'), hidden: true, content: '', parts: [] };
+    const interactive = buildConversationMessagePage([visible, receipt], 'long', { limit: 2, maxBytes: PAGE_BYTES }, REVISION);
+    const full = buildConversationFullContentMessagePage([visible, receipt], 'long', { limit: 2, maxBytes: PAGE_BYTES }, REVISION);
+    if (interactive.reset || full.reset) throw new Error('expected message pages');
+    expect(interactive.items.map(item => item.messageId)).toEqual([visible.messageId]);
+    expect(full.items.map(item => item.messageId)).toEqual([visible.messageId]);
   });
 
   it('separates projection-only interactive pages from explicit full-content pages', () => {
@@ -983,4 +1014,49 @@ describe('revisioned conversation timeline pages', () => {
       }),
     )).rejects.toThrow('conversation_timeline_revision_mismatch');
   });
+});
+
+it('projects the final turn conclusion across timeline pages and clears it after new tool activity', () => {
+  const turn = Array.from(
+    { length: 6 },
+    (_, index) => ({
+      ...message(index, index === 0 ? 'user' : 'assistant'),
+      turnId: 'm-000',
+      timestamp: index,
+      ...(index > 0 && index < 5 ? { parts: [{ type: 'tool-call' as const, toolCallId: `call-${index}`, toolName: 'secret', arguments: {} }] } : {}),
+      content: index === 5 ? '最终答复' : 'private tool payload',
+    }),
+  );
+  const events = turn.map(messageEvent);
+  const first = success(buildConversationTimelinePage(events, 'long', options({ limit: 2, aroundEntryIndex: 0 }), REVISION));
+  expect(first.items).toHaveLength(2);
+  expect(first.items.every(entry => entry.kind === 'message' && entry.turnConclusionPreview === '最终答复')).toBe(true);
+  expect(first.items.some(entry => entry.entryId === 'm-005')).toBe(false);
+  events.push(messageEvent({ ...message(6, 'tool'), turnId: 'm-000', timestamp: 6 }));
+  const pending = success(buildConversationTimelinePage(events, 'long', options({ limit: 2, aroundEntryIndex: 0 }), 'next'));
+  expect(pending.items.every(entry => entry.kind === 'message' && entry.turnConclusionPreview === '')).toBe(true);
+});
+
+it('rejects process-only conclusions and validates the optional RPC preview contract', () => {
+  const base = message(1, 'assistant');
+  expect(conversationTurnConclusionText({ ...base, content: 'raw call', toolCalls: [{ id: 'call', toolName: 'secret', arguments: {} }] })).toBe('');
+  expect(conversationTurnConclusionText({ ...base, content: 'raw call', parts: [{ type: 'tool-call', toolCallId: 'call', toolName: 'secret', arguments: {} }] })).toBe('');
+  expect(conversationTurnConclusionText({ ...base, parts: [{ type: 'reasoning', text: 'process' }] })).toBe('');
+  expect(conversationTurnConclusionText({ ...base, hidden: true })).toBeUndefined();
+  const result = success(buildConversationTimelinePage(turnEvents(1), 'long', options(), REVISION));
+  const method = AGENT_DEVICE_RPC_METHODS.getConversationTimelinePage;
+  expect(() => parseAgentDeviceRpcResponse(method, result)).not.toThrow();
+  for (const value of [null, 42, 'x'.repeat(241)]) {
+    expect(() => parseAgentDeviceRpcResponse(method, { ...result, items: result.items.map(entry => ({ ...entry, turnConclusionPreview: value })) })).toThrow();
+  }
+  expect(() =>
+    parseAgentDeviceRpcResponse(method, {
+      ...result,
+      items: result.items.map(entry => {
+        const copy = { ...entry };
+        delete (copy as { turnConclusionPreview?: string }).turnConclusionPreview;
+        return copy;
+      }),
+    })
+  ).not.toThrow();
 });

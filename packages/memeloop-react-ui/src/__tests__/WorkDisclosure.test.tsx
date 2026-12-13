@@ -5,8 +5,13 @@ import React from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AgentChatView } from '../agent/AgentChatView.js';
-import { buildWorkDisclosure } from '../chat/thread/workDisclosureModel.js';
+import { AgentSessionProvider } from '../agent/AgentSessionProvider.js';
+import { useAgentSessionCoreAdapter } from '../agent/useAgentSessionCoreAdapter.js';
+import type { MemeLoopMessageDetailRequest } from '../chat/messageDetail.js';
+import { ToolCallCard } from '../chat/thread/ToolCallCard.js';
+import { buildWorkDisclosure, toolConversationReferences } from '../chat/thread/workDisclosureModel.js';
 import type { MemeLoopChatAdapter } from '../chat/types.js';
+import { pagedToolConversation } from './fixtures/pagedToolConversation.js';
 
 function message(
   id: string,
@@ -51,11 +56,11 @@ describe('work disclosure', () => {
   it('folds process through the last tool, keeping all trailing summaries visible', () => {
     const result = tree([...messages, message('final2', 'assistant', 'More conclusions')]);
     expect(result.map(node => node.kind)).toEqual(['message', 'work', 'message', 'message']);
-    expect(result[1]).toMatchObject({ steps: 2, children: [{ kind: 'message' }, { kind: 'tools', steps: 2 }] });
+    expect(result[1]).toMatchObject({ steps: 3, children: [{ kind: 'message' }, { kind: 'tool' }, { kind: 'tool' }] });
   });
 
   it('does not wrap a single tool or plain text conversation in a tool group', () => {
-    expect(tree([user, tool('a'), final])[1]).toMatchObject({ kind: 'work', children: [{ kind: 'message' }] });
+    expect(tree([user, tool('a'), final]).map(node => node.kind)).toEqual(['message', 'tool', 'message']);
     expect(tree([user, final]).map(node => node.kind)).toEqual(['message', 'message']);
   });
 
@@ -67,18 +72,139 @@ describe('work disclosure', () => {
 
   it('counts command/result pairs once and separates groups at commentary', () => {
     const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'wiki-search', callId: 'a' }] } });
-    expect(tree([user, call, tool('a'), final])[1]).toMatchObject({ steps: 1 });
-    expect(tree([user, tool('a'), process, tool('b')], true).every(node => node.kind === 'message')).toBe(true);
+    expect(tree([user, call, tool('a'), final]).map(node => node.kind)).toEqual(['message', 'tool', 'message']);
+    expect(tree([user, tool('a'), process, tool('b')], true).map(node => node.kind)).toEqual(['message', 'tool', 'message', 'tool']);
     const agent = { ...call, role: 'agent' as const, content: 'Inspecting the wiki' };
     expect(tree([user, agent, tool('a'), tool('b')], true)[1]).toMatchObject({ kind: 'message', row: { message: agent } });
   });
 
-  it('does not conceal unanswered questions or errors', () => {
+  it('keeps unanswered questions visible and folds tool failures into completed work', () => {
     const question = message('question', 'tool', '', { presentations: [{ kind: 'tool-result', toolName: 'ask-question', detailAvailable: false }] });
-    expect(tree([user, tool('a'), question]).every(node => node.kind === 'message')).toBe(true);
+    expect(tree([user, tool('a'), question]).map(node => node.kind)).toEqual(['message', 'tool', 'tool']);
     const failed = message('failed', 'tool', 'Failed', { metadata: { toolActivity: [{ kind: 'result', name: 'wiki-search', isError: true }] } });
-    expect(tree([user, failed]).every(node => node.kind === 'message')).toBe(true);
-    expect(tree([user, message('legacy-error', 'tool', 'Failed', { metadata: { isError: true } })]).every(node => node.kind === 'message')).toBe(true);
+    expect(tree([user, failed, final])[1]).toMatchObject({ kind: 'tool', entry: { results: [{ row: { message: failed } }] } });
+    const error = message('run-error', 'error', 'Failed');
+    expect(tree([user, failed, error]).at(-1)).toMatchObject({ kind: 'message', row: { message: error } });
+  });
+
+  it('pairs a result with its call across intervening commentary', () => {
+    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'wiki-search', callId: 'a' }] } });
+    const result = tree([user, call, process, tool('a'), final]);
+    expect(result[1]).toMatchObject({
+      kind: 'work',
+      steps: 2,
+      children: [
+        { kind: 'tool', entry: { results: [{ row: { message: { messageId: 'a' } } }] } },
+        { kind: 'message', row: { message: process } },
+      ],
+    });
+  });
+
+  it('shows live tool target identity while preserving the stored title and message anchor', async () => {
+    const reference = Object.freeze({ conversationId: 'target', messageId: 'anchor', title: 'Historical title' });
+    const entry = {
+      key: 'target-call',
+      name: 'sendMessage',
+      results: [],
+      call: { row: { message: user, index: 0 }, index: 0, activity: { kind: 'call' as const, name: 'sendMessage', conversationRef: reference } },
+    };
+    const release = vi.fn();
+    const observeConversation = vi.fn(() => release);
+    const navigate = vi.fn();
+    const participants = { observeConversation, byConversationId: { target: { id: 'target', name: 'Live title', avatarUrl: 'https://example.test/old.png' } } };
+    const view = render(<ToolCallCard entry={entry} isRunning={false} participants={participants} onOpenToolConversation={navigate} />);
+    expect(observeConversation).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('sendMessage'));
+    expect(await screen.findByRole('button', { name: 'Open Live title' })).toBeVisible();
+    expect(screen.getByRole('img', { name: 'Live title' })).toHaveAttribute('src', 'https://example.test/old.png');
+    view.rerender(
+      <ToolCallCard
+        entry={entry}
+        isRunning={false}
+        participants={{ ...participants, byConversationId: { target: { id: 'target', name: 'Renamed', avatarUrl: 'https://example.test/new.png' } } }}
+        onOpenToolConversation={navigate}
+      />,
+    );
+    expect(screen.getByRole('img', { name: 'Renamed' })).toHaveAttribute('src', 'https://example.test/new.png');
+    fireEvent.click(screen.getByRole('button', { name: 'Open Renamed' }));
+    await waitFor(() => {
+      expect(navigate).toHaveBeenCalledWith(reference);
+    });
+    expect(reference.title).toBe('Historical title');
+    expect(observeConversation).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('sendMessage'));
+    await waitFor(() => {
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('keeps nested results beside their own call, navigating by stable conversation ID', async () => {
+    const call = message('calls', 'assistant', '', {
+      metadata: {
+        toolActivity: [
+          { kind: 'call', name: 'script', callId: 'parent' },
+          { kind: 'call', name: 'wiki-search', callId: 'a', parentCallId: 'parent', conversationRef: { conversationId: 'child-id', title: 'Child chat' } },
+        ],
+      },
+    });
+    const result = tree([user, call, tool('a'), final]);
+    const node = result[1];
+    expect(node.kind).toBe('tool');
+    if (node.kind !== 'tool') throw new Error('Expected parent call');
+    expect(node.entry.results).toHaveLength(0);
+    expect(node.entry.children).toHaveLength(1);
+    const navigate = vi.fn();
+    const loadMessageDetail = vi.fn();
+    const view = render(<ToolCallCard entry={node.entry} isRunning={false} onOpenToolConversation={navigate} loadMessageDetail={loadMessageDetail} />);
+    expect(view.queryByText('wiki-search')).toBeNull();
+    expect(loadMessageDetail).not.toHaveBeenCalled();
+    fireEvent.click(view.getByText('Run tool script'));
+    const child = await view.findByText('wiki-search');
+    expect(view.queryByText('Result a')).toBeNull();
+    fireEvent.click(child);
+    expect(await view.findByText('Result a')).toBeVisible();
+    fireEvent.click(view.getByRole('button', { name: 'Open Child chat' }));
+    await waitFor(() => {
+      expect(navigate).toHaveBeenCalledWith({ conversationId: 'child-id', title: 'Child chat' });
+    });
+    fireEvent.click(view.getByText('Run tool script'));
+    await waitFor(() => {
+      expect(view.queryByText('Result a')).toBeNull();
+    });
+    expect(loadMessageDetail).not.toHaveBeenCalled();
+  });
+
+  it('keeps missing parents and cyclic ancestry visible without inventing calls outside the resident page', () => {
+    const calls = message('calls', 'assistant', '', {
+      metadata: {
+        toolActivity: [
+          { kind: 'call', name: 'one', callId: 'a', parentCallId: 'b' },
+          { kind: 'call', name: 'two', callId: 'b', parentCallId: 'a' },
+          { kind: 'call', name: 'three', callId: 'c', parentCallId: 'outside-page' },
+        ],
+      },
+    });
+    const node = tree([user, calls, final])[1];
+    expect(node).toMatchObject({ kind: 'work', steps: 3 });
+    if (node.kind !== 'work') throw new Error('Expected work');
+    expect(node.children.slice(0, 2).every(child => child.kind === 'tool' && !child.entry.children)).toBe(true);
+    expect(node.children[2]).toMatchObject({ kind: 'tool', entry: { unloadedCallId: 'outside-page', children: [{ name: 'three' }] } });
+  });
+
+  it('rejects oversized navigation metadata and does not parse result text as a reference', () => {
+    const result = tree([
+      user,
+      message('tool', 'tool', '{"conversationId":"untrusted"}', {
+        metadata: {
+          toolActivity: [
+            { kind: 'result', name: 'task', conversationRef: { conversationId: 'x'.repeat(513) } },
+          ],
+        },
+      }),
+      final,
+    ])[1];
+    if (result.kind !== 'tool') throw new Error('Expected tool');
+    expect(toolConversationReferences(result.entry)).toEqual([]);
   });
 
   it('navigates to the question without creating extra markers for work in the same turn', async () => {
@@ -120,26 +246,289 @@ describe('work disclosure', () => {
     expect(work).not.toHaveAttribute('open');
   });
 
-  it('transitions from live tools to collapsed work and supports all disclosure layers', () => {
+  it('gives completed work one summary and renders each tool result when opened', async () => {
     const view = render(<AgentChatView adapter={adapter(true)} />);
     expect(screen.queryByTestId('work-disclosure')).toBeNull();
     expect(screen.getByTestId('assistant-run-status')).toBeVisible();
+    expect(screen.getByTestId('assistant-run-status')).not.toHaveClass('MuiPaper-root');
     expect(screen.getByTestId('tool-group-disclosure')).not.toHaveAttribute('open');
     view.rerender(<AgentChatView adapter={adapter()} />);
     const work = screen.getByTestId('work-disclosure');
     expect(work).not.toHaveAttribute('open');
+    expect(within(work).queryByText(process.content)).toBeNull();
+    expect(within(work).queryAllByTestId('tool-disclosure')).toHaveLength(0);
     expect(screen.getByText(final.content)).toBeVisible();
-    fireEvent.click(within(work).getByText('Worked 2 steps'));
+    fireEvent.click(within(work).getByText('Worked 3 steps'));
     expect(work).toHaveAttribute('open');
-    const group = within(work).getByTestId('tool-group-disclosure');
-    expect(group).not.toHaveAttribute('open');
-    fireEvent.click(within(group).getByText('2 tool calls'));
-    expect(group).toHaveAttribute('open');
-    const individual = within(group).getAllByTestId('tool-disclosure')[0];
+    expect(within(work).queryByTestId('tool-group-disclosure')).toBeNull();
+    expect(within(work).getByText(process.content)).toBeVisible();
+    const individual = within(work).getAllByTestId('tool-disclosure')[0];
     expect(individual).not.toHaveAttribute('open');
+    expect(within(individual).queryByTestId('tool-call-result')).toBeNull();
     fireEvent.click(individual.querySelector('summary')!);
     expect(individual).toHaveAttribute('open');
-    expect(within(individual).getByText('{"query":"test"}')).toBeVisible();
+    expect(await within(individual).findByTestId('tool-call-input')).toHaveTextContent('query: test');
     expect(within(individual).getByText('Result a')).toBeVisible();
   });
+  it('keeps the first question in a server-bounded page and pairs results from a batch in call order', async () => {
+    const call = message('batch', 'assistant', '', {
+      metadata: {
+        toolActivity: ['a', 'b'].map(id => ({ kind: 'call', name: 'wiki-search', callId: id, input: JSON.stringify({ query: id }) })),
+      },
+    });
+    const large = '\n'.repeat(950).concat('Preview of large output');
+    const rows = [
+      user,
+      call,
+      { ...tool('b'), content: 'Second result' },
+      {
+        ...tool('a'),
+        content: 'Preview of large output',
+        metadata: {
+          ...tool('a').metadata,
+          displayTruncation: {
+            truncated: true,
+            originalCharacterCount: 10000,
+            originalEstimatedBytes: 10000,
+            originalEstimatedRenderRows: 1000,
+            contentTruncated: true,
+            omittedFields: [],
+            capability: 'detail',
+          },
+        },
+      },
+      ...Array.from({ length: 7 }, (_, index) => message(`extra-${index}`, 'tool', large)),
+      final,
+    ];
+    render(
+      <AgentChatView
+        adapter={{
+          ...adapter(false, rows),
+          loadMoreBefore: vi.fn(),
+          loadMoreAfter: vi.fn(),
+          loadMessageDetail: vi.fn(async () => ({ text: 'Complete first result', itemCount: 1, truncated: false })),
+        }}
+      />,
+    );
+    expect(screen.getByText(user.content)).toBeVisible();
+    const work = screen.getByTestId('work-disclosure');
+    fireEvent.click(within(work).getByText('9 tool calls'));
+    const [first, second] = within(work).getAllByTestId('tool-disclosure');
+    fireEvent.click(first.querySelector('summary')!);
+    fireEvent.click(second.querySelector('summary')!);
+    expect(await within(first).findByTestId('tool-call-input')).toHaveTextContent('query: a');
+    expect(await within(second).findByTestId('tool-call-result')).toHaveTextContent('Second result');
+    expect(within(first).queryByRole('button', { name: 'Show details' })).toBeNull();
+    expect(await within(first).findByText('Complete first result')).toBeVisible();
+    expect(within(first).queryByText('Preview of large output')).toBeNull();
+  });
+  it('measures lazy residency and aborts hidden detail reads for a million-byte tool result', async () => {
+    // Reuse this suite's bounded row/adapter fixtures; the full value belongs
+    // to the host detail store and is never passed to the renderer adapter.
+    const storedOutput = 'z'.repeat(1_000_000);
+    const calls = Array.from({ length: 23 }, (_, index) =>
+      message(`call-${index}`, 'assistant', '', {
+        metadata: { toolActivity: [{ kind: 'call', name: index === 0 ? 'script' : 'inspect', callId: String(index), ...(index === 0 ? {} : { parentCallId: '0' }) }] },
+      }));
+    const results = calls.map((_, index) =>
+      message(`result-${index}`, 'tool', `Bounded result ${index}`, {
+        metadata: {
+          toolActivity: [{ kind: 'result', name: index === 0 ? 'script' : 'inspect', callId: String(index) }],
+          ...(index !== 1
+            ? {}
+            : {
+              displayTruncation: {
+                truncated: true,
+                originalCharacterCount: storedOutput.length,
+                originalEstimatedBytes: storedOutput.length,
+                originalEstimatedRenderRows: 1000,
+                contentTruncated: true,
+                omittedFields: [],
+                capability: 'detail',
+              },
+            }),
+        },
+      })
+    );
+    const rows = [user, process, ...calls, ...results, final];
+    const requests: MemeLoopMessageDetailRequest[] = [];
+    let readBytes = 0;
+    const loadMessageDetail = vi.fn(async (_message, request: MemeLoopMessageDetailRequest) => {
+      requests.push(request);
+      if (request.cursor) {
+        return new Promise<never>((_resolve, reject) => {
+          request.signal.addEventListener('abort', () => {
+            reject(new DOMException('Hidden', 'AbortError'));
+          }, { once: true });
+        });
+      }
+      const text = storedOutput.slice(0, Math.min(request.maxBytes, 32 * 1024));
+      readBytes += new TextEncoder().encode(text).byteLength;
+      return { text, itemCount: 1, truncated: true, nextCursor: String(text.length) };
+    });
+    const view = render(<AgentChatView adapter={{ ...adapter(false, rows), loadMessageDetail }} />);
+    const work = screen.getByTestId('work-disclosure');
+    const metrics = {
+      hostBytes: storedOutput.length,
+      residentRows: rows.length,
+      collapsedCards: within(work).queryAllByTestId('tool-disclosure').length,
+      rootCards: 0,
+      expandedCards: 0,
+      expandedResultsBeforeRead: 0,
+      hiddenCards: -1,
+    };
+    expect(rows).toHaveLength(49);
+    expect(within(work).queryAllByTestId('tool-disclosure')).toHaveLength(0);
+    expect(loadMessageDetail).not.toHaveBeenCalled();
+    fireEvent.click(work.querySelector('summary')!);
+    metrics.rootCards = within(work).getAllByTestId('tool-disclosure').length;
+    expect(metrics.rootCards).toBe(1);
+    fireEvent.click(within(work).getByText('Run tool script'));
+    await waitFor(() => {
+      expect(within(work).getAllByTestId('tool-disclosure')).toHaveLength(23);
+    });
+    metrics.expandedCards = within(work).getAllByTestId('tool-disclosure').length;
+    expect(within(work).queryAllByTestId('tool-call-result')).toHaveLength(1);
+    const child = work.querySelector('[data-tool-call-id="1"]') as HTMLElement;
+    fireEvent.click(child.querySelector('summary')!);
+    metrics.expandedResultsBeforeRead = 2;
+    expect(within(child).queryByRole('button', { name: 'Show details' })).toBeNull();
+    const more = await within(child).findByRole('button', { name: 'Load more details' });
+    expect(readBytes).toBe(32 * 1024);
+    expect(requests[0]).toMatchObject({ limit: 50, maxBytes: 256 * 1024, toolResult: true });
+    expect(loadMessageDetail).toHaveBeenCalledTimes(1);
+    expect(view.container.textContent?.includes(storedOutput)).toBe(false);
+    fireEvent.click(more);
+    expect(loadMessageDetail).toHaveBeenCalledTimes(2);
+    const pendingSignal = requests[1].signal;
+    expect(pendingSignal.aborted).toBe(false);
+    fireEvent.click(work.querySelector('summary')!);
+    await waitFor(() => {
+      expect(pendingSignal.aborted).toBe(true);
+    });
+    metrics.hiddenCards = within(work).queryAllByTestId('tool-disclosure').length;
+    expect(metrics.hiddenCards).toBe(0);
+    expect(within(work).queryAllByTestId('tool-call-result')).toHaveLength(0);
+    expect(view.container.textContent?.includes('z'.repeat(100))).toBe(false);
+    fireEvent.click(work.querySelector('summary')!);
+    expect(within(work).getAllByTestId('tool-disclosure')).toHaveLength(1);
+    expect(loadMessageDetail).toHaveBeenCalledTimes(2);
+    console.info('tool-tree residency', { ...metrics, detailRequests: requests.length, completedReadBytes: readBytes, abortedHiddenRead: pendingSignal.aborted });
+  });
+
+  it('routes tool conversation links through the shared web adapter', async () => {
+    const navigate = vi.fn();
+    const result = message('result', 'tool', 'Task launched', {
+      metadata: { toolActivity: [{ kind: 'result', name: 'task', conversationRef: { conversationId: 'child', messageId: 'opening', title: 'Child task' } }] },
+    });
+    render(<AgentChatView adapter={{ ...adapter(false, [user, result, final]), onOpenToolConversation: navigate }} />);
+    fireEvent.click(screen.getByText('task'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Child task' }));
+    await waitFor(() => {
+      expect(navigate).toHaveBeenCalledWith({ conversationId: 'child', messageId: 'opening', title: 'Child task' });
+    });
+  });
+  it('retains the missing parent relationship across a real 50-row Core page', async () => {
+    const fixture = pagedToolConversation();
+    await fixture.controller.start({ agentId: 'agent', conversationId: fixture.conversationId });
+    try {
+      const snapshot = fixture.controller.getSnapshot();
+      expect(snapshot.error).toBeNull();
+      expect(snapshot.messages).toHaveLength(50);
+      expect(fixture.messages).toHaveLength(68);
+      const nodes = tree(snapshot.messages, false, snapshot.hasMoreAfter);
+      expect(nodes[0]).toMatchObject({ kind: 'tool', entry: { unloadedCallId: 'script' } });
+    } finally {
+      fixture.controller.stop();
+    }
+  });
+
+  it('loads one bounded earlier or later page from a clipped tool-tree scroll gesture', async () => {
+    // Sixteen older rows exactly match one incremental page while retaining 34 rows.
+    const fixture = pagedToolConversation(31);
+    await fixture.controller.start({ agentId: 'agent', conversationId: fixture.conversationId });
+    function Harness() {
+      const live = useAgentSessionCoreAdapter({ conversationId: fixture.conversationId, createId: () => 'id' });
+      return <AgentChatView adapter={live} />;
+    }
+    const view = render(
+      <AgentSessionProvider controller={fixture.controller}>
+        <Harness />
+      </AgentSessionProvider>,
+    );
+    try {
+      expect(fixture.getMessagePage).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('View parent call')).toBeVisible();
+      fireEvent.click(screen.getByText('View parent call'));
+      const earlier = (await screen.findAllByTestId('tool-history-controls'))[0];
+      expect(fixture.getMessagePage).toHaveBeenCalledTimes(1);
+      fireEvent.wheel(earlier, { deltaY: -100 });
+      await waitFor(() => {
+        expect(fixture.controller.getSnapshot().hasMoreBefore).toBe(false);
+      });
+      expect(fixture.controller.getSnapshot().messages).toHaveLength(50);
+      expect(fixture.getMessagePage).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText('View parent call')).toBeNull();
+      expect(screen.getByText(/24 loaded direct calls/)).toBeVisible();
+      const parent = view.container.querySelector('[data-tool-call-id="script"]') as HTMLElement;
+      expect(parent).toHaveAttribute('open');
+      const later = (await within(parent).findAllByTestId('tool-history-controls'))[0];
+      expect(await within(parent).findByTestId('tool-call-input')).toHaveTextContent('bounded loop');
+      expect(fixture.getMessagePage).toHaveBeenCalledTimes(2);
+      await waitFor(() => { expect(later).toHaveAttribute('aria-busy', 'false'); });
+      fireEvent.wheel(later, { deltaY: 100 });
+      await waitFor(() => {
+        expect(fixture.controller.getSnapshot().hasMoreAfter).toBe(false);
+      });
+      expect(fixture.controller.getSnapshot().messages).toHaveLength(50);
+      expect(fixture.getMessagePage).toHaveBeenCalledTimes(3);
+      expect(screen.getByText('View parent call')).toBeVisible();
+      expect(fixture.getMessagePage.mock.calls.map(([, options]) => options.limit)).toEqual([50, 16, 16]);
+      for (const [, options] of fixture.getMessagePage.mock.calls) expect(options.maxBytes).toBeLessThanOrEqual(256 * 1024);
+      console.info('paged tool tree', {
+        canonicalRows: fixture.messages.length,
+        residentRows: fixture.controller.getSnapshot().messages.length,
+        pageRequests: fixture.getMessagePage.mock.calls.length,
+        requestDirections: fixture.getMessagePage.mock.calls.map(([, options]) => options.direction),
+      });
+    } finally {
+      view.unmount();
+      fixture.controller.stop();
+    }
+  });
+
+  it('keeps a parent placeholder when both the parent call and result are outside the window', async () => {
+    const fixture = pagedToolConversation(32, false);
+    await fixture.controller.start({ agentId: 'agent', conversationId: fixture.conversationId });
+    try {
+      const snapshot = fixture.controller.getSnapshot();
+      expect(snapshot.error).toBeNull();
+      const [parent] = tree(snapshot.messages);
+      expect(parent).toMatchObject({ kind: 'tool', entry: { unloadedCallId: 'script', results: [] } });
+      if (parent.kind !== 'tool') throw new Error('Expected placeholder');
+      expect(parent.entry.children?.[0]).toMatchObject({ results: [{ activity: { parentCallId: 'script' } }] });
+      expect(parent.entry.children?.[0].call).toBeUndefined();
+    } finally {
+      fixture.controller.stop();
+    }
+  });
+});
+
+it('keeps the live host empty and tool-prefix phases free of an assistant identity', () => {
+  const liveAdapter = (content: string, extra: Partial<ConversationMessageListProjection> = {}) => ({
+    ...adapter(true, [user, message('live', 'assistant', content, extra)]),
+    isMessageStreaming: (id: string) => id === 'live',
+  });
+  const view = render(<AgentChatView adapter={liveAdapter('')} />);
+  for (const prefix of ['', '<', '<tool_', '<tool_use name="wiki-search">']) {
+    view.rerender(<AgentChatView adapter={liveAdapter(prefix)} />);
+    expect(screen.getAllByTestId('message-participant')).toHaveLength(1);
+    expect(screen.queryByTestId('assistant-streaming-text')).not.toBeInTheDocument();
+  }
+  view.rerender(<AgentChatView adapter={liveAdapter('', { metadata: { toolActivity: [{ kind: 'call', name: 'wiki-search', callId: 'live-tool' }] } })} />);
+  expect(screen.getAllByTestId('message-participant')).toHaveLength(1);
+  expect(screen.getByText('wiki-search')).toBeVisible();
+  view.rerender(<AgentChatView adapter={liveAdapter('The answer is ready.')} />);
+  expect(screen.getAllByTestId('message-participant')).toHaveLength(2);
+  expect(screen.getByText('The answer is ready.')).toBeVisible();
 });

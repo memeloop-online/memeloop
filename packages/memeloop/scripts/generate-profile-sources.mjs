@@ -27,7 +27,7 @@ function propertyKey(value) {
 }
 
 function sourceExpression(source) {
-  const chunks = source.split('\n');
+  const chunks = source.split(/\r?\n/u);
   return `[\n${chunks.map((chunk) => `    ${quote(chunk)}`).join(',\n')},\n  ].join('\\n')`;
 }
 

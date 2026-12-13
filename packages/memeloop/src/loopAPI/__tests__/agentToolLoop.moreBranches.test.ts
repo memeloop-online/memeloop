@@ -107,7 +107,7 @@ describe('agentToolLoop more branch cases', () => {
         prompts: [],
         plugins: [{ toolId: 'plugin-echo', id: 'p1', 'plugin-echoParam': {} }],
       });
-    context.agentToolLoop = { maxIterations: 4, textToolCallProtocolEnabled: true };
+    context.agentToolLoop = { textToolCallProtocolEnabled: true };
 
     for await (const _ of createAgentToolLoopRunner(context)({ conversationId: 'd1:c1', message: 'u' })) {
       /* drain */
@@ -116,7 +116,7 @@ describe('agentToolLoop more branch cases', () => {
     expect(log.some((m) => m.role === 'tool' && m.content.includes('p:hi'))).toBe(true);
   });
 
-  it('hasPlugins + pending>0 but fallbackRegistryTools=false => continues and hits max-iterations', async () => {
+  it('continues unhandled plugin calls until the provider produces a final response', async () => {
     defineTool({
       toolId: 'plugin-noop',
       displayName: 'Plugin Noop',
@@ -127,24 +127,23 @@ describe('agentToolLoop more branch cases', () => {
       },
     });
     const log: ChatMessage[] = [];
+    let responseRound = 0;
     const context = makeContext(log, async function*() {
-      yield '<tool_use name="echo">{"x":1}</tool_use>';
+      yield responseRound++ === 0 ? '<tool_use name="echo">{"x":1}</tool_use>' : 'done';
     });
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
         prompts: [],
         plugins: [{ toolId: 'plugin-noop', id: 'p1', 'plugin-noopParam': {} }],
       });
-    context.agentToolLoop = { maxIterations: 1, fallbackRegistryTools: false, textToolCallProtocolEnabled: true };
+    context.agentToolLoop = { fallbackRegistryTools: false, textToolCallProtocolEnabled: true };
 
     const steps: AgentLoopStep[] = [];
     for await (const s of createAgentToolLoopRunner(context)({ conversationId: 'd1:c2', message: 'u' })) {
       steps.push(s);
     }
-    expect(steps).toContainEqual(expect.objectContaining({
-      type: 'thinking',
-      data: expect.objectContaining({ status: 'max-iterations' }),
-    }));
+    expect(responseRound).toBe(2);
+    expect(log.at(-1)?.content).toBe('done');
     expect(log.some((m) => m.role === 'tool')).toBe(false);
   });
 
@@ -153,7 +152,7 @@ describe('agentToolLoop more branch cases', () => {
     const context = makeContext(log, async function*() {
       yield '<tool_use name="echo">{"x":1}</tool_use>';
     });
-    context.agentToolLoop = { maxIterations: 2, enableToolLoop: false, textToolCallProtocolEnabled: true };
+    context.agentToolLoop = { enableToolLoop: false, textToolCallProtocolEnabled: true };
 
     for await (const _ of createAgentToolLoopRunner(context)({ conversationId: 'c3', message: 'u' })) {
       /* drain */
@@ -167,7 +166,7 @@ describe('agentToolLoop more branch cases', () => {
     const context = makeContext(log, async function*() {
       yield text;
     });
-    context.agentToolLoop = { maxIterations: 2, textToolCallProtocolEnabled: false };
+    context.agentToolLoop = { textToolCallProtocolEnabled: false };
 
     for await (const _ of createAgentToolLoopRunner(context)({ conversationId: 'c4', message: 'u' })) {
       /* drain */
@@ -203,7 +202,7 @@ describe('agentToolLoop more branch cases', () => {
         start: vi.fn().mockResolvedValue(undefined),
         stop: vi.fn().mockResolvedValue(undefined),
       },
-      agentToolLoop: { maxIterations: 2 },
+      agentToolLoop: {},
       localNodeId: 'test-node',
     };
     const drain = async () => {
@@ -237,7 +236,6 @@ describe('agentToolLoop more branch cases', () => {
         yield 'done';
       });
       context.agentToolLoop = {
-        maxIterations: 1,
         textToolCallProtocolEnabled: true,
         autoCompact: { recentTurnsToKeep: 32, maxTokens: 128_000 },
       };
@@ -261,7 +259,6 @@ describe('agentToolLoop more branch cases', () => {
         }
       });
       context2.agentToolLoop = {
-        maxIterations: 3,
         textToolCallProtocolEnabled: true,
         autoCompact: { recentTurnsToKeep: 32, maxTokens: 128_000 },
       };

@@ -453,6 +453,26 @@ describe('builtin tools', () => {
   });
 
   describe('spawnAgentImpl', () => {
+    it('allocates separate durable children when concurrent calls share the same clock tick', async () => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      const context = createMinimalContext({
+        runLocalAgent: async function*() {
+          yield { type: 'message', data: 'Done' };
+        },
+      });
+      try {
+        const results = await Promise.all(
+          [0, 1].map(async () => await spawnAgentImpl({ definitionId: 'def1', message: 'First task line\nDetails' }, context) as { conversationId: string }),
+        );
+        expect(new Set(results.map(result => result.conversationId)).size).toBe(2);
+        for (const result of results) {
+          expect(await context.storage.getConversationMeta(result.conversationId)).toMatchObject({ definitionId: 'def1', title: 'First task line', isUserInitiated: false });
+        }
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
     it('uses orchestration facade when configured for AgentWorkload', async () => {
       const getCapabilities = vi.fn().mockResolvedValue({
         operations: ['apply', 'get', 'delete'],
@@ -500,7 +520,9 @@ describe('builtin tools', () => {
       const result = (await spawnAgentImpl({ definitionId: 'def1', message: 'hi' }, context)) as Record<string, unknown>;
 
       expect(result.summary).toBe('orchestrated output');
-      expect(result.conversationId).toMatch(/^spawn:def1:/);
+      expect(result.conversationId).toMatch(/^looprun:default:spawn:/);
+      expect(apply).toHaveBeenCalledTimes(1);
+      expect(apply.mock.calls[0]?.[0]).toMatchObject({ kind: 'AgentWorkload', spec: { promptReference: 'hi' } });
       const structured = result[MEMELOOP_STRUCTURED_TOOL_KEY] as {
         summary: string;
         detailRef: { type: string; conversationId: string; nodeId: string; resourceVersion: string };
@@ -534,7 +556,7 @@ describe('builtin tools', () => {
       )) as Record<string, unknown>;
       expect(result.summary).toBe('sub output');
       expect(typeof result.conversationId).toBe('string');
-      expect(result.conversationId).toMatch(/^spawn:def1:/);
+      expect(result.conversationId).toMatch(/^spawn:/);
       const structured = result[MEMELOOP_STRUCTURED_TOOL_KEY] as {
         summary: string;
         detailRef: { type: string; conversationId: string; nodeId: string };

@@ -14,6 +14,7 @@ export class RuntimeToolRegistry implements IToolRegistry {
   private readonly tools = new Map<string, unknown>();
   private readonly parameterSchemas = new Map<string, unknown>();
   private readonly effects = new Map<string, ToolOperationEffect>();
+  private readonly scriptTools = new Set<string>();
   private readonly owners = new Map<string, symbol>();
 
   constructor(
@@ -51,6 +52,7 @@ export class RuntimeToolRegistry implements IToolRegistry {
 
   unregisterTool(id: string): boolean {
     this.owners.delete(id);
+    this.scriptTools.delete(id);
     this.parameterSchemas.delete(id);
     this.effects.delete(id);
     return this.tools.delete(id);
@@ -60,6 +62,20 @@ export class RuntimeToolRegistry implements IToolRegistry {
     return this.tools.has(id) || (
       this.host.hasTool?.(id) ?? this.host.getTool(id) !== undefined
     );
+  }
+
+  getToolCallNames(id: string): readonly string[] {
+    return this.tools.has(id) ? [] : this.host.getToolCallNames?.(id) ?? [];
+  }
+
+  canCallFromScript(id: string, parameters?: Record<string, unknown>): boolean {
+    return this.tools.has(id) ? this.scriptTools.has(id) : this.host.canCallFromScript?.(id, parameters) === true;
+  }
+
+  setToolScriptAccess(id: string, allowed: boolean): void {
+    if (!this.tools.has(id)) throw new Error(`Tool is not locally registered: ${id}`);
+    if (allowed) this.scriptTools.add(id);
+    else this.scriptTools.delete(id);
   }
 
   getTool(id: string): unknown {
@@ -89,6 +105,7 @@ export class RuntimeToolRegistry implements IToolRegistry {
   }
 
   dispose(): void {
+    this.scriptTools.clear();
     this.tools.clear();
     this.parameterSchemas.clear();
     this.effects.clear();
@@ -108,6 +125,7 @@ export class RuntimeToolRegistry implements IToolRegistry {
     parameterSchema: unknown,
     effect: ToolOperationEffect,
   ): void {
+    this.scriptTools.delete(id);
     this.tools.set(id, implementation);
     this.effects.set(id, effect);
     if (parameterSchema === undefined) this.parameterSchemas.delete(id);

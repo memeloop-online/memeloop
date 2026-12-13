@@ -1,4 +1,6 @@
 import Database from 'better-sqlite3';
+import { MESSAGE_DISPLAY_DETAIL_TABLE_SQL } from 'memeloop/conversation';
+import { MESSAGE_DISPLAY_DETAIL_TABLE_SQL } from 'memeloop/conversation';
 
 import { PERMISSIONS_TABLE_DDL } from 'memeloop';
 
@@ -10,6 +12,7 @@ import { PERMISSIONS_TABLE_DDL } from 'memeloop';
 export const SQLITE_SCHEMA_VERSION = 1;
 
 export const CANONICAL_SQLITE_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
+  message_display_details: ['conversationId', 'messageId', 'displayDetailText', 'displayDetailIndex'],
   conversation_edit_drafts: ['conversationId', 'messageId', 'text', 'revision'],
   conversation_edit_forks: ['requestId', 'payloadDigest', 'targetConversationId', 'replacementJson'],
   local_conversation_settings: ['key', 'value'],
@@ -184,7 +187,7 @@ export const CANONICAL_SQLITE_TABLE_COLUMNS: Readonly<Record<string, readonly st
 
 const CANONICAL_SQLITE_TABLE_NAMES = Object.keys(CANONICAL_SQLITE_TABLE_COLUMNS).sort();
 // Local editor state is additive; canonical history/event table shapes remain immutable.
-const ADDITIVE_LOCAL_TABLES = new Set(['conversation_edit_drafts', 'conversation_edit_forks', 'local_conversation_settings']);
+const ADDITIVE_LOCAL_TABLES = new Set(['message_display_details', 'conversation_edit_drafts', 'conversation_edit_forks', 'local_conversation_settings']);
 type CanonicalTableName = keyof typeof CANONICAL_SQLITE_TABLE_COLUMNS;
 
 export interface SQLiteSchemaHooks {
@@ -344,6 +347,8 @@ export function initializeCanonicalSchema(database: Database.Database, hooks: SQ
       sourceChannelJson TEXT
     );
   `).run();
+  database.exec(MESSAGE_DISPLAY_DETAIL_TABLE_SQL);
+  database.exec(MESSAGE_DISPLAY_DETAIL_TABLE_SQL);
   database.prepare(`
     CREATE TABLE IF NOT EXISTS messages (
       messageId TEXT PRIMARY KEY,

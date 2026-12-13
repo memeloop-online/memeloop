@@ -1,5 +1,7 @@
+export type { ConversationMentionPort, MentionableConversation } from './conversationMentions.js';
 export {
   createAgentRunLogDetailLoader,
+  createMessageTextDetailLoader,
   formatMessageDetailPage,
   MEMELOOP_MESSAGE_DETAIL_DISPLAY_CHARACTERS,
   MEMELOOP_MESSAGE_DETAIL_LIMIT,
@@ -17,6 +19,9 @@ export type {
 } from './messageDetail.js';
 export { MEMELOOP_REASONING_PAGE_MAX_BYTES, messageReasoningProjection, validateMessageReasoningPage } from './messageReasoning.js';
 export type { MemeLoopMessageReasoningLoader, MemeLoopMessageReasoningPage, MemeLoopMessageReasoningRequest } from './messageReasoning.js';
+export { readMessageConversationSources } from './participants.js';
+export type { MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
+export { formatToolArguments } from './toolArguments.js';
 export type {
   AgentExecutionTarget,
   ConversationTimelineCompactionEntry,
@@ -45,6 +50,8 @@ export type {
   WikiTiddlerClickData,
   WikiTiddlerContentProjection,
 } from './types.js';
+export { useConversationParticipantTargets } from './useConversationParticipantTargets.js';
+export { type ConversationPresentationOptions, useConversationPresentation } from './useConversationPresentation.js';
 
 export {
   imageAttachmentReferences,
@@ -154,5 +161,11 @@ export { useAui, useAuiState } from '@assistant-ui/react';
 
 // Re-export core chat types for consumers.
 export type { ChatMessage, ChatRole } from 'memeloop';
+export type { MessageLinks } from './content/messageLinks.js';
 export { RenderedMessageContent } from './content/RenderedMessageContent.js';
 export type { MessageRenderFormat, RenderedMessageContentProps } from './content/RenderedMessageContent.js';
+
+export { conversationBindingLabels, getConversationBindingLabels } from './conversationBindings.js';
+export type { ConversationBindingDialogProps, ConversationBindingLabels, ConversationBindingPort, ConversationBindingReadOptions, ConversationBindingState, ConversationBindingTarget, ConversationBindingWorkspace, ConversationEntryBinding } from './conversationBindings.js';
+export { useConversationBindings } from './useConversationBindings.js';
+export { ConversationBindingDialog } from './ConversationBindingDialog.js';

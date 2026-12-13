@@ -1338,6 +1338,31 @@ describe('ChatSyncEngine raw event anti-entropy', () => {
     }
   });
 
+  it.each(['push', 'pull'] as const)('transfers avatar metadata and its image blob through %s sync', async direction => {
+    const local = new MemoryEventStorage();
+    const remote = new MemoryEventStorage();
+    const source = direction === 'push' ? local : remote;
+    const target = direction === 'push' ? remote : local;
+    const contentHash = 'sha256:fe55fe35e931159b8ba87dc9eaf609467b5ef4c32e83d25eb83121afd5903cff';
+    const data = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXFkAAAAASUVORK5CYII=', 'base64'));
+    const reference = { contentHash, filename: 'avatar.png', mimeType: 'image/png', size: data.length };
+    const event: ConversationEvent = {
+      eventId: 'avatar',
+      conversationId,
+      originNodeId: direction === 'push' ? 'A' : 'B',
+      originSequence: 1,
+      lamportClock: 1,
+      timestamp: 1,
+      kind: 'metadataPatch',
+      patch: { avatar: reference },
+    };
+    await source.insertEventsIfAbsent([event]);
+    source.blobs.set(contentHash, { reference, data });
+    await engine(local, new MemoryPeer('B', remote)).syncOnce();
+    expect(target.events).toContainEqual(event);
+    expect(target.blobs.get(contentHash)?.data).toEqual(data);
+  });
+
   it('does not ask a second peer after the first supplies a verified attachment', async () => {
     const local = new MemoryEventStorage();
     const remote = new MemoryEventStorage();

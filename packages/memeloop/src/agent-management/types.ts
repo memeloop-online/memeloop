@@ -322,6 +322,20 @@ export type AgentSessionSeekResult =
   | Readonly<Pick<AgentConversationMessageWindowSuccess, 'reset' | 'revision' | 'focus'>>;
 
 export interface AgentConversationClient {
+  /**
+   * Encode a retained resident edge after trimming an overlapping page. Hosts
+   * with a custom cursor protocol supply this boundary adapter; otherwise Core
+   * uses the revisioned codec from conversationStorageAdapter. UI consumers
+   * continue to treat all returned cursors as opaque.
+   */
+  createMessageBoundaryCursor?(
+    message: AgentConversationMessageProjection,
+    revision: string,
+    direction: 'backward' | 'forward',
+  ): string;
+
+  /** Resume the latest saved turn without creating a user message. */
+  continueConversation?(conversationId: string, requestId: string, options?: AgentManagementCallOptions): Promise<void>;
   /** Required stable keyset page, always ordered oldest to newest. */
   getMessagePage(
     conversationId: string,

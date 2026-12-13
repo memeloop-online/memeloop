@@ -1425,6 +1425,7 @@ export async function createWorkloadRuntime(options: WorkloadRuntimeOptions): Pr
       },
     );
     workloadExecutionController = createWorkloadExecutionController(controlStore, loopRuntimeDriver, {
+      messageForWorkload: workload => workload.spec.promptReference ?? workload.metadata.name,
       actor: { id: `controller/workload-execution-${syncNodeId}`, kind: 'controller' },
       nodeId: syncNodeId,
       ...(options.modelEndpointRegistration?.staleAfterMs !== undefined

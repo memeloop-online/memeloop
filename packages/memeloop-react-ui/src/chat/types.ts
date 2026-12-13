@@ -89,6 +89,8 @@ export type DroppedAttachmentResolver = (
 ) => Promise<readonly WikiTiddlerAttachment[]> | readonly WikiTiddlerAttachment[];
 
 export interface MemeLoopMessageProps {
+  conversationId?: string;
+  participants?: import('./participants.js').MemeLoopParticipants;
   editing?: import('memeloop').ConversationEditingAdapter;
   editingDisabled?: boolean;
   message: ConversationMessageListProjection;
@@ -114,12 +116,14 @@ export interface MemeLoopMessageProps {
 }
 
 export interface AttachmentPickerControls {
+  getDraft?: () => string;
   disabled: boolean;
   openFilePicker: () => void;
   selectWikiTiddler: (tiddler: WikiTiddlerAttachment) => void;
 }
 
 export interface MemeLoopComposerLabels {
+  continueConversation: string;
   input: string;
   send: string;
   cancel: string;

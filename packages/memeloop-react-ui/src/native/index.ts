@@ -1,3 +1,8 @@
+export type { ConversationMentionPort, MentionableConversation } from '../chat/conversationMentions.js';
+export { readMessageConversationSources } from '../chat/participants.js';
+export type { MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from '../chat/participants.js';
+export { useConversationParticipantTargets } from '../chat/useConversationParticipantTargets.js';
+export { type ConversationPresentationOptions, useConversationPresentation } from '../chat/useConversationPresentation.js';
 /**
  * @memeloop/react-ui/native
  *
@@ -6,12 +11,11 @@
  */
 
 export { AgentSessionContext, useAgentSessionContext } from '../agent/AgentSessionContext.js';
-export { defaultGoalPanelLabels, getGoalPanelLabels } from '../agent/goals.js';
-export type { GoalPanelLabels, GoalPanelProps } from '../agent/goals.js';
-export { NativeGoalDialog, NativeGoalPanel } from './GoalPanel.js';
 export type { AgentSessionContextValue } from '../agent/AgentSessionContext.js';
 export { AgentSessionProvider } from '../agent/AgentSessionProvider.js';
 export type { AgentSessionProviderProps } from '../agent/AgentSessionProvider.js';
+export { defaultGoalPanelLabels, getGoalPanelLabels } from '../agent/goals.js';
+export type { GoalPanelLabels, GoalPanelProps } from '../agent/goals.js';
 export type { ModelParameterFieldsProps, ModelParameterLabels, ReasoningEffortLabels } from '../agent/modelParameters.js';
 export { defaultPromptExecutionInspectorLabels } from '../agent/promptInspection.js';
 export type { PromptExecutionInspectorLabels, PromptExecutionInspectorProps } from '../agent/promptInspection.js';
@@ -51,6 +55,7 @@ export type {
 } from '../chat/coreTypes.js';
 export {
   createAgentRunLogDetailLoader,
+  createMessageTextDetailLoader,
   MEMELOOP_MESSAGE_DETAIL_DISPLAY_CHARACTERS,
   MEMELOOP_MESSAGE_DETAIL_LIMIT,
   MEMELOOP_MESSAGE_DETAIL_MAX_BYTES,
@@ -88,6 +93,7 @@ export { DEFAULT_NATIVE_AGENT_CHAT_LABELS, DEFAULT_NATIVE_TIMELINE_LABELS, resol
 export type { NativeAgentChatLabels } from './agentChatLabels.js';
 export { NativeAgentChatView } from './AgentChatView.js';
 export type { NativeAgentChatViewProps, NativeMemeLoopChatAdapter, NativeMemeLoopFileAttachment, NativeMemeLoopSendMessageInput } from './AgentChatView.js';
+export { NativeGoalDialog, NativeGoalPanel } from './GoalPanel.js';
 export { NativeModelParameterFields } from './NativeModelParameterFields.js';
 export { NativePromptExecutionInspector } from './PromptExecutionInspector.js';
 export type { NativePromptExecutionInspectorHandle } from './PromptExecutionInspector.js';
@@ -95,3 +101,8 @@ export { NativeScheduledTaskEditor } from './ScheduledTaskEditor.js';
 export type { NativeScheduledTaskEditorProps } from './ScheduledTaskEditor.js';
 
 export { getReasoningEffortLabels } from '../agent/modelParameters.js';
+
+export { conversationBindingLabels, getConversationBindingLabels } from '../chat/conversationBindings.js';
+export type { ConversationBindingDialogProps, ConversationBindingLabels, ConversationBindingPort, ConversationBindingReadOptions, ConversationBindingState, ConversationBindingTarget, ConversationBindingWorkspace, ConversationEntryBinding } from '../chat/conversationBindings.js';
+export { useConversationBindings } from '../chat/useConversationBindings.js';
+export { NativeConversationBindingDialog } from './ConversationBindingDialog.js';

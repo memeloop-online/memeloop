@@ -48,8 +48,9 @@ export { findPreset, loadPresets, loadResolvedPresets } from './providers/preset
 export type { PresetModel, PresetProvider } from './providers/presets.js';
 export { bootstrapRemoteCli, MEMELOOP_CLI_VERSION } from './remote/index.js';
 export type { RemoteBootstrapEvidence, RemoteBootstrapOptions } from './remote/index.js';
-export { createNodeRuntime, ToolRegistry } from './runtime/index.js';
+export { createLocalImagePathResolver, createNodeRuntime, ToolRegistry } from './runtime/index.js';
 export type {
+  LocalImagePathResolverOptions,
   NodeRuntimeBuiltinToolOverrides,
   NodeRuntimeOptions,
   NodeRuntimeResult,

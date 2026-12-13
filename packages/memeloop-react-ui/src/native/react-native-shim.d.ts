@@ -23,7 +23,16 @@ declare module 'react-native' {
     }
   >;
   export const Text: ComponentType<
-    { testID?: string; selectable?: boolean; accessibilityLabel?: string; accessibilityRole?: string; numberOfLines?: number; style?: unknown; children?: ReactNode }
+    {
+      testID?: string;
+      accessibilityLiveRegion?: 'none' | 'polite' | 'assertive';
+      selectable?: boolean;
+      accessibilityLabel?: string;
+      accessibilityRole?: string;
+      numberOfLines?: number;
+      style?: unknown;
+      children?: ReactNode;
+    }
   >;
   export const Pressable: ComponentType<
     {
@@ -34,6 +43,9 @@ declare module 'react-native' {
       accessibilityState?: { disabled?: boolean; selected?: boolean; expanded?: boolean };
       disabled?: boolean;
       onPress?: () => void;
+      onLongPress?: () => void;
+      accessibilityActions?: readonly { name: string; label?: string }[];
+      onAccessibilityAction?: (event: { nativeEvent: { actionName: string } }) => void;
       onHoverIn?: () => void;
       onHoverOut?: () => void;
       onFocus?: () => void;
@@ -41,12 +53,21 @@ declare module 'react-native' {
       children?: ReactNode;
     }
   >;
+  export interface NativeScrollEvent {
+    nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } };
+  }
   export const ScrollView: ComponentType<{
+    testID?: string;
+    accessibilityState?: { busy?: boolean };
+    onScroll?: (event: NativeScrollEvent) => void;
+    onScrollBeginDrag?: () => void;
+    maintainVisibleContentPosition?: { minIndexForVisible: number };
     contentContainerStyle?: unknown;
     style?: unknown;
     children?: ReactNode;
     keyboardShouldPersistTaps?: 'always' | 'never' | 'handled';
     automaticallyAdjustKeyboardInsets?: boolean;
+    nestedScrollEnabled?: boolean;
   }>;
   export const TextInput: ComponentType<{
     autoFocus?: boolean;
@@ -69,6 +90,11 @@ declare module 'react-native' {
     visible?: boolean;
   }>;
   export const FlatList: <ItemT>(props: {
+    onScroll?: (event: NativeScrollEvent) => void;
+    onScrollBeginDrag?: () => void;
+    onStartReached?: () => void;
+    onEndReached?: () => void;
+    maintainVisibleContentPosition?: { minIndexForVisible: number };
     data: readonly ItemT[];
     keyExtractor?: (item: ItemT, index: number) => string;
     ListHeaderComponent?: ReactNode;
@@ -99,6 +125,7 @@ declare module 'react-native-gifted-chat' {
   }
 
   export interface GiftedChatProps<TMessage extends IMessage = IMessage> {
+    alwaysShowSend?: boolean;
     messageContainerRef?: {
       current: {
         scrollToIndex: (options: { animated?: boolean; index: number; viewPosition?: number }) => void;
@@ -106,6 +133,8 @@ declare module 'react-native-gifted-chat' {
       } | null;
     };
     messages: TMessage[];
+    text?: string;
+    onInputTextChanged?: (text: string) => void;
     onSend?: (messages: TMessage[]) => void;
     user?: User;
     placeholder?: string;
@@ -128,10 +157,19 @@ declare module 'react-native-gifted-chat' {
     loadEarlier?: boolean;
     isLoadingEarlier?: boolean;
     loadEarlierLabel?: string;
+    renderLoadEarlier?: () => ReactNode;
     onLoadEarlier?: () => void;
     textInputProps?: { editable?: boolean; style?: unknown };
     renderAvatar?: null;
+    handleOnScroll?: (event: import('react-native').NativeScrollEvent['nativeEvent']) => void;
     listViewProps?: {
+      onEndReached?: () => void;
+      onStartReached?: () => void;
+      onScrollBeginDrag?: () => void;
+      onScroll?: (event: import('react-native').NativeScrollEvent) => void;
+      onStartReachedThreshold?: number;
+      onEndReachedThreshold?: number;
+      maintainVisibleContentPosition?: { minIndexForVisible: number };
       onViewableItemsChanged?: (input: { viewableItems?: readonly { isViewable?: boolean; item?: TMessage }[] }) => void;
       viewabilityConfig?: { itemVisiblePercentThreshold?: number };
       onLayout?: () => void;
@@ -176,7 +214,7 @@ declare module 'react-native-paper' {
     surfaceVariant: string;
   }
 
-  export function useTheme(): { colors: MD3Colors };
+  export function useTheme(): { colors: MD3Colors; dark?: boolean };
 
   export const Menu: ComponentType<{ visible: boolean; onDismiss: () => void; anchor: ReactNode; children?: ReactNode }> & {
     Item: ComponentType<{ title: string; disabled?: boolean; leadingIcon?: string; onPress?: () => void }>;

@@ -1,6 +1,10 @@
 // @ts-check
 
-export const capabilities = { goal: true };
+export const capabilities = {
+  inbox: true,
+  goal: true,
+  composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal' }],
+};
 
 /** @param {import('../../loopAPI/agent-tool-loop/loop.js').AgentToolLoopScriptContext} ctx */
 export default async function* run(ctx) {
@@ -12,6 +16,7 @@ export default async function* run(ctx) {
     if (start.action === 'stop') return;
 
     while (true) {
+      await ctx.freezeInbox(state);
       const result = yield* ctx.runIteration(state);
       if (result.action === 'stop') return;
     }

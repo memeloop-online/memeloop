@@ -1,13 +1,16 @@
 import { AuiIf, ThreadPrimitive, useAuiState } from '@assistant-ui/react';
-import { Alert, Box, CircularProgress, Paper, styled, Typography } from '@mui/material';
+import { Alert, Box, Chip, CircularProgress, styled, Typography } from '@mui/material';
 import type { ConversationMessageListProjection, ConversationTimelineEntry } from 'memeloop';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { canScrollInside, captureHistoryAnchor, historyAnchorSelector } from './scrollPaging.js';
 
 import { MemeLoopComposer } from '../composer/MemeLoopComposer.js';
+import { boundedResidentMessages } from '../residentWindow.js';
 import { useMemeLoopChatContext } from '../runtime/MemeLoopChatContext.js';
 import type { MemeLoopThreadProps, WikiTiddlerClickData } from '../types.js';
 import { ConversationTimelineRail } from './ConversationTimelineRail.js';
 import { MemeLoopMessage } from './MemeLoopMessage.js';
+import { useConversationContext } from './useConversationContext.js';
 import { WorkDisclosureMessages } from './WorkDisclosure.js';
 
 const Root = styled(Box)`
@@ -34,6 +37,9 @@ const MessagesList = styled(Box)`
   gap: 8px;
   overflow: auto;
   overflow-anchor: none;
+  min-width: 0;
+  min-height: 0;
+  & > * { flex-shrink: 0; min-width: 0; }
   justify-content: flex-start;
   background-color: ${(props) => props.theme.palette.background.default};
   padding-inline-start: 44px;
@@ -109,6 +115,8 @@ function ThreadMessage({
   return (
     <MemeLoopMessage
       message={message}
+      conversationId={adapter.conversationId}
+      participants={adapter.participants}
       editing={adapter.editing}
       editingDisabled={adapter.isRunning}
       isStreaming={isStreaming}
@@ -200,7 +208,7 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
           for (let parent = target.parentElement; parent && parent !== viewport; parent = parent.parentElement) {
             if (parent instanceof HTMLDetailsElement) parent.open = true;
           }
-          // Also reveal the selected tool's command/result disclosure.
+          if (target instanceof HTMLDetailsElement) target.open = true;
           target.querySelectorAll('details').forEach(detail => {
             detail.open = true;
           });
@@ -384,6 +392,7 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
     timelineAfterAbortControllerReference.current?.abort();
     prependInFlight.current = false;
     appendInFlight.current = false;
+    pagingScrollTop.current = undefined;
     timelineBeforeInFlight.current = false;
     timelineAfterInFlight.current = false;
     anchorPositionsReference.current = [];
@@ -393,6 +402,13 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
     setVisibleTimelineEntryRange(undefined);
     setActiveDetailMessageId(undefined);
   }, [conversationId]);
+
+  useEffect(() => {
+    const request = adapter.messageFocusRequest;
+    if (!request) return;
+    jumpGenerationReference.current += 1;
+    focusResidentMessage(request.messageId, jumpGenerationReference.current);
+  }, [adapter.messageFocusRequest, focusResidentMessage]);
 
   useEffect(() => () => {
     jumpGenerationReference.current += 1;
@@ -407,74 +423,136 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
     timelineAfterAbortControllerReference.current?.abort();
   }, []);
 
-  const loadEarlier = useCallback(async () => {
+  const pagingScrollTop = useRef<number | undefined>(undefined);
+  const renderedMessages = useAuiState(state => state.thread.messages);
+  const contextMessages = useConversationContext(adapter, viewportReference, renderedMessages, top => {
+    pagingScrollTop.current = top;
+  }, error => {
+    reportOperationError(error, 'load-around');
+  });
+
+  const historyCaptureReference = useRef<
+    {
+      anchor: ReturnType<typeof captureHistoryAnchor>;
+      previousHeight: number;
+      previousTop: number;
+      direction: 'before' | 'after';
+      renderedMessages: typeof renderedMessages;
+    } | undefined
+  >(undefined);
+  const [historyRestore, setHistoryRestore] = useState<{
+    anchor: ReturnType<typeof captureHistoryAnchor>;
+    previousHeight: number;
+    previousTop: number;
+    direction: 'before' | 'after';
+    controller: AbortController;
+    resolve: () => void;
+  }>();
+
+  useLayoutEffect(() => {
+    if (!historyRestore) return;
+    const { anchor, previousHeight, previousTop, direction, controller, resolve } = historyRestore;
+    const current = viewportReference.current;
+    if (!current || controller.signal.aborted) {
+      resolve();
+      setHistoryRestore(undefined);
+      return;
+    }
+    // The external-store runtime commits after the adapter. A requestAnimationFrame
+    // after load() can still see the old message DOM, even though the host finished.
+    const expected = adapter.loadMoreBefore && adapter.loadMoreAfter ? adapter.messages : boundedResidentMessages(
+      adapter.messages,
+      adapter.residentMessageLimit,
+      adapter.windowAnchorMessageId,
+      adapter.residentContentByteLimit,
+      adapter.residentRenderRowLimit,
+    );
+    if (expected.length !== renderedMessages.length || expected.some((message, index) => message.messageId !== renderedMessages[index].id)) return;
+    historyCaptureReference.current = undefined;
+    const preservedNode = anchor
+      ? [...current.querySelectorAll<HTMLElement>(historyAnchorSelector)]
+        .find(node => (node.dataset.memeloopHistoryAnchor ?? node.dataset.memeloopMessageId) === anchor.key)
+      : undefined;
+    current.scrollTop = preservedNode && anchor
+      ? current.scrollTop + preservedNode.getBoundingClientRect().top - current.getBoundingClientRect().top - anchor.pixelOffset
+      : previousTop + (direction === 'before' ? current.scrollHeight - previousHeight : 0);
+    pagingScrollTop.current = current.scrollTop;
+    rebuildAnchorPositionCache();
+    updateActiveAnchor();
+    setHistoryRestore(undefined);
+    resolve();
+  }, [adapter, historyRestore, rebuildAnchorPositionCache, renderedMessages, updateActiveAnchor]);
+
+  const loadHistory = useCallback(async (direction: 'before' | 'after') => {
     const viewport = viewportReference.current;
-    if (!viewport || prependInFlight.current || !adapter.hasMoreBefore || !adapter.loadMoreBefore) return;
+    const hasMore = direction === 'before' ? adapter.hasMoreBefore : adapter.hasMoreAfter;
+    if (!viewport || prependInFlight.current || appendInFlight.current || !hasMore || contextMessages.isFilling()) return;
+    const visibleAnchor = viewport ? captureHistoryAnchor(viewport, direction, contextMessages.before.length + contextMessages.after.length > 0) : undefined;
+    const contextual = [...contextMessages.before, ...contextMessages.after].find(message => message.messageId === visibleAnchor?.key);
+    const marker = contextual ? adapter.timeline?.items.find(entry => entry.kind === 'message' && entry.messageId === visibleAnchor?.key) : undefined;
+    const load = contextual && adapter.loadAround && adapter.timeline
+      ? (signal: AbortSignal) => adapter.loadAround!(contextual.messageId, contextual.turnId, marker?.cursor, adapter.timeline!.revision, signal)
+      : direction === 'before'
+      ? adapter.loadMoreBefore
+      : adapter.loadMoreAfter;
+    if (!load) return;
     prependInFlight.current = true;
     const controller = new AbortController();
     prependAbortControllerReference.current = controller;
-    const previousHeight = viewport.scrollHeight;
-    const previousTop = viewport.scrollTop;
-    const firstVisible = [...viewport.querySelectorAll<HTMLElement>('[data-memeloop-message-id]')]
-      .find(node => node.offsetTop + node.offsetHeight > previousTop);
-    const preservedAnchor = firstVisible?.dataset.memeloopMessageId
-      ? { messageId: firstVisible.dataset.memeloopMessageId, pixelOffset: firstVisible.offsetTop - previousTop }
-      : undefined;
+    const capture = {
+      anchor: captureHistoryAnchor(viewport, direction, contextMessages.before.length + contextMessages.after.length > 0),
+      previousHeight: viewport.scrollHeight,
+      previousTop: viewport.scrollTop,
+      direction,
+      renderedMessages,
+    };
+    historyCaptureReference.current = capture;
     try {
       clearOperationError();
-      await adapter.loadMoreBefore(controller.signal);
-      requestAnimationFrame(() => {
-        const current = viewportReference.current;
-        if (!current) return;
-        const preservedNode = preservedAnchor
-          ? [...current.querySelectorAll<HTMLElement>('[data-memeloop-message-id]')]
-            .find(node => node.dataset.memeloopMessageId === preservedAnchor.messageId)
-          : undefined;
-        current.scrollTop = preservedNode && preservedAnchor
-          ? preservedNode.offsetTop - preservedAnchor.pixelOffset
-          : previousTop + current.scrollHeight - previousHeight;
-        rebuildAnchorPositionCache();
-        updateActiveAnchor();
+      await load(controller.signal);
+      controller.signal.throwIfAborted();
+      await new Promise<void>(resolve => {
+        const finish = () => {
+          controller.signal.removeEventListener('abort', finish);
+          resolve();
+        };
+        controller.signal.addEventListener('abort', finish, { once: true });
+        setHistoryRestore({ ...capture, controller, resolve: finish });
       });
     } catch (error) {
-      if (!controller.signal.aborted) reportOperationError(error, 'load-more-before');
+      if (!controller.signal.aborted) reportOperationError(error, direction === 'before' ? 'load-more-before' : 'load-more-after');
     } finally {
+      if (historyCaptureReference.current === capture) historyCaptureReference.current = undefined;
       if (prependAbortControllerReference.current === controller) {
         prependAbortControllerReference.current = undefined;
         prependInFlight.current = false;
       }
     }
-  }, [adapter, clearOperationError, rebuildAnchorPositionCache, reportOperationError, updateActiveAnchor]);
-
-  const loadLater = useCallback(async () => {
-    if (appendInFlight.current || !adapter.hasMoreAfter || !adapter.loadMoreAfter) return;
-    appendInFlight.current = true;
-    const controller = new AbortController();
-    appendAbortControllerReference.current = controller;
-    try {
-      clearOperationError();
-      await adapter.loadMoreAfter(controller.signal);
-    } catch (error) {
-      if (!controller.signal.aborted) reportOperationError(error, 'load-more-after');
-    } finally {
-      if (appendAbortControllerReference.current === controller) {
-        appendAbortControllerReference.current = undefined;
-        appendInFlight.current = false;
-      }
-    }
-  }, [adapter, clearOperationError, reportOperationError]);
+  }, [adapter, clearOperationError, contextMessages, renderedMessages, reportOperationError]);
 
   const handleScroll = useCallback(() => {
+    const capture = historyCaptureReference.current;
+    const current = viewportReference.current;
+    if (capture && current && capture.renderedMessages === renderedMessages) {
+      // Wheel starts loading before the browser performs its native scroll.
+      // Keep the user's latest position while the same page is still rendered.
+      capture.anchor = captureHistoryAnchor(current, capture.direction, contextMessages.before.length + contextMessages.after.length > 0);
+      capture.previousTop = current.scrollTop;
+      capture.previousHeight = current.scrollHeight;
+    }
     if (scrollFrameReference.current !== undefined) return;
     scrollFrameReference.current = requestAnimationFrame(() => {
       scrollFrameReference.current = undefined;
       const viewport = viewportReference.current;
       if (!viewport) return;
       updateActiveAnchor();
-      if (viewport.scrollTop < 160) void loadEarlier();
-      if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 160) void loadLater();
+      const previous = pagingScrollTop.current;
+      pagingScrollTop.current = viewport.scrollTop;
+      if (previous !== undefined && previous === viewport.scrollTop) return;
+      if ((previous === undefined || viewport.scrollTop < previous) && viewport.scrollTop < 160) void loadHistory('before');
+      else if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 160) void loadHistory('after');
     });
-  }, [loadEarlier, loadLater, updateActiveAnchor]);
+  }, [contextMessages, loadHistory, renderedMessages, updateActiveAnchor]);
 
   const jumpToAnchor = useCallback(async (entry: ConversationTimelineEntry) => {
     const generation = jumpGenerationReference.current + 1;
@@ -520,15 +598,27 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
 
   const jumpToLatest = useCallback(async () => {
     if (!adapter.jumpToLatest) return;
+    prependAbortControllerReference.current?.abort();
+    const controller = new AbortController();
+    prependAbortControllerReference.current = controller;
+    prependInFlight.current = true;
     try {
       clearOperationError();
-      await adapter.jumpToLatest();
+      await adapter.jumpToLatest(controller.signal);
+      controller.signal.throwIfAborted();
       requestAnimationFrame(() => {
         const viewport = viewportReference.current;
-        if (viewport) viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'auto' });
+        if (viewport && !controller.signal.aborted) {
+          viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'auto' });
+          pagingScrollTop.current = viewport.scrollTop;
+        }
       });
     } catch (error) {
-      reportOperationError(error, 'jump-to-latest');
+      if (!controller.signal.aborted) reportOperationError(error, 'jump-to-latest');
+    } finally {
+      if (prependAbortControllerReference.current === controller) {
+        prependInFlight.current = false;
+      }
     }
   }, [adapter, clearOperationError, reportOperationError]);
 
@@ -611,6 +701,30 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
     }
   }, [adapter, clearOperationError, reportOperationError]);
 
+  const renderContextMessage = (message: ConversationMessageListProjection) => (
+    <MemeLoopMessage
+      key={message.messageId}
+      message={message}
+      conversationId={adapter.conversationId}
+      participants={adapter.participants}
+      renderContent={renderMessageContent}
+      renderTurnActions={renderTurnActions}
+      onWikiTiddlerClick={onWikiTiddlerClick}
+      loadMessageDetail={loadMessageDetail ?? adapter.loadMessageDetail}
+      loadMessageReasoning={loadMessageReasoning ?? adapter.loadMessageReasoning}
+      loadVisibleAttachments={loadVisibleAttachments ?? adapter.loadVisibleAttachments}
+      attachmentRevision={attachmentRevision ?? adapter.timeline?.revision}
+      onAttachmentHydrationError={reportAttachmentHydrationError}
+      onOperationError={reportOperationError}
+      onObserverError={adapter.onObserverError}
+      toolResultRenderers={toolResultRenderers}
+      detailDisplayActive={activeDetailMessageId === message.messageId}
+      onActivateDetailDisplay={setActiveDetailMessageId}
+      exportMessage={adapter.exportMessage ? exportFullMessage : undefined}
+      labels={messageLabels}
+    />
+  );
+
   return (
     <ThreadPrimitive.Root>
       <Root>
@@ -623,6 +737,9 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
         <ViewportShell>
           <ThreadPrimitive.Viewport
             autoScroll={adapter.isAtLiveTail !== false && (adapter.pendingNewMessageCount ?? 0) === 0}
+            scrollToBottomOnInitialize={adapter.isAtLiveTail !== false}
+            scrollToBottomOnThreadSwitch={adapter.isAtLiveTail !== false}
+            scrollToBottomOnRunStart={adapter.isAtLiveTail !== false}
             asChild
           >
             <MessagesList
@@ -630,14 +747,36 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
               id='messages-container'
               data-testid='conversation-viewport'
               onScroll={handleScroll}
+              tabIndex={0}
+              onKeyDown={event => {
+                if (event.target !== event.currentTarget) return;
+                const viewport = event.currentTarget;
+                if (event.key === 'End' && (event.ctrlKey || event.metaKey) && adapter.jumpToLatest) {
+                  event.preventDefault();
+                  void jumpToLatest();
+                  return;
+                }
+                if (['ArrowUp', 'PageUp'].includes(event.key) && viewport.scrollTop < 160) void loadHistory('before');
+                else if (['ArrowDown', 'PageDown'].includes(event.key) && viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop < 160) void loadHistory('after');
+              }}
+              onWheel={event => {
+                if (canScrollInside(event.target, event.currentTarget, event.deltaY)) return;
+                // Collapsed history can fit the viewport and produce no scroll event.
+                if (event.deltaY < 0 && event.currentTarget.scrollTop < 160) void loadHistory('before');
+                else if (event.deltaY > 0 && event.currentTarget.scrollHeight - event.currentTarget.scrollTop - event.currentTarget.clientHeight < 160) void loadHistory('after');
+              }}
             >
-              {adapter.hasMoreBefore && (
-                <Box component='button' type='button' onClick={() => void loadEarlier()} sx={{ alignSelf: 'center' }}>
-                  {timelineLabels?.loadEarlier ?? 'Load earlier messages'}
-                </Box>
-              )}
               {empty && <AuiIf condition={(s) => s.thread.isEmpty}>{empty}</AuiIf>}
-              <WorkDisclosureMessages labels={messageLabels}>
+              {contextMessages.before.map(renderContextMessage)}
+              <WorkDisclosureMessages
+                labels={messageLabels}
+                loadMessageDetail={loadMessageDetail}
+                toolResultRenderers={toolResultRenderers}
+                activeDetailMessageId={activeDetailMessageId}
+                onActivateDetailDisplay={setActiveDetailMessageId}
+                onOperationError={reportOperationError}
+                onObserverError={adapter.onObserverError}
+              >
                 <ThreadMessage
                   renderMessageContent={renderMessageContent}
                   renderTurnActions={renderTurnActions}
@@ -656,40 +795,35 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
                   messageLabels={messageLabels}
                 />
               </WorkDisclosureMessages>
+              {contextMessages.after.map(renderContextMessage)}
               {(isSubmitting || adapter.isRunning) && adapter.isAtLiveTail !== false && (
-                <Paper data-testid='assistant-run-status' role='status' aria-live='polite' sx={{ alignSelf: 'flex-start', p: 1.5, display: 'flex', gap: 1, alignItems: 'center' }}>
+                <Box data-testid='assistant-run-status' role='status' aria-live='polite' sx={{ alignSelf: 'flex-start', p: 1.5, display: 'flex', gap: 1, alignItems: 'center' }}>
                   <CircularProgress size={16} />
                   <Typography variant='body2'>{adapter.runningStatus ?? 'Working…'}</Typography>
-                </Paper>
-              )}
-              {adapter.hasMoreAfter && (
-                <Box component='button' type='button' onClick={() => void loadLater()} sx={{ alignSelf: 'center' }}>
-                  {timelineLabels?.loadLater ?? 'Load later messages'}
                 </Box>
               )}
             </MessagesList>
           </ThreadPrimitive.Viewport>
           {(adapter.pendingNewMessageCount ?? 0) > 0 && adapter.jumpToLatest && (
-            <Box
-              component='button'
-              type='button'
+            <Chip
+              color='primary'
+              size='small'
+              title={timelineLabels?.backToLatest}
+              label={timelineLabels?.newMessages?.(adapter.pendingNewMessageCount!) ?? `${adapter.pendingNewMessageCount} new messages`}
               data-testid='pending-new-messages'
               onClick={() => {
                 void jumpToLatest();
               }}
               sx={{
                 position: 'absolute',
+                minHeight: 44,
                 insetBlockEnd: 8,
                 insetInlineStart: '50%',
                 transform: 'translateX(-50%)',
-                minHeight: 44,
                 zIndex: 5,
                 '@media (forced-colors: active)': { border: '1px solid ButtonText' },
               }}
-            >
-              {timelineLabels?.newMessages?.(adapter.pendingNewMessageCount ?? 0) ??
-                `${adapter.pendingNewMessageCount} new messages`}
-            </Box>
+            />
           )}
           {showTimeline && adapter.timeline && adapter.timeline.items.length > 0 && (
             <ConversationTimelineRail

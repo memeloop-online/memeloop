@@ -58,7 +58,7 @@ export interface RemoteAgentDeleteResult {
 
 export type RemoteAgentSynchronizationState = 'not-required' | 'synchronized' | 'degraded';
 
-export type RemoteAgentExecutionOperation = 'execute' | 'retry' | 'delete' | 'cancel';
+export type RemoteAgentExecutionOperation = 'execute' | 'continue' | 'retry' | 'delete' | 'cancel';
 export type RemoteAgentExecutionStatus =
   | 'idle'
   | 'queued'
@@ -129,6 +129,8 @@ export interface RemoteAgentExecutionCoordinatorOptions {
   readonly executeRemote: ExecutePort;
   readonly cancelLocal: CancelPort;
   readonly cancelRemote: CancelPort;
+  readonly continueLocal?: (request: RemoteAgentDeleteRequest, options: RemoteAgentExecutionCallOptions) => Promise<RemoteAgentExecutionResult>;
+  readonly continueRemote?: (request: RemoteAgentDeleteRequest, options: RemoteAgentExecutionCallOptions) => Promise<RemoteAgentExecutionResult>;
   readonly retryLocal: RetryPort;
   readonly retryRemote: RetryPort;
   readonly deleteLocal: DeletePort;
@@ -294,6 +296,17 @@ export class RemoteAgentExecutionCoordinator {
       entry.pending = undefined;
     });
     return pending;
+  }
+
+  continueConversation(request: RemoteAgentDeleteRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteAgentExecutionResult> {
+    const validated = validateDeleteRequest(request);
+    return this.enqueue(validated.provenance.conversationId, 'continue', validated.target, validated.provenance, options.signal, async signal => {
+      const port = validated.target.kind === 'local' ? this.options.continueLocal : this.options.continueRemote;
+      if (!port) throw new RemoteAgentExecutionError('PORT_FAILURE', false);
+      const result = await port(validated, { signal });
+      const synchronization = await this.syncSuccessfulRemote(validated.target, validated.provenance.conversationId, signal);
+      return operationOutcome(Object.freeze({ ...result, synchronization: synchronization.state }), synchronization);
+    });
   }
 
   delete(request: RemoteAgentDeleteRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteAgentDeleteResult> {

@@ -1,4 +1,6 @@
 import Database from 'better-sqlite3';
+import { conversationTurnConclusionSql, type TurnConclusionSqlRow } from 'memeloop/conversation';
+import { createMessageDetailTextProjection, type MessageDetailPageRequest, readSqliteMessageDetailPage, shouldIndexMessageDetail } from 'memeloop/conversation';
 import { createHash, randomUUID } from 'node:crypto';
 
 import {
@@ -12,6 +14,7 @@ import {
   assertConversationMessageWindowResult,
   assertConversationTimelinePage,
   assertPendingAgentUserMessageWithinLimits,
+  boundConversationMessageProjectionForList,
   boundConversationTimelineMessageEntry,
   canonicalConversationEventBytes,
   CanonicalJsonError,
@@ -36,6 +39,7 @@ import {
   normalizeCanonicalConversationEvents,
   OrchestrationError,
   projectConversationMessageForList,
+  readConversationToolActivity,
 } from 'memeloop';
 import type {
   AgentDefinition,
@@ -117,6 +121,8 @@ interface ConversationRow {
   instanceDeltaJson: string | null;
   isUserInitiated: number;
   sourceChannelJson: string | null;
+  avatarJson?: string | null;
+  shortNameJson?: string | null;
   instanceDeltaBytes?: number | null;
   sourceChannelBytes?: number | null;
 }
@@ -141,6 +147,7 @@ interface MessageListRow {
   reasoningBytes: number | null;
   /** 1 = present/JSON-array, 0 = missing, -1 = malformed/non-array. */
   partsState: number;
+  toolActivityJson: string;
   /** 1 = at least one part carries detail beyond text/reasoning, 0 = otherwise. */
   hasDetailParts: number;
   hasToolCalls: number;
@@ -390,6 +397,13 @@ const MESSAGE_FULL_COLUMNS = `
   canonicalBytes, canonicalJson
 `;
 
+const TOOL_ACTIVITY_CONVERSATION_REFERENCE_SQL = `CASE
+  WHEN length(json_extract(part.value, '$.payload.conversationRef.conversationId')) BETWEEN 1 AND 512
+    THEN json_extract(part.value, '$.payload.conversationRef')
+  WHEN json_extract(part.value, '$.detailRef.type') = 'agent-run'
+    THEN json_extract(part.value, '$.detailRef')
+  ELSE NULL END`;
+
 const MESSAGE_LIST_COLUMNS = `
   message.messageId,
   message.conversationId,
@@ -399,7 +413,7 @@ const MESSAGE_LIST_COLUMNS = `
   message.timestamp,
   message.lamportClock,
   message.role,
-  substr(message.content, 1, ${MAX_INTERACTIVE_CONTENT_PREFIX_CODE_UNITS}) AS content,
+  substr(message.content, 1, CASE WHEN message.role = 'tool' THEN 0 ELSE ${MAX_INTERACTIVE_CONTENT_PREFIX_CODE_UNITS} END) AS content,
   length(CAST(message.content AS BLOB)) AS contentBytes,
   length(message.content) AS contentCharacters,
   length(message.content) - length(replace(message.content, char(10), '')) + 1 AS contentRows,
@@ -407,7 +421,12 @@ const MESSAGE_LIST_COLUMNS = `
        THEN message.detailRefJson ELSE NULL END AS detailRefJson,
   length(CAST(message.detailRefJson AS BLOB)) AS detailRefBytes,
   CASE WHEN length(CAST(message.metadataJson AS BLOB)) <= ${MAX_CONVERSATION_METADATA_JSON_BYTES}
-       THEN message.metadataJson ELSE NULL END AS metadataJson,
+       THEN (SELECT json_group_object(field.key, CASE field.type
+         WHEN 'object' THEN json(field.value) WHEN 'array' THEN json(field.value)
+         WHEN 'true' THEN json('true') WHEN 'false' THEN json('false') ELSE field.value END)
+         FROM json_each(message.metadataJson) AS field
+         WHERE field.key IN ('agentRunError', 'originalRole', 'displayTruncation', 'settingTarget', 'diagnosticId', 'askQuestionAnswered', 'agentId', 'conversationInbox', 'isError'))
+       ELSE NULL END AS metadataJson,
   length(CAST(message.metadataJson AS BLOB)) AS metadataBytes,
   length(CAST(message.reasoningContent AS BLOB)) AS reasoningBytes,
   CASE
@@ -429,6 +448,19 @@ const MESSAGE_LIST_COLUMNS = `
   END AS hasDetailParts,
   CASE WHEN message.toolCallsJson IS NULL THEN 0 ELSE 1 END AS hasToolCalls,
   CASE WHEN message.attachmentsJson IS NULL THEN 0 ELSE 1 END AS hasAttachments,
+  (SELECT json_group_array(json_object(
+    'kind', CASE json_extract(part.value, '$.type') WHEN 'tool-call' THEN 'call' ELSE 'result' END,
+    'name', substr(json_extract(part.value, '$.toolName'), 1, 512),
+    'callId', substr(json_extract(part.value, '$.toolCallId'), 1, 512),
+    'parentCallId', substr(json_extract(part.value, '$.parentCallId'), 1, 512),
+    'inputTruncated', CASE WHEN json_type(part.value, '$.arguments') IS NOT NULL OR json_type(part.value, '$.parameters') IS NOT NULL THEN json('true') ELSE NULL END,
+    'isError', CASE WHEN json_extract(part.value, '$.isError') = 1 THEN json('true') ELSE NULL END,
+    'conversationRef', CASE WHEN length(json_extract(${TOOL_ACTIVITY_CONVERSATION_REFERENCE_SQL}, '$.conversationId')) BETWEEN 1 AND 512 THEN json_object(
+      'conversationId', json_extract(${TOOL_ACTIVITY_CONVERSATION_REFERENCE_SQL}, '$.conversationId'),
+      'messageId', substr(json_extract(${TOOL_ACTIVITY_CONVERSATION_REFERENCE_SQL}, '$.messageId'), 1, 512),
+      'title', substr(json_extract(${TOOL_ACTIVITY_CONVERSATION_REFERENCE_SQL}, '$.title'), 1, 256)
+    ) ELSE NULL END
+  )) FROM (SELECT value FROM json_each(message.partsJson) WHERE json_extract(value, '$.type') IN ('tool-call', 'tool-result') LIMIT 16) AS part) AS toolActivityJson,
   message.contentType,
   message.hidden,
   message.duration,
@@ -438,6 +470,10 @@ const MESSAGE_LIST_COLUMNS = `
 const CONVERSATION_COLUMNS = `
   conversationId, title, lastMessagePreview, lastMessageTimestamp,
   messageCount, originNodeId, originClock, definitionId,
+  (SELECT avatar.valueJson FROM conversation_metadata_fields AS avatar
+   WHERE avatar.conversationId = conversations.conversationId AND avatar.field = 'avatar') AS avatarJson,
+  (SELECT identity.valueJson FROM conversation_metadata_fields AS identity
+   WHERE identity.conversationId = conversations.conversationId AND identity.field = 'shortName') AS shortNameJson,
   CASE WHEN length(CAST(instanceDeltaJson AS BLOB)) <= ${MAX_CONVERSATION_METADATA_JSON_BYTES}
        THEN instanceDeltaJson ELSE NULL END AS instanceDeltaJson,
   length(CAST(instanceDeltaJson AS BLOB)) AS instanceDeltaBytes,
@@ -506,7 +542,27 @@ function messageListProjectionFromRow(
   // Validate the lightweight row, including role/detail/metadata JSON,
   // before passing its canonical projection to the TUI.
   assertCanonicalChatMessageProjection(message, row.conversationId);
-  const projection = projectConversationMessageForList(message, maximumBytes);
+  let projection = projectConversationMessageForList(message, maximumBytes, { detailAvailable: true });
+  const rawActivity: unknown = JSON.parse(row.toolActivityJson);
+  let activity = readConversationToolActivity([]);
+  if (Array.isArray(rawActivity)) {
+    for (const item of rawActivity as Array<Record<string, unknown>>) {
+      const selected = Object.fromEntries(Object.entries(item).filter(([, value]) => value !== null));
+      const candidate = readConversationToolActivity([...activity, selected]);
+      if (candidate.length === 0) break;
+      activity = candidate;
+    }
+  }
+  if (activity.length > 0) {
+    projection = boundConversationMessageProjectionForList(
+      {
+        ...projection,
+        metadata: { ...projection.metadata, toolActivity: activity },
+      },
+      maximumBytes,
+      { detailAvailable: true },
+    );
+  }
   return row.reasoningBytes === null
     ? projection
     : {
@@ -579,6 +635,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   private readonly nativeBinding?: string;
   private readonly upsertConversationForAppend: Database.Statement;
   private readonly insertMessage: Database.Statement;
+  private readonly insertMessageDisplayDetail: Database.Statement;
   private readonly insertTimelineMessageV2: Database.Statement;
   private readonly upsertTimelineMessageStateV2: Database.Statement;
   private rebuildTimelineOrdinalsV2?: Database.Statement;
@@ -683,6 +740,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         originNodeId = excluded.originNodeId,
         originClock = excluded.originClock;
     `,
+    );
+    this.insertMessageDisplayDetail = this.db.prepare(
+      'INSERT OR REPLACE INTO message_display_details (conversationId, messageId, displayDetailText, displayDetailIndex) VALUES (?, ?, ?, ?)',
     );
     this.insertMessage = this.db.prepare(
       `
@@ -952,6 +1012,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     return {
       conversationId: row.conversationId,
       title: row.title,
+      ...(row.shortNameJson ? { shortName: JSON.parse(row.shortNameJson) as string } : {}),
+      ...(row.avatarJson ? { avatar: JSON.parse(row.avatarJson) as ConversationMeta['avatar'] } : {}),
       lastMessagePreview: row.lastMessagePreview,
       lastMessageTimestamp: row.lastMessageTimestamp,
       messageCount: row.messageCount,
@@ -1545,6 +1607,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   private projectMetadataPatch(
     event: Extract<ConversationEvent, { kind: 'metadataPatch' }>,
   ): void {
+    if (event.patch.avatar) this.insertConversationAttachmentReference.run(event.conversationId, event.patch.avatar.contentHash, event.eventId);
     if (
       Object.prototype.hasOwnProperty.call(event.patch, 'definitionId') &&
       (typeof event.patch.definitionId !== 'string' ||
@@ -1660,6 +1723,21 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     `).get(conversationId, messageId) as ConversationMessageIdentity | undefined;
     callOptions.signal?.throwIfAborted();
     return row ?? null;
+  }
+
+  async readMessageDetailPage(request: MessageDetailPageRequest, callOptions: ConversationReadCallOptions = {}) {
+    callOptions.signal?.throwIfAborted();
+    const result = await readSqliteMessageDetailPage(
+      { query: async <T>(sql: string, parameters: Array<string | number>): Promise<T> => this.db.prepare(sql).all(...parameters) as T },
+      request,
+      {
+        canonicalColumn: 'canonicalJson',
+        visiblePredicate:
+          'NOT EXISTS (SELECT 1 FROM conversation_turn_tombstones AS tombstone WHERE tombstone.conversationId = message.conversationId AND tombstone.turnId = message.turnId)',
+      },
+    );
+    callOptions.signal?.throwIfAborted();
+    return result;
   }
 
   async readMessageDetailRange(
@@ -2933,6 +3011,18 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         LIMIT ?
       `).all(conversationId, start, options.limit) as TimelineEntryRow[];
       const previewLength = Math.min(options.previewLength ?? 96, 240);
+      const turnIds = [...new Set(rows.filter(row => row.kind === 'message').map(row => row.turnId))];
+      const conclusions = new Map(
+        (this.db.prepare(
+          conversationTurnConclusionSql({
+            table: 'messages',
+            parts: 'message.partsJson',
+            toolCalls: 'message.toolCallsJson',
+            visible:
+              'COALESCE(message.hidden, 0) = 0 AND NOT EXISTS (SELECT 1 FROM conversation_turn_tombstones AS tombstone WHERE tombstone.conversationId = message.conversationId AND tombstone.turnId = message.turnId)',
+          }),
+        ).all(conversationId, JSON.stringify(turnIds)) as TurnConclusionSqlRow[]).map(row => [row.turnId, row.turnConclusionPreview]),
+      );
       let items = rows.map((row): ConversationTimelineEntry => {
         const base = {
           entryId: row.entryId,
@@ -2958,6 +3048,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
             actorId: this.boundedTimelinePreview(row.actorId, 160) || 'unknown',
             actorLabel: this.boundedTimelinePreview(row.actorLabel, 160) || 'unknown',
             preview: this.boundedTimelinePreview(row.preview, previewLength),
+            turnConclusionPreview: this.boundedTimelinePreview(conclusions.get(row.turnId) ?? '', previewLength),
           });
         }
         return {
@@ -3061,7 +3152,12 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         null,
       );
     }
-    this.insertMessage.run(...this.messageValues(message));
+    const values = this.messageValues(message);
+    this.insertMessage.run(...values);
+    if (shouldIndexMessageDetail(message, values[18] as number)) {
+      const detail = createMessageDetailTextProjection(message);
+      this.insertMessageDisplayDetail.run(message.conversationId, message.messageId, Buffer.from(detail.bytes), JSON.stringify(detail.index));
+    }
     const attachmentHashes = new Set(message.attachments?.map(item => item.contentHash) ?? []);
     for (const part of message.parts) {
       if (part.type === 'attachment') attachmentHashes.add(part.attachment.contentHash);
@@ -3261,6 +3357,46 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       prepared.push(event);
     }
     return prepared;
+  }
+
+  async setConversationTitleIfUnchanged(input: {
+    conversationId: string;
+    expectedTitle: string;
+    expectedTitleEventId: string;
+    title: string;
+    shortName?: string;
+    originNodeId: string;
+  }): Promise<boolean> {
+    this.assertWriter();
+    const draft: ConversationEventDraft = {
+      kind: 'metadataPatch',
+      eventId: 'metadata:title:' + randomUUID(),
+      conversationId: input.conversationId,
+      originNodeId: input.originNodeId,
+      timestamp: Date.now(),
+      patch: { title: input.title, ...(input.shortName ? { shortName: input.shortName } : {}) },
+    };
+    assertCanonicalConversationEventDraft(draft);
+    return this.db.transaction(() => {
+      const previous = this.db.prepare(
+        `SELECT fields.eventId, fields.valueJson, conversations.title
+         FROM conversation_metadata_fields AS fields
+         JOIN conversations ON conversations.conversationId = fields.conversationId
+         WHERE fields.conversationId = ? AND fields.field = 'title'`,
+      ).get(input.conversationId) as { eventId: string; valueJson: string; title: string } | undefined;
+      if (
+        previous?.eventId !== input.expectedTitleEventId || previous.valueJson !== JSON.stringify(input.expectedTitle) ||
+        previous.title !== input.expectedTitle
+      ) return false;
+      const [event] = this.prepareLocalEventsInTransaction([draft]);
+      if (!event) throw new Error('local event preparation returned no event');
+      if (this.insertAndProjectConversationEvent(event)) {
+        this.refreshConversationProjectionV2(event.conversationId);
+        this.rebuildAllTimelineOrdinalsV2(event.conversationId);
+        this.bumpConversationListRevision();
+      }
+      return true;
+    })();
   }
 
   async appendLocalEvent(draft: ConversationEventDraft): Promise<ConversationEvent> {
@@ -3688,6 +3824,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         patch: {
           definitionId: parent.definitionId,
           title: parent.title,
+          ...(parent.avatar === undefined ? {} : { avatar: parent.avatar }),
           ...(parent.instanceDelta === undefined ? {} : { instanceDelta: parent.instanceDelta }),
           isUserInitiated: true,
           ...(parent.sourceChannel === undefined ? {} : { sourceChannel: parent.sourceChannel }),
@@ -4661,6 +4798,10 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       DELETE FROM memeloop_agent_run_execution_leases
       WHERE runId = ? AND ownerId = ? AND fencingEpoch = ?
     `).run(lease.runId, lease.ownerId, lease.fencingEpoch);
+  }
+
+  async hasActiveConversationRun(conversationId: string): Promise<boolean> {
+    return Boolean(this.db.prepare("SELECT 1 FROM agent_runs WHERE conversationId = ? AND state IN ('accepted', 'queued', 'running') LIMIT 1").get(conversationId));
   }
 
   async listActive(): Promise<AgentRunRecord[]> {

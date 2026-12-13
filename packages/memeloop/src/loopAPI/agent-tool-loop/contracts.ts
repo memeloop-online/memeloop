@@ -23,7 +23,6 @@ export interface AgentToolLoopContext extends AgentFrameworkContext {
 
 export interface AgentToolLoopState {
   iteration: number;
-  maxIterations: number;
   recentToolCalls: string[];
   toolProgressGuard: ToolProgressGuardState;
   agentStarted: boolean;
@@ -59,6 +58,8 @@ export interface AgentToolLoopScriptContext {
   createState: () => AgentToolLoopState;
   /** Persist the user turn and run pre-agent hooks. Returns a blocking step when a hook stops the turn. */
   startTurn: (state: AgentToolLoopState) => Promise<AgentToolLoopTurnStartResult>;
+  /** Freeze and append pending references at the next safe model-request boundary. */
+  freezeInbox: (state: AgentToolLoopState) => Promise<void>;
   /** Run exactly one LLM/tool iteration. The script owns the surrounding loop policy. */
   runIteration: (state: AgentToolLoopState) => AgentToolLoopIterationGenerator;
   /**

@@ -1,5 +1,5 @@
 import { Box, Button, CircularProgress, Paper, Tab, Tabs, Typography } from '@mui/material';
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   buildPromptInspectionFlat,
   buildPromptInspectionTree,
@@ -21,6 +21,7 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
     requestAnimationFrame(() => returnFocus.current?.focus());
   };
   const entries = state.page.items;
+  const nodes = useMemo(() => (view === 'tree' ? buildPromptInspectionTree(entries) : buildPromptInspectionFlat(entries)), [entries, view]);
   const renderEntry = (node: PromptInspectionNode): React.ReactNode => {
     if (node.gap) {
       return <Typography key={node.key} data-testid='prompt-preview-gap' align='center' variant='caption' component='div'>… {node.gap.first}–{node.gap.last} …</Typography>;
@@ -119,9 +120,7 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
         </Box>
       )}
       <Box data-testid={`prompt-preview-${view}`} hidden={!!state.detail}>
-        {view === 'tree'
-          ? buildPromptInspectionTree(entries).map(renderEntry)
-          : buildPromptInspectionFlat(entries).map(renderEntry)}
+        {nodes.map(renderEntry)}
         {entries.length === 0 && <Typography>{labels.empty}</Typography>}
         <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <Button disabled={!state.page.hasMoreBefore || state.loading} onClick={() => void state.loadPage('before')}>{labels.earlier}</Button>

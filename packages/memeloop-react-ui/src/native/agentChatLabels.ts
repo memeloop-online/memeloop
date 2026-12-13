@@ -1,8 +1,11 @@
+import type { ToolWorkLabels } from '../chat/thread/toolWorkLabels.js';
 import type { ConversationTimelineLabels } from '../chat/types.js';
 import type { MessageEditorLabels } from '../chat/useMessageEditor.js';
 
-export interface NativeAgentChatLabels {
+export interface NativeAgentChatLabels extends Partial<ToolWorkLabels> {
   send?: string;
+  continueConversation?: string;
+  stopGenerating?: string;
   copyMessage?: string;
   retryTurn?: string;
   editing?: Partial<MessageEditorLabels>;
@@ -36,6 +39,8 @@ export interface NativeAgentChatLabels {
 
 export const DEFAULT_NATIVE_AGENT_CHAT_LABELS: NativeAgentChatLabels = {
   send: 'Send',
+  continueConversation: 'Continue generating',
+  stopGenerating: 'Stop generating',
   copyMessage: 'Copy',
   retryTurn: 'Retry',
   working: 'Working…',
@@ -66,10 +71,9 @@ export const DEFAULT_NATIVE_AGENT_CHAT_LABELS: NativeAgentChatLabels = {
 
 export const DEFAULT_NATIVE_TIMELINE_LABELS: ConversationTimelineLabels = {
   navigation: 'Conversation timeline',
+  turn: (index, total) => `Turn ${index} of ${total}`,
   message: (index, total, role) => `${role} message ${index} of ${total}`,
   compacted: count => `${count} earlier messages compacted`,
-  loadEarlier: 'Load earlier messages',
-  loadLater: 'Load later messages',
   seek: 'Seek conversation timeline',
   close: 'Close',
   newMessages: count => `${count} new message${count === 1 ? '' : 's'}`,

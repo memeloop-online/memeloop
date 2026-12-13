@@ -60,11 +60,12 @@ function getDisplayText(message: ConversationMessageListProjection): string {
 
 export interface MessageContentProps {
   message: ConversationMessageListProjection;
+  compact?: boolean;
   labels?: Partial<MessageContentLabels>;
   toolResultRenderers?: Readonly<Record<string, MessageContentToolRenderer>>;
 }
 
-export const MessageContent: React.FC<MessageContentProps> = ({ message, labels: labelOverrides, toolResultRenderers }) => {
+export const MessageContent: React.FC<MessageContentProps> = ({ message, labels: labelOverrides, toolResultRenderers, compact }) => {
   const labels = { ...defaultLabels, ...labelOverrides };
   const displayRole = getOriginalRole(message);
   // Raw provider/error message bodies are diagnostic data, not user-facing
@@ -108,7 +109,7 @@ export const MessageContent: React.FC<MessageContentProps> = ({ message, labels:
       >
         {text}
       </span>
-      {truncation?.contentTruncated === true && (
+      {!compact && truncation?.contentTruncated === true && (
         <span data-testid='message-display-truncated' style={{ display: 'block', marginTop: 8, fontStyle: 'italic', opacity: 0.7 }}>
           {labels.truncated(truncation.originalCharacterCount, truncation.capability)}
         </span>

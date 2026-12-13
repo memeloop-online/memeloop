@@ -43,7 +43,7 @@ describe('persisted user-message admission', () => {
       conversationId: persistedUserMessage.conversationId,
       message: '',
       persistedUserMessage,
-    }, createAgentToolLoopState(context))).rejects.toMatchObject({
+    }, createAgentToolLoopState())).rejects.toMatchObject({
       agentRunError: { code: 'USER_MESSAGE_TOO_LARGE' },
     });
     expect(chat).not.toHaveBeenCalled();

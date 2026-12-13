@@ -210,6 +210,7 @@ export function materializeAgentInstanceModel(
     created: metadata.created,
     ...(metadata.modified === undefined ? {} : { modified: metadata.modified }),
     ...(metadata.modelConfig === undefined ? {} : { modelConfig: metadata.modelConfig }),
+    ...(metadata.shortName === undefined ? {} : { shortName: metadata.shortName }),
     ...(metadata.avatarUrl === undefined ? {} : { avatarUrl: metadata.avatarUrl }),
     ...(metadata.agentFrameworkConfig === undefined ? {} : { agentFrameworkConfig: metadata.agentFrameworkConfig }),
     closed: metadata.closed,

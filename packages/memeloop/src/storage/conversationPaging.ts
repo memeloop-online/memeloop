@@ -5,6 +5,7 @@ import {
   conversationEventToMessage,
   type ConversationMessageEvent,
 } from '../conversation/events.js';
+import { conversationTurnConclusionText } from '../conversation/turnConclusion.js';
 import type { ChatMessage, ChatMessagePart } from '../conversation/types.js';
 import { canonicalJsonBytes, validateCanonicalJsonValue } from '../encoding/canonicalJson.js';
 import { normalizeAgentRunError } from '../runState.js';
@@ -34,7 +35,7 @@ import type {
   GetFullContentMessagePageOptions,
   GetMessagePageOptions,
 } from './ports.js';
-import { projectConversationToolActivity, readConversationToolActivity } from './toolActivity.js';
+import { conversationToolDisplayText, projectConversationToolActivity, readConversationToolActivity } from './toolActivity.js';
 
 export type {
   ConversationMessageListProjection,
@@ -46,6 +47,8 @@ export type {
 /** One shared interactive row ceiling across local, RPC, browser, and native hosts. */
 export const DEFAULT_MESSAGE_PAGE_SIZE = 50;
 export const MAX_MESSAGE_PAGE_SIZE = 50;
+/** Tool outputs are collapsed list metadata; the body is loaded through bounded detail pages. */
+export const MAX_TOOL_LIST_PREVIEW_CHARACTERS = 512;
 export const MAX_CONVERSATION_TIMELINE_PAGE_SIZE = 50;
 /** Opening or navigating a conversation never transfers a multi-megabyte page. */
 export const MAX_CONVERSATION_TIMELINE_PAGE_BYTES = 256 * 1_024;
@@ -116,6 +119,7 @@ export function projectConversationMessageForList(
     metadata: _sourceMetadata,
     ...lightweight
   } = message;
+  if (message.role === 'tool') lightweight.content = conversationToolDisplayText(parts) ?? message.content;
   const partsContainDetailOnlyData = parts.some(part => part.type !== 'text' && part.type !== 'reasoning');
   const omittedFields: ConversationMessageDisplayTruncation['omittedFields'] = [
     ...(partsContainDetailOnlyData ? ['parts' as const] : []),
@@ -129,12 +133,12 @@ export function projectConversationMessageForList(
       totalBytes: new TextEncoder().encode(reasoningContent).byteLength,
       hasMore: reasoningContent.length > 0,
     } satisfies ConversationMessageReasoningProjection;
-  const originalBytes = new TextEncoder().encode(message.content).byteLength;
+  const originalBytes = new TextEncoder().encode(lightweight.content).byteLength;
   let originalCharacters = 0;
-  for (const _character of message.content) originalCharacters += 1;
+  for (const _character of lightweight.content) originalCharacters += 1;
   let originalRows = 1;
-  for (let index = 0; index < message.content.length; index += 1) {
-    if (message.content.charCodeAt(index) === 10) originalRows += 1;
+  for (let index = 0; index < lightweight.content.length; index += 1) {
+    if (lightweight.content.charCodeAt(index) === 10) originalRows += 1;
   }
   const marker = (contentTruncated: boolean): ConversationMessageDisplayTruncation => ({
     truncated: true,
@@ -145,16 +149,19 @@ export function projectConversationMessageForList(
     omittedFields,
     capability: options.detailAvailable === true ? 'detail' : 'export',
   });
-  const toolActivity = projectConversationToolActivity(parts);
+  const toolActivity = projectConversationToolActivity(parts, options.detailAvailable !== true);
+  const toolContentLimit = options.detailAvailable === true ? 0 : MAX_TOOL_LIST_PREVIEW_CHARACTERS;
+  const toolContentTruncated = message.role === 'tool' && lightweight.content.length > toolContentLimit;
+  if (toolContentTruncated) lightweight.content = lightweight.content.slice(0, toolContentLimit).replace(/[\uD800-\uDBFF]$/u, '');
   const projectedMetadata = projectListMetadata({
     ...message.metadata,
     // Derive from canonical parts, never from author-supplied metadata.
     toolActivity: toolActivity.length > 0 ? toolActivity : undefined,
     isError: parts.some(part => part.type === 'tool-result' && part.isError) || message.metadata?.isError === true ? true : undefined,
   });
-  const metadata = omittedFields.length === 0
+  const metadata = omittedFields.length === 0 && !toolContentTruncated
     ? projectedMetadata
-    : { ...projectedMetadata, displayTruncation: marker(false) };
+    : { ...projectedMetadata, displayTruncation: marker(toolContentTruncated) };
   const presentations = projectConversationMessagePresentations(
     parts,
     options.detailAvailable === true,
@@ -205,7 +212,7 @@ export function projectConversationMessageForList(
   if (fittingBase === undefined) {
     throw new Error('conversation_message_projection_item_exceeds_byte_budget');
   }
-  const encoded = new TextEncoder().encode(message.content);
+  const encoded = new TextEncoder().encode(lightweight.content);
   let lower = 0;
   let upper = encoded.byteLength;
   let best = '';
@@ -395,6 +402,7 @@ const LIST_METADATA_KEYS = [
   'askQuestionAnswered',
   'agentId',
   'toolActivity',
+  'conversationInbox',
   'isError',
 ] as const;
 
@@ -408,6 +416,23 @@ function projectListMetadata(
     const value = metadata[key];
     try {
       switch (key) {
+        case 'conversationInbox': {
+          // List rows carry sender links; the frozen model input stays in message detail.
+          if (!value || typeof value !== 'object' || !('references' in value) || !Array.isArray(value.references)) break;
+          const sources = new Map<string, { sourceConversationId: string; sourceTitle?: string; messageId?: string }>();
+          for (const source of value.references as unknown[]) {
+            if (!isPlainRecord(source) || !boundedListMetadataText(source.sourceConversationId) || sources.has(source.sourceConversationId)) continue;
+            const first: unknown = Array.isArray(source.messages) ? source.messages[0] : undefined;
+            const messageId = source.messageId ?? (isPlainRecord(first) ? first.messageId : undefined);
+            sources.set(source.sourceConversationId, {
+              sourceConversationId: source.sourceConversationId,
+              ...(boundedListMetadataText(source.sourceTitle) ? { sourceTitle: source.sourceTitle } : {}),
+              ...(boundedListMetadataText(messageId) ? { messageId } : {}),
+            });
+          }
+          if (sources.size) selected[key] = { references: [...sources.values()] };
+          break;
+        }
         case 'toolActivity': {
           const activity = readConversationToolActivity(value);
           if (activity.length > 0) selected[key] = activity;
@@ -849,7 +874,7 @@ export function buildConversationMessagePage(
   }
   const messages = sourceMessages
     .filter(message =>
-      message.conversationId === conversationId &&
+      message.conversationId === conversationId && message.hidden !== true &&
       (options.turnId === undefined || message.turnId === options.turnId)
     )
     .sort((left, right) => compareMessageCursor(messageCursor(left), messageCursor(right)));
@@ -932,7 +957,7 @@ export function buildConversationFullContentMessagePage(
     return { reset: true, conversationId, revision: currentRevision };
   }
   const messages = sourceMessages
-    .filter(message => message.conversationId === conversationId)
+    .filter(message => message.conversationId === conversationId && message.hidden !== true)
     .sort((left, right) => compareMessageCursor(messageCursor(left), messageCursor(right)));
   const range = messagePageRange(messages, options);
   if (range === null) return { reset: true, conversationId, revision: currentRevision };
@@ -1267,9 +1292,13 @@ export function boundConversationTimelineMessageEntry(
     actorId: boundedTimelineActorIdentity(source.actorId),
     actorLabel: boundedTimelineActorIdentity(source.actorLabel),
     preview: preview(source.preview, MAX_CONVERSATION_TIMELINE_PREVIEW_LENGTH),
+    ...(source.turnConclusionPreview === undefined ? {} : { turnConclusionPreview: preview(source.turnConclusionPreview, MAX_CONVERSATION_TIMELINE_PREVIEW_LENGTH) }),
   };
   while (!timelineMessageEntryFits(entry) && entry.preview.length > 1) {
     entry.preview = preview(entry.preview, Math.max(1, Math.floor(entry.preview.length / 2)));
+  }
+  while (!timelineMessageEntryFits(entry) && (entry.turnConclusionPreview?.length ?? 0) > 1) {
+    entry.turnConclusionPreview = preview(entry.turnConclusionPreview!, Math.max(1, Math.floor(entry.turnConclusionPreview!.length / 2)));
   }
   while (
     !timelineMessageEntryFits(entry) &&
@@ -1389,6 +1418,11 @@ function materializeTimeline(
     event.message.hidden !== true &&
     !tombstonedTurnIds.has(event.message.turnId)
   );
+  const turnConclusions = new Map<string, string>();
+  for (const event of messageEvents) {
+    const text = conversationTurnConclusionText(event.message);
+    if (text !== undefined) turnConclusions.set(event.message.turnId, preview(text, previewLength));
+  }
   const visibleMessageEventIds = new Set(messageEvents.map(event => event.eventId));
   const visibleTimelineMessages = messageEvents.filter(event =>
     event.message.role === 'user' ||
@@ -1450,6 +1484,7 @@ function materializeTimeline(
             ? {}
             : { turnIndex: turnIndexById.get(message.turnId) }),
           turnId: message.turnId,
+          turnConclusionPreview: turnConclusions.get(message.turnId) ?? '',
           ...marker,
         });
         entries.push(entry);
@@ -2180,6 +2215,7 @@ function assertTimelineEntryShape(
       'actorId',
       'actorLabel',
       'preview',
+      'turnConclusionPreview',
     ], 'message');
   } else if (entry.kind === 'compaction') {
     assertExactKeys(entry, [
@@ -2225,6 +2261,7 @@ function assertTimelineEntryShape(
       entry.actorLabel.length > MAX_CONVERSATION_TIMELINE_ACTOR_LENGTH ||
       typeof entry.preview !== 'string' ||
       entry.preview.length > maximumPreview ||
+      (entry.turnConclusionPreview !== undefined && (typeof entry.turnConclusionPreview !== 'string' || entry.turnConclusionPreview.length > maximumPreview)) ||
       !timelineMessageEntryFits(entry)
     ) throw new Error('invalid_conversation_timeline_message');
     return;

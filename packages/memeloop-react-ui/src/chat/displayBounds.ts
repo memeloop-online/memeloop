@@ -16,6 +16,7 @@ const MAX_ESTIMATE_SCANNED_STRING_CODE_UNITS = 256 * 1024;
 const DISPLAY_METADATA_KEYS = [
   'agentId',
   'agentRunError',
+  'conversationInbox',
   'askQuestionAnswered',
   'file',
   'displayTruncation',

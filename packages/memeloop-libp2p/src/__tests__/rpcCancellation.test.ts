@@ -155,7 +155,7 @@ describe('libp2p RPC cancellation', () => {
 
     const result = service.sendRpc(
       remoteIdentity.peerId,
-      'memeloop.test.wait',
+      'memeloop.agent.getDefinitions',
       {},
       { signal: abort.signal },
     );

@@ -29,7 +29,6 @@ export function resolveAgentToolLoopTerminalState(
   const data = step.data as { status?: string };
   if (data.status === 'input-required') return 'input-required';
   if (data.status === 'cancelled') return 'canceled';
-  if (data.status === 'max-iterations') return 'completed';
   if (data.status === 'blocked') return 'failed';
   if (data.status === 'calling-llm') return 'working';
   return current;

@@ -395,3 +395,20 @@ describe('ConversationTimelineWindowController', () => {
     expect(controller.getSnapshot().page?.revision).toBe('r2');
   });
 });
+
+it('validates optional turn conclusions while preserving legacy and empty values', () => {
+  for (const value of [undefined, '', '最终答复']) {
+    const item = { ...entry(0), ...(value === undefined ? {} : { turnConclusionPreview: value }) };
+    const result = validateConversationTimelineResult({ ...page(0, 1), items: [item] }, 'conversation');
+    expect(result.reset).toBe(false);
+    if (!result.reset) expect(result.items[0]).toMatchObject(item);
+  }
+  for (const value of [null, 42, 'x'.repeat(241)]) {
+    expect(() => validateConversationTimelineResult({ ...page(0, 1), items: [{ ...entry(0), turnConclusionPreview: value }] }, 'conversation')).toThrow();
+  }
+  const item = entry(0);
+  const getter = vi.fn(() => 'unsafe');
+  Object.defineProperty(item, 'turnConclusionPreview', { get: getter, enumerable: true });
+  expect(() => validateConversationTimelineResult({ ...page(0, 1), items: [item] }, 'conversation')).toThrow();
+  expect(getter).not.toHaveBeenCalled();
+});

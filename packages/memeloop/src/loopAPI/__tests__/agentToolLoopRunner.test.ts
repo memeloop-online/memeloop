@@ -59,9 +59,9 @@ describe('resolveAgentToolLoopTerminalState', () => {
     ).toBe('failed');
     expect(
       resolveAgentToolLoopTerminalState(
-        { type: 'thinking', data: { status: 'max-iterations' } },
+        { type: 'thinking', data: { status: 'input-required' } },
         'working',
       ),
-    ).toBe('completed');
+    ).toBe('input-required');
   });
 });

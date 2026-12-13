@@ -14,3 +14,5 @@ export { mergeAgentToolsIntoFrameworkConfig } from './tools/hostAgentTools.js';
 export { ToolSchemaRegistry } from './tools/schemaRegistry.js';
 export { ToolDefinitionRegistry } from './tools/toolRegistry.js';
 export type { PromptConcatTool } from './tools/types.js';
+
+export { disabledBuiltinToolIds, isConversationInboxDisabled } from './tools/defaultToolCapabilities.js';

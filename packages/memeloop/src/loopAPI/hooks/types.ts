@@ -83,5 +83,5 @@ export interface AgentStartData extends Record<string, unknown> {
 /** Data passed to AgentStop hooks. */
 export interface AgentStopData extends Record<string, unknown> {
   conversationId: string;
-  reason: 'completed' | 'cancelled' | 'max-iterations' | 'error';
+  reason: 'completed' | 'cancelled' | 'error';
 }

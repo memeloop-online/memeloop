@@ -45,7 +45,7 @@ describe('Libp2pDeviceNetworkService grant forwarding', () => {
     await expect(service.openStream('remote-peer', '/memeloop/rpc/2.0.0', {
       presentedGrant: presentedGrant(),
     })).rejects.toThrow('device_not_trusted');
-    await expect(service.sendRpc('remote-peer', 'noop', {}, {
+    await expect(service.sendRpc('remote-peer', 'memeloop.agent.getDefinitions', {}, {
       presentedGrant: presentedGrant(),
     })).rejects.toThrow('device_not_trusted');
     await expect(service.syncWithDevice('remote-peer', {

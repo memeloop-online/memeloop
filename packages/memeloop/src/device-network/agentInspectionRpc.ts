@@ -218,6 +218,7 @@ function assertConversationModelParameters(value: unknown): void {
     'reasoningEfforts',
     'structuredOutput',
     'temperature',
+    'maxOutputTokens',
     'releaseDate',
     'lastUpdated',
     'status',
@@ -227,7 +228,7 @@ function assertConversationModelParameters(value: unknown): void {
   identifier(model.id);
   if (typeof model.name !== 'string') invalid();
   for (const key of ['attachment', 'reasoning', 'toolCall']) if (typeof model[key] !== 'boolean') invalid();
-  for (const key of ['temperature', 'structuredOutput']) if (model[key] !== undefined && typeof model[key] !== 'boolean') invalid();
+  for (const key of ['temperature', 'structuredOutput', 'maxOutputTokens']) if (model[key] !== undefined && typeof model[key] !== 'boolean') invalid();
   for (const key of ['releaseDate', 'lastUpdated']) if (model[key] !== undefined && typeof model[key] !== 'string') invalid();
   if (model.status !== undefined && !['alpha', 'beta', 'deprecated'].includes(model.status as string)) invalid();
   if (model.reasoningEfforts !== undefined) {

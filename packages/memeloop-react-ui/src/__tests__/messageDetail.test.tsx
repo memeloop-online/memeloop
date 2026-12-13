@@ -4,7 +4,13 @@ import type { ConversationMessageListProjection } from 'memeloop';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createAgentRunLogDetailLoader, MEMELOOP_MESSAGE_DETAIL_LIMIT, MEMELOOP_MESSAGE_DETAIL_MAX_BYTES, validateMessageDetailPage } from '../chat/messageDetail.js';
+import {
+  createAgentRunLogDetailLoader,
+  createMessageTextDetailLoader,
+  MEMELOOP_MESSAGE_DETAIL_LIMIT,
+  MEMELOOP_MESSAGE_DETAIL_MAX_BYTES,
+  validateMessageDetailPage,
+} from '../chat/messageDetail.js';
 import { MemeLoopMessage } from '../chat/thread/MemeLoopMessage.js';
 
 function message(messageId: string): ConversationMessageListProjection {
@@ -343,4 +349,23 @@ describe('bounded message detail', () => {
     });
     expect(loadMessageDetail).toHaveBeenCalledTimes(2);
   });
+});
+
+it('forwards a single selected tool identity and cursor to the bounded host reader', async () => {
+  const read = vi.fn().mockResolvedValue({ text: 'selected result 漢🙂', itemCount: 1, truncated: true, nextCursor: 'next' });
+  const loader = createMessageTextDetailLoader(read);
+  const source = exportOnlyMessage('tool', 'detail');
+  const signal = new AbortController().signal;
+  const toolInput = { callId: 'selected', name: 'inspect', index: 2 };
+  expect(await loader(source, { limit: 50, maxBytes: 262144, cursor: 'cursor', toolInput, signal })).toMatchObject({ text: 'selected result 漢🙂', nextCursor: 'next' });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledWith({
+    identity: { conversationId: 'conversation', messageId: 'tool', turnId: 'tool', originNodeId: 'node', originSequence: 1, timestamp: 1, lamportClock: 1 },
+    maxBytes: 262144,
+    cursor: 'cursor',
+    toolInput,
+    omittedFields: [],
+  }, { signal });
+  read.mockResolvedValue({ text: 'x'.repeat(300000), itemCount: 1, truncated: false });
+  await expect(loader(source, { limit: 50, maxBytes: 262144, signal })).rejects.toThrow();
 });

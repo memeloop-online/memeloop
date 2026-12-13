@@ -20,6 +20,10 @@ export type {
   ConversationTimelinePageSuccess,
 } from 'memeloop';
 
+import type { ConversationMentionPort } from './conversationMentions.js';
+import type { MemeLoopParticipants } from './participants.js';
+export type { MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
+
 import type { MemeLoopMessageDetailLoader } from './messageDetail.js';
 import type { MemeLoopMessageReasoningLoader } from './messageReasoning.js';
 import type { MemeLoopObserverErrorHandler } from './observerErrors.js';
@@ -76,7 +80,11 @@ export interface MemeLoopSendMessageInput {
 }
 
 export type MemeLoopChatOperation =
+  | 'open-participant'
+  | 'upload-avatar'
+  | 'generate-avatar'
   | 'cancel'
+  | 'continue-conversation'
   | 'configure-error'
   | 'copy-conversation'
   | 'copy-message'
@@ -113,8 +121,7 @@ export interface ConversationTimelineLabels {
   navigation: string;
   message: (index: number, total: number, role: ConversationTimelineMessageRole) => string;
   compacted: (count: number) => string;
-  loadEarlier: string;
-  loadLater: string;
+  backToLatest?: string;
   seek: string;
   close: string;
   newMessages: (count: number) => string;
@@ -123,6 +130,13 @@ export interface ConversationTimelineLabels {
 
 /** Platform-neutral host adapter shared by Web and React Native surfaces. */
 export interface MemeLoopChatAdapter {
+  /** Host request to append text to the editable composer, never submit it. */
+  composerDraft?: { requestId: string; conversationId: string; text: string; onApplied?: () => void };
+  /** Host-owned navigation using the canonical tool result's stable conversation identity. */
+  onOpenToolConversation?: (reference: NonNullable<import('memeloop').ConversationToolActivity['conversationRef']>) => void;
+  /** Conversation identities and host-owned navigation/avatar actions. */
+  participants?: MemeLoopParticipants;
+  conversationMentions?: ConversationMentionPort;
   /** Stable identity even while both resident messages and timeline page are empty. */
   conversationId: string;
   messages: readonly ConversationMessageListProjection[];
@@ -133,6 +147,13 @@ export interface MemeLoopChatAdapter {
   isLoadingMoreAfter?: boolean;
   loadMoreBefore?: (signal?: AbortSignal) => Promise<void>;
   loadMoreAfter?: (signal?: AbortSignal) => Promise<void>;
+  /** Bounded exact visible-message read; leaves the resident tool/history window intact. */
+  readTurnRoot?: (turnId: string, expectedRevision: string, signal: AbortSignal) => Promise<ConversationMessageListProjection | undefined>;
+  readTimelineMessage?: (
+    entry: import('memeloop').ConversationTimelineMessageEntry,
+    expectedRevision: string,
+    signal: AbortSignal,
+  ) => Promise<ConversationMessageListProjection | undefined>;
   loadAround?: (messageId: string, turnId: string, cursor: string | undefined, expectedRevision: string, signal?: AbortSignal) => Promise<void>;
   loadTimelineBefore?: (cursor: string, expectedRevision: string, signal?: AbortSignal) => Promise<void>;
   loadTimelineAfter?: (cursor: string, expectedRevision: string, signal?: AbortSignal) => Promise<void>;
@@ -144,6 +165,8 @@ export interface MemeLoopChatAdapter {
   isLoadingTimelineAfter?: boolean;
   windowAnchorTurnId?: string;
   windowAnchorMessageId?: string;
+  /** Explicit host navigation after its target message window has loaded. */
+  messageFocusRequest?: { messageId: string; requestId: string };
   residentMessageLimit?: number;
   residentContentByteLimit?: number;
   residentRenderRowLimit?: number;
@@ -155,6 +178,8 @@ export interface MemeLoopChatAdapter {
   jumpToLatest?: (signal?: AbortSignal) => Promise<void>;
   error: Error | null;
   sendMessage: (input: MemeLoopSendMessageInput) => Promise<void>;
+  canContinue?: boolean;
+  continueConversation?: () => Promise<void>;
   cancel: () => Promise<void>;
   deleteTurn: (turnId: string) => Promise<void>;
   retryTurn: (turnId: string) => Promise<void>;

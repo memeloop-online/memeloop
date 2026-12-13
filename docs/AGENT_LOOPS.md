@@ -2,6 +2,55 @@
 
 MemeLoop core provides a plugin-driven loop architecture. A **loop** is the runtime that drives a conversation forward. Instead of a single hard-coded loop, MemeLoop supports multiple loop types, each registered and loaded through a central `LoopRegistry`.
 
+## Calling several tools from one model response
+
+The `runToolScript` tool takes a `source` string containing an ES module. Its
+default export receives the calling conversation's `tools` API. For example,
+in a TidGi conversation with `wiki-search` available:
+
+```js
+export default async ({ tools }) => {
+  const filters = ['[tag[Project]]', '[tag[Meeting]]'];
+  return Promise.all(filters.map(filter => tools.call('wiki-search', {
+    workspaceName: 'wiki', searchType: 'filter', filter, limit: 3,
+  })));
+}
+```
+
+`tools.list()` returns the names and argument schemas available to this script.
+`tools.call()` resolves with the tool result or rejects on failure. Calls can
+depend on earlier results, including those of another `runToolScript`. The chat
+records each child under its immediate parent; the model receives the enclosing
+script's return value. Hosts contribute application tools through their normal
+registry and `canCallFromScript`, and each child follows the conversation's
+usual approval and cancellation path.
+
+## Inviting another conversation
+
+A workflow opts into incoming messages with `capabilities.inbox: true`. The
+default assistant does this. An `@` invitation saves the source message first;
+the recipient gets its conversation title, message ID, author and a short
+preview. Use `conversation_readMessages` with `{ conversationId, messageId,
+before, after }` to read around that message, or `{ conversationId, tail }` to
+read the latest messages. To reply, use `conversation_send` with the target
+`conversationId`, a stable `deliveryId` and either `message` or `messageIds`.
+
+Idle recipients wake on the saved invitation. During a run, the workflow
+appends incoming invitations at a model request boundary, after the preceding
+tool results. That request retains its copy of the preview and IDs on retry.
+Renaming the source changes the title shown in the chat UI; the earlier model
+request still contains the title it originally received.
+
+## Using generated images in a conversation
+
+With an image model assigned, `generateImage` accepts a `prompt` and optional
+`referenceImages` (attachment content hashes). Keep the returned attachment
+reference when sharing the image with another device. The generating host can
+also expose a local file path to its own tools. `updateAvatar` takes an image
+attachment's `contentHash` and updates the current conversation. The **Generate
+avatar** menu action prepares a draft so the user can edit the request before
+sending it.
+
 ## Two built-in loop types
 
 ### `AgentToolLoop` (default, `loopId: "agent-tool-loop"`)

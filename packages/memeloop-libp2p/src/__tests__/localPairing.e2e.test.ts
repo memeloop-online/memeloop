@@ -10,6 +10,7 @@ import { createLibp2p } from 'libp2p';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  assertCanonicalConversationEvent,
   buildConversationFullContentMessagePage,
   buildConversationMessagePage,
   buildConversationMessageWindowAround,
@@ -51,6 +52,7 @@ import type {
 } from 'memeloop';
 
 import { CloudDeviceAuthorizer } from '../cloudDeviceAuthorizer.js';
+import { BrowserLibp2pDeviceNetworkService } from '../browserLibp2pDeviceNetworkService.js';
 import {
   buildDeviceConnectionGrantMessage,
   buildDeviceRelayReservationTokenMessage,
@@ -1349,7 +1351,7 @@ describe('local pairing e2e', () => {
         local.syncWithDevice(remoteIdentity.peerId, { presentedGrant: accountAGrant.grant }),
       ).rejects.toThrow('device_not_trusted');
       await expect(
-        local.sendRpc(remoteIdentity.peerId, 'memeloop.test.ping', {}, {
+        local.sendRpc(remoteIdentity.peerId, 'memeloop.agent.getDefinitions', {}, {
           presentedGrant: accountAGrant.grant,
         }),
       ).rejects.toThrow('device_not_trusted');
@@ -1639,3 +1641,54 @@ describe('local pairing e2e', () => {
     // negative; every protocol operation retains its own bounded timeout.
   }, 90_000);
 });
+
+it('discovers existing and future conversations in both directions over mobile WebSocket pairing', async () => {
+  const desktopIdentity = await createDeviceIdentity('desktop', 'Isolated Desktop');
+  const phoneIdentity = await createDeviceIdentity('mobile', 'Isolated Phone');
+  const desktopStorage = createMemorySyncStorage();
+  const phoneStorage = createMemorySyncStorage();
+  const desktop = new Libp2pDeviceNetworkService({
+    identity: desktopIdentity, trustStore: createMemoryTrustStore(),
+    enableMdns: false, enableCircuitRelay: false,
+    listen: { addresses: ['/ip4/127.0.0.1/tcp/0/ws'] }, syncStorage: desktopStorage,
+  });
+  const phone = new BrowserLibp2pDeviceNetworkService({
+    identity: phoneIdentity, trustStore: createMemoryTrustStore(),
+    enableCircuitRelay: false, syncStorage: phoneStorage,
+  });
+  await desktop.start();
+  await phone.start();
+  const seed = async (storage: ReturnType<typeof createMemorySyncStorage>, id: string, peerId: string) => {
+    await storage.appendLocalEvent({
+      kind: 'metadataPatch', eventId: id + '-metadata', conversationId: id,
+      originNodeId: peerId, timestamp: 1,
+      patch: { title: id, definitionId: 'memeloop:test', isUserInitiated: true },
+    });
+    await storage.appendLocalEvent(createLocalMessageDraft({
+      messageId: id + '-message', turnId: id + '-message', conversationId: id,
+      originNodeId: peerId, timestamp: 2, role: 'user', content: 'Isolated fixture ' + id,
+    }));
+  };
+  try {
+    expect(phone.getMultiaddrs()).toEqual([]);
+    for (const id of ['main', 'project-a', 'project-b']) await seed(desktopStorage, id, desktopIdentity.peerId);
+    await seed(phoneStorage, 'phone-existing', phoneIdentity.peerId);
+    for (const event of phoneStorage.events.values()) assertCanonicalConversationEvent(event);
+    const outbound = await phone.requestLocalPairing(desktopIdentity.peerId, { multiaddrs: desktop.getMultiaddrs() });
+    await desktop.acceptPairing(outbound.sessionId);
+    await phone.acceptPairing(outbound.sessionId);
+    await expect(phone.syncWithDevice(desktopIdentity.peerId)).resolves.toMatchObject({ complete: true });
+    expect([...phoneStorage.conversations.keys()].sort()).toEqual(['main', 'phone-existing', 'project-a', 'project-b']);
+    expect(desktopStorage.messages.get('phone-existing')?.[0].content).toContain('Isolated fixture');
+    await seed(desktopStorage, 'desktop-future', desktopIdentity.peerId);
+    await seed(phoneStorage, 'phone-future', phoneIdentity.peerId);
+    await expect(phone.syncWithDevice(desktopIdentity.peerId)).resolves.toMatchObject({ complete: true });
+    for (const storage of [phoneStorage, desktopStorage]) {
+      expect([...storage.conversations.keys()].sort()).toEqual(['desktop-future', 'main', 'phone-existing', 'phone-future', 'project-a', 'project-b']);
+      expect(storage.messages.get('project-b')).toHaveLength(1);
+    }
+  } finally {
+    await phone.stop();
+    await desktop.stop();
+  }
+}, 30_000);

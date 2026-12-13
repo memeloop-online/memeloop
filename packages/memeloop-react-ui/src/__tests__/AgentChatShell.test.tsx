@@ -60,6 +60,48 @@ describe('AgentChatShell', () => {
   const genericErrorPresentation = { title: 'Something went wrong', message: 'Try again.' };
   const resolveErrorPresentation = () => null;
 
+  it('continues an empty composer by click or Enter, sends drafts, stops running, and disables new conversations', async () => {
+    const continueConversation = vi.fn().mockResolvedValue(undefined);
+    const sendMessage = vi.fn().mockResolvedValue(undefined);
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    const value = adapter({ canContinue: true, continueConversation, sendMessage, cancel });
+    const shell = (current: WebMemeLoopChatAdapter) => (
+      <AgentChatShell
+        adapter={current}
+        header={{ title: 'Conversation' }}
+        resolveErrorPresentation={resolveErrorPresentation}
+        genericErrorPresentation={genericErrorPresentation}
+      />
+    );
+    const view = render(shell(value));
+    const primaryAction = screen.getByRole('button', { name: 'Continue generating' });
+    expect(primaryAction.textContent).toBe('');
+    expect(primaryAction.querySelector('svg')).not.toBeNull();
+    fireEvent.click(primaryAction);
+    await waitFor(() => {
+      expect(continueConversation).toHaveBeenCalledTimes(1);
+    });
+    fireEvent.keyDown(screen.getByTestId('agent-message-input'), { key: 'Enter' });
+    await waitFor(() => {
+      expect(continueConversation).toHaveBeenCalledTimes(2);
+    });
+    expect(sendMessage).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('agent-message-input'), { target: { value: 'A real new question' } });
+    expect(screen.getByRole('button', { name: 'Send message' })).toBe(primaryAction);
+    fireEvent.click(primaryAction);
+    await waitFor(() => {
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+    });
+    expect(continueConversation).toHaveBeenCalledTimes(2);
+    view.rerender(shell({ ...value, isRunning: true }));
+    fireEvent.click(screen.getByTestId('agent-send-button'));
+    await waitFor(() => {
+      expect(cancel).toHaveBeenCalledTimes(1);
+    });
+    view.rerender(shell({ ...value, canContinue: false }));
+    expect(screen.getByTestId('agent-send-button')).toBeDisabled();
+  });
+
   it('binds host title services and reports rejected async actions', async () => {
     const onError = vi.fn();
     render(
@@ -209,4 +251,17 @@ describe('AgentChatShell', () => {
       }));
     });
   });
+});
+
+it.each(['older-page', 'anchor-page'])('keeps Continue enabled on an empty composer at %s using session eligibility', async windowAnchorMessageId => {
+  const continueConversation = vi.fn(async () => {});
+  const value = adapter({ canContinue: true, continueConversation, hasMoreAfter: true, isAtLiveTail: false, windowAnchorMessageId });
+  render(<AgentChatShell header={{ title: 'Conversation' }} adapter={value} resolveErrorPresentation={() => null} genericErrorPresentation={{ title: 'Error', message: 'Error' }} />);
+  const button = screen.getByRole('button', { name: 'Continue generating' });
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  await waitFor(() => {
+    expect(continueConversation).toHaveBeenCalledTimes(1);
+  });
+  expect(value.sendMessage).not.toHaveBeenCalled();
 });

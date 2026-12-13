@@ -58,8 +58,4 @@ export class TextMessageRenderer implements IIMMessageRenderer {
   renderError(error: string): string {
     return `⚠️ 错误：${error}`;
   }
-
-  renderTodoList(todos: Array<{ id: string; text: string; done?: boolean }>): string {
-    return ['📋 Todo', ...todos.map((t) => `${t.done ? '[x]' : '[ ]'} ${t.text}`)].join('\n');
-  }
 }

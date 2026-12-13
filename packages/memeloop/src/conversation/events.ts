@@ -98,6 +98,9 @@ export type ConversationCompactionEvent =
 
 export interface ConversationMetadataPatchFields {
   title?: string;
+  shortName?: string;
+  /** Portable image reference; binary data and device-local URLs stay in the host. */
+  avatar?: AttachmentReference | null;
   definitionId?: string;
   instanceDelta?: Record<string, unknown>;
   isUserInitiated?: boolean;
@@ -210,10 +213,11 @@ export function assertCanonicalChatMessageProjection(
   }
 }
 
-/** Binary bodies are referenced only by message events, never control events. */
+/** Enumerate portable binary references carried by conversation events. */
 export function conversationEventAttachmentReferences(
   event: ConversationEvent,
 ): AttachmentReference[] {
+  if (event.kind === 'metadataPatch') return event.patch.avatar ? [event.patch.avatar] : [];
   if (event.kind !== 'message') return [];
   const references = new Map<string, AttachmentReference>();
   for (const reference of event.message.attachments ?? []) {
@@ -427,11 +431,13 @@ function normalizeMessagePayload(value: unknown): unknown {
 
 function normalizeMessagePartOptionals(value: unknown): unknown {
   const type = safeDataProperty(value, 'type');
+  if (type === 'tool-call') return copyOptionalRecord(value, new Set(['parentCallId']));
   if (type !== 'tool-result') return copyOptionalRecord(value, new Set());
   const part = copyOptionalRecord(
     value,
     new Set([
       'toolCallId',
+      'parentCallId',
       'parameters',
       'isError',
       'payload',
@@ -455,6 +461,8 @@ function normalizeDetailReference(value: unknown): unknown {
       'fileUri',
       'exitCode',
       'resourceVersion',
+      'messageId',
+      'title',
     ]),
   );
 }
@@ -472,6 +480,7 @@ function normalizeMetadataPatch(value: unknown): unknown {
     value,
     new Set([
       'title',
+      'avatar',
       'definitionId',
       'instanceDelta',
       'isUserInitiated',
@@ -579,12 +588,14 @@ function isCompactionSummary(value: unknown): boolean {
 function isMetadataPatch(value: unknown): value is ConversationMetadataPatchFields {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const patch = value as Record<string, unknown>;
-  const allowed = new Set(['title', 'definitionId', 'instanceDelta', 'isUserInitiated', 'sourceChannel']);
+  const allowed = new Set(['title', 'shortName', 'avatar', 'definitionId', 'instanceDelta', 'isUserInitiated', 'sourceChannel']);
   if (Object.keys(patch).length === 0 || Object.keys(patch).some(key => !allowed.has(key))) return false;
   if (
     patch.title !== undefined &&
     !isBoundedText(patch.title, CONVERSATION_EVENT_LIMITS.titleBytes, true)
   ) return false;
+  if (patch.shortName !== undefined && !isBoundedText(patch.shortName, 512, false)) return false;
+  if (patch.avatar !== undefined && patch.avatar !== null && !isAttachmentReference(patch.avatar)) return false;
   if (patch.definitionId !== undefined && !isIdentifier(patch.definitionId)) return false;
   if (patch.instanceDelta !== undefined && !isBoundedJsonRecord(patch.instanceDelta)) return false;
   if (patch.isUserInitiated !== undefined && typeof patch.isUserInitiated !== 'boolean') return false;
@@ -704,13 +715,15 @@ function isDetailReference(value: unknown): boolean {
       'fileUri',
       'exitCode',
       'resourceVersion',
+      'messageId',
+      'title',
     ])
   ) return false;
   if (value.type !== 'agent-run' && value.type !== 'terminal-session' && value.type !== 'file') {
     return false;
   }
   if (
-    !['runId', 'conversationId', 'sessionId', 'nodeId', 'resourceVersion']
+    !['runId', 'conversationId', 'sessionId', 'nodeId', 'resourceVersion', 'messageId', 'title']
       .every(key => value[key] === undefined || isIdentifier(value[key])) ||
     value.fileUri !== undefined &&
       !isBoundedText(value.fileUri, CONVERSATION_EVENT_LIMITS.referenceBytes, false)
@@ -734,8 +747,8 @@ function isMessagePart(value: unknown): value is ChatMessagePart {
       return hasOnlyKeys(value, ['type', 'text']) &&
         isBoundedText(value.text, CONVERSATION_EVENT_LIMITS.textBytes, true);
     case 'tool-call':
-      return hasOnlyKeys(value, ['type', 'toolCallId', 'toolName', 'arguments']) &&
-        isIdentifier(value.toolCallId) && isToolName(value.toolName) &&
+      return hasOnlyKeys(value, ['type', 'toolCallId', 'parentCallId', 'toolName', 'arguments']) &&
+        isIdentifier(value.toolCallId) && (value.parentCallId === undefined || isIdentifier(value.parentCallId)) && isToolName(value.toolName) &&
         Object.hasOwn(value, 'arguments') && isBoundedJsonFragment(value.arguments);
     case 'attachment':
       return hasOnlyKeys(value, ['type', 'attachment']) && isAttachmentReference(value.attachment);
@@ -743,6 +756,7 @@ function isMessagePart(value: unknown): value is ChatMessagePart {
       return hasOnlyKeys(value, [
         'type',
         'toolCallId',
+        'parentCallId',
         'toolName',
         'parameters',
         'result',
@@ -750,7 +764,7 @@ function isMessagePart(value: unknown): value is ChatMessagePart {
         'payload',
         'detailRef',
       ]) && (value.toolCallId === undefined || isIdentifier(value.toolCallId)) &&
-        isToolName(value.toolName) &&
+        (value.parentCallId === undefined || isIdentifier(value.parentCallId)) && isToolName(value.toolName) &&
         isBoundedText(value.result, CONVERSATION_EVENT_LIMITS.textBytes, true) &&
         (value.parameters === undefined || isBoundedJsonFragment(value.parameters)) &&
         (value.isError === undefined || typeof value.isError === 'boolean') &&

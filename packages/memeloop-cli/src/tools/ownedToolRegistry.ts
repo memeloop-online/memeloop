@@ -6,6 +6,8 @@ import type { IToolRegistry, ToolOperationEffect } from 'memeloop';
  * the registry; no registrar falls back to an unowned `registerTool` call.
  */
 export interface OwnedToolRegistry extends IToolRegistry {
+  /** Optional for older/custom hosts; new registries bind this opt-in to the current registration. */
+  setToolScriptAccess?: (id: string, allowed: boolean) => void;
   registerOwnedTool(
     id: string,
     implementation: unknown,

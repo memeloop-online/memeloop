@@ -1,8 +1,9 @@
 import { bindGoalScriptClient } from '../../agent-management/goal.js';
-import { getLoadedScriptCheckpointBinding } from '../scriptLoader.js';
+import { getLoadedScriptCheckpointBinding, getLoadedScriptMetadata } from '../scriptLoader.js';
 import { createScriptStepEmitter, messageStep, yieldScriptResult } from '../scriptRuntime.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep } from '../types.js';
 import type { AgentToolLoopContext, AgentToolLoopScript, AgentToolLoopScriptContext } from './contracts.js';
+import { freezeConversationInbox } from './inboxProjection.js';
 import { loadAgentToolLoopScript } from './scriptLoader.js';
 import { createAgentToolLoopState, refreshAgentToolLoopDefinition, runAgentToolLoopIteration, startAgentToolLoopTurn, stopAgentToolLoopTurn } from './turnPrimitives.js';
 
@@ -100,14 +101,26 @@ function createAgentToolLoopScriptContext(
   emittedSteps: AgentLoopStep[],
 ): AgentToolLoopScriptContext {
   const emit = createScriptStepEmitter(emittedSteps, context.runtime?.emit);
+  const frozenIterations = new WeakMap<object, number>();
+  const freezeInbox: AgentToolLoopScriptContext['freezeInbox'] = async state => {
+    if (frozenIterations.get(state) === state.iteration) return;
+    // An explicit freeze call is also workflow opt-in, including scripts without metadata.
+    context.workflowCapabilities = { ...context.workflowCapabilities, inbox: true };
+    await freezeConversationInbox(context, input, state);
+    frozenIterations.set(state, state.iteration);
+  };
   return {
     input,
     context,
     profile: context.profile,
     goal: bindGoalScriptClient(context.goals, input),
-    createState: () => createAgentToolLoopState(context),
+    createState: () => createAgentToolLoopState(),
     startTurn: state => startAgentToolLoopTurn(context, input, state),
-    runIteration: state => runAgentToolLoopIteration(context, input, state),
+    freezeInbox,
+    runIteration: async function*(state) {
+      if (context.workflowCapabilities?.inbox === true) await freezeInbox(state);
+      return yield* runAgentToolLoopIteration(context, input, state);
+    },
     refreshDefinition: state => refreshAgentToolLoopDefinition(context, input, state),
     stopTurn: (state, reason) => stopAgentToolLoopTurn(context, input, state, reason),
     emit,
@@ -130,6 +143,7 @@ export async function* runAgentToolLoopScript(
   input: AgentLoopInput,
   context: AgentToolLoopContext,
 ): AgentLoopGenerator {
+  context = { ...context, workflowCapabilities: getLoadedScriptMetadata(script)?.capabilities ?? {} };
   const emittedSteps: AgentLoopStep[] = [];
   const checkpointBinding = getLoadedScriptCheckpointBinding(
     script,

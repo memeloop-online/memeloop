@@ -1,3 +1,7 @@
+export { readMessageConversationSources } from './participants.js';
+export type { MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
+export { useConversationParticipantTargets } from './useConversationParticipantTargets.js';
+export { type ConversationPresentationOptions, useConversationPresentation } from './useConversationPresentation.js';
 /**
  * Platform-neutral chat contracts and bounded-window helpers.
  *
@@ -60,6 +64,7 @@ export type {
 
 export {
   createAgentRunLogDetailLoader,
+  createMessageTextDetailLoader,
   formatMessageDetailPage,
   MEMELOOP_MESSAGE_DETAIL_DISPLAY_CHARACTERS,
   MEMELOOP_MESSAGE_DETAIL_LIMIT,
@@ -131,3 +136,7 @@ export {
   timelineMarkerOffsets,
   timelineScrollHeight,
 } from './timelineSampling.js';
+
+export { conversationBindingLabels, getConversationBindingLabels } from './conversationBindings.js';
+export type { ConversationBindingDialogProps, ConversationBindingLabels, ConversationBindingPort, ConversationBindingReadOptions, ConversationBindingState, ConversationBindingTarget, ConversationBindingWorkspace, ConversationEntryBinding } from './conversationBindings.js';
+export { useConversationBindings } from './useConversationBindings.js';

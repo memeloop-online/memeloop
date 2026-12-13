@@ -359,7 +359,6 @@ describe('MemeLoopRuntime durable run state', () => {
       expect(context.toolSchemas).toBeUndefined();
       expect(context.promptPlugins).toBeUndefined();
       expect(context.toolApprovals).toBeUndefined();
-      expect(context.todoStore).toBeUndefined();
       expect(context.questionWaits).toBeUndefined();
     }
 

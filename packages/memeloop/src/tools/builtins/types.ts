@@ -3,7 +3,6 @@ import type { Device } from '../../device-network/types.js';
 import type { AgentLoopGenerator, AgentLoopInput } from '../../loopAPI/types.js';
 import type { AgentFrameworkContext } from '../../types.js';
 import type { QuestionWaitBroker } from './questionWaitRegistry.js';
-import type { TodoStateStore } from './todoWrite.js';
 
 /**
  * Context passed to builtin tool implementations.
@@ -15,8 +14,6 @@ export interface BuiltinToolContext extends AgentFrameworkContext {
    * Implementations that block on I/O should pass this signal downstream.
    */
   operationSignal?: AbortSignal;
-  /** Runtime-local structured todo state. */
-  todoStore?: TodoStateStore;
   /** Runtime-local blocking question lifecycle. */
   questionWaits?: QuestionWaitBroker;
 

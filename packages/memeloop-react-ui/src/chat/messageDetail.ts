@@ -1,4 +1,7 @@
 import type { ConversationMessageListProjection } from 'memeloop';
+import type { MessageDetailPageRequest, MessageDetailTextPage } from 'memeloop/conversation';
+import { getDisplayTruncation } from './displayBounds.js';
+import { messageHydrationIdentity } from './visibleAttachmentHydration.js';
 
 export const MEMELOOP_MESSAGE_DETAIL_LIMIT = 50;
 export const MEMELOOP_MESSAGE_DETAIL_MAX_BYTES = 256 * 1024;
@@ -8,6 +11,8 @@ export interface MemeLoopMessageDetailRequest {
   limit: typeof MEMELOOP_MESSAGE_DETAIL_LIMIT;
   maxBytes: typeof MEMELOOP_MESSAGE_DETAIL_MAX_BYTES;
   cursor?: string;
+  toolInput?: { callId?: string; name: string; index: number };
+  toolResult?: boolean;
   signal: AbortSignal;
 }
 
@@ -244,4 +249,23 @@ function validateAgentRunLogDetailPullPage(value: unknown, maximumBytes: number)
   const nextCursor = rawNextCursor === undefined ? undefined : opaqueCursor(rawNextCursor);
   if (!truncated && nextCursor !== undefined) throw new TypeError('complete agent run detail cannot contain a continuation cursor');
   return Object.freeze({ items: Object.freeze(items), truncated, ...(nextCursor === undefined ? {} : { nextCursor }) });
+}
+
+/** Compose a host's selected-field reader with shared hydration and page validation. */
+export function createMessageTextDetailLoader(
+  read: (request: MessageDetailPageRequest, options: { signal: AbortSignal }) => Promise<MessageDetailTextPage | null>,
+): MemeLoopMessageDetailLoader {
+  return async (message, request) => {
+    request.signal.throwIfAborted();
+    const page = await read({
+      identity: messageHydrationIdentity(message),
+      maxBytes: request.maxBytes,
+      ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+      ...(request.toolInput === undefined ? {} : { toolInput: request.toolInput }),
+      ...(request.toolResult === undefined ? {} : { toolResult: request.toolResult }),
+      omittedFields: getDisplayTruncation(message)?.omittedFields ?? [],
+    }, { signal: request.signal });
+    request.signal.throwIfAborted();
+    return page === null ? null : validateMessageDetailPage(page, request.maxBytes);
+  };
 }

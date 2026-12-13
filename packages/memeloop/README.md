@@ -50,6 +50,33 @@ const model = createLanguageModel({
 - `memeloop/loop-api` – loop primitives and script context types
 - `memeloop/llm-providers` – unified LLM provider factory
 
+## Composer actions
+
+A workflow can export text actions alongside its MJS entry point. Each action has a stable
+`id`, a `label` for the search menu, and optional `fieldLabel` and `description`.
+The host stores submitted text in the conversation's framework configuration.
+The workflow reads that text from its profile on the next turn:
+
+```js
+export const capabilities = {
+  composerActions: [{ id: 'brief', kind: 'text', label: 'Edit brief', fieldLabel: 'Brief' }],
+};
+
+export default function run(ctx) {
+  const brief = ctx.profile?.agentFrameworkConfig?.workflowInputs?.brief ?? '';
+  // Use the brief in the workflow's prompt or loop.
+  ctx.finish(brief);
+}
+```
+
+The default assistant workflow contributes a goal action with `handler: 'goal'`
+and declares `goal: true` to enable the goal lifecycle.
+
+Model catalogs can declare `reasoningEfforts`, `temperature`, and `maxOutputTokens` on a
+model or in a provider's `parameterDefaults`. A model's declaration takes precedence,
+including `false` or an empty effort list. `limit.output` sets the upper bound for a
+declared `maxOutputTokens` field.
+
 ## Development
 
 ```bash

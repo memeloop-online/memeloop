@@ -25,6 +25,7 @@ export const createBrowserLibp2p: Libp2pNodeFactory = async (options) => {
       tagTTL: Infinity,
     })];
   return await createLibp2p({
+    nodeInfo: { userAgent: options.agentVersion },
     connectionManager: { addressSorter: preferredDialAddressSorter(options.isPreferredDialAddress) },
     connectionGater: {
       denyDialMultiaddr: address => {

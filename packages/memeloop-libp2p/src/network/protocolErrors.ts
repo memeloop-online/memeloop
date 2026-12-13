@@ -13,6 +13,11 @@ const PUBLIC_RPC_ERROR_CODES = new Set([
   'rpc_method_not_found',
   'rpc_permission_denied',
   'rpc_resource_not_found',
+  'workspace_import_direct_connection_required',
+  'workspace_import_no_network_address',
+  'workspace_import_not_found',
+  'workspace_import_unavailable',
+  'workspace_rpc_invalid_request',
 ]);
 
 export function rpcErrorCode(error: unknown): string {

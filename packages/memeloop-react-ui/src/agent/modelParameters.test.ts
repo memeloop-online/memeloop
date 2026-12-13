@@ -10,6 +10,7 @@ const model: ModelCatalogModel = {
   toolCall: true,
   reasoningEfforts: ['minimal', 'high'],
   temperature: true,
+  maxOutputTokens: true,
   limit: { output: 12345 },
 };
 
@@ -32,7 +33,11 @@ describe('model parameters', () => {
       toolCall: false,
       reasoning: true,
     })).toEqual([]);
-    expect(getModelParameterFields({ ...model, reasoning: false, temperature: false, limit: {} })).toEqual([]);
+    expect(getModelParameterFields({ ...model, reasoningEfforts: [], temperature: false, maxOutputTokens: undefined })).toEqual([]);
+    expect(getModelParameterFields(
+      { ...model, reasoningEfforts: undefined, temperature: false, maxOutputTokens: false },
+      { id: 'provider', name: 'Provider', env: [], models: [], parameterDefaults: { reasoningEfforts: ['low'], temperature: true, maxOutputTokens: true } },
+    )).toEqual([{ key: 'reasoningEffort', options: ['low'] }]);
   });
   it('preserves unrelated parameters when editing or clearing one setting', () => {
     const value = { topP: 0.9, temperature: 0.7, reasoningEffort: 'high' as const };

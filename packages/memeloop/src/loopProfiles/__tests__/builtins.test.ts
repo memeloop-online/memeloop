@@ -12,13 +12,13 @@ describe('built-in loop profile tool configuration', () => {
       'builtin:mcp-forward',
       'builtin:spawn-agent',
       'builtin:ask-question',
-      'builtin:todo-write',
+      'builtin:conversation-send',
+      'builtin:conversation-inbox-read',
     ]);
     expect(defaultProfile?.agentTools?.map((tool) => tool.toolId)).toEqual([
       'mcpClient',
       'spawnAgent',
       'ask-question',
-      'todoWrite',
     ]);
 
     expect(defaultProfile?.systemPrompt).toContain(
@@ -36,8 +36,6 @@ describe('built-in loop profile tool configuration', () => {
       expect.arrayContaining(['workspacesList', 'wikiSearch', 'wikiOperation']),
     );
     expect(defaultProfile?.systemPrompt).not.toContain('wiki-search');
-    expect(defaultProfile?.systemPrompt).not.toContain('manage-todo');
-    expect(defaultProfile?.systemPrompt).not.toContain('todoWrite');
     expect(
       defaultProfile?.agentFrameworkConfig?.prompts?.find(
         (prompt) => prompt.id === 'builtin-system',
@@ -56,13 +54,6 @@ describe('built-in loop profile tool configuration', () => {
     ).toEqual({
       'ask-questionParam': {
         toolListPosition: { targetId: 'builtin-system', position: 'after' },
-      },
-    });
-    expect(defaultProfile?.agentTools?.find(tool => tool.toolId === 'todoWrite')?.parameters).toEqual({
-      todoWriteParam: {
-        toolListPosition: { targetId: 'builtin-system', position: 'after' },
-        todoInjectionTargetId: 'builtin-system',
-        toolResultDuration: 1,
       },
     });
   });
@@ -90,10 +81,10 @@ describe('built-in loop profile tool configuration', () => {
   it('uses canonical builtin tool ids and matching configuration keys in every profile', () => {
     for (const profile of getBuiltinLoopProfiles()) {
       expect(profile.tools).not.toEqual(
-        expect.arrayContaining(['modelContextProtocol', 'askQuestion', 'todo']),
+        expect.arrayContaining(['modelContextProtocol', 'askQuestion']),
       );
       for (const tool of profile.agentTools ?? []) {
-        expect(tool.toolId).not.toMatch(/^(modelContextProtocol|askQuestion|todo)$/);
+        expect(tool.toolId).not.toMatch(/^(modelContextProtocol|askQuestion)$/);
         expect(Object.keys(tool.parameters ?? {})).toEqual([`${tool.toolId}Param`]);
       }
       for (const plugin of profile.plugins ?? []) {
@@ -102,7 +93,6 @@ describe('built-in loop profile tool configuration', () => {
           'builtin:mcp-forward': 'mcpForward',
           'builtin:spawn-agent': 'spawnAgent',
           'builtin:ask-question': 'ask-question',
-          'builtin:todo-write': 'todoWrite',
         };
         const providedToolId = providedToolIds[plugin.id];
         if (providedToolId) expect(profile.tools).toContain(providedToolId);

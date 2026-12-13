@@ -27,7 +27,11 @@ function definition(source: string, loopId = 'agent-tool-loop'): AgentDefinition
 
 describe('selected MJS workflow capabilities', () => {
   it('reads the default assistant capability from its admitted builtin script', async () => {
-    await expect(resolveAgentLoopCapabilities(context(), { definitionId: 'memeloop:general-assistant' })).resolves.toEqual({ goal: true });
+    await expect(resolveAgentLoopCapabilities(context(), { definitionId: 'memeloop:general-assistant' })).resolves.toEqual({
+      inbox: true,
+      goal: true,
+      composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal' }],
+    });
   });
 
   it.each(['agent-tool-loop', 'agent-agent-loop'])('follows live source changes for %s and preserves ordinary execution', async loopId => {
@@ -36,7 +40,7 @@ describe('selected MJS workflow capabilities', () => {
     const resolve = vi.fn(async () => selected);
     ctx.resolveAgentDefinition = resolve;
     const options = { definitionId: 'custom', conversationId: 'chat' };
-    await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({ goal: true });
+    await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toMatchObject({ goal: true, composerActions: [{ handler: 'goal' }] });
     expect(resolve).toHaveBeenCalledWith('custom', { conversationId: 'chat' });
     selected = definition('export default () => "ordinary";', loopId);
     await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({});
@@ -63,18 +67,23 @@ describe('selected MJS workflow capabilities', () => {
 
   it('does not execute the workflow to inspect its capabilities and detaches the declaration', async () => {
     const run = vi.fn();
-    const capabilities = { goal: true };
+    const action = { id: 'brief', kind: 'text', label: 'Brief' };
+    const capabilities = { goal: true, composerActions: [action] };
     const script = await loadAgentLoopScript({ kind: 'source', source: 'export default () => 123;' }, {
       ...policy,
       importModule: async () => ({ default: run, capabilities }),
     });
     capabilities.goal = false;
-    expect(getLoadedScriptMetadata(script)?.capabilities).toEqual({ goal: true });
+    action.label = 'Changed';
+    expect(getLoadedScriptMetadata(script)?.capabilities).toEqual({
+      goal: true,
+      composerActions: [{ id: 'brief', kind: 'text', label: 'Brief' }],
+    });
     expect(run).not.toHaveBeenCalled();
   });
 
   it.each(['{ goal: "yes" }', '[]', '{ other: true }'])('rejects malformed capability export %s', async capabilities => {
     await expect(loadAgentLoopScript({ kind: 'source', source: 'export const capabilities = ' + capabilities + '; export default () => 1;' }, policy))
-      .rejects.toThrow('capabilities must be a plain');
+      .rejects.toThrow('Invalid agent workflow capabilities');
   });
 });

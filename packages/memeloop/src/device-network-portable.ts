@@ -37,3 +37,5 @@ export { decodeAttachmentBlobRpc } from './sync/attachmentRpcCodec.js';
 export * from './sync/chatSyncEngine.js';
 export * from './sync/peerNodeAdapter.js';
 export * from './sync/protocol.js';
+export * from './device-network/registeredDeviceRpc.js';
+export * from './device-network/workspaceImportRpc.js';

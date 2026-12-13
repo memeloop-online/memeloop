@@ -218,7 +218,6 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
       expect(tools).toContain('file.read');
       expect(tools).toContain('git');
       expect(tools).toContain('webFetch');
-      expect(tools).toContain('todo');
       expect(tools).toContain('summary');
     } finally {
       await mock.stop();

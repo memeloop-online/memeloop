@@ -33,6 +33,7 @@ describe('tryHandleImSlashCommand', () => {
     };
     const runtime: MemeLoopRuntime = {
       createAgent: vi.fn(),
+      continueConversation: vi.fn(),
       sendMessage: vi.fn(),
       retryTurn: vi.fn(),
       getRunStatus: vi.fn(),
@@ -68,6 +69,7 @@ describe('tryHandleImSlashCommand', () => {
       driver: { createAgent: vi.fn(), sendMessage: vi.fn() },
       runtime: {
         createAgent: vi.fn(),
+        continueConversation: vi.fn(),
         sendMessage: vi.fn(),
         retryTurn: vi.fn(),
         getRunStatus: vi.fn(),

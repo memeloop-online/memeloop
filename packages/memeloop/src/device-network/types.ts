@@ -181,6 +181,20 @@ export interface PairingSession {
   expiresAt: number;
 }
 
+export interface LocalPairedDeviceConnectionOptions {
+  /** Explicit peer-bound addresses to try without opening a new pairing session. */
+  multiaddrs: string[];
+  /** Previously persisted same-peer routes to retain after success; never dialed by this operation. */
+  retainedMultiaddrs?: string[];
+  signal?: AbortSignal;
+}
+
+export interface LocalPairedDeviceConnection {
+  peerId: string;
+  /** Actual authenticated successful address first, followed by retained pairing routes. */
+  multiaddrs: string[];
+}
+
 export interface LocalPairingRequestOptions {
   multiaddrs?: string[];
   /** Cancels dialing and the in-flight pairing frame exchange. */
@@ -244,8 +258,16 @@ export interface MemeLoopDuplexStream {
   signal?: AbortSignal;
 }
 
+/** Explicit host methods have method-only grant scope; Agent resource methods use their built-in contracts. */
+export interface DeviceRpcMethodRegistration {
+  method: string;
+  assertParameters(parameters: unknown): void;
+}
+
 export interface DeviceRpcHandlerInput {
   remotePeerId: string;
+  /** Authenticated connection address supplied by the transport, never request parameters. */
+  remoteMultiaddr?: string;
   method: string;
   parameters: unknown;
   presentedGrant?: DeviceConnectionGrant;
@@ -340,6 +362,8 @@ export interface DeviceNetworkService {
     peerId: string,
     options?: LocalPairingRequestOptions,
   ): Promise<PairingSession>;
+  /** Supported by transports that can verify a new route for an existing local pairing. Never creates trust. */
+  connectLocalPairedDevice?(peerId: string, options: LocalPairedDeviceConnectionOptions): Promise<LocalPairedDeviceConnection>;
   acceptPairing(sessionId: string): Promise<void>;
   rejectPairing(sessionId: string): Promise<void>;
   removeTrustedDevice(peerId: string): Promise<void>;

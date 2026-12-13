@@ -48,15 +48,15 @@ describe('prepareModelRequest', () => {
     const result = (id: string, name: string) => ({ type: 'tool-result' as const, toolCallId: id, toolName: name, result: 'done' });
     const history = [
       message('orphan', 'tool', [result('compacted-call', 'search')]),
-      message('partial', 'assistant', [{ type: 'text', text: 'working' }, call('mcp', 'mcp-ui_evaluate'), call('wiki', 'wiki-search'), call('todo', 'manage-todo')]),
+      message('partial', 'assistant', [{ type: 'text', text: 'working' }, call('mcp', 'mcp-ui_evaluate'), call('wiki', 'wiki-search'), call('operation', 'wiki-operation')]),
       message('partial-result', 'tool', [result('mcp', 'mcp-ui_evaluate')]),
       message('retry', 'user', [{ type: 'text', text: 'continue' }]),
       message('late-result', 'tool', [result('wiki', 'wiki-search')]),
       message('empty-batch', 'assistant', [call('missing', 'search')]),
       message('text-protocol', 'assistant', [{ type: 'text', text: '<tool>search</tool>' }]),
-      message('valid', 'assistant', [call('todo-1', 'manage-todo'), call('todo-2', 'manage-todo')]),
-      message('valid-results', 'tool', [result('todo-1', 'manage-todo'), result('todo-2', 'manage-todo')]),
-      message('duplicate-result', 'tool', [result('todo-1', 'manage-todo')]),
+      message('valid', 'assistant', [call('operation-1', 'wiki-operation'), call('operation-2', 'wiki-operation')]),
+      message('valid-results', 'tool', [result('operation-1', 'wiki-operation'), result('operation-2', 'wiki-operation')]),
+      message('duplicate-result', 'tool', [result('operation-1', 'wiki-operation')]),
     ];
     const original = structuredClone(history);
     const prepared = await prepareAgentModelRequest(context, definition, history, {
@@ -66,8 +66,8 @@ describe('prepareModelRequest', () => {
       inputText: 'next',
     });
     const parts = prepared.request.messages.flatMap<Extract<PortableLlmMessage['content'], unknown[]>[number]>(item => typeof item.content === 'string' ? [] : item.content);
-    expect(parts.filter(part => part.type === 'tool-call').map(part => part.toolCallId)).toEqual(['mcp', 'todo-1', 'todo-2']);
-    expect(parts.filter(part => part.type === 'tool-result').map(part => part.toolCallId)).toEqual(['mcp', 'todo-1', 'todo-2']);
+    expect(parts.filter(part => part.type === 'tool-call').map(part => part.toolCallId)).toEqual(['mcp', 'operation-1', 'operation-2']);
+    expect(parts.filter(part => part.type === 'tool-result').map(part => part.toolCallId)).toEqual(['mcp', 'operation-1', 'operation-2']);
     expect(parts).toContainEqual({ type: 'text', text: 'working' });
     expect(prepared.request.messages).toContainEqual({ role: 'assistant', content: '<tool>search</tool>' });
     expect(prepared.provenance.map(item => item.messageId).filter(Boolean)).toEqual([
@@ -143,6 +143,27 @@ describe('prepareModelRequest', () => {
       expect(prepared.provenance[index]).toMatchObject({ source: 'prompt', promptPath: [{ id: 'builtin:goal', caption: 'Goal' }] });
       expect(prepared.request.messages.filter(message => message.role === 'user')).toEqual([{ role: 'user', content: 'Verify the deliverable' }]);
       expect(prepared.request.tools).toEqual([expect.objectContaining({ name: 'goal', inputSchema: expect.objectContaining({ required: ['action'] }) })]);
+      history.push({
+        ...history[0],
+        messageId: 'inbox:delivery',
+        turnId: 'inbox:delivery',
+        content: 'Another conversation has news',
+        parts: [{ type: 'text', text: 'Another conversation has news' }],
+        metadata: {
+          conversationInbox: {
+            batchId: 'batch',
+            references: [{
+              sourceConversationId: 'source',
+              sourceTitle: 'Source',
+              messages: [{ messageId: 'source-message', author: 'assistant', preview: 'Another conversation has news' }],
+            }],
+          },
+        },
+      });
+      const withInbox = await prepareAgentModelRequest(context, definition, history, options);
+      expect(withInbox.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(true);
+      expect(withInbox.request.tools?.some(tool => tool.name === 'goal')).toBe(true);
+      expect(JSON.stringify(withInbox.request.messages.at(-1))).toContain('source-message');
       const draft = await prepareAgentModelRequest(context, definition, history, { ...options, inputText: 'Manual draft' });
       expect(draft.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(false);
       expect(draft.request.tools?.some(tool => tool.name === 'goal') ?? false).toBe(false);
