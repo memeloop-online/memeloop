@@ -94,6 +94,54 @@ describe('GoalCoordinator', () => {
     expect(f.runtime.sendMessage).not.toHaveBeenCalled();
   });
 
+  it('uses the admitted workflow template and schedule, including the retry cap', async () => {
+    const policy = { continuationMessage: 'Round {round}: {objective}', continuationDelayMs: 23, retryDelayMs: 7, maxRetryDelayMs: 10 };
+    const f = fixture(async () => ({ goal: true, goalPolicy: policy }));
+    await f.coordinator.start({ conversationId: 'chat', definitionId: 'agent', objective: 'Verify {round} $&' });
+    await vi.advanceTimersByTimeAsync(0);
+    const first = (await f.current()).pendingRound!;
+    expect(first.message).toBe('Round 1: Verify {round} $&');
+    f.finish(first.runId!);
+    await vi.advanceTimersByTimeAsync(22);
+    expect(f.runtime.sendMessage).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await f.current()).pendingRound?.message).toBe('Round 2: Verify {round} $&');
+    for (const delay of [7, 10]) {
+      const runId = (await f.current()).pendingRound!.runId!;
+      f.records.set(runId, {
+        ...f.records.get(runId)!,
+        error: createAgentRunError({ code: 'RATE_LIMITED', messageKey: 'agent.run.error.rateLimited', retryable: true }),
+      });
+      f.finish(runId, 'failed');
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect((await f.current()).pendingRound).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await f.current()).pendingRound?.runId).toBeDefined();
+    }
+    expect(f.runtime.sendMessage).toHaveBeenCalledTimes(4);
+    f.coordinator.dispose();
+  });
+
+  it('does not infer goal support from other workflow declarations', async () => {
+    const f = fixture(async () => ({ inbox: true }));
+    await expect(f.start()).rejects.toThrow('goal_workflow_unsupported');
+    expect(await f.current()).toBeNull();
+  });
+
+  it('inherits the bundled policy when a legacy script declares only goal support', async () => {
+    const f = fixture(async () => ({ goal: true }));
+    await f.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = (await f.current()).pendingRound!;
+    expect(first.message).toBe('Verify the deliverable');
+    f.finish(first.runId!);
+    await vi.advanceTimersByTimeAsync(249);
+    expect(f.runtime.sendMessage).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.runtime.sendMessage).toHaveBeenCalledTimes(2);
+    f.coordinator.dispose();
+  });
+
   it('rechecks the stored workflow on resume while preserving read, pause and completion', async () => {
     const supportsGoal = vi.fn(async () => true);
     const f = fixture(supportsGoal);

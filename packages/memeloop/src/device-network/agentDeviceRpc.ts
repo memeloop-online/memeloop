@@ -316,6 +316,8 @@ export interface AgentDeviceRpcSendRequest {
   turnId: string;
   conversationId: string;
   message: string;
+  /** Opaque workflow mode ID; only the execution host interprets it. */
+  sendMode?: string;
   definitionId?: string;
   /** Local-event payload only; the server allocates origin sequence and Lamport identity. */
   userMessage?: AgentDeviceRpcPendingUserMessage;
@@ -854,7 +856,7 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
       optionalIdentifier(record.conversationId, 'request.conversationId');
       return;
     case AGENT_DEVICE_RPC_METHODS.send:
-      assertOnlyKeys(record, ['requestId', 'turnId', 'conversationId', 'message', 'definitionId', 'userMessage'], 'request');
+      assertOnlyKeys(record, ['requestId', 'turnId', 'conversationId', 'message', 'sendMode', 'definitionId', 'userMessage'], 'request');
       assertSendRequest(record, false);
       return;
     case AGENT_DEVICE_RPC_METHODS.continueConversation:
@@ -868,6 +870,7 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
         'turnId',
         'conversationId',
         'message',
+        'sendMode',
         'definitionId',
         'userMessage',
         'conversation',
@@ -1730,6 +1733,7 @@ function assertSendRequest(record: Record<string, unknown>, requireDefinition: b
   assertIdentifier(record.turnId, 'request.turnId');
   assertIdentifier(record.conversationId, 'request.conversationId');
   if (typeof record.message !== 'string') fail('request.message');
+  optionalIdentifier(record.sendMode, 'request.sendMode');
   if (requireDefinition) assertIdentifier(record.definitionId, 'request.definitionId');
   else optionalIdentifier(record.definitionId, 'request.definitionId');
   if (record.userMessage !== undefined) {

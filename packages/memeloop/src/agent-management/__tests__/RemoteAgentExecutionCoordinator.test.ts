@@ -103,6 +103,92 @@ describe('RemoteAgentExecutionCoordinator', () => {
     expect(starts).toEqual(['turn-1', 'turn-other', 'turn-2']);
   });
 
+  it('admits sends in order without waiting for terminal polling, and fences destructive mutations', async () => {
+    const admission = deferred<undefined>();
+    const terminal = deferred<{ runId: string }>();
+    const started = deferred<undefined>();
+    const signals: AbortSignal[] = [];
+    const injected = ports({
+      allowConcurrentSends: true,
+      executeLocal: async (request, options) => {
+        signals.push(options.signal);
+        if (request.sendMode === 'custom') return { runId: 'second' };
+        started.resolve(undefined);
+        await admission.promise;
+        options.onRunAccepted?.();
+        options.onRunAccepted?.();
+        return terminal.promise;
+      },
+    });
+    const coordinator = new RemoteAgentExecutionCoordinator(injected);
+    const target = { kind: 'local' } as const;
+    const onRunAccepted = vi.fn();
+    const first = coordinator.execute({ target, provenance: provenance(), message: 'one' }, { onRunAccepted });
+    const second = coordinator.execute({
+      target,
+      provenance: { ...provenance(), requestId: 'another', turnId: 'another' },
+      message: 'two',
+      sendMode: 'custom',
+    });
+    const deletion = coordinator.delete({ target, provenance: provenance() });
+    await started.promise;
+    expect(signals).toHaveLength(1);
+    admission.resolve(undefined);
+    await expect(second).resolves.toMatchObject({ runId: 'second' });
+    expect(onRunAccepted).toHaveBeenCalledTimes(1);
+    expect(injected.deleteLocal).not.toHaveBeenCalled();
+    expect(coordinator.getSnapshot('conversation-1')).toMatchObject({ status: 'running', provenance: provenance() });
+    await coordinator.cancel({ target, provenance: provenance() });
+    expect(injected.cancelLocal).toHaveBeenCalledTimes(1);
+    expect(signals.every(signal => !signal.aborted)).toBe(true);
+    terminal.resolve({ runId: 'first' });
+    await expect(first).resolves.toMatchObject({ runId: 'first' });
+    await expect(deletion).resolves.toMatchObject({ ok: true });
+  });
+
+  it('releases failed admissions and fences every overlapping observer on target change', async () => {
+    const secondStarted = deferred<undefined>();
+    const terminal = deferred<{ runId: string }>();
+    const signals: AbortSignal[] = [];
+    const coordinator = new RemoteAgentExecutionCoordinator(ports({
+      allowConcurrentSends: true,
+      executeLocal: async (request, options) => {
+        if (request.message === 'failed') throw new Error('port rejected');
+        signals.push(options.signal);
+        options.onRunAccepted?.();
+        if (signals.length === 2) secondStarted.resolve(undefined);
+        return terminal.promise;
+      },
+    }));
+    const send = (message: string) =>
+      coordinator.execute({
+        target: { kind: 'local' },
+        provenance: { ...provenance(), turnId: message, requestId: message },
+        message,
+      });
+    const failed = send('failed');
+    const first = send('first');
+    const second = send('second');
+    await expect(failed).rejects.toMatchObject({ code: 'PORT_FAILURE' });
+    await secondStarted.promise;
+    coordinator.switchTarget('conversation-1', { kind: 'remote', peerId: 'new' });
+    expect(signals.every(signal => signal.aborted)).toBe(true);
+    terminal.resolve({ runId: 'stale' });
+    await expect(first).rejects.toMatchObject({ code: 'STALE_OPERATION' });
+    await expect(second).rejects.toMatchObject({ code: 'STALE_OPERATION' });
+    expect(coordinator.getSnapshot('conversation-1')).toMatchObject({ status: 'idle', executionPeerId: 'new' });
+  });
+
+  it('rejects invalid workflow IDs without handing them to the host', () => {
+    const injected = ports();
+    const coordinator = new RemoteAgentExecutionCoordinator(injected);
+    for (const sendMode of ['', ' padded ', 'bad\nmode', 'x'.repeat(513)]) {
+      expect(() => coordinator.execute({ target: { kind: 'local' }, provenance: provenance(), message: 'hi', sendMode }))
+        .toThrowError(expect.objectContaining({ code: 'INVALID_PROVENANCE' }));
+    }
+    expect(injected.executeLocal).not.toHaveBeenCalled();
+  });
+
   it('does not sync failed remote work and publishes a typed port failure', async () => {
     const injected = ports({ executeRemote: vi.fn().mockRejectedValue(new Error('secret upstream body')) });
     const coordinator = new RemoteAgentExecutionCoordinator(injected);

@@ -19,6 +19,7 @@ export interface RemoteAgentExecuteRequest {
   readonly target: RemoteAgentExecutionTarget;
   readonly provenance: RemoteAgentExecutionProvenance;
   readonly message: string;
+  readonly sendMode?: string;
   /** Lazy portable descriptor; the coordinator never reads attachment bytes. */
   readonly attachment?: AgentAttachmentInput;
   /** Bounded immutable metadata for host-native TiddlyWiki attachment resolution. */
@@ -44,6 +45,8 @@ export interface RemoteAgentCancelRequest {
 
 export interface RemoteAgentExecutionCallOptions {
   readonly signal: AbortSignal;
+  /** Execute ports signal durable admission before waiting for terminal status. */
+  readonly onRunAccepted?: () => void;
 }
 
 export interface RemoteAgentExecutionResult {
@@ -125,6 +128,8 @@ type CancelPort = (
 
 export interface RemoteAgentExecutionCoordinatorOptions {
   readonly localPeerId: string;
+  /** Host tracks accepted runs separately and delegates scheduling to the execution runtime. */
+  readonly allowConcurrentSends?: boolean;
   readonly executeLocal: ExecutePort;
   readonly executeRemote: ExecutePort;
   readonly cancelLocal: CancelPort;
@@ -162,6 +167,13 @@ interface ActiveOperation {
   cleanupCallerSignal(): void;
 }
 
+interface ConversationQueue {
+  readonly terminal: Promise<void>;
+  readonly admission?: Promise<void>;
+  readonly target: RemoteAgentExecutionTarget;
+  readonly generation: number;
+}
+
 interface RetryLedgerEntry {
   readonly fingerprint: string;
   readonly conversationId: string;
@@ -191,15 +203,16 @@ export const REMOTE_AGENT_EXECUTION_LIMITS = Object.freeze(
  * Portable operation coordinator shared by Desktop, App, and Mobile.
  *
  * It deliberately owns no device cache, UI state, messages, or run polling.
- * Host ports wait for terminal execution. Operations are serialized per
- * conversation; target changes and disposal fence stale async completions.
+ * Host ports wait for terminal execution. Opted-in hosts can admit another
+ * send once its predecessor is accepted; other mutations wait for all runs.
+ * Target changes and disposal fence stale async completions.
  */
 export class RemoteAgentExecutionCoordinator {
   private readonly listeners = new Set<(snapshot: RemoteAgentExecutionSnapshot) => void>();
   private readonly snapshots = new Map<string, RemoteAgentExecutionSnapshot>();
   private readonly generations = new Map<string, number>();
-  private readonly active = new Map<string, ActiveOperation>();
-  private readonly queues = new Map<string, Promise<void>>();
+  private readonly active = new Map<string, Set<ActiveOperation>>();
+  private readonly queues = new Map<string, ConversationQueue>();
   private readonly retryLedger = new Map<string, RetryLedgerEntry>();
   private readonly conversationLru = new Map<string, true>();
   private readonly stoppedConversations = new Set<string>();
@@ -255,10 +268,26 @@ export class RemoteAgentExecutionCoordinator {
     return () => this.listeners.delete(listener);
   }
 
-  execute(request: RemoteAgentExecuteRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteAgentExecutionResult> {
+  execute(
+    request: RemoteAgentExecuteRequest,
+    options: { signal?: AbortSignal; onRunAccepted?: () => void } = {},
+  ): Promise<RemoteAgentExecutionResult> {
     const validated = validateExecuteRequest(request);
-    return this.enqueue(validated.provenance.conversationId, 'execute', validated.target, validated.provenance, options.signal, async signal => {
-      const result = await this.dispatchExecute(validated, signal);
+    return this.enqueue(validated.provenance.conversationId, 'execute', validated.target, validated.provenance, options.signal, async (signal, admit) => {
+      let accepted = false;
+      const onRunAccepted = () => {
+        if (accepted || signal.aborted) return;
+        accepted = true;
+        admit();
+        try {
+          options.onRunAccepted?.();
+        } catch (error) {
+          this.reportListenerError(error);
+        }
+      };
+      const port = this.portForTarget(validated.target, this.options.executeLocal, this.options.executeRemote);
+      const result = await port(validated, { signal, onRunAccepted });
+      onRunAccepted();
       const synchronization = await this.syncSuccessfulRemote(validated.target, validated.provenance.conversationId, signal);
       return operationOutcome(
         Object.freeze({ ...result, synchronization: synchronization.state }),
@@ -321,13 +350,16 @@ export class RemoteAgentExecutionCoordinator {
     });
   }
 
-  /** Cancel active work immediately; the fenced operation can no longer publish. */
+  /** Cancel active work immediately. Concurrent hosts own run selection and observe its terminal status. */
   async cancel(request: RemoteAgentCancelRequest, options: { signal?: AbortSignal } = {}): Promise<void> {
     const validated = validateCancelRequest(request);
     this.assertUsable();
     const conversationId = validated.provenance.conversationId;
-    const generation = this.bumpGeneration(conversationId);
-    this.abortActive(conversationId, new RemoteAgentExecutionError('CANCELLED', false));
+    // The execution host selects the working run. Its other accepted sends
+    // must retain both their polling signals and their position in the queue.
+    const concurrent = this.options.allowConcurrentSends;
+    const generation = concurrent ? this.currentGeneration(conversationId) : this.bumpGeneration(conversationId);
+    if (!concurrent) this.abortActive(conversationId, new RemoteAgentExecutionError('CANCELLED', false));
     const linked = linkSignals(this.lifetime.signal, options.signal);
     this.publish(conversationId, {
       generation,
@@ -347,6 +379,10 @@ export class RemoteAgentExecutionCoordinator {
         validated.provenance.conversationId,
         linked.signal,
       );
+      linked.signal.throwIfAborted();
+      if (this.currentGeneration(conversationId) !== generation) {
+        throw new RemoteAgentExecutionError('STALE_OPERATION', false);
+      }
       this.publish(conversationId, {
         generation,
         status: synchronization.state === 'degraded' ? 'degraded' : 'cancelled',
@@ -371,6 +407,7 @@ export class RemoteAgentExecutionCoordinator {
       throw normalized;
     } finally {
       linked.cleanup();
+      if (concurrent) this.publishRemainingRun(conversationId, generation);
     }
   }
 
@@ -441,19 +478,41 @@ export class RemoteAgentExecutionCoordinator {
     target: RemoteAgentExecutionTarget,
     provenance: RemoteAgentExecutionProvenance,
     callerSignal: AbortSignal | undefined,
-    invoke: (signal: AbortSignal) => Promise<OperationOutcome<Result>>,
+    invoke: (signal: AbortSignal, admit: () => void) => Promise<OperationOutcome<Result>>,
   ): Promise<Result> {
     this.assertUsable();
     this.stoppedConversations.delete(conversationId);
     const generation = this.currentGeneration(conversationId);
     this.publish(conversationId, { generation, status: 'queued', target, operation, provenance });
-    const previous = this.queues.get(conversationId) ?? Promise.resolve();
+    const previous = this.queues.get(conversationId);
+    const concurrent = this.options.allowConcurrentSends && operation === 'execute';
+    const sameTarget = previous?.target.kind === target.kind &&
+      (target.kind === 'local' || (previous.target.kind === 'remote' && previous.target.peerId === target.peerId));
+    const waitFor = concurrent && sameTarget && previous?.generation === generation && previous.admission
+      ? previous.admission
+      : previous?.terminal ?? Promise.resolve();
+    let admit = () => {};
+    const admission = concurrent
+      ? new Promise<void>(resolve => {
+        admit = resolve;
+      })
+      : undefined;
     let release!: () => void;
-    const tail = new Promise<void>(resolve => {
+    const done = new Promise<void>(resolve => {
       release = resolve;
     });
+    // A later send can finish first (e.g. a supplement). Deletion, retry and
+    // switching peers still wait for the entire preceding batch to settle.
+    const terminal = previous && concurrent ? Promise.all([previous.terminal, done]).then(() => {}) : done;
+    const tail = { target, generation, terminal, admission };
     this.queues.set(conversationId, tail);
-    const result = previous.catch(() => undefined).then(async () => {
+    void terminal.then(() => {
+      if (this.queues.get(conversationId) === tail) this.queues.delete(conversationId);
+      if (this.stoppedConversations.has(conversationId) && !this.queues.has(conversationId)) {
+        this.generations.delete(conversationId);
+      }
+    });
+    const result = waitFor.then(async () => {
       if (this.disposed) throw new RemoteAgentExecutionError('DISPOSED', false);
       if (generation !== this.currentGeneration(conversationId)) {
         throw new RemoteAgentExecutionError('STALE_OPERATION', false);
@@ -470,13 +529,15 @@ export class RemoteAgentExecutionCoordinator {
           linked.cleanup();
         },
       };
-      this.active.set(conversationId, active);
+      const operations = this.active.get(conversationId) ?? new Set<ActiveOperation>();
+      operations.add(active);
+      this.active.set(conversationId, operations);
       this.publish(conversationId, { generation, status: 'running', target, operation, provenance });
       try {
         controller.signal.throwIfAborted();
-        const outcome = await invoke(controller.signal);
+        const outcome = await invoke(controller.signal, admit);
         controller.signal.throwIfAborted();
-        if (this.active.get(conversationId) !== active || generation !== this.currentGeneration(conversationId)) {
+        if (!operations.has(active) || generation !== this.currentGeneration(conversationId)) {
           throw new RemoteAgentExecutionError('STALE_OPERATION', false);
         }
         this.publish(conversationId, {
@@ -491,7 +552,7 @@ export class RemoteAgentExecutionCoordinator {
         return outcome.value;
       } catch (error) {
         const normalized = normalizeOperationError(error, controller.signal);
-        if (this.active.get(conversationId) === active && generation === this.currentGeneration(conversationId)) {
+        if (operations.has(active) && generation === this.currentGeneration(conversationId)) {
           this.publish(conversationId, {
             generation,
             status: normalized.code === 'CANCELLED' ? 'cancelled' : 'failed',
@@ -504,20 +565,23 @@ export class RemoteAgentExecutionCoordinator {
         throw normalized;
       } finally {
         active.cleanupCallerSignal();
-        if (this.active.get(conversationId) === active) this.active.delete(conversationId);
+        if (operations.delete(active)) {
+          if (!operations.size) this.active.delete(conversationId);
+          else this.publishRemainingRun(conversationId, generation);
+        }
       }
     }).finally(() => {
+      admit();
       release();
-      if (this.queues.get(conversationId) === tail) this.queues.delete(conversationId);
-      if (this.stoppedConversations.has(conversationId) && !this.queues.has(conversationId)) {
-        this.generations.delete(conversationId);
-      }
     });
     return result;
   }
 
-  private dispatchExecute(request: RemoteAgentExecuteRequest, signal: AbortSignal) {
-    return this.portForTarget(request.target, this.options.executeLocal, this.options.executeRemote)(request, { signal });
+  private publishRemainingRun(conversationId: string, generation: number): void {
+    const remaining = this.active.get(conversationId)?.values().next().value;
+    if (!remaining || remaining.generation !== generation || generation !== this.currentGeneration(conversationId)) return;
+    const { target, operation, provenance } = remaining;
+    this.publish(conversationId, { generation, status: 'running', target, operation, provenance });
   }
 
   private dispatchRetry(request: RemoteAgentRetryRequest, signal: AbortSignal) {
@@ -569,11 +633,14 @@ export class RemoteAgentExecutionCoordinator {
   }
 
   private abortActive(conversationId: string, reason: RemoteAgentExecutionError): void {
-    const active = this.active.get(conversationId);
-    if (!active) return;
+    const operations = this.active.get(conversationId);
+    if (!operations) return;
     this.active.delete(conversationId);
-    if (!active.controller.signal.aborted) active.controller.abort(reason);
-    active.cleanupCallerSignal();
+    for (const active of operations) {
+      if (!active.controller.signal.aborted) active.controller.abort(reason);
+      active.cleanupCallerSignal();
+    }
+    operations.clear();
   }
 
   private publish(
@@ -595,12 +662,16 @@ export class RemoteAgentExecutionCoordinator {
       try {
         listener(snapshot);
       } catch (error) {
-        try {
-          this.options.onListenerError?.(error);
-        } catch (observerError) {
-          this.options.onListenerErrorFailure?.(observerError);
-        }
+        this.reportListenerError(error);
       }
+    }
+  }
+
+  private reportListenerError(error: unknown): void {
+    try {
+      this.options.onListenerError?.(error);
+    } catch (observerError) {
+      this.options.onListenerErrorFailure?.(observerError);
     }
   }
 
@@ -646,7 +717,7 @@ function validateExecuteRequest(request: RemoteAgentExecuteRequest): RemoteAgent
   const descriptors = readExactDataRecord(
     request,
     ['target', 'provenance', 'message'],
-    ['attachment', 'wikiTiddlers'],
+    ['attachment', 'wikiTiddlers', 'sendMode'],
     'INVALID_PROVENANCE',
   );
   const target = validateTarget(readDataValue(descriptors, 'target', 'INVALID_TARGET') as RemoteAgentExecutionTarget);
@@ -654,6 +725,8 @@ function validateExecuteRequest(request: RemoteAgentExecuteRequest): RemoteAgent
     readDataValue(descriptors, 'provenance', 'INVALID_PROVENANCE') as RemoteAgentExecutionProvenance,
   );
   const message = readDataValue(descriptors, 'message', 'INVALID_PROVENANCE');
+  const sendMode = readOptionalDataValue(descriptors, 'sendMode', 'INVALID_PROVENANCE');
+  if (sendMode !== undefined) assertIdentifier(sendMode, 'INVALID_PROVENANCE');
   const attachmentValue = readOptionalDataValue(descriptors, 'attachment', 'INVALID_PROVENANCE');
   const wikiTiddlersValue = readOptionalDataValue(descriptors, 'wikiTiddlers', 'INVALID_PROVENANCE');
   try {
@@ -676,6 +749,7 @@ function validateExecuteRequest(request: RemoteAgentExecuteRequest): RemoteAgent
     target,
     provenance,
     message,
+    ...(sendMode === undefined ? {} : { sendMode }),
     ...(attachment === undefined ? {} : { attachment }),
     ...(wikiTiddlers === undefined ? {} : { wikiTiddlers }),
   });

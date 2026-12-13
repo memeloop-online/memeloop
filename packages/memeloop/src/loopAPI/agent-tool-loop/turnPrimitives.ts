@@ -12,15 +12,16 @@ import { assertPendingAgentUserMessageWithinLimits, normalizeAgentUserMessageFor
 import type { AgentStopData } from '../hooks/types.js';
 import type { AgentLoopInput, AgentLoopStep } from '../types.js';
 import type { AgentToolLoopIterationGenerator, AgentToolLoopState, AgentToolLoopTurnStartResult } from './contracts.js';
-import { loadAgentExecutionModelContext, prepareLoadedAgentExecutionModelRequest } from './executionModelContext.js';
+import { loadAgentExecutionModelContext } from './executionModelContext.js';
 import { streamLlm } from './llmStream.js';
 import { appendLocalMessageEvent, requireLocalNodeId } from './localMessageEvent.js';
 import { inferDefinitionId, resolveAgentDefinitionModel } from './modelMessages.js';
 import { NativeModelStreamAccumulator, type NativeModelTransientStreamSnapshot } from './nativeStreamAccumulator.js';
-import { runRegistryToolCalls } from './toolCallRunner.js';
+import { persistToolResult, runRegistryToolCalls } from './toolCallRunner.js';
 import { createToolProgressGuardState, evaluateToolProgressGuard, fingerprintToolCalls, observeToolProgress } from './toolProgressGuard.js';
 import { createToolScriptExecutor } from './toolScriptExecution.js';
 import { gateToolCallsWithPreToolUse, normalizePendingToolCalls } from './toolUseGate.js';
+import { loadWorkflowModelContext, prepareWorkflowModelRequest } from './workflowCompaction.js';
 
 function checkpointFailure(cause: unknown, retryable: boolean): AgentRunFailure {
   const failure = new AgentRunFailure(createAgentRunError({
@@ -253,7 +254,7 @@ export async function fingerprintPluginToolCalls(
   return fingerprintToolCalls(calls);
 }
 
-async function blockRepeatedPluginToolCalls(
+async function evaluateBatchProgress(
   context: AgentFrameworkContext,
   input: AgentLoopInput,
   state: AgentToolLoopState,
@@ -269,49 +270,13 @@ async function blockRepeatedPluginToolCalls(
       signal: input.signal,
     });
   }
-  const decision = await evaluateToolProgressGuard(state.toolProgressGuard, calls, {
+  return evaluateToolProgressGuard(state.toolProgressGuard, calls, {
+    decide: state.toolProgress,
     exactRepeatThreshold: context.agentToolLoop?.doomLoopThreshold,
     sameToolWithoutProgressThreshold: context.agentToolLoop?.doomLoopSameToolThreshold,
     sha256Hex: context.sha256Hex,
     signal: input.signal,
   });
-  if (!decision.blocked) {
-    return decision;
-  }
-
-  const message = `${decision.message} Change the arguments or approach before trying again.`;
-  const firstCall = calls[0];
-  if (!firstCall.toolCallId) throw new Error('Doom-loop tool result requires a toolCallId');
-  const turnId = input.userMessage?.turnId ?? input.userMessage?.messageId;
-  if (!turnId) throw new Error('Tool result requires a user-rooted turnId');
-  const toolMessage = await appendLocalMessageEvent(context, {
-    conversationId: input.conversationId,
-    message: {
-      messageId: `${input.conversationId}:t:doom-loop:${input.runId ?? turnId}:${state.iteration}`,
-      turnId,
-      role: 'tool',
-      content: message,
-      parts: [
-        {
-          type: 'tool-result',
-          toolCallId: firstCall.toolCallId,
-          toolName: firstCall.toolId,
-          parameters: firstCall.parameters,
-          result: message,
-          isError: true,
-        },
-      ],
-      metadata: {
-        isToolResult: true,
-        isError: true,
-        toolId: firstCall.toolId,
-        toolParameters: firstCall.parameters,
-        doomLoopBlocked: true,
-      },
-    },
-  });
-  hookContext.agent.messages.push(toolMessage);
-  return { blocked: true, message };
 }
 
 export function createAgentToolLoopState(): AgentToolLoopState {
@@ -531,7 +496,12 @@ export async function* runAgentToolLoopIteration(
   }
 
   const historySignal = input.signal ?? new AbortController().signal;
-  const executionModelContext = await loadAgentExecutionModelContext(context, {
+  await input.takePendingInput?.();
+  const compactFirst = iteration === 1 && input.compactFirst === true;
+  const executionModelContext = await loadWorkflowModelContext(context, {
+    policy: state.compaction,
+    compactFirst,
+    pendingMessageId: input.persistedUserMessage?.messageId ?? input.userMessage?.messageId,
     conversationId: input.conversationId,
     signal: historySignal,
     definitionId: state.definitionId ?? definition.id,
@@ -639,13 +609,15 @@ export async function* runAgentToolLoopIteration(
   // Prompt plugins may inspect the live agent (for example Desktop's
   // persistent goal tool). Give prompt concatenation the same enriched
   // context used by response hooks instead of the host-only base context.
-  const { prepared } = await prepareLoadedAgentExecutionModelRequest(
+  const { prepared } = await prepareWorkflowModelRequest(
     hookContext,
     { ...executionModelContext, messages: history },
     {
       conversationId: input.conversationId,
       stream: true,
       signal: historySignal,
+      policy: state.compaction,
+      compactFirst,
     },
   );
   // Include the iteration so rounds started within the same millisecond keep
@@ -810,27 +782,26 @@ export async function* runAgentToolLoopIteration(
   input.signal?.throwIfAborted();
   updateAssistantView(assistantMessage);
 
-  if (hasPlugins && frameworkConfig) {
-    const doomLoop = await blockRepeatedPluginToolCalls(context, input, state, calls, hookContext);
-    if (doomLoop.blocked) {
-      yield {
-        type: 'tool',
-        data: {
-          toolId: calls[0].toolId,
-          parameters: calls[0].parameters,
-          parallel,
-          result: doomLoop.message,
-          isError: true,
-        },
-      };
-      yield finishAgentToolLoopThinking(state, 'error', {
-        status: 'blocked',
-        conversationId: input.conversationId,
-        reason: doomLoop.message,
+  const progress = await evaluateBatchProgress(context, input, state, calls, hookContext);
+  if (progress.blocked) {
+    for (const [index, call] of calls.entries()) {
+      await persistToolResult(context, input.conversationId, assistantTurnId, `${input.runId ?? assistantTurnId}:${iteration}`, index, call, {
+        text: progress.message,
+        isError: true,
       });
-      return { action: 'stop', reason: 'error' };
     }
+    for (const call of calls) {
+      yield { type: 'tool', data: { toolId: call.toolId, parameters: call.parameters, parallel, result: progress.message, isError: true } };
+    }
+    yield finishAgentToolLoopThinking(state, 'error', {
+      status: 'blocked',
+      conversationId: input.conversationId,
+      reason: progress.message,
+    });
+    return { action: 'stop', reason: 'error' };
+  }
 
+  if (hasPlugins && frameworkConfig) {
     const { hooks } = await createHooksWithPlugins(
       frameworkConfig as { plugins: Array<{ toolId: string }> },
       {
@@ -971,8 +942,6 @@ export async function* runAgentToolLoopIteration(
     calls: allowedCalls,
     parallel,
     recentToolCalls: state.recentToolCalls,
-    progressGuardState: state.toolProgressGuard,
-    guardAlreadyChecked: hasPlugins,
     signal: input.signal,
     runId: input.runId,
   });

@@ -2,6 +2,7 @@ import { type AppendMessage, type ThreadMessageLike, useExternalStoreRuntime } f
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { ConversationMessageListProjection } from 'memeloop';
+import { composerSendModes } from '../composer/sendModes.js';
 import { boundConversationMessageProjectionForDisplay } from '../displayBounds.js';
 import { isIncomingConversationMessage } from '../participants.js';
 import { boundedResidentMessages } from '../residentWindow.js';
@@ -66,7 +67,8 @@ export function useMemeLoopRuntime(
   reportOperationError?: (error: unknown, operation: MemeLoopChatOperation) => void,
   clearOperationError?: () => void,
 ) {
-  const [submission, setSubmission] = useState<{ generation: object; token: object }>();
+  const [submission, setSubmission] = useState<object>();
+  const submitting = useRef<object | undefined>(undefined);
   const activeConversation = useRef({ id: adapter.conversationId });
   if (activeConversation.current.id !== adapter.conversationId) activeConversation.current = { id: adapter.conversationId };
   const mounted = useRef(true);
@@ -76,57 +78,59 @@ export function useMemeLoopRuntime(
       mounted.current = false;
     };
   }, []);
-  const isSubmitting = submission?.generation === activeConversation.current;
+  const isSubmitting = submission === activeConversation.current;
   const attachmentsReference = useRef<PendingAttachments>({
     file: undefined,
     wikiTiddlers: [],
   });
 
-  const onNew = useCallback(
-    async (message: AppendMessage) => {
-      const text = message.content
-        .filter((part) => part.type === 'text')
-        .map((part) => part.text)
-        .join('\n');
-
+  // The assistant-ui composer does not know about host attachments or workflow
+  // delivery while running. Both its onNew bridge and our split button use this path.
+  const sendDraft = useCallback(
+    async (text: string, sendMode?: string) => {
       const pending = attachmentsReference.current;
-      const token = {};
       const generation = activeConversation.current;
+      if (submitting.current === generation) return false;
+      submitting.current = generation;
       const isCurrent = () => mounted.current && activeConversation.current === generation;
-      setSubmission({ generation, token });
+      setSubmission(generation);
       try {
         clearOperationError?.();
         const delivered = await pending.sendToMentionedConversations?.(text);
         if (!delivered) {
           await adapter.sendMessage({
             text,
+            ...(sendMode === undefined ? {} : { sendMode }),
             file: pending.file,
             wikiTiddlers: pending.wikiTiddlers.length > 0 ? pending.wikiTiddlers : undefined,
           });
         }
       } catch (error) {
-        // ExternalThread clears the composer optimistically before dispatch.
-        // Restore through the mounted composer bridge and keep attachments.
-        if (isCurrent()) {
-          pending.restoreComposerDraft?.(text);
-          reportOperationError?.(error, 'send-message');
-        }
-        return;
+        if (isCurrent()) reportOperationError?.(error, 'send-message');
+        return false;
       } finally {
-        if (mounted.current) setSubmission(current => current?.token === token ? undefined : current);
+        if (submitting.current === generation) submitting.current = undefined;
+        if (isCurrent()) setSubmission(undefined);
       }
 
-      // Clear pending attachments after a successful send.
-      if (!isCurrent()) return;
-      attachmentsReference.current = {
-        file: undefined,
-        wikiTiddlers: [],
-        restoreComposerDraft: pending.restoreComposerDraft,
-      };
-      if (pending.file || pending.wikiTiddlers.length > 0) pending.clearHostAttachments?.();
+      if (!isCurrent()) return false;
+      const latest = attachmentsReference.current;
+      if ((pending.file || pending.wikiTiddlers.length > 0) && latest.file === pending.file &&
+        latest.wikiTiddlers.length === pending.wikiTiddlers.length && latest.wikiTiddlers.every((item, index) => item === pending.wikiTiddlers[index])) {
+        pending.clearHostAttachments?.();
+      }
+      return true;
     },
     [adapter, clearOperationError, reportOperationError],
   );
+
+  const onNew = useCallback(async (message: AppendMessage) => {
+    const text = message.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
+    const generation = activeConversation.current;
+    const sent = await sendDraft(text, composerSendModes(adapter, '').primary?.id);
+    // ExternalThread clears the composer optimistically; the split button does not.
+    if (!sent && mounted.current && activeConversation.current === generation) attachmentsReference.current.restoreComposerDraft?.(text);
+  }, [adapter, sendDraft]);
 
   const onCancel = useCallback(async () => {
     try {
@@ -198,5 +202,5 @@ export function useMemeLoopRuntime(
     onReload,
   });
 
-  return { runtime, attachmentsRef: attachmentsReference, isSubmitting };
+  return { runtime, attachmentsRef: attachmentsReference, isSubmitting, sendDraft, cancelRun: onCancel };
 }

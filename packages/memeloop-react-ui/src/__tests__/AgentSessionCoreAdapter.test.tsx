@@ -100,6 +100,33 @@ function fakeTimelineController() {
 }
 
 describe('useAgentSessionCoreAdapter', () => {
+  it('forwards the selected mode through attachment mapping even when the active run is stopped', async () => {
+    const fake = fakeController();
+    const mapped = deferred<AgentAttachmentInput>();
+    const sendModes = [{ id: 'custom', label: 'Use next turn' }];
+    let chat!: WebMemeLoopChatAdapter;
+    function Consumer() {
+      chat = useAgentSessionChatAdapter({
+        conversationId: 'chat',
+        createId: () => 'id',
+        sendModes,
+        defaultSendMode: 'custom',
+        mapFile: () => mapped.promise,
+      });
+      return null;
+    }
+    render(<AgentSessionProvider controller={fake.controller}><Consumer /></AgentSessionProvider>);
+    expect(chat.sendModes).toBe(sendModes);
+    expect(chat.defaultSendMode).toBe('custom');
+    const sending = chat.sendMessage({ text: 'hello', file: new File(['x'], 'x.png'), sendMode: 'custom' });
+    await chat.cancel();
+    const attachment = {} as AgentAttachmentInput;
+    mapped.resolve(attachment);
+    await sending;
+    expect(fake.controller.cancel).toHaveBeenCalledTimes(1);
+    expect(fake.sendMessage).toHaveBeenCalledWith('hello', attachment, undefined, { sendMode: 'custom' });
+  });
+
   it('recovers a missing or stalled timeline page once per revision without an error retry loop', async () => {
     const fake = fakeController();
     const timeline = fakeTimelineController();

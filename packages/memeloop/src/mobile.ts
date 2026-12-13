@@ -42,6 +42,7 @@ export * from './llm/request.js';
 export * from './llm/response.js';
 export { BOUNDED_MODEL_CONTEXT_LIMITS, BoundedModelContextError, loadBoundedModelContext } from './loopAPI/agent-tool-loop/boundedModelContext.js';
 export type { BoundedModelContext, ContextCompactionWorkBudget, LoadBoundedModelContextOptions } from './loopAPI/agent-tool-loop/boundedModelContext.js';
+export { defaultWorkflowCapabilities } from './loopAPI/agent-tool-loop/defaultWorkflow.js';
 export { loadAgentExecutionModelContext, prepareAgentExecutionModelRequest, prepareLoadedAgentExecutionModelRequest } from './loopAPI/agent-tool-loop/executionModelContext.js';
 export type {
   AgentExecutionModelContext,
@@ -52,8 +53,10 @@ export type {
 } from './loopAPI/agent-tool-loop/executionModelContext.js';
 export { prepareAgentModelRequest } from './loopAPI/agent-tool-loop/modelMessages.js';
 export { resolveAgentToolLoopTerminalState, runAgentToolLoopTurn, type RunAgentToolLoopTurnCallbacks, type RunAgentToolLoopTurnResult } from './loopAPI/agent-tool-loop/runner.js';
+export type { WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 export { AgentLoopModuleImportUnavailableError } from './loopAPI/mobileAgentLoopModuleImporter.js';
 export type * from './loopAPI/types.js';
+export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
 export { getBuiltinLoopProfile, getBuiltinLoopProfiles } from './loopProfiles/loadBuiltins.js';
 export * from './loopProfiles/resolveCapabilities.js';
 export type * from './promptUtilities/types.js';
@@ -79,6 +82,7 @@ export {
   assertConversationMessageWindowResult,
   assertConversationTimelinePage,
   assertConversationTimelinePageEnvelope,
+  boundConversationMessageProjectionForList,
   boundConversationTimelineMessageEntry,
   buildConversationFullContentMessagePage,
   buildConversationMessagePage,
@@ -96,7 +100,6 @@ export {
   messageCursor,
   normalizeMessagePageLimit,
   projectConversationMessageForList,
-  boundConversationMessageProjectionForList,
   projectTransientConversationMessageForList,
   readConversationFullContentMessagePage,
   readConversationMessagePage,
@@ -153,8 +156,8 @@ export type { AttachmentImageToolHostOptions, ImageGenerationProviderInput } fro
 
 export { isConversationInboxDisabled } from './tools/defaultToolCapabilities.js';
 
-export * from './conversation/sqliteMessageDetail.js';
 export * from './conversation/messageDetail.js';
+export * from './conversation/sqliteMessageDetail.js';
 
 export * from './conversation/turnConclusion.js';
 

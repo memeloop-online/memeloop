@@ -2,28 +2,37 @@ import {
   assertCanonicalConversationEvent,
   buildCanonicalChatMessageParts,
   type ChatMessage,
-  type ConversationEventDraft,
   conversationEventToMessage,
   type ConversationMessageEvent,
   type ConversationMessagePayload,
   type ConversationTombstoneEvent,
   projectChatMessageParts,
 } from './conversation/index.js';
-import { domainSeparatedCanonicalJsonBytes } from './encoding/canonicalJson.js';
+import { ConversationRunQueue } from './conversationRunQueue.js';
+import { canonicalJsonString, domainSeparatedCanonicalJsonBytes } from './encoding/canonicalJson.js';
 import { type ResolvedAgentModelRoute, resolveExecutionModelRoute } from './llm/prepareModelRequest.js';
 
 import { AgentProfileRegistry } from './agent/agentProfileRegistry.js';
 import { appendLocalMessageEvent, requireLocalNodeId } from './loopAPI/agent-tool-loop/localMessageEvent.js';
+import { AgentRunInterrupted } from './loopAPI/agent-tool-loop/toolCallRunner.js';
 import { HookRegistry } from './loopAPI/hooks/registry.js';
 import { registerBuiltinLoops } from './loopAPI/plugins/builtinLoopsPlugin.js';
 import { registerBuiltinToolPlugins } from './loopAPI/plugins/builtinToolsPlugin.js';
-import { createAgentProfileRunner, createScriptRuntime, installRuntimePlugins, resolveDefinitionId, resolveLoopProfile } from './loopAPI/profileRunner.js';
+import {
+  createAgentProfileRunner,
+  createScriptRuntime,
+  installRuntimePlugins,
+  resolveAgentLoopCapabilities,
+  resolveDefinitionId,
+  resolveLoopProfile,
+} from './loopAPI/profileRunner.js';
 import { LoopRegistryImpl } from './loopAPI/registry.js';
 import { createScriptMessagePersistence } from './loopAPI/scriptMessagePersistence.js';
-import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep, LoopProfile, LoopScriptCheckpoint } from './loopAPI/types.js';
+import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep, LoopProfile, LoopScriptCheckpoint, WorkflowSettings } from './loopAPI/types.js';
+import { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
 import type { ControlLeaseIdentity } from './orchestration/controlStore.js';
 import { registerBuiltinPromptPlugins } from './promptUtilities/builtinPromptPlugins.js';
-import { agentRunErrorFromUnknown, AgentRunFailure, MemoryAgentRunStateStore } from './runState.js';
+import { agentRunErrorFromUnknown, AgentRunFailure, AgentRunRequestConflictError, MemoryAgentRunStateStore } from './runState.js';
 import type { AgentRunError, AgentRunExecutionLease, AgentRunRecord, AgentRunState, AgentRunStateStore } from './runState.js';
 import { safeErrorMessageFromUnknown } from './safeError.js';
 import {
@@ -53,6 +62,8 @@ export interface CreateAgentOptions {
 export interface SendMessageOptions {
   conversationId: string;
   message: string;
+  /** Optional one-shot ID from the effective workflow's sendModes. */
+  sendMode?: string;
   definitionId?: string;
   userMessage?: AgentLoopInput['userMessage'];
   /** Caller-stable idempotency key. Local callers may omit it to create a new run. */
@@ -84,7 +95,7 @@ export interface MemeLoopRunHandle {
   state: 'accepted';
 }
 
-export type MemeLoopRunStatus = AgentRunRecord;
+export type MemeLoopRunStatus = Omit<AgentRunRecord, 'pendingSend'>;
 
 export interface MemeLoopRetryTurnResult {
   handle: MemeLoopRunHandle;
@@ -352,7 +363,7 @@ export function createMemeLoopRuntime(
     throw new Error('executionLeaseMs must be a safe integer between 100 and 3600000');
   }
   const listeners = new Map<string, Set<(update: MemeLoopRuntimeUpdate) => void>>();
-  const runs = new Map<string, MemeLoopRunStatus>();
+  const runs = new Map<string, AgentRunRecord>();
   const runWrites = new Map<string, Promise<void>>();
   const runProcesses = new Map<string, Promise<void>>();
   const retryPersistence = new Map<
@@ -367,7 +378,10 @@ export function createMemeLoopRuntime(
     fingerprint: string;
     promise: Promise<MemeLoopRetryTurnResult>;
   }>();
-  const conversationRunQueues = new Map<string, Promise<void>>();
+  const conversationRunQueues = new ConversationRunQueue();
+  const pendingInterrupts = new Map<string, string>();
+  let sendOrder = 0;
+  const runWorkflowSettings = new Map<string, WorkflowSettings>();
   const runDrains = new Map<string, Promise<void>>();
   const runGenerators = new Map<string, AsyncIterator<AgentLoopStep>>();
   const runProfiles = new Map<string, LoopProfile>();
@@ -485,40 +499,47 @@ export function createMemeLoopRuntime(
 
   const recovery = (async (): Promise<void> => {
     const interrupted = await runStateStore.listActive();
+    const interruptTargets = new Map(interrupted.flatMap(record =>
+      record.pendingSend?.delivery === 'interrupt' && record.pendingSend.targetRunId
+        ? [[record.pendingSend.targetRunId, record] as const]
+        : []
+    ));
+    interrupted.sort((left, right) =>
+      Number(interruptTargets.has(right.runId)) - Number(interruptTargets.has(left.runId)) ||
+      Number(right.state === 'running') - Number(left.state === 'running') ||
+      Number(right.pendingSend?.delivery === 'interrupt') - Number(left.pendingSend?.delivery === 'interrupt') ||
+      left.acceptedAt - right.acceptedAt || (left.pendingSend?.order ?? 0) - (right.pendingSend?.order ?? 0)
+    );
     const now = Date.now();
     for (const record of interrupted) {
+      sendOrder = Math.max(sendOrder, record.pendingSend?.order ?? 0);
       try {
         if (await cancelInactiveGoalRecovery(record)) continue;
-        if (context.storage.getMessageById) {
-          const persistedUserMessage = await context.storage.getMessageById(
+        const persisted = await context.storage.getMessageById?.(record.conversationId, record.turnId);
+        if (persisted || (record.pendingSend && record.state !== 'running')) {
+          const userRoot = persisted ? assertRetryUserRoot(persisted, record.conversationId, record.turnId) : undefined;
+          const { resolvedProfile, resolvedModelRoute } = await resolveRunExecution(
             record.conversationId,
-            record.turnId,
+            record.definitionId,
+            record.requestId,
           );
-          if (persistedUserMessage) {
-            const userRoot = assertRetryUserRoot(
-              persistedUserMessage,
-              record.conversationId,
-              record.turnId,
-            );
-            const { resolvedProfile, resolvedModelRoute } = await resolveRunExecution(
-              record.conversationId,
-              record.definitionId,
-              record.requestId,
-            );
-            runs.set(record.runId, record);
-            if (resolvedProfile) runProfiles.set(record.runId, resolvedProfile);
-            if (resolvedModelRoute) runModelRoutes.set(record.runId, resolvedModelRoute);
-            scheduleRecoveredRun(record, {
-              conversationId: record.conversationId,
-              definitionId: record.definitionId,
-              message: userRoot.content,
-              requestPeerId: record.requestPeerId,
-              requestId: record.requestId,
-              turnId: record.turnId,
-              userMessage: createAtomicAgentRetryReplacementPayload(userRoot, record.turnId),
-            }, userRoot);
-            continue;
-          }
+          const interrupt = interruptTargets.get(record.runId);
+          if (interrupt?.conversationId === record.conversationId) pendingInterrupts.set(record.runId, interrupt.runId);
+          runs.set(record.runId, record);
+          if (resolvedProfile) runProfiles.set(record.runId, resolvedProfile);
+          if (resolvedModelRoute) runModelRoutes.set(record.runId, resolvedModelRoute);
+          scheduleAcceptedRun({
+            conversationId: record.conversationId,
+            runId: record.runId,
+            turnId: record.turnId,
+            requestId: record.requestId,
+            state: 'accepted',
+          }, {
+            conversationId: record.conversationId,
+            message: record.pendingSend?.message ?? userRoot!.content,
+            userMessage: record.pendingSend?.userMessage,
+          }, userRoot);
+          continue;
         }
       } catch (error) {
         context.logger?.warn?.(
@@ -686,6 +707,27 @@ export function createMemeLoopRuntime(
     return renewRunExecution(runId);
   }
 
+  /** Do not skip a fenced head on restart. The other owner may still be
+   * draining it, or its last lease may simply not have expired yet. */
+  async function acquireDispatch(runId: string): Promise<boolean> {
+    const signal = runAbortControllers.get(runId)?.signal;
+    while (!shuttingDown && !disposed && !signal?.aborted) {
+      if (await claimRunExecution(runId)) return true;
+      const run = await canonicalRun(runId);
+      if (!run || isTerminalState(run.state) || signal?.aborted) return false;
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, Math.min(1_000, Math.floor(executionLeaseMs / 3)));
+        signal?.addEventListener('abort', done, { once: true });
+      });
+    }
+    return false;
+  }
+
   async function releaseCheckpointExecutionLease(runId: string): Promise<void> {
     const fence = checkpointExecutionLeases.get(runId);
     checkpointExecutionLeases.delete(runId);
@@ -794,6 +836,7 @@ export function createMemeLoopRuntime(
     acknowledgedCheckpoints.clear();
     runGenerators.clear();
     runProfiles.clear();
+    runWorkflowSettings.clear();
     runModelRoutes.clear();
     runProcesses.clear();
     retryPersistence.clear();
@@ -801,6 +844,7 @@ export function createMemeLoopRuntime(
     runDrains.clear();
     runWrites.clear();
     conversationRunQueues.clear();
+    pendingInterrupts.clear();
     runs.clear();
     for (const resolve of operationDrainWaiters) cleanup(resolve);
     operationDrainWaiters.clear();
@@ -1002,9 +1046,11 @@ export function createMemeLoopRuntime(
     cleanupCheckpointsForRun(runId);
     releaseRunExecution(runId);
     runCancellation.delete(runId);
+    pendingInterrupts.delete(runId);
     runAbortControllers.delete(runId);
     runGenerators.delete(runId);
     runProfiles.delete(runId);
+    runWorkflowSettings.delete(runId);
     runModelRoutes.delete(runId);
     runWrites.delete(runId);
     if (run && !hasPendingConversationWork(run.conversationId)) {
@@ -1073,6 +1119,7 @@ export function createMemeLoopRuntime(
     requestPeerId: string;
     requestId: string;
     payloadDigest: string;
+    pendingSend?: AgentRunRecord['pendingSend'];
     retrySourceTurnId?: string;
   }
 
@@ -1156,6 +1203,7 @@ export function createMemeLoopRuntime(
         ...(state === 'cancelled' ? { cancelRequestedAt: now } : {}),
         ...(error !== undefined ? { error: agentRunErrorFromUnknown(error) } : {}),
       };
+      if (isTerminalState(state)) delete next.pendingSend;
       const transitioned = await persistRun(next, current.state, executionLease);
       if (transitioned) {
         runs.set(runId, next);
@@ -1274,12 +1322,15 @@ export function createMemeLoopRuntime(
     return task;
   }
 
-  function acceptedMessagePayload(
-    handle: MemeLoopRunHandle,
+  function prepareUserTurn(
+    turnId: string,
     options: SendMessageOptions,
-  ): ConversationMessagePayload {
+  ) {
     const host = options.userMessage;
-    const messageId = host?.messageId ?? handle.turnId;
+    const messageId = host?.messageId ?? turnId;
+    if (host?.originNodeId?.trim() && host.originNodeId.trim() !== localNodeId) {
+      throw new Error('PendingLocalChatMessage.originNodeId must match the local event allocator');
+    }
     const content = host?.content ?? options.message;
     const parts = buildCanonicalChatMessageParts({
       role: 'user',
@@ -1307,7 +1358,9 @@ export function createMemeLoopRuntime(
     if (host?.hidden !== undefined) payload.hidden = host.hidden;
     if (host?.duration !== undefined) payload.duration = host.duration;
     if (host?.metadata !== undefined) payload.metadata = host.metadata;
-    return payload;
+    const draft = { conversationId: options.conversationId, timestamp: host?.timestamp ?? Date.now(), message: payload };
+    assertPendingAgentUserMessageWithinLimits({ ...draft, originNodeId: localNodeId });
+    return draft;
   }
 
   async function persistAcceptedUserTurn(
@@ -1316,46 +1369,50 @@ export function createMemeLoopRuntime(
   ): Promise<ChatMessage | undefined> {
     const current = await canonicalRun(handle.runId);
     if (current?.state !== 'queued') return undefined;
-    const now = Date.now();
-    const localNodeId = requireLocalNodeId(context);
-    const host = options.userMessage;
-    const originNodeId = host?.originNodeId?.trim() || localNodeId;
-    if (originNodeId !== localNodeId) {
-      throw new Error('PendingLocalChatMessage.originNodeId must match the local event allocator');
-    }
-    const payload = acceptedMessagePayload(handle, options);
-    const messageDraft: ConversationEventDraft = {
-      kind: 'message',
-      eventId: payload.messageId,
-      conversationId: options.conversationId,
-      originNodeId: localNodeId,
-      timestamp: host?.timestamp ?? now,
-      message: payload,
+    return appendLocalMessageEvent(context, prepareUserTurn(handle.turnId, options));
+  }
+
+  function supplementOptions(options: SendMessageOptions, targetRunId: string): SendMessageOptions {
+    return {
+      ...options,
+      userMessage: {
+        ...options.userMessage,
+        metadata: { ...options.userMessage?.metadata, supplementToRunId: targetRunId },
+      },
     };
-    assertPendingAgentUserMessageWithinLimits({
-      conversationId: messageDraft.conversationId,
-      originNodeId: messageDraft.originNodeId,
-      timestamp: messageDraft.timestamp,
-      message: payload,
-    });
-    return appendLocalMessageEvent(context, {
-      conversationId: options.conversationId,
-      timestamp: messageDraft.timestamp,
-      message: payload,
-    });
+  }
+
+  /** A caller may reference an inbox/goal/branch root that already exists.
+   * It may not silently replace a different draft with whatever owns its ID. */
+  function assertMatchingUserRoot(root: ChatMessage, options: SendMessageOptions, targetRunId?: string): void {
+    if (root.content !== options.message) throw new Error('send_turn_payload_conflict');
+    const host = options.userMessage;
+    if (!host) return;
+    for (const key of ['content', 'parts', 'attachments', 'detailRef', 'metadata', 'toolCalls', 'reasoning_content', 'contentType', 'hidden', 'duration'] as const) {
+      if (host[key] === undefined) continue;
+      let actual = root[key];
+      if (key === 'metadata' && targetRunId && root.metadata?.supplementToRunId === targetRunId) {
+        const { supplementToRunId: _marker, ...original } = root.metadata;
+        actual = original;
+      }
+      if (actual === undefined || canonicalJsonString(actual) !== canonicalJsonString(host[key])) throw new Error('send_turn_payload_conflict');
+    }
   }
 
   async function processAcceptedRun(
     handle: MemeLoopRunHandle,
     options: SendMessageOptions,
     alreadyPersistedUserMessage?: ChatMessage,
-  ): Promise<void> {
+    asSupplement = false,
+  ): Promise<undefined | 'defer'> {
     try {
-      if (!(await claimRunExecution(handle.runId))) return;
+      // Restore the entire queue before an interrupted loop can take supplements.
+      await recovery;
+      if (!(await acquireDispatch(handle.runId))) return;
       const accepted = await canonicalRun(handle.runId);
       if (accepted?.state === 'accepted' && !(await claimAcceptedRun(handle.runId))) return;
       const queued = await canonicalRun(handle.runId);
-      if (queued?.state !== 'queued') return;
+      if (!queued || (queued.state !== 'queued' && queued.state !== 'running')) return;
       if (await cancelInactiveGoalRecovery(queued)) return;
       const profile = context.runAgentToolLoop ? undefined : runProfiles.get(handle.runId);
       if (!context.runAgentToolLoop && !profile) {
@@ -1363,20 +1420,53 @@ export function createMemeLoopRuntime(
       }
       const existingUserMessage = alreadyPersistedUserMessage ??
         await context.storage.getMessageById?.(handle.conversationId, handle.turnId);
+      const targetRunId = queued.pendingSend?.delivery === 'supplement' ? queued.pendingSend.targetRunId : undefined;
+      if (existingUserMessage && queued.pendingSend) assertMatchingUserRoot(existingUserMessage, options, targetRunId);
+      const deliveryOptions = asSupplement && targetRunId ? supplementOptions(options, targetRunId) : options;
       const persistedUserMessage = existingUserMessage
         ? assertRetryUserRoot(existingUserMessage, handle.conversationId, handle.turnId)
-        : await persistAcceptedUserTurn(handle, options);
+        : await persistAcceptedUserTurn(handle, deliveryOptions);
       if (!persistedUserMessage) return;
       const current = await canonicalRun(handle.runId);
-      if (current?.state !== 'queued') return;
+      if (!current || (current.state !== 'queued' && current.state !== 'running')) return;
+      // User messages must be their own canonical roots. Mark delivery on the
+      // event itself so a crash between append and completion never resends it.
+      if (targetRunId && persistedUserMessage.metadata?.supplementToRunId === targetRunId) {
+        const target = await canonicalRun(targetRunId);
+        if (runCancellation.has(targetRunId) || target?.state === 'cancelled') {
+          if (asSupplement) return 'defer';
+        } else {
+          if (await transitionRun(handle.runId, 'running') && await transitionRun(handle.runId, 'completed')) {
+            notify(handle.conversationId, { type: 'agent-done', runId: handle.runId });
+          }
+          return;
+        }
+      }
+      const signal = runAbortControllers.get(handle.runId)?.signal;
+      const workflowSettings = runWorkflowSettings.get(handle.runId) ??
+        (profile ? (await resolveWorkflow(profile, current.definitionId, current.conversationId)).settings : undefined);
+      // An interrupt can arrive before the head has even acquired its lease.
+      // Commit that acknowledged user event first, then skip its model call.
+      const interruptedBy = pendingInterrupts.get(handle.runId);
+      if (interruptedBy) {
+        const interrupt = await runStateStore.get(interruptedBy);
+        if (interrupt && !isTerminalState(interrupt.state)) {
+          await cancelRunImpl(handle.runId);
+          return;
+        }
+      }
       const drain = runAgentLoop(
         {
           conversationId: options.conversationId,
           message: options.message,
-          persistedUserMessage: persistedUserMessage,
+          persistedUserMessage,
           runId: handle.runId,
-          signal: runAbortControllers.get(handle.runId)?.signal,
+          signal,
           modelRoute: runModelRoutes.get(handle.runId),
+          sendMode: current.pendingSend?.sendMode,
+          compactFirst: current.pendingSend?.compactFirst,
+          workflowSettings,
+          takePendingInput: () => conversationRunQueues.takeSupplements(handle.conversationId, handle.runId, signal),
         },
         profile ?? undefined,
         handle.runId,
@@ -1400,6 +1490,7 @@ export function createMemeLoopRuntime(
           error: agentRunErrorFromUnknown(error),
         });
       }
+      return undefined;
     }
   }
 
@@ -1426,106 +1517,15 @@ export function createMemeLoopRuntime(
   ): void {
     if (runProcesses.has(handle.runId) || runDrains.has(handle.runId)) return;
     runAbortControllers.set(handle.runId, new AbortController());
-    const previous = conversationRunQueues.get(handle.conversationId) ?? Promise.resolve();
-    const task = previous.catch(() => undefined).then(() => processAcceptedRun(handle, options, alreadyPersistedUserMessage));
-    conversationRunQueues.set(handle.conversationId, task);
+    const pending = runs.get(handle.runId)?.pendingSend;
+    const task = conversationRunQueues.enqueue(handle.conversationId, handle.runId, {
+      priority: pending?.delivery === 'interrupt',
+      supplementTo: pending?.delivery === 'supplement' ? pending.targetRunId : undefined,
+    }, asSupplement => processAcceptedRun(handle, options, alreadyPersistedUserMessage, asSupplement));
     runProcesses.set(handle.runId, task);
     void task.finally(() => {
       runProcesses.delete(handle.runId);
-      if (conversationRunQueues.get(handle.conversationId) === task) {
-        conversationRunQueues.delete(handle.conversationId);
-      }
       cleanupRunResources(handle.runId);
-    }).catch(() => undefined);
-  }
-
-  async function processRecoveredRun(
-    record: AgentRunRecord,
-    options: SendMessageOptions,
-    persistedUserMessage: ChatMessage,
-  ): Promise<void> {
-    try {
-      if (!(await claimRunExecution(record.runId))) return;
-      const current = await canonicalRun(record.runId);
-      if (!current || isTerminalState(current.state)) return;
-      if (await cancelInactiveGoalRecovery(current)) return;
-      if (current.state === 'accepted') {
-        await processAcceptedRun(
-          {
-            runId: current.runId,
-            conversationId: current.conversationId,
-            turnId: current.turnId,
-            requestId: current.requestId,
-            state: 'accepted',
-          },
-          options,
-          persistedUserMessage,
-        );
-        return;
-      }
-      const profile = context.runAgentToolLoop ? undefined : runProfiles.get(current.runId);
-      if (!context.runAgentToolLoop && !profile) {
-        throw new Error(`RUNNER_UNAVAILABLE:${current.definitionId}`);
-      }
-      const drain = runAgentLoop(
-        {
-          conversationId: current.conversationId,
-          message: options.message,
-          persistedUserMessage,
-          runId: current.runId,
-          signal: runAbortControllers.get(current.runId)?.signal,
-          modelRoute: runModelRoutes.get(current.runId),
-        },
-        profile,
-        current.runId,
-      );
-      if (!drain) throw new Error(`RUNNER_UNAVAILABLE:${current.definitionId}`);
-      const canonical = await canonicalRun(current.runId);
-      if (canonical && !isTerminalState(canonical.state)) {
-        notify(current.conversationId, { type: 'message-queued', runId: current.runId });
-      }
-      await drain;
-    } catch (error) {
-      const failed = await transitionRun(record.runId, 'failed', error).catch(() => false);
-      if (failed) {
-        notify(record.conversationId, {
-          type: 'agent-error',
-          runId: record.runId,
-          error: agentRunErrorFromUnknown(error),
-        });
-      }
-    }
-  }
-
-  function scheduleRecoveredRun(
-    record: AgentRunRecord,
-    options: SendMessageOptions,
-    persistedUserMessage: ChatMessage,
-  ): void {
-    const handle: MemeLoopRunHandle = {
-      runId: record.runId,
-      conversationId: record.conversationId,
-      turnId: record.turnId,
-      requestId: record.requestId,
-      state: 'accepted',
-    };
-    if (record.state === 'accepted') {
-      scheduleAcceptedRun(handle, options, persistedUserMessage);
-      return;
-    }
-    if (runProcesses.has(record.runId) || runDrains.has(record.runId)) return;
-    runAbortControllers.set(record.runId, new AbortController());
-    const previous = conversationRunQueues.get(record.conversationId) ?? Promise.resolve();
-    const task = previous.catch(() => undefined)
-      .then(() => processRecoveredRun(record, options, persistedUserMessage));
-    conversationRunQueues.set(record.conversationId, task);
-    runProcesses.set(record.runId, task);
-    void task.finally(() => {
-      runProcesses.delete(record.runId);
-      if (conversationRunQueues.get(record.conversationId) === task) {
-        conversationRunQueues.delete(record.conversationId);
-      }
-      cleanupRunResources(record.runId);
     }).catch(() => undefined);
   }
 
@@ -1537,6 +1537,7 @@ export function createMemeLoopRuntime(
     definitionId: string;
     resolvedProfile: LoopProfile | undefined;
     resolvedModelRoute: ResolvedAgentModelRoute | undefined;
+    goalRound: boolean;
   }> {
     const definitionId = await resolveDefinitionId(
       context,
@@ -1546,7 +1547,7 @@ export function createMemeLoopRuntime(
     let resolvedProfile = context.runAgentToolLoop
       ? undefined
       : await resolveLoopProfile(context, definitionId, { conversationId });
-    const goal = resolvedProfile && context.goals ? await context.goals.get(conversationId) : null;
+    const goal = requestId ? await context.goals?.get(conversationId) : undefined;
     if (resolvedProfile && goal?.status === 'active' && goal.pendingRound && goal.pendingRound.requestId === requestId) {
       if (context.goals?.prepareRound && !await context.goals.prepareRound(conversationId, requestId)) {
         throw new Error('goal_workflow_unsupported');
@@ -1573,10 +1574,19 @@ export function createMemeLoopRuntime(
       });
       if (preflightError) throw new AgentRunFailure(preflightError);
     }
-    return { definitionId, resolvedProfile: resolvedProfile ?? undefined, resolvedModelRoute };
+    return {
+      definitionId,
+      resolvedProfile: resolvedProfile ?? undefined,
+      resolvedModelRoute,
+      goalRound: !!requestId && goal?.pendingRound?.requestId === requestId,
+    };
   }
 
-  const continuationAdmissions = new Map<string, Promise<unknown>>();
+  async function resolveWorkflow(profile: LoopProfile, definitionId: string, conversationId: string) {
+    const capabilities = await resolveAgentLoopCapabilities(context, { definitionId, conversationId }, profile);
+    const settings = resolveWorkflowSettings(capabilities, await context.getWorkflowSettings?.(profile));
+    return { modes: capabilities.sendModes, settings };
+  }
 
   async function continueConversationImpl(options: { conversationId: string; requestId?: string; requestPeerId?: string }): Promise<MemeLoopRunHandle> {
     await recovery;
@@ -1591,38 +1601,89 @@ export function createMemeLoopRuntime(
     if (!existing && (latest.role === 'user' || latest.hidden)) throw new Error('conversation_continue_unavailable');
     const turnId = existing?.turnId ?? latest.turnId;
     const root = assertRetryUserRoot(await context.storage.getMessageById?.(options.conversationId, turnId) ?? null, options.conversationId, turnId);
-    return sendMessageImpl({
+    return admitMessage({
       ...options,
       turnId: root.turnId,
       message: root.content,
       userMessage: root,
-    });
+    }, true);
   }
 
-  async function sendMessageImpl(options: SendMessageOptions): Promise<MemeLoopRunHandle> {
+  function sendMessageImpl(options: SendMessageOptions): Promise<MemeLoopRunHandle> {
+    return conversationRunQueues.admit(options.conversationId, () => admitMessage(options));
+  }
+
+  async function admitMessage(options: SendMessageOptions, continuation = false): Promise<MemeLoopRunHandle> {
     await recovery;
-    const { definitionId, resolvedProfile, resolvedModelRoute } = await resolveRunExecution(
+    const requestPeerId = options.requestPeerId?.trim() || requireLocalNodeId(context);
+    const requestId = options.requestId?.trim() ||
+      nextDurableId('request');
+    const prior = options.requestId ? await runStateStore.getByRequest(requestPeerId, requestId) : undefined;
+    const proposedTurnId = options.turnId?.trim() || options.userMessage?.turnId?.trim() || options.userMessage?.messageId?.trim() ||
+      prior?.turnId || nextDurableId('turn');
+    if (options.userMessage?.messageId && options.userMessage.messageId !== proposedTurnId) {
+      throw new Error('SendMessageOptions.turnId must equal the user messageId');
+    }
+    const digest = (definitionId: string) =>
+      digestRunPayload({
+        conversationId: options.conversationId,
+        definitionId,
+        message: options.message,
+        turnId: proposedTurnId,
+        ...(options.sendMode === undefined ? {} : { sendMode: options.sendMode }),
+        ...(options.userMessage === undefined ? {} : { userMessage: options.userMessage }),
+      }, sha256Hex);
+    // An acknowledgement retry must not preflight a changed model, reload a
+    // different script, or repeat an already accepted interrupt.
+    if (prior && (isTerminalState(prior.state) || runProcesses.has(prior.runId))) {
+      if (prior.payloadDigest !== await digest(options.definitionId?.trim() || prior.definitionId)) {
+        throw new AgentRunRequestConflictError(requestPeerId, requestId);
+      }
+      return { runId: prior.runId, turnId: prior.turnId, requestId, conversationId: prior.conversationId, state: 'accepted' };
+    }
+    const { definitionId, resolvedProfile, resolvedModelRoute, goalRound } = await resolveRunExecution(
       options.conversationId,
       options.definitionId,
       options.requestId,
     );
-    const requestPeerId = options.requestPeerId?.trim() || requireLocalNodeId(context);
-    const requestId = options.requestId?.trim() ||
-      nextDurableId('request');
-    const proposedTurnId = options.turnId?.trim() || (
-      options.userMessage as (AgentLoopInput['userMessage'] & { turnId?: string }) | undefined
-    )?.turnId?.trim() || options.userMessage?.messageId?.trim() ||
-      nextDurableId('turn');
-    if (options.userMessage?.messageId && options.userMessage.messageId !== proposedTurnId) {
-      throw new Error('SendMessageOptions.turnId must equal the user messageId');
+    const payloadDigest = await digest(definitionId);
+    if (!prior && !continuation && options.userMessage?.metadata?.supplementToRunId !== undefined) {
+      throw new Error('send_reserved_supplement_marker');
     }
-    const payloadDigest = await digestRunPayload({
-      conversationId: options.conversationId,
-      definitionId,
+    if (!prior && !continuation && (options.turnId || options.userMessage?.messageId || options.userMessage?.turnId)) {
+      for (const run of runs.values()) {
+        if (run.conversationId === options.conversationId && run.turnId === proposedTurnId && !isTerminalState(run.state)) {
+          throw new Error('send_turn_already_pending');
+        }
+      }
+      const existing = await context.storage.getMessageById?.(options.conversationId, proposedTurnId);
+      if (existing) assertMatchingUserRoot(assertRetryUserRoot(existing, options.conversationId, proposedTurnId), options);
+    }
+    // A host may inject a test/alternate executor while still declaring a profile.
+    const workflowProfile = resolvedProfile ?? (context.runAgentToolLoop && (context.resolveAgentDefinition || localLoopRegistry.getProfile(definitionId))
+      ? await resolveLoopProfile(context, definitionId, { conversationId: options.conversationId })
+      : undefined);
+    const workflow = workflowProfile ? await resolveWorkflow(workflowProfile, definitionId, options.conversationId) : undefined;
+    const modes = workflow?.modes;
+    const mode = goalRound || continuation ? undefined : modes?.find(mode => mode.id === (options.sendMode ?? workflow?.settings.defaultSendMode));
+    const active = conversationRunQueues.active(options.conversationId);
+    const targetRunId = active && !runCancellation.has(active) && !isTerminalState(runs.get(active)?.state ?? 'completed')
+      ? active
+      : undefined;
+    const pendingSend: NonNullable<AgentRunRecord['pendingSend']> = {
       message: options.message,
-      turnId: proposedTurnId,
-      ...(options.userMessage === undefined ? {} : { userMessage: options.userMessage }),
-    }, sha256Hex);
+      order: ++sendOrder,
+      ...(options.userMessage ? { userMessage: options.userMessage } : {}),
+      ...(mode ? { sendMode: mode.id } : {}),
+      ...(mode?.beforeSend === 'compact' ? { compactFirst: true, delivery: 'queue' } : { delivery: mode?.delivery ?? 'queue' }),
+      ...(targetRunId && (mode?.delivery === 'interrupt' || mode?.delivery === 'supplement') ? { targetRunId } : {}),
+    };
+    // Workflow clients clear their draft on acknowledgement. Verify the actual
+    // canonical envelope (including delivery metadata) before accepting it.
+    // The legacy no-mode API reports admission errors via its run handle.
+    if (!prior && !continuation && !goalRound && (modes?.length || options.sendMode !== undefined)) {
+      prepareUserTurn(proposedTurnId, pendingSend.delivery === 'supplement' && targetRunId ? supplementOptions(options, targetRunId) : options);
+    }
     const accepted = await acceptRun({
       conversationId: options.conversationId,
       definitionId,
@@ -1630,13 +1691,20 @@ export function createMemeLoopRuntime(
       requestPeerId,
       requestId,
       payloadDigest,
+      pendingSend,
     });
     const { handle } = accepted;
     if (accepted.isNew) {
+      if (workflow) runWorkflowSettings.set(handle.runId, workflow.settings);
       if (resolvedProfile) runProfiles.set(handle.runId, resolvedProfile);
       if (resolvedModelRoute) runModelRoutes.set(handle.runId, resolvedModelRoute);
       clearConversationCancellation(options.conversationId);
-      scheduleAcceptedRun(handle, options);
+      const snapshot = runs.get(handle.runId)?.pendingSend ?? pendingSend;
+      scheduleAcceptedRun(handle, { conversationId: handle.conversationId, message: snapshot.message, userMessage: snapshot.userMessage });
+      if (snapshot.delivery === 'interrupt' && snapshot.targetRunId) {
+        if (runDrains.has(snapshot.targetRunId)) await cancelRunImpl(snapshot.targetRunId);
+        else if (runProcesses.has(snapshot.targetRunId)) pendingInterrupts.set(snapshot.targetRunId, handle.runId);
+      }
     } else if (!runProcesses.has(handle.runId) && !runDrains.has(handle.runId)) {
       const current = await canonicalRun(handle.runId);
       if (current && !isTerminalState(current.state)) {
@@ -1644,7 +1712,7 @@ export function createMemeLoopRuntime(
         if (resolvedModelRoute) runModelRoutes.set(handle.runId, resolvedModelRoute);
         const userRoot = await context.storage.getMessageById?.(handle.conversationId, handle.turnId);
         if (userRoot) {
-          scheduleRecoveredRun(current, options, assertRetryUserRoot(userRoot, handle.conversationId, handle.turnId));
+          scheduleAcceptedRun(handle, options, assertRetryUserRoot(userRoot, handle.conversationId, handle.turnId));
         } else if (current.state === 'accepted' || current.state === 'queued') {
           // The durable acceptance can precede the user event. Idempotent replay supplies its exact payload.
           scheduleAcceptedRun(handle, options);
@@ -1652,6 +1720,24 @@ export function createMemeLoopRuntime(
       }
     }
     return handle;
+  }
+
+  async function cancelRunImpl(runId: string): Promise<boolean> {
+    await recovery;
+    const run = runs.get(runId) ?? await runStateStore.get(runId);
+    if (!run) return false;
+    runs.set(runId, run);
+    if (isTerminalState(run.state)) {
+      cleanupRunResources(runId);
+      return false;
+    }
+    runCancellation.add(runId);
+    context.toolApprovals?.cancelPendingApprovals({ runId });
+    runAbortControllers.get(runId)?.abort(new AgentRunInterrupted());
+    const cancelled = await transitionRun(runId, 'cancelled');
+    if (cancelled) notify(run.conversationId, { type: 'cancelled', runId });
+    cleanupRunResources(runId);
+    return cancelled;
   }
 
   function assertRetryUserRoot(
@@ -1987,15 +2073,7 @@ export function createMemeLoopRuntime(
       return withActiveOperation(() => createAgentImpl(options));
     },
     continueConversation(options) {
-      return withActiveOperation(() => {
-        const previous = continuationAdmissions.get(options.conversationId) ?? Promise.resolve();
-        const admission = previous.catch(() => undefined).then(() => continueConversationImpl(options));
-        continuationAdmissions.set(options.conversationId, admission);
-        void admission.finally(() => {
-          if (continuationAdmissions.get(options.conversationId) === admission) continuationAdmissions.delete(options.conversationId);
-        }).catch(() => undefined);
-        return admission;
-      });
+      return withActiveOperation(() => conversationRunQueues.admit(options.conversationId, () => continueConversationImpl(options)));
     },
     sendMessage(options) {
       return withActiveOperation(() => sendMessageImpl(options));
@@ -2013,31 +2091,13 @@ export function createMemeLoopRuntime(
         const status = await runStateStore.get(runId);
         if (status) runs.set(runId, status);
         else runs.delete(runId);
-        return status ? { ...status } : undefined;
+        if (!status) return undefined;
+        const { pendingSend: _private, ...publicStatus } = status;
+        return publicStatus;
       });
     },
     cancelRun(runId) {
-      return withActiveOperation(async () => {
-        await recovery;
-        const run = runs.get(runId) ?? await runStateStore.get(runId);
-        if (!run) return false;
-        runs.set(runId, run);
-        if (run.state === 'completed' || run.state === 'failed' || run.state === 'cancelled') {
-          cleanupRunResources(runId);
-          return false;
-        }
-        runCancellation.add(runId);
-        context.toolApprovals?.cancelPendingApprovals({ runId });
-        runAbortControllers.get(runId)?.abort();
-        const cancelled = await transitionRun(runId, 'cancelled');
-        if (!cancelled) {
-          cleanupRunResources(runId);
-          return false;
-        }
-        notify(run.conversationId, { type: 'cancelled', runId });
-        cleanupRunResources(runId);
-        return true;
-      });
+      return withActiveOperation(() => cancelRunImpl(runId));
     },
     cancelAgent(conversationId) {
       return withActiveOperation(async () => {
@@ -2056,7 +2116,7 @@ export function createMemeLoopRuntime(
         context.toolApprovals?.cancelPendingApprovals({ conversationId });
         for (const run of matching) {
           runCancellation.add(run.runId);
-          runAbortControllers.get(run.runId)?.abort();
+          runAbortControllers.get(run.runId)?.abort(new AgentRunInterrupted());
           await transitionRun(run.runId, 'cancelled');
           cleanupRunResources(run.runId);
         }
@@ -2098,6 +2158,10 @@ export function createMemeLoopRuntime(
         try {
           const knownControllers = [...runAbortControllers];
           for (const [runId] of knownControllers) {
+            const run = runs.get(runId);
+            // Shutdown stops execution, not drafts waiting in the durable
+            // outbox. Only an explicit cancelRun/cancelAgent withdraws those.
+            if (run?.state === 'accepted' && run.pendingSend && !runExecutionLeases.has(runId)) continue;
             runCancellation.add(runId);
             context.toolApprovals?.cancelPendingApprovals({ runId });
             await attempt(() => transitionRun(runId, 'cancelled'));
@@ -2109,6 +2173,7 @@ export function createMemeLoopRuntime(
           await attempt(async () => recovery);
           const active = await attempt(() => runStateStore.listActive()) ?? [];
           for (const run of active) {
+            if (run.state === 'accepted' && run.pendingSend && !runExecutionLeases.has(run.runId)) continue;
             if (run.state !== 'accepted' && run.state !== 'queued' && run.state !== 'running') {
               continue;
             }

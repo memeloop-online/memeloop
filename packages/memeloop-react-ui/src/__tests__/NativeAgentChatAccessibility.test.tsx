@@ -241,7 +241,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     await act(async () => {});
     expect(chat.cancel).toHaveBeenCalledTimes(1);
   });
-  it.each([undefined, '发送'])('localizes the send button and preserves GiftedChat send/reset behavior (%s)', send => {
+  it.each([undefined, '发送'])('localizes send and keeps the exact draft in GiftedChat until the host accepts it (%s)', send => {
     render(
       <NativeAgentChatView
         adapter={adapter([], [])}
@@ -254,7 +254,7 @@ describe('NativeAgentChatView timeline accessibility', () => {
     expect(button).toHaveAttribute('data-icon', 'send');
     expect(button).toBeEmptyDOMElement();
     fireEvent.click(button);
-    expect(nativeCapture.send).toHaveBeenCalledWith({ text: 'hello' }, true);
+    expect(nativeCapture.send).toHaveBeenCalledWith({ text: ' hello ' }, false);
   });
 
   beforeEach(() => {

@@ -16,6 +16,7 @@ export const CANONICAL_SQLITE_TABLE_COLUMNS: Readonly<Record<string, readonly st
   conversation_edit_drafts: ['conversationId', 'messageId', 'text', 'revision'],
   conversation_edit_forks: ['requestId', 'payloadDigest', 'targetConversationId', 'replacementJson'],
   local_conversation_settings: ['key', 'value'],
+  pending_agent_sends: ['runId', 'payloadJson'],
   conversations: [
     'conversationId',
     'title',
@@ -187,7 +188,7 @@ export const CANONICAL_SQLITE_TABLE_COLUMNS: Readonly<Record<string, readonly st
 
 const CANONICAL_SQLITE_TABLE_NAMES = Object.keys(CANONICAL_SQLITE_TABLE_COLUMNS).sort();
 // Local editor state is additive; canonical history/event table shapes remain immutable.
-const ADDITIVE_LOCAL_TABLES = new Set(['message_display_details', 'conversation_edit_drafts', 'conversation_edit_forks', 'local_conversation_settings']);
+const ADDITIVE_LOCAL_TABLES = new Set(['message_display_details', 'conversation_edit_drafts', 'conversation_edit_forks', 'local_conversation_settings', 'pending_agent_sends']);
 type CanonicalTableName = keyof typeof CANONICAL_SQLITE_TABLE_COLUMNS;
 
 export interface SQLiteSchemaHooks {
@@ -456,6 +457,13 @@ export function initializeCanonicalSchema(database: Database.Database, hooks: SQ
       UNIQUE(requestPeerId, requestId)
     )
   `).run();
+  // Private host outbox, additive so existing databases remain readable.
+  database.prepare(`
+    CREATE TABLE IF NOT EXISTS pending_agent_sends (
+      runId TEXT PRIMARY KEY,
+      payloadJson TEXT NOT NULL
+    )
+  `).run();
   // This operational lease is intentionally outside the immutable logical
   // schema. Existing databases gain it lazily without changing user data.
   database.prepare(`
@@ -678,6 +686,7 @@ export function installFencingTriggers(database: Database.Database): void {
     'conversation_edit_drafts',
     'conversation_edit_forks',
     'local_conversation_settings',
+    'pending_agent_sends',
     'conversations',
     'messages',
     'conversation_events',

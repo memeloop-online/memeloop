@@ -355,13 +355,13 @@ export interface AgentConversationClient {
     options?: AgentManagementCallOptions,
   ): Promise<AgentConversationTurnDetailResponse>;
 
-  /** Send a user message to the agent. Returns the list of message IDs that were appended. */
+  /** Submit a user message with the optional mode ID declared by its workflow. */
   sendMessage(
     conversationId: string,
     content: string,
     attachment?: AgentAttachmentInput,
     wikiTiddlers?: WikiTiddlerAttachment[],
-    options?: AgentManagementCallOptions,
+    options?: AgentManagementCallOptions & { sendMode?: string },
   ): Promise<void>;
 
   /** Subscribe to bounded list projections; full detail is never pushed live. */

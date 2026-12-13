@@ -4406,7 +4406,11 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   }
 
   private agentRunFromRow(row: AgentRunRow): AgentRunRecord {
+    const pending = row.finishedAt === null
+      ? this.db.prepare('SELECT payloadJson FROM pending_agent_sends WHERE runId = ?').get(row.runId) as { payloadJson: string } | undefined
+      : undefined;
     return {
+      ...(pending ? { pendingSend: JSON.parse(pending.payloadJson) as AgentRunRecord['pendingSend'] } : {}),
       runId: row.runId,
       conversationId: row.conversationId,
       definitionId: row.definitionId,
@@ -4601,7 +4605,12 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(requestPeerId, requestId) DO NOTHING
       `).run(...this.agentRunValues(record));
-      if (result.changes > 0) return record;
+      if (result.changes > 0) {
+        if (record.pendingSend) {
+          this.db.prepare('INSERT INTO pending_agent_sends (runId, payloadJson) VALUES (?, ?)').run(record.runId, JSON.stringify(record.pendingSend));
+        }
+        return record;
+      }
       const existing = this.db.prepare(`
         SELECT * FROM agent_runs WHERE requestPeerId = ? AND requestId = ?
       `).get(record.requestPeerId, record.requestId) as AgentRunRow | undefined;
@@ -4722,6 +4731,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         (next.state === 'completed' || next.state === 'failed' || next.state === 'cancelled')
       ) {
         this.db.prepare(`DELETE FROM memeloop_agent_run_execution_leases WHERE runId = ?`).run(runId);
+        this.db.prepare('DELETE FROM pending_agent_sends WHERE runId = ?').run(runId);
       }
       return result.changes === 1;
     })();

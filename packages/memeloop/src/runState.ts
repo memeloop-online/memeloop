@@ -1,3 +1,5 @@
+import type { PendingLocalChatMessage, WorkflowSendMode } from './loopAPI/types.js';
+
 export type AgentRunState =
   | 'accepted'
   | 'queued'
@@ -138,6 +140,16 @@ export interface AgentRunRecord {
   payloadDigest: string;
   /** Present only for a durable retry; binds the replacement run to its original user-root turn. */
   retrySourceTurnId?: string;
+  /** Private execution-host outbox. Never returned by public run status APIs. */
+  pendingSend?: {
+    message: string;
+    userMessage?: PendingLocalChatMessage;
+    sendMode?: string;
+    delivery?: WorkflowSendMode['delivery'];
+    compactFirst?: boolean;
+    targetRunId?: string;
+    order: number;
+  };
   state: AgentRunState;
   acceptedAt: number;
   updatedAt: number;
@@ -833,6 +845,7 @@ function isActiveAgentRunState(state: AgentRunState): boolean {
 function cloneAgentRunRecord(record: AgentRunRecord): AgentRunRecord {
   return {
     ...record,
+    ...(record.pendingSend ? { pendingSend: JSON.parse(JSON.stringify(record.pendingSend)) as AgentRunRecord['pendingSend'] } : {}),
     ...(record.error ? { error: normalizeAgentRunError(record.error) } : {}),
   };
 }

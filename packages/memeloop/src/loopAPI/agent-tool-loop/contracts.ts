@@ -1,10 +1,12 @@
+import type { GoalScriptClient } from '../../agent-management/goal.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ResolvedAgentModelRoute } from '../../llm/prepareModelRequest.js';
 import type { AgentFrameworkContext } from '../../types.js';
 import type { AgentStopData } from '../hooks/types.js';
 import type { AgentLoopScriptReference } from '../scriptLoader.js';
-import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, LoopProfile } from '../types.js';
+import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, LoopProfile, WorkflowSettings } from '../types.js';
 import type { ToolProgressGuardState } from './toolProgressGuard.js';
+import type { WorkflowCompactionPolicy } from './workflowCompaction.js';
 
 export type LoadAgentToolLoopScriptOptions = AgentLoopScriptPolicy;
 
@@ -22,6 +24,9 @@ export interface AgentToolLoopContext extends AgentFrameworkContext {
 }
 
 export interface AgentToolLoopState {
+  workflowSettings?: WorkflowSettings;
+  compaction?: WorkflowCompactionPolicy;
+  toolProgress?: (facts: { repeatedCalls: number; unchangedResults: number; exactThreshold?: number; sameToolThreshold?: number }) => string | undefined;
   iteration: number;
   recentToolCalls: string[];
   toolProgressGuard: ToolProgressGuardState;
@@ -92,4 +97,3 @@ export type AgentToolLoopScriptResult =
 export type AgentToolLoopScript = (
   scriptContext: AgentToolLoopScriptContext,
 ) => AgentToolLoopScriptResult | Promise<AgentToolLoopScriptResult>;
-import type { GoalScriptClient } from '../../agent-management/goal.js';

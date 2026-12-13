@@ -38,6 +38,7 @@ export * from './llm/request.js';
 export * from './llm/response.js';
 export { BOUNDED_MODEL_CONTEXT_LIMITS, BoundedModelContextError, loadBoundedModelContext } from './loopAPI/agent-tool-loop/boundedModelContext.js';
 export type { BoundedModelContext, ContextCompactionWorkBudget, LoadBoundedModelContextOptions } from './loopAPI/agent-tool-loop/boundedModelContext.js';
+export { defaultWorkflowCapabilities } from './loopAPI/agent-tool-loop/defaultWorkflow.js';
 export { loadAgentExecutionModelContext, prepareAgentExecutionModelRequest, prepareLoadedAgentExecutionModelRequest } from './loopAPI/agent-tool-loop/executionModelContext.js';
 export type {
   AgentExecutionModelContext,
@@ -47,8 +48,10 @@ export type {
   PrepareLoadedAgentExecutionModelRequestOptions,
 } from './loopAPI/agent-tool-loop/executionModelContext.js';
 export { prepareAgentModelRequest } from './loopAPI/agent-tool-loop/modelMessages.js';
+export type { WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 export type * from './loopAPI/controlStoreLoopCheckpointStore.js';
 export type * from './loopAPI/types.js';
+export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
 // Script editors display these static sources; execution stays in the host runtime.
 export { getBuiltinLoopProfile, getBuiltinLoopProfiles } from './loopProfiles/loadBuiltins.js';
 export * from './loopProfiles/resolveCapabilities.js';

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import { buildLlmMessages } from '../../loopAPI/agent-tool-loop/modelMessages.js';
 import { runRegistryToolCalls } from '../../loopAPI/agent-tool-loop/toolCallRunner.js';
-import { createToolProgressGuardState } from '../../loopAPI/agent-tool-loop/toolProgressGuard.js';
 import { normalizePendingToolCall } from '../../loopAPI/agent-tool-loop/toolUseGate.js';
 import { getBuiltinToolPlugins } from '../../loopAPI/plugins/builtinToolsPlugin.js';
 import { generateImageImpl, updateAvatarImpl } from '../builtins/imageTools.js';
@@ -92,7 +91,6 @@ describe('portable image tools', () => {
         calls: [call],
         parallel: false,
         recentToolCalls: [],
-        progressGuardState: createToolProgressGuardState(),
       })
     ) { /* drain */ }
     expect(imageTools.generateImage).toHaveBeenCalledWith({ conversationId: 'conversation', prompt: 'draw a cat' }, { signal: undefined });

@@ -11,7 +11,6 @@ import type { AgentFrameworkContext, ToolInvocationContext } from '../../types.j
 
 import type { AgentLoopStep } from '../types.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
-import { evaluateToolProgressGuard, observeToolProgress, type ToolProgressGuardState } from './toolProgressGuard.js';
 import type { PendingToolCall } from './toolUseGate.js';
 
 export type ToolRunRow = {
@@ -24,6 +23,19 @@ export type ToolRunRow = {
 };
 
 type CompletedToolCall = ToolRunRow & { call: PendingToolCall; callIndex: number };
+
+/** Only a user stop/interrupt may finish recording an already-started batch.
+ * Lease loss and shutdown must still fence all subsequent writes. */
+export class AgentRunInterrupted extends Error {
+  constructor() {
+    super('Agent run interrupted');
+    this.name = 'AbortError';
+  }
+}
+
+function assertBatchWritable(signal?: AbortSignal): void {
+  if (signal?.aborted && !(signal.reason instanceof AgentRunInterrupted)) signal.throwIfAborted();
+}
 
 function isCanonicalToolOperation(value: unknown): value is ToolOperationResource {
   return isCanonicalOrchestrationResource(value) && isToolOperation(value);
@@ -185,7 +197,7 @@ async function executeToolOperation(
   try {
     signal?.throwIfAborted();
     const applied = await client.apply<ToolOperationResource['spec'], ToolOperationResource['status']>(operation, { signal, deadline });
-    signal?.throwIfAborted();
+    assertBatchWritable(signal);
     let resource = requireCanonicalOrchestrationResource(
       applied,
       isCanonicalToolOperation,
@@ -233,7 +245,7 @@ async function executeRegistryTool(
 
   try {
     const raw = await impl(parameters, invocation);
-    invocation.signal?.throwIfAborted();
+    assertBatchWritable(invocation.signal);
     return canonicalToolRunRow(raw);
   } catch (error) {
     if (invocation.signal?.aborted) invocation.signal.throwIfAborted();
@@ -280,7 +292,7 @@ export async function executeWithGuards(
   const row = (await executeToolOperation(context, conversationId, call, occurrence, invocation)) ??
     (await executeRegistryTool(context, call.toolId, call.parameters, invocation));
 
-  if (context.hooks?.hasHooks('PostToolUse')) {
+  if (!invocation.signal?.aborted && context.hooks?.hasHooks('PostToolUse')) {
     await context.hooks.executeHooks(
       'PostToolUse',
       { ...context, operationSignal: invocation.signal },
@@ -297,7 +309,7 @@ export async function executeWithGuards(
   return row;
 }
 
-async function persistToolResult(
+export async function persistToolResult(
   context: AgentFrameworkContext,
   conversationId: string,
   turnId: string,
@@ -415,8 +427,6 @@ export async function* runRegistryToolCalls(options: {
   calls: PendingToolCall[];
   parallel: boolean;
   recentToolCalls: string[];
-  progressGuardState: ToolProgressGuardState;
-  guardAlreadyChecked?: boolean;
   signal?: AbortSignal;
   runId?: string;
   executeCall?: (call: PendingToolCall, invocation: ToolInvocationContext) => Promise<ToolRunRow>;
@@ -430,8 +440,6 @@ export async function* runRegistryToolCalls(options: {
     calls,
     parallel,
     recentToolCalls,
-    progressGuardState,
-    guardAlreadyChecked = false,
     signal,
     runId,
   } = options;
@@ -442,71 +450,30 @@ export async function* runRegistryToolCalls(options: {
   };
   signal?.throwIfAborted();
 
-  if (!guardAlreadyChecked) {
-    const decision = await evaluateToolProgressGuard(progressGuardState, calls, {
-      exactRepeatThreshold: agentToolLoopOptions?.doomLoopThreshold,
-      sameToolWithoutProgressThreshold: agentToolLoopOptions?.doomLoopSameToolThreshold,
-      sha256Hex: context.sha256Hex,
-      signal,
-    });
-    if (decision.blocked) {
-      for (const [callIndex, call] of calls.entries()) {
-        const row: CompletedToolCall = {
-          call,
-          callIndex,
-          text: decision.message,
-          isError: true,
-        };
-        yield toolStep(row, parallel);
-        await persistToolResult(
-          context,
-          conversationId,
-          turnId,
-          messageIdentity,
-          callIndex,
-          call,
-          row,
-        );
-      }
-      return;
-    }
-  }
-
   if (parallel) {
-    const results = await Promise.all(
-      calls.map(
-        async (call, callIndex): Promise<CompletedToolCall> => ({
-          call,
-          callIndex,
-          ...(await (options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation))),
-        }),
-      ),
+    // Fail-fast rejection would release the conversation while sibling tools
+    // could still be mutating it. Preserve their actual outcomes in call order.
+    const settled = await Promise.allSettled(
+      calls.map(async call => options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation)),
     );
-    // The plugin path reconstructs the preceding tool results from history
-    // immediately before its next guard evaluation. Observing them here as
-    // well would count the same batch twice, using two different envelope
-    // shapes, and could spuriously reset the no-progress counter.
-    if (!guardAlreadyChecked) {
-      await observeToolProgress(progressGuardState, toolProgressObservation(results), {
-        sha256Hex: context.sha256Hex,
-        signal,
-      });
+    // A yield is also a cancellation boundary. Pair every persisted assistant
+    // call with its result before yielding or propagating the interruption.
+    const results: CompletedToolCall[] = [];
+    for (const [callIndex, call] of calls.entries()) {
+      assertBatchWritable(signal);
+      const result = settled[callIndex];
+      const row = result.status === 'fulfilled'
+        ? result.value
+        : { text: 'Tool execution did not return a result. Its effects are unknown.', isError: true };
+      await persistToolResult(context, conversationId, turnId, messageIdentity, callIndex, call, row);
+      results.push({ ...row, call, callIndex });
     }
+    signal?.throwIfAborted();
+    const failure = settled.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
     for (const row of results) {
       signal?.throwIfAborted();
       yield toolStep(row, true);
-    }
-    for (const row of results) {
-      signal?.throwIfAborted();
-      await persistToolResult(
-        context,
-        conversationId,
-        turnId,
-        messageIdentity,
-        row.callIndex,
-        row.call,
-        row,
-      );
     }
     for (const row of results) {
       signal?.throwIfAborted();
@@ -525,12 +492,11 @@ export async function* runRegistryToolCalls(options: {
     return;
   }
 
-  const results: CompletedToolCall[] = [];
   for (const [callIndex, call] of calls.entries()) {
     signal?.throwIfAborted();
     const row = await (options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation));
+    signal?.throwIfAborted();
     const completed = { call, callIndex, ...row };
-    results.push(completed);
     yield toolStep(completed, false);
     await persistToolResult(context, conversationId, turnId, messageIdentity, callIndex, call, row);
     await persistTerminalAwaitCompletion(
@@ -545,20 +511,6 @@ export async function* runRegistryToolCalls(options: {
       signal,
     );
   }
-  if (!guardAlreadyChecked) {
-    await observeToolProgress(progressGuardState, toolProgressObservation(results), {
-      sha256Hex: context.sha256Hex,
-      signal,
-    });
-  }
-}
-
-function toolProgressObservation(rows: readonly CompletedToolCall[]): unknown {
-  return rows.map((row) => ({
-    isError: row.isError,
-    text: row.text,
-    toolId: row.call.toolId,
-  }));
 }
 
 function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {

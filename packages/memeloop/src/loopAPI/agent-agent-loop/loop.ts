@@ -15,7 +15,7 @@ import { OrchestrationError } from '../../orchestration/errors.js';
 import type { AgentClient, AgentOrchestrationClient, ScriptDeploymentClient } from '../../orchestration/index.js';
 import { createAgentClient, createScriptDeploymentClient } from '../../orchestration/index.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
-import { getLoadedScriptCheckpointBinding, getLoadedScriptMetadata } from '../scriptLoader.js';
+import { getLoadedScriptCapabilities, getLoadedScriptCheckpointBinding } from '../scriptLoader.js';
 import { type AgentLoopScriptResult, createScriptStepEmitter, messageStep, yieldScriptResult } from '../scriptRuntime.js';
 import type { AgentLoopDefinition, AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopStep, LoopProfile } from '../types.js';
 import { type AgentAgentLoopScriptReference, loadAgentAgentLoopScript, type LoadAgentAgentLoopScriptOptions } from './scriptLoader.js';
@@ -490,7 +490,7 @@ export function createAgentAgentLoopDefinition(): AgentLoopDefinition {
     resolveCapabilities: async ({ profile, scriptPolicy }) => {
       if (!profile.scriptReference) return {};
       const script = await loadAgentAgentLoopScript(profile.scriptReference, scriptPolicy);
-      return getLoadedScriptMetadata(script)?.capabilities ?? {};
+      return getLoadedScriptCapabilities(script) ?? {};
     },
     createRunner: (rawContext) => {
       return async function* agentAgentLoop(input) {

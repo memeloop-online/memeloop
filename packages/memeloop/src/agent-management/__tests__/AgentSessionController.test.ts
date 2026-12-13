@@ -1527,7 +1527,8 @@ describe('AgentSessionController typed scoped operations', () => {
     })).resolves.toMatchObject({
       focus: { kind: 'message', messageId: 'turn-1', turnId: 'turn-1' },
     });
-    await controller.sendMessage('hello');
+    await controller.sendMessage('hello', undefined, undefined, { sendMode: 'custom-mode' });
+    await controller.sendMessage('ordinary');
     await controller.cancel();
     await expect(controller.deleteTurn({
       turnId: 'turn-1',
@@ -1554,6 +1555,8 @@ describe('AgentSessionController typed scoped operations', () => {
     expect(retryTurn.mock.calls[0]?.[0]).not.toHaveProperty('message');
     expect(sendMessage.mock.calls[0]?.[0]).toBe('conversation-scoped');
     expect(sendMessage.mock.calls[0]?.[4]?.signal).toBeInstanceOf(AbortSignal);
+    expect(sendMessage.mock.calls[0]?.[4]).toMatchObject({ sendMode: 'custom-mode' });
+    expect(sendMessage.mock.calls[1]?.[4]).not.toHaveProperty('sendMode');
     expect(cancelAgent.mock.calls[0]?.[0]).toBe('agent-scoped');
     expect(cancelAgent.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     controller.stop();

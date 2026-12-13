@@ -18,7 +18,7 @@ describe('tool progress doom-loop guard', () => {
       sameToolWithoutProgressThreshold: 4,
     })).resolves.toMatchObject({
       blocked: true,
-      reason: 'same-tool-without-progress',
+      message: expect.stringContaining('4 calls'),
     });
   });
 
@@ -33,17 +33,18 @@ describe('tool progress doom-loop guard', () => {
     }
   });
 
-  it('retains the lower exact-repeat threshold even when output changes', async () => {
+  it('allows polling while the result changes and stops when the same result persists', async () => {
     const state = createToolProgressGuardState();
     const calls = [{ toolId: 'read', parameters: { path: '/safe/file' } }];
     await expect(evaluateToolProgressGuard(state, calls)).resolves.toEqual({ blocked: false });
     await observeToolProgress(state, { result: 'version-1' });
     await expect(evaluateToolProgressGuard(state, calls)).resolves.toEqual({ blocked: false });
     await observeToolProgress(state, { result: 'version-2' });
-    await expect(evaluateToolProgressGuard(state, calls)).resolves.toMatchObject({
-      blocked: true,
-      reason: 'exact-repeat',
-    });
+    await expect(evaluateToolProgressGuard(state, calls)).resolves.toEqual({ blocked: false });
+    await observeToolProgress(state, { result: 'version-2' });
+    await expect(evaluateToolProgressGuard(state, calls)).resolves.toEqual({ blocked: false });
+    await observeToolProgress(state, { result: 'version-2' });
+    await expect(evaluateToolProgressGuard(state, calls)).resolves.toMatchObject({ blocked: true });
   });
 
   it('treats a parallel tool batch as one deterministic guard unit', async () => {
@@ -55,7 +56,7 @@ describe('tool progress doom-loop guard', () => {
     await expect(evaluateToolProgressGuard(state, calls, { exactRepeatThreshold: 2 })).resolves.toEqual({ blocked: false });
     await expect(evaluateToolProgressGuard(state, calls, { exactRepeatThreshold: 2 })).resolves.toMatchObject({
       blocked: true,
-      reason: 'exact-repeat',
+      message: expect.stringContaining('2 identical'),
     });
   });
 
@@ -67,28 +68,13 @@ describe('tool progress doom-loop guard', () => {
     await expect(evaluateToolProgressGuard(newTurn, calls, { exactRepeatThreshold: 2 })).resolves.toEqual({ blocked: false });
   });
 
-  it.each([1, 1.5, 1_025])(
-    'rejects an out-of-bounds exact threshold even for an empty batch: %s',
-    async exactRepeatThreshold => {
-      await expect(evaluateToolProgressGuard(createToolProgressGuardState(), [], {
-        exactRepeatThreshold,
-      })).rejects.toThrow('exactRepeatThreshold must be a safe integer between 2 and 1024');
-    },
-  );
-
-  it('validates the relationship between exact and same-tool thresholds', async () => {
-    await expect(evaluateToolProgressGuard(createToolProgressGuardState(), [], {
-      exactRepeatThreshold: 4,
-      sameToolWithoutProgressThreshold: 4,
-    })).rejects.toThrow('sameToolWithoutProgressThreshold must exceed exactRepeatThreshold');
-  });
-
-  it('caps the derived same-tool threshold at the canonical maximum', async () => {
-    await expect(evaluateToolProgressGuard(
-      createToolProgressGuardState(),
-      [{ toolId: 'read', parameters: { path: 'a' } }],
-      { exactRepeatThreshold: 1_023 },
-    )).resolves.toEqual({ blocked: false });
+  it('lets a monitoring workflow decide when to stop polling', async () => {
+    const state = createToolProgressGuardState();
+    const decide = ({ repeatedCalls }: { repeatedCalls: number }) => repeatedCalls === 5 ? 'Polling finished' : undefined;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const decision = await evaluateToolProgressGuard(state, [{ toolId: 'monitor', parameters: {} }], { decide });
+      expect(decision.blocked).toBe(attempt === 5);
+    }
   });
 
   it('uses an injected React-Native-safe SHA-256 provider without global WebCrypto', async () => {
@@ -167,7 +153,7 @@ describe('tool progress doom-loop guard', () => {
       { sha256Hex },
     )).rejects.toBe(providerError);
     expect(state).toMatchObject({
-      recentExactBatchSignatures: [],
+      repeatedCalls: 0,
       consecutiveUnprogressedBatches: 0,
     });
     expect(state.lastToolIdBatchSignature).toBeUndefined();

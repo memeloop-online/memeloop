@@ -1,13 +1,9 @@
 import type { AgentGoal } from '../../agent-management/goal.js';
+import { defaultWorkflowCapabilities } from '../../loopAPI/agent-tool-loop/defaultWorkflow.js';
 import type { BuiltinToolImpl } from './types.js';
 
 export const GOAL_TOOL_ID = 'goal';
-export const GOAL_SYSTEM_PROMPT = [
-  'Work toward the active goal using conversation history and available tools.',
-  'A finished reply completes this round; the goal remains active.',
-  'When the entire objective is achieved, call goal with action "complete" and concrete verification evidence.',
-  'When progress requires user input or an external change, call goal with action "block" and the specific reason.',
-].join('\n\n');
+export const GOAL_SYSTEM_PROMPT = defaultWorkflowCapabilities.goalPolicy!.systemPrompt!;
 
 export const goalConfigSchema = {
   type: 'object',

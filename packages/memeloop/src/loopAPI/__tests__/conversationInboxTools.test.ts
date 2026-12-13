@@ -87,7 +87,11 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
         yield { type: 'message', message: 'ready' } as never;
       },
   });
-  for await (const _step of loops.createRunnerForProfile(definition, { ...context })!({ conversationId: 'source', message: 'continue' })) { /* acquire real profile scope */ }
+  const scope = async (selected: AgentDefinition) => {
+    for await (const _step of loops.createRunnerForProfile(selected, { ...context })!({ conversationId: 'source', message: 'continue' })) { /* acquire real profile scope */ }
+    return scopedContext!.tools;
+  };
+  await scope(definition);
   const request = async (selected = definition) => (await prepareAgentModelRequest(scopedContext!, selected, [], options)).request;
   const first = await request();
   expect(first.tools?.map(tool => tool.name)).toEqual(['conversation_send', 'conversation_readMessages', 'updateAvatar', 'runToolScript']);
@@ -108,8 +112,32 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
     },
   };
   expect((await request(disabled)).tools).toBeUndefined();
-  expect((await request({ ...definition, id: 'custom' })).tools?.map(tool => tool.name)).toEqual(['conversation_send', 'conversation_readMessages']);
+  expect((await request({ ...definition, id: 'custom' })).tools?.map(tool => tool.name)).toEqual([
+    'conversation_send',
+    'conversation_readMessages',
+    'generateImage',
+    'updateAvatar',
+    'runToolScript',
+  ]);
+  const workflow = (defaultTools: string[]): AgentDefinition => ({
+    ...definition,
+    id: 'custom',
+    scriptReference: {
+      kind: 'source',
+      source: `export const capabilities = { inbox: true, defaultTools: ${JSON.stringify(defaultTools)} }; export default () => {}`,
+    },
+  });
+  expect((await request(workflow([]))).tools).toBeUndefined();
+  expect((await request(workflow(['updateAvatar', 'ungrantedTool']))).tools?.map(tool => tool.name)).toEqual(['updateAvatar', 'runToolScript']);
+  expect((await request({ ...workflow(['generateImage']), agentTools: [{ toolId: 'generateImage', enabled: false }] })).tools).toBeUndefined();
   expect((await request({ ...definition, scriptReference: { kind: 'source', source: 'export default () => {}' } })).tools).toBeUndefined();
+  const avatarOnly = await scope(workflow(['updateAvatar', 'ungrantedTool']));
+  expect(avatarOnly.getTool('updateAvatar')).toBeDefined();
+  expect(avatarOnly.getTool('generateImage')).toBeUndefined();
+  expect(avatarOnly.getTool('conversation_send')).toBeUndefined();
+  expect((await scope(disabled)).getTool('updateAvatar')).toBeUndefined();
+  expect((await scope(workflow([]))).getTool('generateImage')).toBeUndefined();
+  expect((await scope({ ...definition, id: 'another-profile' })).getTool('generateImage')).toBeDefined();
   expect(definition).toEqual(original);
   for (const cleanup of dispose.reverse()) cleanup?.();
   tools.dispose();

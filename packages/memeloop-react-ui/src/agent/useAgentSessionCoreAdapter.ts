@@ -23,6 +23,8 @@ export type AgentSessionCoreChatAdapter<TInput extends MemeLoopSendMessageInput 
 
 export interface AgentSessionCoreAdapterOptions<TInput extends MemeLoopSendMessageInput = MemeLoopSendMessageInput> {
   conversationId: string;
+  sendModes?: MemeLoopChatAdapter['sendModes'];
+  defaultSendMode?: string;
   participants?: MemeLoopChatAdapter['participants'];
   conversationMentions?: MemeLoopChatAdapter['conversationMentions'];
   onOpenToolConversation?: MemeLoopChatAdapter['onOpenToolConversation'];
@@ -69,6 +71,8 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
   const continuingReference = useRef(false);
   const {
     conversationId,
+    sendModes,
+    defaultSendMode,
     activeExecutionTarget,
     createId,
     conversationMentions,
@@ -157,6 +161,7 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
         prepared.text,
         prepared.attachment,
         prepared.wikiTiddlers ? [...prepared.wikiTiddlers] : undefined,
+        input.sendMode === undefined ? undefined : { sendMode: input.sendMode },
       );
       operation.controller.signal.throwIfAborted();
     } finally {
@@ -177,13 +182,14 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
   }, [controller, createId]);
 
   const cancel = useCallback(async (): Promise<void> => {
-    activeSendReference.current?.controller.abort(new Error('agent session send cancelled'));
-    activeSendReference.current = undefined;
+    // Stopping the current run must not discard a separately submitted follow-up.
     await controller.cancel();
   }, [controller]);
 
   return useMemo((): AgentSessionCoreChatAdapter<TInput> => ({
     conversationId,
+    sendModes,
+    defaultSendMode,
     conversationMentions,
     messages: snapshot.messages,
     timeline: timelineSnapshot?.page,
@@ -283,6 +289,8 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     loadMessageReasoning,
     onError,
     sendMessage,
+    sendModes,
+    defaultSendMode,
     continuing,
     continueConversation,
     setExecutionTarget,

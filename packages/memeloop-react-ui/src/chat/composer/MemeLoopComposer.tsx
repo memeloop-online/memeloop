@@ -1,21 +1,25 @@
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import AttachFileIcon from '@mui/icons-material/AttachFile';
+import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
+import ExpandLessIcon from '@mui/icons-material/ExpandLess';
 import LibraryBooksIcon from '@mui/icons-material/LibraryBooks';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import SendIcon from '@mui/icons-material/Send';
 import StopCircleIcon from '@mui/icons-material/StopCircle';
-import { Box, Button, Chip, IconButton, Paper, styled, Tooltip } from '@mui/material';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import { Box, Button, Chip, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Paper, styled, Tooltip } from '@mui/material';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 
 import { useMemeLoopChatContext } from '../runtime/MemeLoopChatContext.js';
 import type { MemeLoopComposerLabels, MemeLoopComposerProps } from '../types.js';
 import { useConversationMentions } from '../useConversationMentions.js';
+import { composerSendModes } from './sendModes.js';
 
 const defaultLabels: MemeLoopComposerLabels = {
   input: 'Message',
   continueConversation: 'Continue generating',
   send: 'Send message',
+  sendMode: 'Send options',
   cancel: 'Stop generating',
   addFile: 'Add file',
   removeFile: fileName => `Remove ${fileName}`,
@@ -89,10 +93,10 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
   disabled = false,
 }) => {
   const labels = { ...defaultLabels, ...labelOverrides };
-  const { attachmentsRef, adapter, reportOperationError } = useMemeLoopChatContext();
+  const { attachmentsRef, adapter, reportOperationError, sendDraft, cancelRun, isSubmitting } = useMemeLoopChatContext();
   const aui = useAui();
   const fileInputReference = useRef<HTMLInputElement>(null);
-  const isRunning = useAuiState(state => state.thread.isRunning);
+  const { isRunning } = adapter;
   const draftText = useAuiState(state => state.composer.text);
   const appliedDraft = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -104,23 +108,41 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
   }, [adapter.composerDraft, adapter.conversationId, aui, draftText]);
   const mentions = useConversationMentions(adapter.conversationId, adapter.conversationMentions, draftText);
   const mentionListId = useId();
-  const [activeMentionIndex, setActiveMentionIndex] = useState(0);
+  // A passive reset after the results appear can undo the first ArrowDown.
+  // Each result list starts at zero and owns its own keyboard/pointer selection.
+  const [highlight, setHighlight] = useState<{ results: typeof mentions.results; index: number }>();
+  const activeMentionIndex = highlight?.results === mentions.results ? highlight.index : 0;
+  const highlightMention = (index: number) => {
+    setHighlight({ results: mentions.results, index });
+  };
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  const menuId = useId();
+  const hasDraft = !!draftText.trim() || !!selectedFile || selectedWikiTiddlers.length > 0;
+  const canContinue = !isRunning && !hasDraft && adapter.canContinue === true && !!adapter.continueConversation;
+  const stopOnly = isRunning && !hasDraft;
+  const blocked = disabled || isSubmitting || adapter.isLoading;
+  const { modes, primary } = composerSendModes(mentions.selected.length ? { isRunning } : adapter, labels.send);
+  const showMenu = hasDraft && modes.length > 1;
   useEffect(() => {
-    setActiveMentionIndex(0);
-  }, [mentions.results]);
-  const canSubmit = useAuiState(state => state.thread.isRunning ? state.composer.canCancel : state.composer.canSend);
-
-  const canContinue = !isRunning && !draftText.trim() && !selectedFile && !selectedWikiTiddlers.length &&
-    adapter.canContinue === true && !!adapter.continueConversation;
-  const actionLabel = isRunning ? labels.cancel : canContinue ? labels.continueConversation : labels.send;
-  const continueTurn = () => {
-    void adapter.continueConversation?.().catch((error: unknown) => {
-      reportOperationError(error, 'continue-conversation');
+    setMenuAnchor(null);
+  }, [adapter.conversationId, isRunning, showMenu]);
+  const actionLabel = stopOnly ? labels.cancel : canContinue ? labels.continueConversation : primary?.label ?? labels.send;
+  const submit = (mode = primary?.id) => {
+    if (blocked) return;
+    if (canContinue) {
+      void adapter.continueConversation?.().catch((error: unknown) => {
+        reportOperationError(error, 'continue-conversation');
+      });
+      return;
+    }
+    if (!hasDraft) return;
+    void sendDraft(draftText, mode).then(sent => {
+      if (sent && aui.composer.getState().text === draftText) aui.composer.setText('');
     });
   };
 
-  // Sync host-controlled attachments into the ref that onNew reads.
-  useEffect(() => {
+  // Publish recipients and attachments together before this draft becomes interactive.
+  useLayoutEffect(() => {
     attachmentsRef.current = {
       sendToMentionedConversations: async text => {
         if (mentions.selected.length > 0 && (selectedFile || selectedWikiTiddlers.length > 0)) {
@@ -183,7 +205,7 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
                   aria-selected={index === activeMentionIndex}
                   key={item.conversationId}
                   onMouseEnter={() => {
-                    setActiveMentionIndex(index);
+                    highlightMention(index);
                   }}
                   onMouseDown={event => {
                     event.preventDefault();
@@ -200,6 +222,7 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
           )}
           <InputContainer>
             <ComposerPrimitive.Input
+              submitMode='none'
               aria-label={labels.input}
               aria-controls={mentions.open ? mentionListId : undefined}
               aria-autocomplete={adapter.conversationMentions ? 'list' : undefined}
@@ -210,7 +233,7 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
               onKeyDown={event => {
                 if (mentions.open && mentions.results.length > 0 && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
                   event.preventDefault();
-                  setActiveMentionIndex(index => (index + (event.key === 'ArrowDown' ? 1 : -1) + mentions.results.length) % mentions.results.length);
+                  highlightMention((activeMentionIndex + (event.key === 'ArrowDown' ? 1 : -1) + mentions.results.length) % mentions.results.length);
                   return;
                 }
                 if (mentions.open && event.key === 'Escape') {
@@ -225,19 +248,9 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
                   return;
                 }
                 if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
-                if (canContinue && !disabled) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  continueTurn();
-                  return;
-                }
-                const composerState = aui.composer.getState();
-                const threadState = aui.thread.getState();
-                if (composerState.canSend && !threadState.isRunning) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  aui.composer.send();
-                }
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat) submit();
               }}
             />
           </InputContainer>
@@ -288,25 +301,77 @@ export const MemeLoopComposer: React.FC<MemeLoopComposerProps> = ({
               {renderComposerToolbar}
             </Box>
 
-            <Tooltip title={actionLabel} disableInteractive>
-              <span>
-                <IconButton
-                  type='button'
-                  size='small'
-                  color='primary'
-                  data-testid='agent-send-button'
-                  aria-label={actionLabel}
-                  disabled={(!canContinue && !canSubmit) || (disabled && !isRunning)}
-                  onClick={() => {
-                    if (isRunning) aui.composer.cancel();
-                    else if (canContinue) continueTurn();
-                    else aui.composer.send();
-                  }}
-                >
-                  {isRunning ? <StopCircleIcon data-testid='cancel-icon' /> : canContinue ? <PlayArrowIcon /> : <SendIcon data-testid='send-icon' />}
-                </IconButton>
-              </span>
-            </Tooltip>
+            <Box sx={{ display: 'flex', alignItems: 'center' }}>
+              {isRunning && hasDraft && (
+                <Tooltip title={labels.cancel} disableInteractive>
+                  <IconButton type='button' size='small' data-testid='agent-stop-button' aria-label={labels.cancel} onClick={() => void cancelRun()}>
+                    <StopCircleIcon data-testid='cancel-icon' />
+                  </IconButton>
+                </Tooltip>
+              )}
+              <Tooltip title={hasDraft ? primary?.description ?? actionLabel : actionLabel} disableInteractive>
+                <span>
+                  <IconButton
+                    type='button'
+                    size='small'
+                    color='primary'
+                    data-testid='agent-send-button'
+                    aria-label={actionLabel}
+                    disabled={!stopOnly && (blocked || (!hasDraft && !canContinue))}
+                    onClick={() => {
+                      if (stopOnly) void cancelRun();
+                      else submit();
+                    }}
+                  >
+                    {stopOnly ? <StopCircleIcon data-testid='cancel-icon' /> : canContinue ? <PlayArrowIcon /> : <SendIcon data-testid='send-icon' />}
+                  </IconButton>
+                </span>
+              </Tooltip>
+              {showMenu && (
+                <>
+                  <IconButton
+                    type='button'
+                    size='small'
+                    color='primary'
+                    data-testid='agent-send-mode-button'
+                    aria-label={labels.sendMode}
+                    aria-haspopup='menu'
+                    aria-expanded={!!menuAnchor}
+                    aria-controls={menuAnchor ? menuId : undefined}
+                    disabled={blocked}
+                    onClick={event => { setMenuAnchor(event.currentTarget); }}
+                  >
+                    <ExpandLessIcon fontSize='small' />
+                  </IconButton>
+                  <Menu
+                    id={menuId}
+                    anchorEl={menuAnchor}
+                    open={!!menuAnchor}
+                    onClose={() => { setMenuAnchor(null); }}
+                    anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+                    transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+                  >
+                    {modes.map(mode => (
+                      <MenuItem
+                        key={mode.id}
+                        data-testid={`agent-send-mode-${mode.id}`}
+                        role='menuitemradio'
+                        aria-checked={mode.id === primary?.id}
+                        disabled={blocked}
+                        sx={{ maxWidth: 360, whiteSpace: 'normal', overflowWrap: 'anywhere' }}
+                        onClick={() => {
+                          setMenuAnchor(null);
+                          submit(mode.id);
+                        }}
+                      >
+                        <ListItemIcon>{mode.id === primary?.id && <CheckIcon fontSize='small' />}</ListItemIcon>
+                        <ListItemText primary={mode.label} secondary={mode.description} />
+                      </MenuItem>
+                    ))}
+                  </Menu>
+                </>
+              )}
+            </Box>
           </Row>
 
           {(selectedFile || selectedWikiTiddlers.length > 0) && (

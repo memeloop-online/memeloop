@@ -502,8 +502,9 @@ export function createScriptRuntime(
 export async function resolveAgentLoopCapabilities(
   context: Pick<AgentFrameworkContext, 'loopRegistry' | 'agentProfiles' | 'resolveAgentDefinition' | 'storage' | 'loopScriptPolicy'>,
   options: CreateAgentLoopRunnerOptions,
+  resolvedProfile?: LoopProfile,
 ): Promise<LoopScriptCapabilities> {
-  const profile = await resolveLoopProfile(context, options.definitionId, options.conversationId === undefined ? undefined : { conversationId: options.conversationId });
+  const profile = resolvedProfile ?? await resolveLoopProfile(context, options.definitionId, options.conversationId === undefined ? undefined : { conversationId: options.conversationId });
   if (!profile) return {};
   const registry = context.loopRegistry ?? new LoopRegistryImpl();
   registerBuiltinLoops(registry);

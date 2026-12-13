@@ -27,6 +27,7 @@ import type {
   LoopScriptCheckpointDeclaration,
   ScriptLoadGate,
 } from './types.js';
+import { isLoopScriptCapabilities, snapshotWorkflowCapabilities } from './workflowCapabilities.js';
 
 export type AgentLoopScriptReference = string | LoopProfileScriptReference;
 
@@ -173,67 +174,19 @@ function isLoadedScriptMetadata(value: unknown): value is LoadedScriptMetadata {
     (!checkpoint.present || checkpoint.value === undefined || isLoopScriptCheckpointDeclaration(checkpoint.value));
 }
 
-function isLoopScriptCapabilities(value: unknown): value is LoopScriptCapabilities {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
-  try {
-    const prototype = Reflect.getPrototypeOf(value);
-    if (prototype !== null && prototype !== Object.prototype) return false;
-    if (Reflect.ownKeys(value).some(key => key !== 'goal' && key !== 'inbox' && key !== 'composerActions')) return false;
-    const inbox = readDataProperty(value, 'inbox');
-    if (inbox === undefined || (inbox.present && typeof inbox.value !== 'boolean')) return false;
-    const goal = readDataProperty(value, 'goal');
-    const supportsGoal = goal?.present === true && goal.value === true;
-    const actions = readDataProperty(value, 'composerActions');
-    if (goal === undefined || (goal.present && typeof goal.value !== 'boolean') || actions === undefined) return false;
-    if (!actions.present) return true;
-    if (!Array.isArray(actions.value)) return false;
-    const items: unknown[] = Array.from(actions.value);
-    return items.every(isWorkflowComposerAction) &&
-      new Set(items.map(action => action.id)).size === items.length &&
-      items.every(action => action.handler !== 'goal' || supportsGoal);
-  } catch {
-    return false;
-  }
-}
-
-function isWorkflowComposerAction(value: unknown): value is NonNullable<LoopScriptCapabilities['composerActions']>[number] {
-  if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return false;
-  const id = readDataProperty(value, 'id');
-  const kind = readDataProperty(value, 'kind');
-  const label = readDataProperty(value, 'label');
-  const fieldLabel = readDataProperty(value, 'fieldLabel');
-  const description = readDataProperty(value, 'description');
-  const handler = readDataProperty(value, 'handler');
-  return id?.present === true && typeof id.value === 'string' && id.value.trim().length > 0 &&
-    kind?.present === true && kind.value === 'text' && label?.present === true && typeof label.value === 'string' && label.value.trim().length > 0 &&
-    fieldLabel !== undefined && (!fieldLabel.present || typeof fieldLabel.value === 'string') &&
-    description !== undefined && (!description.present || typeof description.value === 'string') &&
-    handler !== undefined && (!handler.present || handler.value === 'goal');
-}
-
 function readExportedCapabilities(moduleExports: unknown): LoopScriptCapabilities | undefined {
   if (!isModuleExports(moduleExports)) return undefined;
   const candidate: unknown = Reflect.get(moduleExports, 'capabilities');
-  if (candidate === undefined) return undefined;
-  if (!isLoopScriptCapabilities(candidate)) throw new TypeError('Invalid agent workflow capabilities.');
-  return Object.freeze({
-    ...(candidate.goal === undefined ? {} : { goal: candidate.goal }),
-    ...(candidate.inbox === undefined ? {} : { inbox: candidate.inbox }),
-    ...(candidate.composerActions === undefined ? {} : {
-      composerActions: Object.freeze(
-        candidate.composerActions.map(({ id, kind, label, fieldLabel, description, handler }) =>
-          Object.freeze({
-            id,
-            kind,
-            label,
-            ...(fieldLabel === undefined ? {} : { fieldLabel }),
-            ...(description === undefined ? {} : { description }),
-            ...(handler === undefined ? {} : { handler }),
-          })
-        ),
-      ),
-    }),
-  });
+  return candidate === undefined ? undefined : snapshotWorkflowCapabilities(candidate);
+}
+
+// Host-resolved specifiers have no admitted source digest. Keep their UI/runner
+// declarations separate from the trust and checkpoint metadata on source scripts.
+const specifierCapabilities = new WeakMap<LoadedScriptFunction, LoopScriptCapabilities>();
+
+export function getLoadedScriptCapabilities(script: unknown): LoopScriptCapabilities | undefined {
+  if (!isLoadedScriptFunction(script)) return undefined;
+  return getLoadedScriptMetadata(script)?.capabilities ?? specifierCapabilities.get(script);
 }
 
 function isLoopScriptCheckpointDeclaration(value: unknown): value is LoopScriptCheckpointDeclaration {
@@ -553,6 +506,12 @@ export async function loadAgentLoopScript<TScript>(
       ...(checkpoint ? { checkpoint } : {}),
       ...(capabilities ? { capabilities } : {}),
     });
+  } else if (capabilities || getLoadedScriptMetadata(exportedScript)) {
+    // Different specifiers can re-export the same function with unrelated
+    // declarations. Never annotate that shared implementation or reuse its trust.
+    const boundScript = exportedScript.bind(undefined);
+    if (capabilities) specifierCapabilities.set(boundScript, capabilities);
+    return boundScript as TScript;
   }
 
   return exportedScript as TScript;
