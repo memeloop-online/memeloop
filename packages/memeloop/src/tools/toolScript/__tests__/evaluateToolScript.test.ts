@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { evaluateToolScript } from './evaluateToolScript.js';
+import { evaluateToolScript } from '../evaluateToolScript.js';
 
 describe('tool script module', () => {
   it('uses one result to select parallel reads and returns only their projection', async () => {
