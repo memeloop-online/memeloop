@@ -100,6 +100,32 @@ describe('work disclosure', () => {
     });
   });
 
+  it('keeps a projected question interactive when the raw tool output is paged', async () => {
+    const question = message('question', 'tool', '', {
+      presentations: [{
+        kind: 'tool-result',
+        toolName: 'ask-question',
+        detailAvailable: true,
+        payload: { type: 'ask-question', questionId: 'q', question: 'Choose', inputType: 'single-select', options: [{ label: 'Alpha' }, { label: 'Beta' }] },
+      }],
+      metadata: {
+        displayTruncation: {
+          truncated: true,
+          contentTruncated: true,
+          originalCharacterCount: 437,
+          originalEstimatedBytes: 437,
+          originalEstimatedRenderRows: 1,
+          omittedFields: ['parts'],
+          capability: 'detail',
+        },
+      },
+    });
+    const loadMessageDetail = vi.fn(async () => ({ text: 'raw JSON', itemCount: 1, truncated: false }));
+    render(<AgentChatView adapter={{ ...adapter(false, [user, question]), loadMessageDetail }} />);
+    expect(await screen.findByTestId('ask-question-option-0')).toBeEnabled();
+    expect(loadMessageDetail).not.toHaveBeenCalled();
+  });
+
   it('shows live tool target identity while preserving the stored title and message anchor', async () => {
     const reference = Object.freeze({ conversationId: 'target', messageId: 'anchor', title: 'Historical title' });
     const entry = {
@@ -475,7 +501,9 @@ describe('work disclosure', () => {
       const later = (await within(parent).findAllByTestId('tool-history-controls'))[0];
       expect(await within(parent).findByTestId('tool-call-input')).toHaveTextContent('bounded loop');
       expect(fixture.getMessagePage).toHaveBeenCalledTimes(2);
-      await waitFor(() => { expect(later).toHaveAttribute('aria-busy', 'false'); });
+      await waitFor(() => {
+        expect(later).toHaveAttribute('aria-busy', 'false');
+      });
       fireEvent.wheel(later, { deltaY: 100 });
       await waitFor(() => {
         expect(fixture.controller.getSnapshot().hasMoreAfter).toBe(false);
