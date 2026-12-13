@@ -19,7 +19,7 @@ const customScript: AgentToolLoopScript = async function*(ctx) {
     if ((yield* ctx.runIteration(state)).action === 'stop') return;
   }
 };
-it.each([['default MJS', run as AgentToolLoopScript], ['custom primitive workflow', customScript]] as const)(
+it.each([['default MJS', run], ['custom primitive workflow', customScript]] as const)(
   'freezes inbox tails and preserves actual model request prefixes in %s',
   async (_name, workflow) => {
     const fixture = createInboxFixture();
