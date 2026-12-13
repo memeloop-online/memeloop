@@ -332,6 +332,7 @@ export async function createLLMProviderFromAccountRoute(
     name: account.providerId,
     modelId: route.modelId,
     apiMode: route.apiMode,
+    compatibleChat: !isKnownProviderType(account.providerType) && route.apiMode === 'chat-completions',
     // This adapter owns exactly one route. Never let a caller substitute a
     // second wire model through the generic ILLMProvider model hook.
     createModel: () => createModel(route.wireModelId),

@@ -60,6 +60,8 @@ it.each([['default MJS', run as AgentToolLoopScript], ['custom primitive workflo
     const input = { conversationId: 'target', runId: 'run-1', message: 'Please work', userMessage: { messageId: 'user-1', turnId: 'user-1', content: 'Please work' } };
     for await (const _step of runAgentToolLoopScript(workflow, input, context)) { /* drain actual MJS */ }
     expect(requests).toHaveLength(2);
+    expect(requests.map(request => request.conversationId)).toEqual(['target', 'target']);
+    expect(requests[1].tools).toEqual(requests[0].tools);
     expect(requests[0].messages[0]).toMatchObject({ role: 'system' });
     expect(JSON.stringify(requests[0].messages.at(-1))).toContain('early inbox payload');
     expect(requests[1].messages.slice(0, requests[0].messages.length)).toEqual(requests[0].messages);
