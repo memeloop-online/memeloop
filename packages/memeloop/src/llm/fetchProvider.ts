@@ -26,6 +26,7 @@
 import type { JSONValue, LanguageModel, ModelMessage, ToolModelMessage } from 'ai';
 
 import type { AgentReasoningEffort } from '../agent/types.js';
+import { sha256HexSync } from '../encoding/sha256.js';
 import type { ILLMProvider } from '../types.js';
 import type { ProviderApiMode } from './providerRegistry.js';
 import { assertPortableLlmJsonValue, assertPortableLlmRequest, type PortableLlmFileData, type PortableLlmMessage, type PortableLlmRequest } from './request.js';
@@ -36,7 +37,22 @@ import { translateSdkFullStream } from './sdkStreamTranslator.js';
 export type FetchLLMChatRequest = PortableLlmRequest;
 export type * from './request.js';
 
-export function resolveFetchLLMCallSettings(body: FetchLLMChatRequest): {
+function conversationOptions(body: FetchLLMChatRequest, provider?: string, compatibleChat = false) {
+  const options = body.providerOptions;
+  if (!body.conversationId) return options;
+  // The compatible SDK passes raw wire fields through the account namespace.
+  // The OpenAI SDK translates its own camelCase options for both APIs.
+  const raw = compatibleChat && /^gpt-/i.test(body.wireModelId);
+  if (!raw && provider !== 'openai.chat' && provider !== 'openai.responses') return options;
+  const namespace = raw ? body.providerId.split('.')[0] : 'openai';
+  const field = raw ? 'prompt_cache_key' : 'promptCacheKey';
+  const existing = options?.[namespace];
+  if (existing?.[field] !== undefined) return options;
+  const key = sha256HexSync(new TextEncoder().encode(body.conversationId));
+  return { ...options, [namespace]: { ...existing, [field]: key } };
+}
+
+export function resolveFetchLLMCallSettings(body: FetchLLMChatRequest, provider?: string, compatibleChat?: boolean): {
   maxOutputTokens: number | undefined;
   temperature: number | undefined;
   topP: number | undefined;
@@ -49,7 +65,7 @@ export function resolveFetchLLMCallSettings(body: FetchLLMChatRequest): {
     temperature: body.temperature,
     topP: body.topP,
     reasoningEffort: body.reasoningEffort,
-    providerOptions: body.providerOptions,
+    providerOptions: conversationOptions(body, provider, compatibleChat),
     signal: body.signal,
   };
 }
@@ -63,6 +79,8 @@ export interface FetchLLMProviderConfig {
   modelId?: string;
   /** Exact wire API implemented by this adapter instance. */
   apiMode: ProviderApiMode;
+  /** Chat Completions via @ai-sdk/openai-compatible. */
+  compatibleChat?: boolean;
   /**
    * Factory: given an optional model id, return a LanguageModel from any @ai-sdk/* provider.
    * The factory is responsible for picking a default model when `modelId` is omitted.
@@ -135,7 +153,7 @@ export function createFetchLLMProvider(config: FetchLLMProviderConfig): ILLMProv
         .map(toAiSdkMessage);
 
       const instructions = systemMessages.length > 0 ? systemMessages.join('\n\n') : undefined;
-      const { maxOutputTokens, providerOptions, reasoningEffort, signal, temperature, topP } = resolveFetchLLMCallSettings(body);
+      const { maxOutputTokens, providerOptions, reasoningEffort, signal, temperature, topP } = resolveFetchLLMCallSettings(body, model.provider, config.compatibleChat);
       // `ai` is ESM-only. Keep it behind the async chat boundary so portable
       // CommonJS entry points and Jest can load without evaluating the SDK.
       const { generateText, jsonSchema, Output, streamText } = await import('ai');
