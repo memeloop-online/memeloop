@@ -1,8 +1,7 @@
 import { domainSeparatedCanonicalJsonBytes } from '../../encoding/canonicalJson.js';
 import { portableSha256Hex, type Sha256HexProvider } from '../../storage/atomicAgentRetry.js';
 
-const DEFAULT_EXACT_REPEAT_THRESHOLD = 3;
-const MAX_GUARD_THRESHOLD = 1_024;
+import { decideToolProgress } from './defaultWorkflow.js';
 
 export interface ToolProgressCall {
   readonly toolId: string;
@@ -10,26 +9,26 @@ export interface ToolProgressCall {
 }
 
 export interface ToolProgressGuardState {
-  readonly recentExactBatchSignatures: string[];
+  lastCallSignature?: string;
+  repeatedCalls: number;
   lastToolIdBatchSignature?: string;
   consecutiveUnprogressedBatches: number;
   lastProgressFingerprint?: string;
 }
 
 export interface ToolProgressGuardOptions {
+  decide?: typeof decideToolProgress;
   exactRepeatThreshold?: number;
   sameToolWithoutProgressThreshold?: number;
   sha256Hex?: Sha256HexProvider;
   signal?: AbortSignal;
 }
 
-export type ToolProgressGuardDecision =
-  | { blocked: false }
-  | { blocked: true; reason: 'exact-repeat' | 'same-tool-without-progress'; message: string };
+export type ToolProgressGuardDecision = { blocked: false } | { blocked: true; message: string };
 
 export function createToolProgressGuardState(): ToolProgressGuardState {
   return {
-    recentExactBatchSignatures: [],
+    repeatedCalls: 0,
     consecutiveUnprogressedBatches: 0,
   };
 }
@@ -66,6 +65,7 @@ export async function observeToolProgress(
     state.lastProgressFingerprint !== fingerprint
   ) {
     state.consecutiveUnprogressedBatches = 0;
+    state.repeatedCalls = 0;
   }
   state.lastProgressFingerprint = fingerprint;
 }
@@ -75,19 +75,6 @@ export async function evaluateToolProgressGuard(
   calls: readonly ToolProgressCall[],
   options: ToolProgressGuardOptions = {},
 ): Promise<ToolProgressGuardDecision> {
-  const exactThreshold = resolveThreshold(
-    options.exactRepeatThreshold,
-    DEFAULT_EXACT_REPEAT_THRESHOLD,
-    'exactRepeatThreshold',
-  );
-  const sameToolThreshold = resolveThreshold(
-    options.sameToolWithoutProgressThreshold,
-    Math.min(MAX_GUARD_THRESHOLD, Math.max(8, exactThreshold * 3)),
-    'sameToolWithoutProgressThreshold',
-  );
-  if (sameToolThreshold <= exactThreshold) {
-    throw new TypeError('sameToolWithoutProgressThreshold must exceed exactRepeatThreshold');
-  }
   if (calls.length === 0) return { blocked: false };
 
   const sha256Hex = options.sha256Hex ?? portableSha256Hex;
@@ -101,13 +88,8 @@ export async function evaluateToolProgressGuard(
   // Do not partially advance guard state if either provider call fails or the
   // run is cancelled between digests.
   options.signal?.throwIfAborted();
-  state.recentExactBatchSignatures.push(exactSignature);
-  if (state.recentExactBatchSignatures.length > exactThreshold) {
-    state.recentExactBatchSignatures.splice(
-      0,
-      state.recentExactBatchSignatures.length - exactThreshold,
-    );
-  }
+  state.repeatedCalls = state.lastCallSignature === exactSignature ? state.repeatedCalls + 1 : 1;
+  state.lastCallSignature = exactSignature;
 
   if (state.lastToolIdBatchSignature === toolIdSignature) {
     state.consecutiveUnprogressedBatches += 1;
@@ -116,32 +98,13 @@ export async function evaluateToolProgressGuard(
     state.consecutiveUnprogressedBatches = 1;
   }
 
-  if (
-    state.recentExactBatchSignatures.length === exactThreshold &&
-    state.recentExactBatchSignatures.every(signature => signature === exactSignature)
-  ) {
-    return {
-      blocked: true,
-      reason: 'exact-repeat',
-      message: `Blocked by doom-loop guard: the model repeated the same tool call batch ${exactThreshold} times.`,
-    };
-  }
-  if (state.consecutiveUnprogressedBatches >= sameToolThreshold) {
-    return {
-      blocked: true,
-      reason: 'same-tool-without-progress',
-      message: `Blocked by doom-loop guard: the model used the same tool batch ${sameToolThreshold} times without observable progress.`,
-    };
-  }
-  return { blocked: false };
-}
-
-function resolveThreshold(value: number | undefined, fallback: number, field: string): number {
-  const resolved = value ?? fallback;
-  if (!Number.isSafeInteger(resolved) || resolved < 2 || resolved > MAX_GUARD_THRESHOLD) {
-    throw new TypeError(`${field} must be a safe integer between 2 and ${MAX_GUARD_THRESHOLD}`);
-  }
-  return resolved;
+  const message = (options.decide ?? decideToolProgress)({
+    repeatedCalls: state.repeatedCalls,
+    unchangedResults: state.consecutiveUnprogressedBatches,
+    exactThreshold: options.exactRepeatThreshold,
+    sameToolThreshold: options.sameToolWithoutProgressThreshold,
+  });
+  return message ? { blocked: true, message } : { blocked: false };
 }
 
 async function digestCanonical(

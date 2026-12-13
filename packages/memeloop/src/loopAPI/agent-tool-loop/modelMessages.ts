@@ -15,7 +15,7 @@ import { defaultHostToolIds, disabledBuiltinToolIds } from '../../tools/defaultT
 import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
 import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../../types.js';
-import type { LoopProfile } from '../types.js';
+import type { LoopProfile, LoopScriptCapabilities } from '../types.js';
 import { compileConversationInboxModelContent } from './inboxModelContent.js';
 
 export type LlmRequestMessage = PortableLlmMessage;
@@ -65,10 +65,19 @@ interface LlmPromptProjection {
   goalScoped: boolean;
 }
 
+async function resolveRequestCapabilities(context: AgentFrameworkContext, definition: AgentDefinition): Promise<LoopScriptCapabilities> {
+  return context.workflowCapabilities ??
+    await context.loopRegistry?.getLoop(definition.loopId ?? definition.agentFrameworkID ?? 'agent-tool-loop')?.resolveCapabilities?.({
+      profile: definition,
+      scriptPolicy: context.loopScriptPolicy,
+    }) ?? {};
+}
+
 async function buildLlmPromptProjection(
   context: AgentFrameworkContext,
   definition: AgentDefinition,
   history: ChatMessage[],
+  capabilities: LoopScriptCapabilities,
   signal?: AbortSignal,
   inputText?: string,
 ): Promise<LlmPromptProjection> {
@@ -78,11 +87,16 @@ async function buildLlmPromptProjection(
     | undefined;
   // Inbox deliveries are quoted conversation data, not a new user turn.
   const latestUser = [...history].reverse().find(message => message.role === 'user' && message.metadata?.conversationInbox === undefined);
-  const goal = inputText === undefined && latestUser && context.goals
+  const goal = inputText === undefined && latestUser && context.goals && capabilities.goal !== false && !disabledBuiltinToolIds(definition).has(GOAL_TOOL_ID)
     ? await context.goals.get(latestUser.conversationId)
     : null;
-  const goalPrompt: PromptNode | undefined = goal?.status === 'active' && goal.pendingRound?.turnId === latestUser?.turnId
-    ? { id: 'builtin:goal', caption: 'Goal', role: 'system', text: GOAL_SYSTEM_PROMPT }
+  // Supplements have their own durable user roots but still belong to the target run.
+  const round = goal?.status === 'active' ? goal.pendingRound : undefined;
+  const goalPrompt: PromptNode | undefined = round && (
+      round.turnId === latestUser?.turnId ||
+      (round.runId !== undefined && round.runId === latestUser?.metadata?.supplementToRunId)
+    )
+    ? { id: 'builtin:goal', caption: 'Goal', role: 'system', text: capabilities.goalPolicy?.systemPrompt ?? GOAL_SYSTEM_PROMPT }
     : undefined;
   const maxHistoryAgeMs = context.agentToolLoop?.maxHistoryAgeMs ?? 0;
   const modelHistory = history.filter(message => !message.parts.some(part => (part.type === 'tool-call' || part.type === 'tool-result') && part.parentCallId !== undefined));
@@ -225,7 +239,8 @@ export async function buildLlmMessages(
   history: ChatMessage[],
   signal?: AbortSignal,
 ): Promise<PortableLlmMessage[]> {
-  return (await buildLlmPromptProjection(context, definition, history, signal)).messages;
+  const capabilities = context.goals ? await resolveRequestCapabilities(context, definition) : {};
+  return (await buildLlmPromptProjection(context, definition, history, capabilities, signal)).messages;
 }
 
 /** Execution/preview entry point: one prompt projection and one request builder. */
@@ -242,36 +257,32 @@ export async function prepareAgentModelRequest(
     inputText?: string;
   },
 ): Promise<PreparedModelRequest & { provenance: PromptPreviewEntryProvenance[] }> {
-  const projection = await buildLlmPromptProjection(context, definition, history, options.signal, options.inputText);
+  options.signal?.throwIfAborted();
+  const capabilities = await resolveRequestCapabilities(context, definition);
+  const projection = await buildLlmPromptProjection(context, definition, history, capabilities, options.signal, options.inputText);
   const messages = projection.messages;
   const messagesWithInput = options.inputText === undefined
     ? messages
     : [...messages, { role: 'user' as const, content: options.inputText }];
-  const workflowCapabilities = context.workflowCapabilities ??
-    await context.loopRegistry?.getLoop(definition.loopId ?? definition.agentFrameworkID ?? 'agent-tool-loop')?.resolveCapabilities?.({
-      profile: definition,
-      scriptPolicy: context.loopScriptPolicy,
-    }) ?? {};
   const disabledTools = disabledBuiltinToolIds(definition);
-  const imageGenerationAvailable = context.imageTools !== undefined && (await context.imageTools.canGenerateImage?.() ?? true);
-  const toolNames = [...new Set([...definition.tools, ...defaultHostToolIds(definition, { ...context, workflowCapabilities })])].filter(name =>
+  const selected = new Set([...definition.tools, ...defaultHostToolIds(capabilities)]);
+  const imageGenerationAvailable = context.imageTools !== undefined && !disabledTools.has(GENERATE_IMAGE_TOOL_ID) &&
+    (selected.has(GENERATE_IMAGE_TOOL_ID) || projection.modelTools.some(tool => tool.name === GENERATE_IMAGE_TOOL_ID)) &&
+    (await context.imageTools.canGenerateImage?.() ?? true);
+  const available = (name: string) =>
     name !== GOAL_TOOL_ID && !disabledTools.has(name) &&
     (name !== GENERATE_IMAGE_TOOL_ID || imageGenerationAvailable) &&
     (name !== UPDATE_AVATAR_TOOL_ID || context.imageTools !== undefined) &&
-    (context.conversationInbox !== undefined || (name !== CONVERSATION_SEND_TOOL_ID && name !== CONVERSATION_READ_TOOL_ID))
-  );
+    (context.conversationInbox !== undefined || (name !== CONVERSATION_SEND_TOOL_ID && name !== CONVERSATION_READ_TOOL_ID));
+  const toolNames = [...selected].filter(available);
   if (projection.goalScoped) toolNames.push(GOAL_TOOL_ID);
   const tools = mergeModelToolDefinitions(
     buildModelToolDefinitions(context, toolNames),
-    projection.modelTools.filter(tool =>
-      !disabledTools.has(tool.name) &&
-      (tool.name !== GENERATE_IMAGE_TOOL_ID || imageGenerationAvailable) &&
-      (tool.name !== UPDATE_AVATAR_TOOL_ID || context.imageTools !== undefined)
-    ),
+    projection.modelTools.filter(tool => available(tool.name)),
   );
   if (
     tools.some(tool => context.tools.canCallFromScript?.(tool.name) === true) && context.tools.hasTool?.(RUN_TOOL_SCRIPT_ID) &&
-    !tools.some(tool => tool.name === RUN_TOOL_SCRIPT_ID)
+    !disabledTools.has(RUN_TOOL_SCRIPT_ID) && !tools.some(tool => tool.name === RUN_TOOL_SCRIPT_ID)
   ) {
     tools.push(...buildModelToolDefinitions(context, [RUN_TOOL_SCRIPT_ID]));
   }

@@ -2,13 +2,16 @@
 export * from './encoding/base64.js';
 export * from './encoding/canonicalJson.js';
 export * from './loopAPI/agent-agent-loop/index.js';
+export { defaultWorkflowCapabilities } from './loopAPI/agent-tool-loop/defaultWorkflow.js';
 export * from './loopAPI/agent-tool-loop/index.js';
+export type { WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 export * from './loopAPI/controlStoreLoopCheckpointStore.js';
 export * from './loopAPI/plugins/builtinLoopsPlugin.js';
 export * from './loopAPI/plugins/index.js';
 export * from './loopAPI/registry.js';
 export { TokenTracker } from './loopAPI/tokenTracker.js';
 export * from './loopAPI/types.js';
+export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
 export * from './runState.js';
 export * from './runtime.js';
 export * from './safeError.js';
@@ -31,6 +34,7 @@ export {
   assertConversationMessageWindowResult,
   assertConversationTimelinePage,
   assertConversationTimelinePageEnvelope,
+  boundConversationMessageProjectionForList,
   boundConversationTimelineMessageEntry,
   buildConversationFullContentMessagePage,
   buildConversationMessagePage,
@@ -48,7 +52,6 @@ export {
   messageCursor,
   normalizeMessagePageLimit,
   projectConversationMessageForList,
-  boundConversationMessageProjectionForList,
   projectTransientConversationMessageForList,
   readConversationFullContentMessagePage,
   readConversationMessagePage,

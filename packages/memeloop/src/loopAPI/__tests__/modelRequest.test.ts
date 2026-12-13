@@ -107,7 +107,7 @@ describe('prepareModelRequest', () => {
             status: 'active',
             revision: 2,
             round: 1,
-            pendingRound: { requestId: 'request', turnId: 'turn', message: 'Verify the deliverable' },
+            pendingRound: { requestId: 'request', turnId: 'turn', runId: 'goal-run', message: 'Verify the deliverable' },
             updatedAt: new Date().toISOString(),
           }),
           completeFromRun: vi.fn(),
@@ -143,6 +143,19 @@ describe('prepareModelRequest', () => {
       expect(prepared.provenance[index]).toMatchObject({ source: 'prompt', promptPath: [{ id: 'builtin:goal', caption: 'Goal' }] });
       expect(prepared.request.messages.filter(message => message.role === 'user')).toEqual([{ role: 'user', content: 'Verify the deliverable' }]);
       expect(prepared.request.tools).toEqual([expect.objectContaining({ name: 'goal', inputSchema: expect.objectContaining({ required: ['action'] }) })]);
+      const custom = await prepareAgentModelRequest(
+        {
+          ...context,
+          workflowCapabilities: { goal: true, goalPolicy: { systemPrompt: 'Verify the acceptance checklist.' } },
+        },
+        definition,
+        history,
+        options,
+      );
+      expect(custom.request.messages[index]).toEqual({ role: 'system', content: 'Verify the acceptance checklist.' });
+      const disabled = await prepareAgentModelRequest({ ...context, workflowCapabilities: { goal: false } }, definition, history, options);
+      expect(disabled.request.tools).toBeUndefined();
+      expect(disabled.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(false);
       history.push({
         ...history[0],
         messageId: 'inbox:delivery',
@@ -164,6 +177,21 @@ describe('prepareModelRequest', () => {
       expect(withInbox.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(true);
       expect(withInbox.request.tools?.some(tool => tool.name === 'goal')).toBe(true);
       expect(JSON.stringify(withInbox.request.messages.at(-1))).toContain('source-message');
+      const supplement = {
+        ...history[0],
+        messageId: 'extra',
+        turnId: 'extra',
+        content: 'Check the Android build too',
+        parts: [{ type: 'text' as const, text: 'Check the Android build too' }],
+        metadata: { supplementToRunId: 'goal-run' },
+      };
+      const supplemented = await prepareAgentModelRequest(context, definition, [...history, supplement], options);
+      expect(supplemented.request.messages.at(-1)).toEqual({ role: 'user', content: supplement.content });
+      expect(supplemented.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(true);
+      expect(supplemented.request.tools?.some(tool => tool.name === 'goal')).toBe(true);
+      const otherRun = await prepareAgentModelRequest(context, definition, [...history, { ...supplement, metadata: { supplementToRunId: 'other-run' } }], options);
+      expect(otherRun.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(false);
+      expect(otherRun.request.tools).toBeUndefined();
       const draft = await prepareAgentModelRequest(context, definition, history, { ...options, inputText: 'Manual draft' });
       expect(draft.request.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(false);
       expect(draft.request.tools?.some(tool => tool.name === 'goal') ?? false).toBe(false);

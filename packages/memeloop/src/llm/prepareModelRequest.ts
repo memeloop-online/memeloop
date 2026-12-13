@@ -1,7 +1,13 @@
 import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig, resolveAgentModelConfig } from '../agent/types.js';
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
 import type { AgentFrameworkContext, ILLMProvider } from '../types.js';
-import { PROVIDER_OPTION_JSON_LIMITS, type ProviderApiMode, type ProviderModelRequestDefaults, type ProviderRegistryResolver } from './providerRegistry.js';
+import {
+  PROVIDER_OPTION_JSON_LIMITS,
+  type ProviderApiMode,
+  type ProviderModelLimits,
+  type ProviderModelRequestDefaults,
+  type ProviderRegistryResolver,
+} from './providerRegistry.js';
 import {
   assertPortableLlmRequest,
   type PortableLlmMessage,
@@ -17,6 +23,7 @@ export interface ResolvedAgentModelRoute {
   modelId: string;
   wireModelId: string;
   apiMode: ProviderApiMode;
+  limit?: ProviderModelLimits;
   /** Exact route defaults retained for provider-specific request options. */
   requestDefaults?: Readonly<ProviderModelRequestDefaults>;
   parameters: Readonly<NonNullable<AgentModelConfig['parameters']>>;

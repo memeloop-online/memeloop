@@ -851,6 +851,7 @@ export class AgentSessionController {
     content: string,
     attachment?: AgentAttachmentInput,
     wikiTiddlers?: WikiTiddlerAttachment[],
+    options?: { sendMode?: string },
   ): Promise<void> {
     const context = this.requireActiveMutationContext();
     this.emitPartial({ error: null });
@@ -861,7 +862,10 @@ export class AgentSessionController {
         content,
         attachment,
         wikiTiddlers,
-        { signal: context.abortController.signal },
+        {
+          signal: context.abortController.signal,
+          ...(options?.sendMode === undefined ? {} : { sendMode: options.sendMode }),
+        },
       );
       this.assertMutationGeneration(context);
     } catch (error_) {

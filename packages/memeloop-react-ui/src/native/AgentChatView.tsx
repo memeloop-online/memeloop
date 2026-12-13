@@ -10,11 +10,12 @@ import type { ConversationMessageListProjection } from 'memeloop';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 // Optional peer resolved by React Native hosts and shimmed for package builds.
 
-import { FlatList, I18nManager, Image, Modal, Pressable, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { FlatList, I18nManager, Image, Modal, Pressable, ScrollView, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { Bubble, GiftedChat, type IMessage, InputToolbar, type User } from 'react-native-gifted-chat';
 import { Button, IconButton, Menu, useTheme } from 'react-native-paper';
 
 import { type MemeLoopAttachmentPolicy, MemeLoopAttachmentValidationError, type MemeLoopFileAttachment, validateWebFileAttachment } from '../chat/attachmentValidation.js';
+import { composerSendModes } from '../chat/composer/sendModes.js';
 import { normalizeMemeLoopChatError } from '../chat/coreTypes.js';
 import type {
   AgentExecutionTarget,
@@ -210,6 +211,8 @@ export function NativeAgentChatView({
   const [selectedAttachment, setSelectedAttachment] = useState<NativeMemeLoopFileAttachment | undefined>(undefined);
   const [attachmentPickerPending, setAttachmentPickerPending] = useState(false);
   const [sendPending, setSendPending] = useState(false);
+  const sendingConversation = useRef<object | undefined>(undefined);
+  const [sendMenuOpen, setSendMenuOpen] = useState(false);
   const [expandedWork, setExpandedWork] = useState<ReadonlySet<string>>(() => new Set());
   const completedNavigation = useRef<{ conversationId: string; messageId: string; selection?: TimelineSelection } | undefined>(undefined);
   useEffect(() => {
@@ -454,7 +457,7 @@ export function NativeAgentChatView({
   }, []);
 
   const startAttachmentPicker = useCallback(() => {
-    if (!pickAttachment || disabled || adapter.isLoading || adapter.isRunning || sendPending) return;
+    if (!pickAttachment || disabled || adapter.isLoading || sendPending) return;
     abortActiveAttachmentPicker();
     const operation: ActiveAttachmentPicker = {
       controller: new AbortController(),
@@ -507,7 +510,6 @@ export function NativeAgentChatView({
     abortActiveAttachmentPicker,
     adapter.conversationId,
     adapter.isLoading,
-    adapter.isRunning,
     attachmentPolicy,
     disabled,
     pickAttachment,
@@ -769,32 +771,49 @@ export function NativeAgentChatView({
     });
   }, [abortActiveDetailRequest, adapter, detail, reportOperationError]);
 
-  const handleSend = useCallback(
-    (giftedMessages: IMessage[]) => {
+  const hasDraft = !!composerText.trim() || !!selectedAttachment;
+  const canContinue = !adapter.isRunning && !hasDraft && adapter.canContinue === true && !!adapter.continueConversation;
+  const stopOnly = adapter.isRunning && !hasDraft;
+  const sendBlocked = disabled || adapter.isLoading || sendPending || attachmentPickerPending;
+  const { modes, primary } = composerSendModes(mentions.selected.length ? { isRunning: adapter.isRunning } : adapter, labels.send ?? 'Send');
+  const showMenu = hasDraft && modes.length > 1;
+  useEffect(() => {
+    setSendMenuOpen(false);
+  }, [adapter.conversationId, adapter.isRunning, showMenu]);
+  const sendDraft = useCallback(
+    (text: string, sendMode = primary?.id) => {
       const generation = composerConversation.current;
-      const text = giftedMessages[0]?.text ?? '';
       const attachment = selectedAttachmentReference.current;
-      if (!text.trim() && !attachment) return;
+      if (sendBlocked || sendingConversation.current === generation || (!text.trim() && !attachment)) return;
+      sendingConversation.current = generation;
       setSendPending(true);
       void runOperation('send-message', async () => {
         if (mentions.selected.length > 0 && attachment) throw new Error('Remove attachments before delivering to a conversation inbox');
         if (await mentions.send(text)) return;
         await adapter.sendMessage({
           text,
+          ...(sendMode === undefined ? {} : { sendMode }),
           ...(attachment ? { file: attachment } : {}),
         });
       }).then(sent => {
         if (composerConversation.current !== generation) return;
-        setComposerText(sent ? '' : text);
+        setComposerText(current => current === composerText ? (sent ? '' : text) : current);
         if (sent && attachment && selectedAttachmentReference.current === attachment) {
           replaceSelectedAttachment(undefined);
         }
       }).finally(() => {
+        if (sendingConversation.current === generation) sendingConversation.current = undefined;
         if (composerConversation.current === generation) setSendPending(false);
       });
     },
-    [adapter, mentions.send, replaceSelectedAttachment, runOperation],
+    [adapter, composerText, mentions.selected.length, mentions.send, primary?.id, replaceSelectedAttachment, runOperation, sendBlocked],
   );
+  const submit = () => {
+    if (sendBlocked) return;
+    if (canContinue) void runOperation('continue-conversation', () => adapter.continueConversation!());
+    else sendDraft(composerText);
+  };
+  const stopRun = () => void runOperation('cancel', adapter.cancel);
 
   const handleDelete = useCallback(
     (giftedMessage: IMessage) => {
@@ -1189,24 +1208,20 @@ export function NativeAgentChatView({
         messages={messages}
         text={composerText}
         onInputTextChanged={setComposerText}
-        onSend={handleSend}
+        onSend={items => { sendDraft(items[0]?.text ?? ''); }}
         alwaysShowSend
-        renderSend={props => {
-          const canContinue = !adapter.isRunning && !composerText.trim() && !selectedAttachment && adapter.canContinue === true && !!adapter.continueConversation;
-          const label = adapter.isRunning ? labels.stopGenerating : canContinue ? labels.continueConversation : labels.send;
-          return (
+        renderSend={props => (
+          <View style={{ flexDirection: logicalRowDirection, alignItems: 'center' }}>
+            {adapter.isRunning && hasDraft && <IconButton icon='stop' accessibilityLabel={labels.stopGenerating} onPress={stopRun} />}
             <IconButton
-              icon={adapter.isRunning ? 'stop' : canContinue ? 'play' : 'send'}
-              accessibilityLabel={label}
-              disabled={!adapter.isRunning && (disabled || adapter.isLoading || sendPending || (!canContinue && !props.text?.trim() && !selectedAttachment))}
-              onPress={() => {
-                if (adapter.isRunning) void runOperation('cancel', adapter.cancel);
-                else if (canContinue) void runOperation('continue-conversation', () => adapter.continueConversation!());
-                else props.onSend?.({ text: props.text?.trim() ?? '' }, true);
-              }}
+              icon={stopOnly ? 'stop' : canContinue ? 'play' : 'send'}
+              accessibilityLabel={stopOnly ? labels.stopGenerating : canContinue ? labels.continueConversation : primary?.label ?? labels.send}
+              disabled={!stopOnly && (sendBlocked || (!props.text?.trim() && !selectedAttachment && !canContinue))}
+              onPress={stopOnly ? stopRun : canContinue ? submit : () => props.onSend?.({ text: props.text ?? '' }, false)}
             />
-          );
-        }}
+            {showMenu && <IconButton icon='chevron-up' accessibilityLabel={labels.sendMode} disabled={sendBlocked} onPress={() => { setSendMenuOpen(true); }} />}
+          </View>
+        )}
         renderInputToolbar={props => (
           <View>
             {mentions.selected.map(item => (
@@ -1262,6 +1277,7 @@ export function NativeAgentChatView({
         onDelete={handleDelete}
         textInputProps={{
           editable: !disabled && !adapter.isLoading && !sendPending,
+          onSubmitEditing: submit,
         }}
         renderAvatar={null}
         renderActions={pickAttachment
@@ -1271,8 +1287,8 @@ export function NativeAgentChatView({
               accessibilityLabel={selectedAttachment
                 ? labels.replaceAttachment(selectedAttachment.filename)
                 : labels.addAttachment}
-              accessibilityState={{ disabled: disabled || adapter.isLoading || adapter.isRunning || attachmentPickerPending || sendPending }}
-              disabled={disabled || adapter.isLoading || adapter.isRunning || attachmentPickerPending || sendPending}
+              accessibilityState={{ disabled: sendBlocked }}
+              disabled={sendBlocked}
               onPress={startAttachmentPicker}
               style={{ minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compactLayout ? 6 : 10 }}
             >
@@ -1340,6 +1356,39 @@ export function NativeAgentChatView({
         renderLoadEarlier={() => adapter.isLoadingMoreBefore ? <Text accessibilityRole='progressbar'>{loadingMessage}</Text> : null}
         onLoadEarlier={() => { loadHistory('before'); }}
       />
+      {showMenu && sendMenuOpen && (
+        <Modal animationType='fade' transparent visible onRequestClose={() => { setSendMenuOpen(false); }}>
+          <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: colors.backdrop }}>
+            <Pressable accessibilityRole='button' accessibilityLabel={labels.close} onPress={() => { setSendMenuOpen(false); }} style={{ flex: 1 }} />
+            <View style={{ maxHeight: '80%', backgroundColor: colors.surface, borderTopStartRadius: 16, borderTopEndRadius: 16, padding: 12 }}>
+              <Text accessibilityRole='header' style={{ color: colors.onSurfaceVariant, padding: 8 }}>{labels.sendMode}</Text>
+              <ScrollView keyboardShouldPersistTaps='handled'>
+                {modes.map(mode => (
+                  <Pressable
+                    key={mode.id}
+                    accessibilityRole='button'
+                    accessibilityLabel={mode.label}
+                    accessibilityHint={mode.description}
+                    accessibilityState={{ selected: mode.id === primary?.id, disabled: sendBlocked }}
+                    disabled={sendBlocked}
+                    onPress={() => {
+                      setSendMenuOpen(false);
+                      sendDraft(composerText, mode.id);
+                    }}
+                    style={{ minHeight: 48, padding: 10, flexDirection: logicalRowDirection, alignItems: 'center' }}
+                  >
+                    <Text style={{ width: 28, color: colors.primary }}>{mode.id === primary?.id ? '✓' : ''}</Text>
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ color: colors.onSurface }}>{mode.label}</Text>
+                      {mode.description && <Text style={{ color: colors.onSurfaceVariant }}>{mode.description}</Text>}
+                    </View>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
       {(adapter.pendingNewMessageCount ?? 0) > 0 && adapter.jumpToLatest && (
         <Pressable
           accessibilityRole='button'

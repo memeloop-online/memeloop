@@ -159,7 +159,7 @@ declare module 'react-native-gifted-chat' {
     loadEarlierLabel?: string;
     renderLoadEarlier?: () => ReactNode;
     onLoadEarlier?: () => void;
-    textInputProps?: { editable?: boolean; style?: unknown };
+    textInputProps?: { editable?: boolean; style?: unknown; onSubmitEditing?: () => void };
     renderAvatar?: null;
     handleOnScroll?: (event: import('react-native').NativeScrollEvent['nativeEvent']) => void;
     listViewProps?: {

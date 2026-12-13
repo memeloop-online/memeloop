@@ -4,10 +4,10 @@ import type { ChatMessage, ContextCompactionProgress } from '../../conversation/
 import { type PreparedModelRequest, type ResolvedAgentModelRoute, resolveExecutionModelRoute } from '../../llm/prepareModelRequest.js';
 import type { DefineToolAgentFrameworkContext } from '../../tools/types.js';
 import type { AgentFrameworkContext } from '../../types.js';
-import type { ContextCompactionWorkBudget } from './boundedModelContext.js';
-import { loadEffectiveIterationHistory } from './historyCompaction.js';
+import { type ContextCompactionWorkBudget, loadBoundedModelContext } from './boundedModelContext.js';
 import { summarizeModelContext } from './modelContextSummarizer.js';
 import { inferDefinitionId, prepareAgentModelRequest, resolveAgentDefinitionModel } from './modelMessages.js';
+import { fitOversizedToolResults, modelInputBudget } from './modelRequestBudget.js';
 
 export interface LoadAgentExecutionModelContextOptions {
   conversationId: string;
@@ -18,7 +18,8 @@ export interface LoadAgentExecutionModelContextOptions {
   route?: ResolvedAgentModelRoute;
   recentTurnsToKeep?: number;
   maxContextBytes?: number;
-  /** Select one hard-bounded foreground or background compaction slice. */
+  keepToolBatches?: boolean;
+  /** Explicitly run a legacy bounded compaction slice. Omit for a read-only load. */
   workMode?: 'foreground' | 'background';
   /** Optional tighter limits for this slice; Core hard caps both values. */
   workBudget?: Partial<ContextCompactionWorkBudget>;
@@ -32,6 +33,7 @@ export interface AgentExecutionModelContext {
   route: ResolvedAgentModelRoute;
   /** Persistent, bounded context after all retained summary controls are applied. */
   messages: ChatMessage[];
+  hasUncoveredPrefix?: boolean;
 }
 
 export interface PrepareAgentExecutionModelRequestOptions extends LoadAgentExecutionModelContextOptions {
@@ -44,6 +46,8 @@ export interface PrepareLoadedAgentExecutionModelRequestOptions {
   stream: boolean;
   signal: AbortSignal;
   inputText?: string;
+  /** A workflow may compact the full prefix before applying last-resort result shortening. */
+  deferToolResultFitting?: boolean;
 }
 
 export interface PreparedAgentExecutionModelRequest extends AgentExecutionModelContext {
@@ -74,12 +78,15 @@ export async function loadAgentExecutionModelContext(
     throw new Error(`agent definition '${durableDefinitionId}' was not found`);
   }
   const route = options.route ?? await resolveExecutionModelRoute(context, definition);
-  const messages = await loadEffectiveIterationHistory({
+  const snapshot = await loadBoundedModelContext({
     storage: context.storage,
     conversationId,
     localNodeId: requireExecutionLocalNodeId(context.localNodeId),
     signal,
-    summarize: (summaryMessages, summarySignal) => summarizeModelContext(route, summaryMessages, summarySignal),
+    keepToolBatches: options.keepToolBatches,
+    ...(options.workMode === undefined ? {} : {
+      summarize: (summaryMessages: readonly ChatMessage[], summarySignal: AbortSignal) => summarizeModelContext(route, summaryMessages, summarySignal),
+    }),
     ...(options.recentTurnsToKeep === undefined
       ? {}
       : { recentTurnsToKeep: options.recentTurnsToKeep }),
@@ -88,20 +95,26 @@ export async function loadAgentExecutionModelContext(
       : { maxContextBytes: options.maxContextBytes }),
     ...(options.workMode === undefined ? {} : { workMode: options.workMode }),
     ...(options.workBudget === undefined ? {} : { workBudget: options.workBudget }),
-    ...(options.onCompactionContinuationNeeded === undefined
+    ...(options.workMode === undefined || options.onCompactionContinuationNeeded === undefined
       ? {}
       : { onCompactionContinuationNeeded: options.onCompactionContinuationNeeded }),
   });
   signal.throwIfAborted();
-  return { definitionId: durableDefinitionId, definition, route, messages };
+  return {
+    definitionId: durableDefinitionId,
+    definition,
+    route,
+    messages: snapshot.messages,
+    ...(snapshot.hasUncoveredPrefix ? { hasUncoveredPrefix: true } : {}),
+  };
 }
 
-/** Resolve, compact, and prepare one preview/execution request under one route fence. */
+/** Read-only preview, even when callers reuse a foreground/background options object. */
 export async function prepareAgentExecutionModelRequest(
   context: AgentFrameworkContext,
   options: PrepareAgentExecutionModelRequestOptions,
 ): Promise<PreparedAgentExecutionModelRequest> {
-  const loaded = await loadAgentExecutionModelContext(context, options);
+  const loaded = await loadAgentExecutionModelContext(context, { ...options, workMode: undefined });
   return prepareLoadedAgentExecutionModelRequest(context, loaded, options);
 }
 
@@ -132,6 +145,10 @@ export async function prepareLoadedAgentExecutionModelRequest(
     },
   );
   options.signal.throwIfAborted();
+  const budget = modelInputBudget(loaded.route, context.agentToolLoop?.autoCompact?.maxTokens);
+  if (!options.deferToolResultFitting && budget !== undefined && prepared.request.messages.some(message => message.role === 'tool')) {
+    prepared.request = fitOversizedToolResults(prepared.request, prepared.provenance, loaded.messages, budget);
+  }
   return { ...loaded, prepared };
 }
 

@@ -3,6 +3,16 @@ import type { MemeLoopRuntime } from '../runtime.js';
 
 export type AgentGoalStatus = 'active' | 'paused' | 'blocked' | 'completed';
 
+/** Optional MJS contributions. Missing fields inherit the bundled workflow's policy. */
+export interface WorkflowGoalPolicy {
+  readonly systemPrompt?: string;
+  /** Each new round expands {objective} and {round} once, before durable acceptance. */
+  readonly continuationMessage?: string;
+  readonly continuationDelayMs?: number;
+  readonly retryDelayMs?: number;
+  readonly maxRetryDelayMs?: number;
+}
+
 export interface AgentGoal {
   id: string;
   conversationId: string;

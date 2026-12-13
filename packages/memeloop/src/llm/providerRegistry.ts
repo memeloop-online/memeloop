@@ -40,10 +40,18 @@ export interface ProviderModelRequestDefaults {
   }>;
 }
 
+/** Token capacities, distinct from the selected generation parameters. */
+export interface ProviderModelLimits {
+  readonly context?: number;
+  readonly input?: number;
+  readonly output?: number;
+}
+
 export interface ProviderModelRoute {
   modelId: string;
   wireModelId: string;
   apiMode: ProviderApiMode;
+  limit?: ProviderModelLimits;
   requestDefaults?: Readonly<ProviderModelRequestDefaults>;
 }
 
@@ -59,6 +67,7 @@ export interface ResolvedProviderModel {
   modelId: string;
   wireModelId: string;
   apiMode: ProviderApiMode;
+  limit?: ProviderModelLimits;
   requestDefaults?: Readonly<ProviderModelRequestDefaults>;
 }
 
@@ -219,6 +228,7 @@ export function normalizeProviderModelRoutes(
         'provider wireModelId',
       ),
       apiMode: route.apiMode,
+      ...(route.limit === undefined ? {} : { limit: route.limit }),
       ...(requestDefaults === undefined ? {} : { requestDefaults }),
     }));
   }
@@ -340,6 +350,7 @@ export class ProviderRegistry implements ProviderRegistryResolver {
       modelId: modelName,
       wireModelId: route.wireModelId,
       apiMode: route.apiMode,
+      ...(route.limit === undefined ? {} : { limit: route.limit }),
       ...(route.requestDefaults === undefined
         ? {}
         : { requestDefaults: route.requestDefaults }),
@@ -411,6 +422,7 @@ function cloneConfig(config: Readonly<ProviderConfig>): Readonly<ProviderConfig>
         modelId: model.modelId,
         wireModelId: model.wireModelId,
         apiMode: model.apiMode,
+        ...(model.limit === undefined ? {} : { limit: model.limit }),
         ...(model.requestDefaults === undefined
           ? {}
           : { requestDefaults: cloneProviderModelRequestDefaults(model.requestDefaults) }),
@@ -486,6 +498,7 @@ function readStrictModelRoute(value: unknown): {
   modelId: unknown;
   wireModelId: unknown;
   apiMode: ProviderModelRoute['apiMode'];
+  limit: ProviderModelLimits | undefined;
   requestDefaults: unknown;
 } {
   if (
@@ -496,10 +509,10 @@ function readStrictModelRoute(value: unknown): {
   }
   const keys = Reflect.ownKeys(value);
   if (
-    keys.length < 3 || keys.length > 4 ||
+    keys.length < 3 || keys.length > 5 ||
     keys.some(key =>
       typeof key !== 'string' ||
-      !['modelId', 'wireModelId', 'apiMode', 'requestDefaults'].includes(key)
+      !['modelId', 'wireModelId', 'apiMode', 'requestDefaults', 'limit'].includes(key)
     )
   ) {
     throw new TypeError('provider model route contains unknown fields');
@@ -514,7 +527,18 @@ function readStrictModelRoute(value: unknown): {
   if (!isProviderApiMode(apiMode)) {
     throw new TypeError('provider model route has an invalid apiMode');
   }
-  return { modelId, wireModelId, apiMode, requestDefaults };
+  const rawLimit = Object.hasOwn(record, 'limit') ? readEnumerableDataProperty(record, 'limit') : undefined;
+  let limit: ProviderModelLimits | undefined;
+  if (rawLimit !== undefined) {
+    const capacities = readStrictRecord(rawLimit, 'provider model limit');
+    for (const [key, tokens] of Object.entries(capacities)) {
+      if (!['context', 'input', 'output'].includes(key) || typeof tokens !== 'number' || !Number.isSafeInteger(tokens) || tokens < 1) {
+        throw new TypeError('provider model limit is invalid');
+      }
+    }
+    limit = Object.freeze({ ...capacities });
+  }
+  return { modelId, wireModelId, apiMode, requestDefaults, limit };
 }
 
 function readStrictRecord(value: unknown, field: string): Record<string, unknown> {

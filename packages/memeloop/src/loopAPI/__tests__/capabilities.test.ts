@@ -3,7 +3,10 @@ import { createTestStorage } from '../../__tests__/testStorage.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import { resolveAgentLoopCapabilities } from '../../runtime.js';
 import type { AgentFrameworkContext } from '../../types.js';
-import { getLoadedScriptMetadata, loadAgentLoopScript } from '../scriptLoader.js';
+import { createDefaultCompactionPolicy, defaultWorkflowCapabilities } from '../agent-tool-loop/defaultWorkflow.js';
+import { createAgentToolLoopDefinition } from '../agent-tool-loop/loop.js';
+import { getLoadedScriptCapabilities, getLoadedScriptMetadata, loadAgentLoopScript } from '../scriptLoader.js';
+import { resolveWorkflowSettings } from '../workflowCapabilities.js';
 
 const policy = { allowSource: true, scriptLoadGate: { admitScriptLoad: async () => ({ allowed: true }) } };
 function context(): AgentFrameworkContext {
@@ -27,10 +30,24 @@ function definition(source: string, loopId = 'agent-tool-loop'): AgentDefinition
 
 describe('selected MJS workflow capabilities', () => {
   it('reads the default assistant capability from its admitted builtin script', async () => {
-    await expect(resolveAgentLoopCapabilities(context(), { definitionId: 'memeloop:general-assistant' })).resolves.toEqual({
+    const capabilities = await resolveAgentLoopCapabilities(context(), { definitionId: 'memeloop:general-assistant' });
+    expect(capabilities).toEqual(defaultWorkflowCapabilities);
+    expect(capabilities).toMatchObject({
       inbox: true,
       goal: true,
       composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal' }],
+      sendModes: [
+        { id: 'supplement', delivery: 'supplement' },
+        { id: 'queue', delivery: 'queue' },
+        { id: 'interrupt', delivery: 'interrupt' },
+        { id: 'compactFirst', delivery: 'queue', beforeSend: 'compact', whenIdle: 'distinct' },
+      ],
+    });
+    expect(resolveWorkflowSettings(capabilities, { stale: 'field', defaultSendMode: 'deleted', threshold: 2, manualModel: 'missing', noteHandoff: 'true' })).toEqual({
+      defaultSendMode: 'supplement',
+      threshold: 0.85,
+      manualModel: 'free',
+      noteHandoff: false,
     });
   });
 
@@ -50,10 +67,54 @@ describe('selected MJS workflow capabilities', () => {
     await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({ goal: false });
   });
 
-  it('does not infer support from a tool loop without an MJS script', async () => {
+  it('selects manual, hot and opted-in knowledge handoffs from the default MJS policy', () => {
+    const facts = { used: 85, budget: 100, manual: false, knowledgeAvailable: true };
+    const defaults = createDefaultCompactionPolicy();
+    expect(defaults.decide({ ...facts, used: 84 })).toBeUndefined();
+    expect(defaults.decide({ ...facts, budget: undefined })).toBeUndefined();
+    expect(defaults.decide(facts)).toBe('hot');
+    expect(defaults.decide({ ...facts, manual: true })).toBe('free');
+    const custom = createDefaultCompactionPolicy({ threshold: 0.5, noteHandoff: true, manualModel: 'current' });
+    expect(custom.target).toBeLessThan(0.5);
+    expect(custom.decide({ ...facts, used: 50 })).toBe('knowledge');
+    expect(custom.decide({ ...facts, knowledgeAvailable: false })).toBe('hot');
+    expect(custom.decide({ ...facts, manual: true })).toBe('current');
+    expect(custom.instruction({ mode: 'knowledge', keepIndex: 2, toolCallId: 'batch-1' })).toContain('batch-1');
+    expect(custom.recovery('wiki/name/rev')).toContain('wiki/name/rev');
+  });
+
+  it('preserves only inbox for a legacy tool loop without an explicit script', async () => {
     const ctx = context();
     ctx.resolveAgentDefinition = async () => ({ id: 'custom', name: 'Plain', description: 'Plain', loopId: 'agent-tool-loop' });
-    await expect(resolveAgentLoopCapabilities(ctx, { definitionId: 'custom' })).resolves.toEqual({});
+    await expect(resolveAgentLoopCapabilities(ctx, { definitionId: 'custom' })).resolves.toEqual({ inbox: true });
+  });
+
+  it('uses the same specifier declarations at lookup and execution without creating checkpoint metadata', async () => {
+    const ctx = context();
+    const profile = { id: 'custom', name: 'Custom', description: 'A workflow', scriptReference: { kind: 'specifier' as const, specifier: 'my-workflow' } };
+    const capabilities = {
+      sendModes: [{ id: 'later', label: 'Later', delivery: 'queue' }],
+      settings: { topic: { type: 'select', label: 'Topic', options: [{ id: 'work', label: 'Work' }], default: 'work' } },
+    };
+    const run = vi.fn(() => 'ok');
+    const importModule = async () => ({ default: run, capabilities });
+    ctx.loopScriptPolicy = { importModule };
+    ctx.getWorkflowSettings = () => ({ topic: 'unknown' });
+    const selected = await resolveAgentLoopCapabilities(ctx, { definitionId: profile.id }, profile);
+    expect(selected).toEqual(capabilities);
+    expect(run).not.toHaveBeenCalled();
+    expect(getLoadedScriptMetadata(run)).toBeUndefined();
+    const runner = createAgentToolLoopDefinition().createRunner({ ...ctx, profile, scriptPolicy: ctx.loopScriptPolicy });
+    for await (const step of runner({ conversationId: 'chat', message: 'hello' })) expect(step.data).toBe('ok');
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({ workflowCapabilities: selected }),
+      input: expect.objectContaining({ workflowSettings: { topic: 'work', defaultSendMode: 'later' } }),
+    }));
+    capabilities.sendModes[0].label = 'Changed';
+    capabilities.settings.topic.options[0].label = 'Changed';
+    expect(selected.sendModes?.[0].label).toBe('Later');
+    expect(selected.settings?.topic.options?.[0].label).toBe('Work');
+    expect(Object.isFrozen(selected.settings?.topic.options?.[0])).toBe(true);
   });
 
   it('uses the existing script admission gate before importing a capability declaration', async () => {
@@ -63,6 +124,15 @@ describe('selected MJS workflow capabilities', () => {
     ctx.loopScriptPolicy = { allowSource: true, importModule };
     await expect(resolveAgentLoopCapabilities(ctx, { definitionId: 'custom' })).rejects.toThrow('denied');
     expect(importModule).not.toHaveBeenCalled();
+  });
+
+  it('does not transfer declarations between modules sharing a default export', async () => {
+    const run = () => 'shared';
+    const importModule = async (id: string) => id === 'goals' ? { default: run, capabilities: { goal: true } } : { default: run };
+    const goals = await loadAgentLoopScript('goals', { importModule });
+    const plain = await loadAgentLoopScript('plain', { importModule });
+    expect(getLoadedScriptCapabilities(plain)).toBeUndefined();
+    expect(getLoadedScriptCapabilities(goals)).toEqual({ goal: true });
   });
 
   it('does not execute the workflow to inspect its capabilities and detaches the declaration', async () => {
@@ -82,7 +152,18 @@ describe('selected MJS workflow capabilities', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it.each(['{ goal: "yes" }', '[]', '{ other: true }'])('rejects malformed capability export %s', async capabilities => {
+  it.each([
+    '{ goal: "yes" }',
+    '[]',
+    '{ other: true }',
+    '{ sendModes: [{ id: "a", label: "A" }, { id: "a", label: "B" }] }',
+    '{ sendModes: [{ id: "a", label: "A", delivery: "unknown" }] }',
+    '{ settings: { enabled: { type: "boolean", label: "Enabled", default: "false" } } }',
+    '{ settings: { pick: { type: "select", label: "Pick", default: "x", options: [{ id: "y", label: "Y" }] } } }',
+    '{ defaultTools: ["tool", "tool"] }',
+    '{ goal: true, goalPolicy: { retryDelayMs: 0 } }',
+    '{ goalPolicy: { continuationDelayMs: 100 } }',
+  ])('rejects malformed capability export %s', async capabilities => {
     await expect(loadAgentLoopScript({ kind: 'source', source: 'export const capabilities = ' + capabilities + '; export default () => 1;' }, policy))
       .rejects.toThrow('Invalid agent workflow capabilities');
   });

@@ -186,6 +186,7 @@ describe('agentToolLoop branch coverage', () => {
       round += 1;
       yield round <= 300 ? '<tool_use name="echo">{"x":' + String(round) + '}</tool_use>' : 'finished';
     });
+    context.tools.getTool = vi.fn().mockReturnValue(async ({ x }: { x: number }) => ({ result: String(x) }));
     context.agentToolLoop = { textToolCallProtocolEnabled: true };
     registerHook('AgentStart', async () => ({ allowed: true }));
     registerHook('AgentStop', async (_ctx, data) => {
@@ -381,17 +382,17 @@ describe('agentToolLoop branch coverage', () => {
     });
   });
 
-  it('parallel tool calls path yields parallel=true and doom-loop guard', async () => {
+  it('pairs each stopped parallel call with its own result', async () => {
     let round = 0;
     const { context, storageMessages } = createBase([], async function*() {
       round += 1;
-      if (round === 1) {
+      if (round <= 2) {
         yield `<parallel_tool_calls>
 <tool_use name="echo">{"x":1}</tool_use>
-<tool_use name="echo">{"x":1}</tool_use>
+<tool_use name="echo">{"x":2}</tool_use>
 </parallel_tool_calls>`;
       } else {
-        yield round <= 3 ? '<tool_use name="echo">{"x":1}</tool_use>' : 'done';
+        yield 'done';
       }
     });
     context.agentToolLoop = { doomLoopThreshold: 2, textToolCallProtocolEnabled: true };
@@ -410,11 +411,10 @@ describe('agentToolLoop branch coverage', () => {
         data: expect.objectContaining({ parallel: true }),
       }),
     );
-    expect(
-      storageMessages.some(
-        (m) => m.role === 'tool' && m.content.includes('Blocked by doom-loop guard'),
-      ),
-    ).toBe(true);
+    const stopped = storageMessages.filter(m => m.role === 'tool' && m.content.includes('identical tool calls'));
+    expect(stopped).toHaveLength(2);
+    const ids = stopped.flatMap(message => message.parts.flatMap(part => part.type === 'tool-result' ? [part.toolCallId] : []));
+    expect(new Set(ids).size).toBe(2);
   });
 
   it('blocks no-progress parameter tweaks on the registry-only path', async () => {
@@ -442,7 +442,7 @@ describe('agentToolLoop branch coverage', () => {
 
     expect(execute).toHaveBeenCalledTimes(3);
     expect(
-      storageMessages.some((message) => message.content.includes('without observable progress')),
+      storageMessages.some((message) => message.content.includes('same tools without progress')),
     ).toBe(true);
   });
 
@@ -670,11 +670,11 @@ describe('agentToolLoop branch coverage', () => {
     expect(execute).toHaveBeenCalledTimes(2);
     expect(
       storageMessages.some(
-        (message) => message.role === 'tool' && message.content.includes('Blocked by doom-loop guard'),
+        (message) => message.role === 'tool' && message.content.includes('identical tool calls'),
       ),
     ).toBe(true);
     expect(
-      storageMessages.find((message) => message.metadata?.doomLoopBlocked === true)?.originNodeId,
+      storageMessages.find((message) => message.content.includes('identical tool calls'))?.originNodeId,
     ).toBe('test-node');
     expect(
       steps.some((step) => {
@@ -683,7 +683,7 @@ describe('agentToolLoop branch coverage', () => {
         }
         const data = step.data as { status?: unknown; reason?: unknown };
         return (
-          data.status === 'blocked' && String(data.reason).includes('Blocked by doom-loop guard')
+          data.status === 'blocked' && String(data.reason).includes('identical tool calls')
         );
       }),
     ).toBe(true);
@@ -737,8 +737,8 @@ describe('agentToolLoop branch coverage', () => {
     expect(
       storageMessages.some(
         (message) =>
-          message.metadata?.doomLoopBlocked === true &&
-          message.content.includes('without observable progress'),
+          message.metadata?.isError === true &&
+          message.content.includes('same tools without progress'),
       ),
     ).toBe(true);
   });

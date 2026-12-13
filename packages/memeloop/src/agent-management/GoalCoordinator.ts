@@ -1,13 +1,17 @@
+import { defaultWorkflowCapabilities } from '../loopAPI/agent-tool-loop/defaultWorkflow.js';
+import type { LoopScriptCapabilities } from '../loopAPI/types.js';
 import { type AgentRunError, agentRunErrorFromUnknown } from '../runState.js';
 import type { MemeLoopRunStatus } from '../runtime.js';
-import type { AgentGoal, GoalClient, GoalClock, GoalMutation, GoalRuntime, GoalStore, GoalToolHost, StartGoalInput } from './goal.js';
+import type { AgentGoal, GoalClient, GoalClock, GoalMutation, GoalRuntime, GoalStore, GoalToolHost, StartGoalInput, WorkflowGoalPolicy } from './goal.js';
+
+const defaultPolicy = defaultWorkflowCapabilities.goalPolicy as Required<WorkflowGoalPolicy>;
 
 export interface GoalCoordinatorOptions {
   store: GoalStore;
   executionNodeId: string;
   getRuntime(): Promise<GoalRuntime>;
-  /** Resolve the currently selected workflow before starting or resuming a goal. */
-  supportsGoal?: (input: { conversationId: string; definitionId: string }) => Promise<boolean>;
+  /** Return the currently admitted workflow. Legacy boolean hosts inherit the default policy. */
+  supportsGoal?: (input: { conversationId: string; definitionId: string }) => Promise<boolean | LoopScriptCapabilities>;
   clock?: GoalClock;
   idFactory?: () => string;
   continuationDelayMs?: number;
@@ -37,7 +41,7 @@ function goalRecord(value: AgentGoal): AgentGoal {
   return goal;
 }
 
-/** Owns continuation timing; the existing durable runtime owns execution and crash replay. */
+/** Applies the workflow schedule; the durable runtime owns execution and crash replay. */
 export class GoalCoordinator implements GoalClient, GoalToolHost {
   private readonly clock: GoalClock;
   private readonly operations = new Map<string, AbortController>();
@@ -208,25 +212,30 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
   async prepareRound(conversationId: string, requestId: string): Promise<boolean> {
     const goal = await this.get(conversationId);
     if (!goal || goal.status !== 'active' || goal.pendingRound?.requestId !== requestId) return false;
-    return this.prepareSupportedRound(goal);
+    return (await this.prepareSupportedRound(goal)) !== undefined;
   }
 
-  private async prepareSupportedRound(goal: AgentGoal): Promise<boolean> {
-    if (this.options.supportsGoal && !await this.options.supportsGoal({ conversationId: goal.conversationId, definitionId: goal.definitionId })) {
+  private async resolvePolicy({ conversationId, definitionId }: Pick<AgentGoal, 'conversationId' | 'definitionId'>) {
+    if (!this.options.supportsGoal) return defaultPolicy;
+    const capabilities = await this.options.supportsGoal({ conversationId, definitionId });
+    if (typeof capabilities === 'boolean') return capabilities ? defaultPolicy : undefined;
+    return capabilities.goal ? { ...defaultPolicy, ...capabilities.goalPolicy } : undefined;
+  }
+
+  private async prepareSupportedRound(goal: AgentGoal) {
+    const policy = await this.resolvePolicy(goal);
+    if (!policy) {
       await this.mutate({ conversationId: goal.conversationId, expectedRevision: goal.revision }, current => ({
         ...current,
         status: 'paused',
         nextWakeAt: undefined,
       }));
-      return false;
     }
-    return true;
+    return policy;
   }
 
   private async assertGoalSupported(input: { conversationId: string; definitionId: string }): Promise<void> {
-    if (this.options.supportsGoal && !await this.options.supportsGoal({ conversationId: input.conversationId, definitionId: input.definitionId })) {
-      throw new Error('goal_workflow_unsupported');
-    }
+    if (!await this.resolvePolicy(input)) throw new Error('goal_workflow_unsupported');
   }
 
   private async mutate(input: GoalMutation, transform: (goal: AgentGoal) => AgentGoal | Promise<AgentGoal>, allowRoundProgress = false): Promise<AgentGoal> {
@@ -272,7 +281,8 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
         const task = this.runRound(goal.conversationId, operation.signal)
           .catch((error: unknown) => {
             if (!operation.signal.aborted) {
-              retryDelay = 60_000;
+              // Storage or workflow lookup may have failed before a policy was available.
+              retryDelay = defaultPolicy.retryDelayMs;
               this.options.onError?.(error);
             }
           })
@@ -294,7 +304,7 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
     );
   }
 
-  private recordFailure(goal: AgentGoal, error: AgentRunError, retainPending: boolean): Promise<AgentGoal> {
+  private recordFailure(goal: AgentGoal, error: AgentRunError, retainPending: boolean, policy: Required<WorkflowGoalPolicy>): Promise<AgentGoal> {
     const failures = (goal.consecutiveFailures ?? 0) + 1;
     return this.mutate({ conversationId: goal.conversationId, expectedRevision: goal.revision }, current => ({
       ...current,
@@ -303,7 +313,7 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
       consecutiveFailures: failures,
       lastRunError: error,
       nextWakeAt: error.retryable
-        ? new Date(this.clock.now().getTime() + Math.min(60_000 * 2 ** (failures - 1), 3_600_000)).toISOString()
+        ? new Date(this.clock.now().getTime() + Math.min(policy.retryDelayMs * 2 ** (failures - 1), policy.maxRetryDelayMs)).toISOString()
         : undefined,
     }));
   }
@@ -312,7 +322,8 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
     let goal = await this.get(conversationId);
     if (!goal || goal.status !== 'active') return;
     signal.throwIfAborted();
-    if (!await this.prepareSupportedRound(goal)) return;
+    const policy = await this.prepareSupportedRound(goal);
+    if (!policy) return;
     signal.throwIfAborted();
     if (!goal.pendingRound) {
       const round = goal.round + 1;
@@ -322,7 +333,7 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
         pendingRound: {
           requestId: `goal:${current.id}:${round}:request`,
           turnId: `goal:${current.id}:${round}:turn`,
-          message: current.objective,
+          message: policy.continuationMessage.replace(/\{(objective|round)\}/g, token => token === '{round}' ? String(round) : current.objective),
         },
         nextWakeAt: undefined,
       }));
@@ -374,7 +385,7 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
       const current = await this.get(conversationId);
       if (!current || current.status !== 'active' || current.pendingRound?.requestId !== pending.requestId) return;
       if (terminal.state !== 'completed' && terminal.state !== 'cancelled') {
-        await this.recordFailure(current, terminal.error ?? agentRunErrorFromUnknown(new Error(terminal.state)), false);
+        await this.recordFailure(current, terminal.error ?? agentRunErrorFromUnknown(new Error(terminal.state)), false, policy);
         return;
       }
       await this.mutate({ conversationId, expectedRevision: current.revision }, value => ({
@@ -382,7 +393,7 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
         pendingRound: undefined,
         consecutiveFailures: 0,
         lastRunError: undefined,
-        nextWakeAt: new Date(this.clock.now().getTime() + (this.options.continuationDelayMs ?? 250)).toISOString(),
+        nextWakeAt: new Date(this.clock.now().getTime() + (this.options.continuationDelayMs ?? policy.continuationDelayMs)).toISOString(),
       }));
     } catch (error) {
       if (signal.aborted) return;
@@ -390,7 +401,7 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
       if (current?.status === 'active' && current.pendingRound?.requestId === pending.requestId) {
         this.options.onError?.(error);
         // Acceptance can succeed before the caller observes the result; replay the same request.
-        await this.recordFailure(current, agentRunErrorFromUnknown(error), true);
+        await this.recordFailure(current, agentRunErrorFromUnknown(error), true, policy);
       } else {
         this.options.onError?.(error);
       }

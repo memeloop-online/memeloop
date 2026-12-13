@@ -3,6 +3,7 @@
  * Replaces the old AgentToolLoopInput / AgentToolLoopStep naming entirely.
  */
 
+import type { WorkflowGoalPolicy } from '../agent-management/goal.js';
 import type { AgentModelConfig } from '../agent/types.js';
 import type { AttachmentReference, ChatMessage, ChatMessagePart, DetailReference, ToolCall } from '../conversation/index.js';
 import type { ResolvedAgentModelRoute } from '../llm/prepareModelRequest.js';
@@ -34,6 +35,12 @@ export interface PendingLocalChatMessage {
 export interface AgentLoopInput {
   conversationId: string;
   message: string;
+  /** Selected workflow mode and host-resolved preferences for this run. */
+  sendMode?: string;
+  workflowSettings?: WorkflowSettings;
+  compactFirst?: boolean;
+  /** Commit supplements at an iteration boundary, after the previous tool batch. */
+  takePendingInput?: () => Promise<void>;
   /** Runtime-assigned identity used for per-run status and cancellation. */
   runId?: string;
   /** Aborted when durable run cancellation wins its lifecycle CAS. */
@@ -73,8 +80,33 @@ export type AgentLoopGenerator = AsyncIterable<AgentLoopStep>;
 export interface LoopScriptCapabilities {
   readonly inbox?: boolean;
   readonly goal?: boolean;
+  readonly goalPolicy?: WorkflowGoalPolicy;
+  readonly defaultTools?: readonly string[];
   readonly composerActions?: readonly WorkflowComposerAction[];
+  readonly sendModes?: readonly WorkflowSendMode[];
+  readonly settings?: Readonly<Record<string, WorkflowSetting>>;
 }
+
+export interface WorkflowSendMode {
+  readonly id: string;
+  readonly label: string;
+  readonly description?: string;
+  /** By default, equivalent idle modes collapse into one ordinary send action. */
+  readonly whenIdle?: 'send' | 'distinct';
+  readonly delivery?: 'supplement' | 'queue' | 'interrupt';
+  readonly beforeSend?: 'compact';
+}
+
+export interface WorkflowSetting {
+  readonly type: 'number' | 'boolean' | 'model' | 'select';
+  readonly label: string;
+  readonly default?: string | boolean | number;
+  readonly options?: readonly { readonly id: string; readonly label: string }[];
+  readonly format?: 'percent';
+  readonly requires?: string;
+}
+
+export type WorkflowSettings = Readonly<Record<string, string | boolean | number>>;
 
 /** A text entry contributed by the selected workflow. By default it saves a workflow input. */
 export interface WorkflowComposerAction {

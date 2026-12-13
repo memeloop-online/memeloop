@@ -123,6 +123,7 @@ export interface AttachmentPickerControls {
 }
 
 export interface MemeLoopComposerLabels {
+  sendMode?: string;
   continueConversation: string;
   input: string;
   send: string;

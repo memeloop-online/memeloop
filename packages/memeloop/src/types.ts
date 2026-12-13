@@ -12,13 +12,14 @@ import type { FullAgentStorage } from './storage/ports.js';
 import type { ConversationMeta } from './sync/protocol.js';
 import type { ImageToolHost } from './tools/builtins/imageTools.js';
 
+import type { ResolvedAgentModelRoute } from './llm/prepareModelRequest.js';
 import type { ProviderRegistryResolver } from './llm/providerRegistry.js';
 import type { PortableLlmRequest } from './llm/request.js';
 import type { PortableLlmStreamPart } from './llm/response.js';
 import type { HookExecutionRegistry } from './loopAPI/hooks/types.js';
 import type { LoopRegistry } from './loopAPI/registry.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, LoopCheckpointScope } from './loopAPI/types.js';
-import type { LoopScriptCapabilities, LoopScriptCheckpointStore } from './loopAPI/types.js';
+import type { LoopProfile, LoopScriptCapabilities, LoopScriptCheckpointStore, WorkflowSettings } from './loopAPI/types.js';
 import type { ControlStore } from './orchestration/controlStore.js';
 import type { CheckpointStore } from './storage/sessionStorage.js';
 import type { ToolApprovalBroker } from './tools/approval.js';
@@ -255,6 +256,12 @@ export interface AgentFrameworkContext {
   loopRegistry?: LoopRegistry;
   /** Capabilities of the admitted workflow executing this invocation; shared by inbox projection and model tools. */
   workflowCapabilities?: LoopScriptCapabilities;
+  getWorkflowSettings?: (profile: LoopProfile) => WorkflowSettings | Promise<WorkflowSettings>;
+  resolveSmallModelRoute?: () => Promise<ResolvedAgentModelRoute>;
+  workflowKnowledge?: {
+    /** Save a handoff in the selected knowledge base and return its verified reference. */
+    writeAndRead(input: { conversationId: string; title: string; text: string; signal?: AbortSignal }): Promise<string>;
+  };
   /** Runtime-local schema and prompt-plugin catalogs. */
   toolSchemas?: ToolSchemaRegistry;
   promptPlugins?: Map<string, PromptConcatTool>;

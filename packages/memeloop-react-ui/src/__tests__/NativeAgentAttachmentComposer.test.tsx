@@ -7,6 +7,7 @@ import { NativeAgentChatView, type NativeMemeLoopChatAdapter, type NativeMemeLoo
 
 interface CapturedGiftedChatProps {
   text?: string;
+  textInputProps?: { onSubmitEditing?: () => void };
   onInputTextChanged?: (text: string) => void;
   renderInputToolbar?: (props: object) => React.ReactNode;
   onSend?: (messages: Array<{ text: string }>) => void;
@@ -48,6 +49,7 @@ vi.mock('react-native', async () => {
     Image: () => null,
     Modal: ({ children, visible }: { children?: React.ReactNode; visible?: boolean }) => visible ? ReactModule.createElement('div', undefined, children) : null,
     Pressable,
+    ScrollView: View,
     Text,
     TextInput: () => ReactModule.createElement('input'),
     useWindowDimensions: () => capture.dimensions,
@@ -123,6 +125,48 @@ beforeEach(() => {
 });
 
 describe('Native attachment composer', () => {
+  it('sends a running attachment from the sheet, retains failed drafts, then uses the default for keyboard and click', async () => {
+    const attachment = file('running.png');
+    const releaseAttachment = vi.fn();
+    const chat = {
+      ...adapter(),
+      isRunning: true,
+      sendModes: [{ id: 'first', label: 'In this turn' }, { id: 'next', label: 'Later', description: 'After this turn' }],
+      defaultSendMode: 'next',
+      sendMessage: vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(undefined),
+    };
+    render(
+      <NativeAgentChatView
+        adapter={chat}
+        pickAttachment={vi.fn().mockResolvedValue(attachment)}
+        releaseAttachment={releaseAttachment}
+        resolveErrorPresentation={() => null}
+        genericErrorPresentation={genericErrorPresentation}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Add image' }));
+    await screen.findByText('Selected image: running.png');
+    fireEvent.click(screen.getByRole('button', { name: 'Stop generating' }));
+    expect(chat.cancel).toHaveBeenCalledTimes(1);
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Send options' }));
+    expect(screen.getByText('After this turn')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'In this turn' }));
+    await screen.findByText('Try again.');
+    expect(chat.sendMessage).toHaveBeenLastCalledWith({ text: '', file: attachment, sendMode: 'first' });
+    expect(releaseAttachment).not.toHaveBeenCalled();
+    act(() => capture.gifted?.onInputTextChanged?.('  retry  '));
+    await act(async () => capture.gifted?.textInputProps?.onSubmitEditing?.());
+    expect(chat.sendMessage).toHaveBeenLastCalledWith({ text: '  retry  ', file: attachment, sendMode: 'next' });
+    expect(releaseAttachment).toHaveBeenCalledTimes(1);
+    expect(capture.gifted?.text).toBe('');
+    act(() => capture.gifted?.onInputTextChanged?.('again'));
+    fireEvent.click(screen.getByRole('button', { name: 'Later' }));
+    await waitFor(() => { expect(capture.gifted?.text).toBe(''); });
+    expect(chat.sendMessage).toHaveBeenLastCalledWith({ text: 'again', sendMode: 'next' });
+    expect(chat.cancel).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps an attachment-only send action instead of continuing and releases the sent file', async () => {
     const attachment = file('attachment-only.png');
     const releaseAttachment = vi.fn().mockResolvedValue(undefined);

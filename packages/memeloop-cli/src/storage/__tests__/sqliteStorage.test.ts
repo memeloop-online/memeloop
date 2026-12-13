@@ -2342,6 +2342,20 @@ describe('SQLiteAgentStorage', () => {
     ).toEqual({ items: [], invalidated: true, hasMore: false });
   });
 
+  it('preserves the accepted outbox and clears it on cancellation', async () => {
+    const storage = new SQLiteAgentStorage();
+    const identity = {
+      runId: 'waiting-run', conversationId: 'conversation', definitionId: 'definition-1', turnId: 'waiting-turn',
+      requestPeerId: 'peer', requestId: 'send-request', payloadDigest: 'a'.repeat(64), acceptedAt: 10, updatedAt: 10,
+    };
+    const pendingSend = { message: 'next', order: 4, sendMode: 'shorten', compactFirst: true };
+    await storage.createOrGet({ ...identity, state: 'accepted', pendingSend });
+    expect((await storage.get(identity.runId))?.pendingSend).toEqual(pendingSend);
+    expect(await storage.transition(identity.runId, ['accepted'], { ...identity, state: 'cancelled', finishedAt: 11, updatedAt: 11 })).toBe(true);
+    expect(await storage.get(identity.runId)).not.toHaveProperty('pendingSend');
+    storage.close();
+  });
+
   it('persists run idempotency and enforces lifecycle CAS across restart', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'memeloop-runs-'));
     const file = join(dir, 'runs.db');

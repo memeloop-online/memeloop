@@ -238,6 +238,21 @@ describe('agent runtime RPC handler', () => {
     expect(sendRpc).toHaveBeenCalledTimes(transported);
     get.mockResolvedValue({ goal: false });
     await expect(client.getConversationWorkflowCapabilities(request)).resolves.toEqual({ goal: false });
+    const mode = { id: 'custom', label: 'My mode', delivery: 'queue', whenIdle: 'distinct', beforeSend: 'compact' };
+    const capabilities = { goal: true, sendModes: [mode], defaultSendMode: 'custom' };
+    get.mockResolvedValue(capabilities);
+    await expect(client.getConversationWorkflowCapabilities(request)).resolves.toEqual(capabilities);
+    for (
+      const malformed of [
+        { ...capabilities, sendModes: [mode, mode] },
+        { ...capabilities, sendModes: [{ ...mode, delivery: 'wrong' }] },
+        { ...capabilities, defaultSendMode: 'missing' },
+        { ...capabilities, settings: { threshold: 0.9 } },
+      ]
+    ) {
+      get.mockResolvedValue(malformed);
+      await expect(client.getConversationWorkflowCapabilities(request)).rejects.toThrow();
+    }
     authorize.mockResolvedValue(false);
     const calls = get.mock.calls.length;
     await expect(client.getConversationWorkflowCapabilities(request)).rejects.toThrow('rpc_permission_denied');
@@ -347,12 +362,14 @@ describe('agent runtime RPC handler', () => {
         turnId: 'turn-1',
         conversationId: CONVERSATION_ID,
         message: 'hello',
+        sendMode: 'custom',
         userMessage: { content: 'hello', parts: [], attachments: [reference] },
       },
     });
 
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       requestPeerId: REMOTE_PEER_ID,
+      sendMode: 'custom',
       userMessage: { content: 'hello', parts: [], attachments: [reference] },
     }));
   });
@@ -375,6 +392,7 @@ describe('agent runtime RPC handler', () => {
       remotePeerId: REMOTE_PEER_ID,
       method: AGENT_DEVICE_RPC_METHODS.runTurn,
       parameters: {
+        sendMode: 'custom',
         requestId: 'request-1',
         turnId: 'turn-1',
         conversationId: CONVERSATION_ID,
@@ -388,6 +406,7 @@ describe('agent runtime RPC handler', () => {
       conversationId: CONVERSATION_ID,
     });
     expect(createAgent.mock.invocationCallOrder[0]).toBeLessThan(sendMessage.mock.invocationCallOrder[0] ?? 0);
+    expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ sendMode: 'custom' }));
   });
 
   it('loads run status durably and rejects status/cancel access from another peer', async () => {

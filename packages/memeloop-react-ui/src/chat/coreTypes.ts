@@ -8,6 +8,7 @@ import type {
   ConversationTimelinePageSuccess,
   RemoteAgentExecutionTarget,
   WikiTiddlerAttachment,
+  WorkflowSendMode,
 } from 'memeloop';
 
 export type {
@@ -76,6 +77,8 @@ export interface MemeLoopChatErrorPresentation {
 
 export interface MemeLoopSendMessageInput {
   text: string;
+  /** One-shot workflow selection; omitted for legacy send/queue behavior. */
+  sendMode?: string;
   wikiTiddlers?: readonly WikiTiddlerAttachment[];
 }
 
@@ -177,6 +180,9 @@ export interface MemeLoopChatAdapter {
   pendingNewMessageCount?: number;
   jumpToLatest?: (signal?: AbortSignal) => Promise<void>;
   error: Error | null;
+  /** Ordered, host-localized declarations from the active workflow. */
+  sendModes?: readonly WorkflowSendMode[];
+  defaultSendMode?: string;
   sendMessage: (input: MemeLoopSendMessageInput) => Promise<void>;
   canContinue?: boolean;
   continueConversation?: () => Promise<void>;

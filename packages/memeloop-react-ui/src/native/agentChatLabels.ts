@@ -4,6 +4,7 @@ import type { MessageEditorLabels } from '../chat/useMessageEditor.js';
 
 export interface NativeAgentChatLabels extends Partial<ToolWorkLabels> {
   send?: string;
+  sendMode?: string;
   continueConversation?: string;
   stopGenerating?: string;
   copyMessage?: string;
@@ -39,6 +40,7 @@ export interface NativeAgentChatLabels extends Partial<ToolWorkLabels> {
 
 export const DEFAULT_NATIVE_AGENT_CHAT_LABELS: NativeAgentChatLabels = {
   send: 'Send',
+  sendMode: 'Send options',
   continueConversation: 'Continue generating',
   stopGenerating: 'Stop generating',
   copyMessage: 'Copy',

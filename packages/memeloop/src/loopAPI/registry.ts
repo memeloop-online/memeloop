@@ -6,10 +6,18 @@
  */
 
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
-import { CONVERSATION_READ_TOOL_ID, CONVERSATION_SEND_TOOL_ID } from '../tools/builtins/conversationInbox.js';
-import { defaultHostToolIds } from '../tools/defaultToolCapabilities.js';
+import { disabledBuiltinToolIds, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
 import { RUN_TOOL_SCRIPT_ID } from '../tools/toolScript/schema.js';
-import type { AgentLoopDefinition, AgentLoopGenerator, AgentLoopInput, LoopPlugin, LoopProfile, LoopProfilePluginEntry } from './types.js';
+import type {
+  AgentLoopDefinition,
+  AgentLoopGenerator,
+  AgentLoopInput,
+  AgentLoopScriptPolicy,
+  LoopPlugin,
+  LoopProfile,
+  LoopProfilePluginEntry,
+  LoopScriptCapabilities,
+} from './types.js';
 
 export type LoopPluginSelection = string | LoopProfilePluginEntry;
 
@@ -413,8 +421,14 @@ export class LoopRegistryImpl implements LoopRegistry {
       const dispose = installProfilePlugins(storedProfile, context);
       try {
         assertProfileToolCapabilities(storedProfile, context);
+        const capabilities = (context.imageTools || context.conversationInbox)
+          ? await definition.resolveCapabilities?.({
+            profile: storedProfile,
+            scriptPolicy: (context.scriptPolicy ?? context.loopScriptPolicy) as AgentLoopScriptPolicy | undefined,
+          }) ?? context.workflowCapabilities as LoopScriptCapabilities | undefined
+          : undefined;
         const scopedContext = {
-          ...scopeContextForProfile(storedProfile, context),
+          ...scopeContextForProfile(storedProfile, context, capabilities ?? {}),
           profile: storedProfile,
         };
         const runner = definition.createRunner(scopedContext);
@@ -621,17 +635,12 @@ export class LoopRegistryImpl implements LoopRegistry {
   private scopeContextForProfile(
     profile: LoopProfile,
     context: { [key: string]: unknown },
+    capabilities: LoopScriptCapabilities,
   ): { [key: string]: unknown } {
     const allowed = this.profileToolIds(profile);
-    // Keep registered defaults reachable when a saved selection changes between rounds;
-    // model request projection applies the current enablement and availability.
-    for (const toolId of defaultHostToolIds(profile, context, false)) allowed.add(toolId);
-    // Registration reachability is independent of selection. The admitted script's
-    // inbox capability decides whether these tools enter an actual model request.
-    if (context.conversationInbox) {
-      allowed.add(CONVERSATION_SEND_TOOL_ID);
-      allowed.add(CONVERSATION_READ_TOOL_ID);
-    }
+    for (const toolId of optionalHostToolIds(context, capabilities)) allowed.add(toolId);
+    const disabled = disabledBuiltinToolIds(profile);
+    for (const toolId of disabled) allowed.delete(toolId);
 
     const cache = new Map<object, object>();
     const scope = (candidate: unknown): unknown => {
@@ -650,9 +659,9 @@ export class LoopRegistryImpl implements LoopRegistry {
         const getToolCallNames = this.findDataMethod(candidate, 'getToolCallNames');
         for (const id of [...allowed]) {
           const names = getToolCallNames?.call(candidate, id);
-          if (Array.isArray(names)) for (const name of names) if (typeof name === 'string') allowed.add(name);
+          if (Array.isArray(names)) for (const name of names) if (typeof name === 'string' && !disabled.has(name)) allowed.add(name);
         }
-        if ([...allowed].some(id => canCallFromScript?.call(candidate, id) === true)) allowed.add(RUN_TOOL_SCRIPT_ID);
+        if (!disabled.has(RUN_TOOL_SCRIPT_ID) && [...allowed].some(id => canCallFromScript?.call(candidate, id) === true)) allowed.add(RUN_TOOL_SCRIPT_ID);
         scoped = Object.freeze({
           getTool: (id: string): unknown => allowed.has(id) ? getTool.call(candidate, id) : undefined,
           listTools: (): string[] => {
@@ -711,6 +720,7 @@ export class LoopRegistryImpl implements LoopRegistry {
     context: { [key: string]: unknown },
   ): void {
     const required = this.profileToolIds(profile);
+    for (const toolId of disabledBuiltinToolIds(profile)) required.delete(toolId);
     if (required.size === 0) return;
     const candidate = context.toolRegistry ?? context.tools;
     if (candidate === null || typeof candidate !== 'object') {

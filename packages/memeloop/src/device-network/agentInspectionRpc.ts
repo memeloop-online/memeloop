@@ -17,6 +17,8 @@ import type {
 } from '../agent-management/types.js';
 import { type AgentModelConfig, assertAgentModelConfig } from '../agent/types.js';
 import { decodeBase64, encodeBase64 } from '../encoding/base64.js';
+import type { WorkflowSendMode } from '../loopAPI/types.js';
+import { isWorkflowSendModes } from '../loopAPI/workflowCapabilities.js';
 import type { ModelCatalogModel } from '../modelCatalog/types.js';
 
 export const AGENT_INSPECTION_RPC_METHODS = {
@@ -39,6 +41,8 @@ export function isAgentInspectionRpcMethod(method: string): method is AgentInspe
 /** Capability of the effective host workflow, not a device-wide feature flag. */
 export interface ConversationWorkflowCapabilities {
   goal: boolean;
+  sendModes?: readonly WorkflowSendMode[];
+  defaultSendMode?: string;
 }
 
 export interface ConversationWorkflowCapabilitiesHost {
@@ -139,10 +143,17 @@ export function assertAgentInspectionRpcRequest(method: AgentInspectionRpcMethod
 
 export function assertAgentInspectionRpcResponse(method: AgentInspectionRpcMethod, value: unknown): void {
   switch (method) {
-    case AGENT_INSPECTION_RPC_METHODS.getConversationWorkflowCapabilities:
-      keys(record(value), ['goal']);
-      if (typeof record(value).goal !== 'boolean') invalid();
+    case AGENT_INSPECTION_RPC_METHODS.getConversationWorkflowCapabilities: {
+      const response = record(value);
+      keys(response, ['goal', 'sendModes', 'defaultSendMode']);
+      if (typeof response.goal !== 'boolean') invalid();
+      const { sendModes, defaultSendMode } = response;
+      if (sendModes !== undefined) {
+        if (!isWorkflowSendModes(sendModes)) invalid();
+        if (defaultSendMode !== undefined && !sendModes.some(mode => mode.id === defaultSendMode)) invalid();
+      } else if (defaultSendMode !== undefined) invalid();
       break;
+    }
     case AGENT_INSPECTION_RPC_METHODS.preparePromptPreviewExecutionModelRequest:
       assertPromptPreviewPreparedExecution(value);
       break;

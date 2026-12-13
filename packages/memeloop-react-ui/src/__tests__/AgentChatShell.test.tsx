@@ -5,6 +5,7 @@ import React from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { AgentChatShell } from '../agent/AgentChatShell.js';
+import { AgentChatView } from '../agent/AgentChatView.js';
 import { resolveAgentRunErrorPresentation } from '../chat/agentRunErrorPresentation.js';
 import type { WebMemeLoopChatAdapter } from '../chat/types.js';
 
@@ -59,6 +60,82 @@ function typedErrorMessage(): ConversationMessageListProjection {
 describe('AgentChatShell', () => {
   const genericErrorPresentation = { title: 'Something went wrong', message: 'Try again.' };
   const resolveErrorPresentation = () => null;
+
+  const sendModes = [
+    { id: 'add', label: 'Supplement' },
+    { id: 'later', label: 'Queue', description: 'After the current turn' },
+    { id: 'prepare', label: 'Prepare first', whenIdle: 'distinct' as const },
+  ];
+
+  it('sends once from the active-run menu, keeps stop separate, and reuses the default for Enter and click', async () => {
+    const chat = adapter({ isRunning: true, sendModes, defaultSendMode: 'later' });
+    render(<AgentChatView adapter={chat} />);
+    const input = screen.getByTestId('agent-message-input');
+    fireEvent.change(input, { target: { value: 'one' } });
+    fireEvent.click(screen.getByTestId('agent-stop-button'));
+    expect(chat.cancel).toHaveBeenCalledTimes(1);
+    expect(input).toHaveValue('one');
+    expect(chat.sendMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('agent-send-mode-button'));
+    expect(screen.getByTestId('agent-send-mode-later')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByText('After the current turn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('agent-send-mode-add'));
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(chat.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'one', sendMode: 'add' }));
+    fireEvent.change(input, { target: { value: 'two' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(chat.sendMessage).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(chat.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'two', sendMode: 'later' }));
+    fireEvent.change(input, { target: { value: 'three' } });
+    fireEvent.click(screen.getByTestId('agent-send-button'));
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(chat.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'three', sendMode: 'later' }));
+    expect(chat.sendMessage).toHaveBeenCalledTimes(3);
+    expect(chat.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('collapses idle equivalents, honors distinct defaults, and hides the menu for a single action', async () => {
+    const chat = adapter({ sendModes, defaultSendMode: 'prepare' });
+    const view = render(<AgentChatView adapter={chat} />);
+    const input = screen.getByTestId('agent-message-input');
+    fireEvent.change(input, { target: { value: 'draft' } });
+    fireEvent.click(screen.getByTestId('agent-send-mode-button'));
+    expect(screen.getByTestId('agent-send-mode-prepare')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('agent-send-mode-add')).toHaveTextContent('Send message');
+    expect(screen.queryByTestId('agent-send-mode-later')).toBeNull();
+    fireEvent.click(screen.getByTestId('agent-send-mode-prepare'));
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(chat.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ sendMode: 'prepare' }));
+    view.rerender(<AgentChatView adapter={{ ...chat, sendModes: sendModes.slice(0, 2), defaultSendMode: 'later' }} />);
+    fireEvent.change(input, { target: { value: 'again' } });
+    expect(screen.queryByTestId('agent-send-mode-button')).toBeNull();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(input).toHaveValue(''));
+    expect(chat.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ sendMode: 'add' }));
+  });
+
+  it('accepts attachment-only drafts during legacy runs and preserves them until acceptance', async () => {
+    const file = new File(['x'], 'draft.png');
+    let accept!: () => void;
+    const sendMessage = vi.fn(() => new Promise<void>(resolve => { accept = resolve; }));
+    const chat = adapter({ isRunning: true, sendMessage });
+    const clear = vi.fn();
+    render(<AgentChatView adapter={chat} selectedFile={file} onClearAttachments={clear} />);
+    const send = screen.getByTestId('agent-send-button');
+    expect(screen.queryByTestId('agent-send-mode-button')).toBeNull();
+    fireEvent.click(send);
+    await waitFor(() => { expect(sendMessage).toHaveBeenCalledTimes(1); });
+    expect(sendMessage).toHaveBeenCalledWith({ text: '', file, wikiTiddlers: undefined });
+    expect(send).toBeDisabled();
+    expect(clear).not.toHaveBeenCalled();
+    fireEvent.click(send);
+    accept();
+    await waitFor(() => { expect(clear).toHaveBeenCalledTimes(1); });
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+  });
 
   it('continues an empty composer by click or Enter, sends drafts, stops running, and disables new conversations', async () => {
     const continueConversation = vi.fn().mockResolvedValue(undefined);

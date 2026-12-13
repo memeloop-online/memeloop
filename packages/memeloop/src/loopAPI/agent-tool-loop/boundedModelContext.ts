@@ -93,11 +93,13 @@ export interface LoadBoundedModelContextOptions {
   conversationId: string;
   localNodeId: string;
   signal: AbortSignal;
-  /** Frozen exact-route summarizer supplied by the model request builder. */
-  summarize: (messages: readonly ChatMessage[], signal: AbortSignal) => Promise<string>;
+  /** Omission selects a read-only projection, never a paid summary or a checkpoint write. */
+  summarize?: (messages: readonly ChatMessage[], signal: AbortSignal) => Promise<string>;
   recentTurnsToKeep?: number;
   maxContextMessages?: number;
   maxContextBytes?: number;
+  /** Permit a single long-running turn to span a compaction boundary. */
+  keepToolBatches?: boolean;
   /** Foreground defaults to four provider calls; background slices are still hard-bounded. */
   workMode?: 'foreground' | 'background';
   workBudget?: Partial<ContextCompactionWorkBudget>;
@@ -116,6 +118,8 @@ export interface BoundedModelContext {
   retainedSummaryCount: number;
   recentMessageCount: number;
   invalidatedSummaryRebuilt: boolean;
+  /** A read-only snapshot hit the storage envelope before reaching the last summary. */
+  hasUncoveredPrefix?: boolean;
 }
 
 interface ContextCompactionWorkTracker {
@@ -156,15 +160,16 @@ export async function loadBoundedModelContext(
     BOUNDED_MODEL_CONTEXT_LIMITS.maximumContextBytes;
   const maximumContextMessages = options.maxContextMessages ??
     BOUNDED_MODEL_CONTEXT_LIMITS.maximumContextMessages;
-  const recentTurnsToKeep = options.recentTurnsToKeep ?? 32;
-
+  const keepToolBatches = options.keepToolBatches === true || !options.summarize;
+  const recentTurnsToKeep = keepToolBatches ? maximumContextMessages : options.recentTurnsToKeep ?? 32;
   const recent = await loadRecentCompleteTurns(
     storage,
     conversationId,
     recentTurnsToKeep,
-    maximumContextMessages,
+    keepToolBatches ? Math.max(1, maximumContextMessages - 2) : maximumContextMessages,
     maximumContextBytes,
     signal,
+    keepToolBatches,
   );
   const beforeDisplayCursor = recent[0] ? messageCursor(recent[0]) : undefined;
 
@@ -178,6 +183,7 @@ export async function loadBoundedModelContext(
     .filter((event): event is ConversationCompactionSummaryEvent => event.mode === 'summary')
     .sort(compareCompactionEvents);
   let scannedCandidateEvents = 0;
+  let hasUncoveredPrefix = false;
   for (;;) {
     signal.throwIfAborted();
     consumeWorkPageOrPend(options, work);
@@ -199,7 +205,14 @@ export async function loadBoundedModelContext(
       throw new BoundedModelContextError('CONTEXT_COMPACTION_STALLED');
     }
 
-    if (page.messages.length > 0) {
+    if (!options.summarize) {
+      if (page.messages.length > 0) {
+        hasUncoveredPrefix = true;
+        break;
+      }
+      // Non-message events can advance the scan, but preview must not checkpoint them.
+      coverage = advancedCoverage;
+    } else if (page.messages.length > 0) {
       consumeProviderCallOrPend(options, work);
       const summaryInput = [
         ...semanticSummaries.map(compactionSummaryToMessage),
@@ -230,6 +243,17 @@ export async function loadBoundedModelContext(
     if (!page.hasMore) break;
   }
 
+  // A long active turn can extend across the checkpoint. Rehydrate its user
+  // root without replaying the already-covered tool batches between them.
+  const first = uncoveredRecent[0];
+  if (keepToolBatches && first && first.messageId !== first.turnId && storage.getMessageById) {
+    const root = await storage.getMessageById(conversationId, first.turnId);
+    signal.throwIfAborted();
+    if (root && root.role === 'user' && root.messageId === first.turnId && root.conversationId === conversationId) {
+      assertCanonicalChatMessageProjection(root, conversationId);
+      uncoveredRecent.unshift(root);
+    }
+  }
   const messages = [
     ...semanticSummaries.map(compactionSummaryToMessage),
     ...uncoveredRecent,
@@ -243,6 +267,7 @@ export async function loadBoundedModelContext(
     retainedSummaryCount: semanticSummaries.length,
     recentMessageCount: uncoveredRecent.length,
     invalidatedSummaryRebuilt,
+    ...(hasUncoveredPrefix ? { hasUncoveredPrefix } : {}),
   };
 }
 
@@ -267,6 +292,79 @@ function createWorkTracker(
       coveredUserTurnCountByOrigin: {},
     },
   };
+}
+
+/**
+ * Commit one selected prefix, independent of how many storage pages it spans.
+ * A model response must never cover a different branch or an appended user input:
+ * verify storage's causal range against the frozen request on both sides of the call.
+ */
+export async function compactModelContextPrefix(
+  options: LoadBoundedModelContextOptions,
+  prefix: readonly ChatMessage[],
+  firstRetained: ChatMessage,
+): Promise<ChatMessage> {
+  assertOptions(options);
+  if (!prefix.length || prefix.length > BOUNDED_MODEL_CONTEXT_LIMITS.maximumContextMessages) {
+    throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
+  }
+  const beforeDisplayCursor = messageCursor(firstRetained);
+  const readBoundary = async () => {
+    if (options.storage.getMessageById) {
+      const retainedRoot = await options.storage.getMessageById(options.conversationId, firstRetained.messageId);
+      options.signal.throwIfAborted();
+      if (!retainedRoot || retainedRoot.originSequence !== firstRetained.originSequence || retainedRoot.originNodeId !== firstRetained.originNodeId) {
+        throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
+      }
+    }
+    const work = createWorkTracker({ ...options, workBudget: { maxWorkPages: BOUNDED_MODEL_CONTEXT_LIMITS.maximumWorkPagesPerSlice } });
+    const retained = await consolidateRetainedControls({ ...options, summarize: undefined }, work);
+    const summaries = retained.items.filter((event): event is ConversationCompactionSummaryEvent => event.mode === 'summary')
+      .sort(compareCompactionEvents);
+    let coverage = coverageFromControls(retained.items);
+    const source: ChatMessage[] = [];
+    for (;;) {
+      options.signal.throwIfAborted();
+      consumeWorkPageOrPend(options, work);
+      const page = await options.storage.getCompactionCandidatePage(options.conversationId, {
+        afterCoveredVersion: coverage.coveredVersion,
+        beforeDisplayCursor,
+        maxMessages: BOUNDED_MODEL_CONTEXT_LIMITS.candidateMessages,
+        maxBytes: BOUNDED_MODEL_CONTEXT_LIMITS.candidateBytes,
+      }, { signal: options.signal });
+      options.signal.throwIfAborted();
+      assertCandidatePageEnvelope(page, options.conversationId);
+      const next = advanceCoverage(coverage, page);
+      if (page.hasMore && equalVersion(coverage.coveredVersion, next.coveredVersion)) {
+        throw new BoundedModelContextError('CONTEXT_COMPACTION_STALLED');
+      }
+      coverage = next;
+      source.push(...page.messages);
+      if (source.length + summaries.length > prefix.length) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
+      if (!page.hasMore) break;
+    }
+    const actual = [
+      ...summaries.map(compactionSummaryToMessage),
+      ...source.sort((left, right) => compareMessageCursor(messageCursor(left), messageCursor(right))),
+    ];
+    if (
+      !source.length || actual.length !== prefix.length ||
+      actual.some((message, index) => {
+        const expected = prefix[index];
+        return message.messageId !== expected.messageId || message.originNodeId !== expected.originNodeId ||
+          message.originSequence !== expected.originSequence || message.lamportClock !== expected.lamportClock;
+      })
+    ) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
+    return createContextCompactionBoundaryFromCoverage(coverage, summaries.map(event => event.eventId));
+  };
+
+  const boundary = await readBoundary();
+  const summaryText = await summarizeOrFail(options, prefix);
+  const verified = await readBoundary();
+  if (!equalVersion(boundary.coveredVersion, verified.coveredVersion)) {
+    throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
+  }
+  return compactionSummaryToMessage(await appendSummaryControl(options, { boundary, summaryText }));
 }
 
 function consumeWorkPageOrPend(
@@ -351,6 +449,7 @@ async function consolidateRetainedControls(
     work.checkpointRevision = latestCompactionRevision(page.items);
     invalidated ||= page.invalidated;
     if (!page.hasMore) return { items: page.items, invalidated };
+    if (!options.summarize) throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
     if (page.items.length === 0) {
       throw new BoundedModelContextError('CONTEXT_COMPACTION_STALLED');
     }
@@ -465,6 +564,7 @@ async function loadRecentCompleteTurns(
   maximumMessages: number,
   maximumBytes: number,
   signal: AbortSignal,
+  keepToolBatches: boolean,
 ): Promise<ChatMessage[]> {
   let messages: ChatMessage[] = [];
   let before: ReturnType<typeof messageCursor> | undefined;
@@ -475,7 +575,7 @@ async function loadRecentCompleteTurns(
     const usedBytes = canonicalMessageArrayBytes(messages, maximumBytes);
     const remainingBytes = maximumBytes - usedBytes;
     if (remainingBytes < 1 || messages.length >= maximumMessages) {
-      return newestCompleteTurnSuffix(messages, recentTurnsToKeep);
+      return newestCompleteTurnSuffix(messages, recentTurnsToKeep, keepToolBatches);
     }
     let page;
     try {
@@ -511,11 +611,11 @@ async function loadRecentCompleteTurns(
     }
     messages = [...page.items, ...messages];
     if (!fitsCanonicalBudget(messages, maximumBytes)) {
-      return newestCompleteTurnSuffix(messages.slice(page.items.length), recentTurnsToKeep);
+      return newestCompleteTurnSuffix(messages.slice(page.items.length), recentTurnsToKeep, keepToolBatches);
     }
     const roots = userRootIndices(messages);
     if (roots.length >= recentTurnsToKeep || !page.hasMoreBefore) {
-      return newestCompleteTurnSuffix(messages, recentTurnsToKeep);
+      return newestCompleteTurnSuffix(messages, recentTurnsToKeep, keepToolBatches);
     }
     const nextBefore = page.startCursor;
     if (!nextBefore || before && equalMessageCursor(before, nextBefore)) {
@@ -534,10 +634,17 @@ async function loadRecentCompleteTurns(
 function newestCompleteTurnSuffix(
   messages: readonly ChatMessage[],
   maximumTurns: number,
+  keepToolBatches: boolean,
 ): ChatMessage[] {
   const roots = userRootIndices(messages);
   const firstRoot = roots[Math.max(0, roots.length - maximumTurns)];
-  return firstRoot === undefined ? [] : messages.slice(firstRoot);
+  if (firstRoot !== undefined) return messages.slice(firstRoot);
+  if (!keepToolBatches) return [];
+  const batch = messages.findIndex(message =>
+    message.role === 'assistant' &&
+    !message.parts.some(part => part.type === 'tool-call' && part.parentCallId !== undefined)
+  );
+  return batch < 0 ? [] : messages.slice(batch);
 }
 
 function userRootIndices(messages: readonly ChatMessage[]): number[] {
@@ -810,6 +917,7 @@ async function summarizeOrFail(
   messages: readonly ChatMessage[],
 ): Promise<string> {
   options.signal.throwIfAborted();
+  if (!options.summarize) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
   try {
     const text = await options.summarize(messages, options.signal);
     options.signal.throwIfAborted();
