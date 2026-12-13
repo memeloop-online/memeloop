@@ -1794,6 +1794,7 @@ describe('SQLiteAgentStorage', () => {
       'conversation_edit_drafts',
       'conversation_edit_forks',
       'local_conversation_settings',
+      'pending_agent_sends',
       'conversations',
       'messages',
       'conversation_events',
