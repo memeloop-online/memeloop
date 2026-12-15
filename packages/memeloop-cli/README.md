@@ -153,7 +153,22 @@ For first-time incoming requests, run `memeloop start --interactive-pairing`
 in a terminal. Use a reachable WebSocket address printed at startup for the
 invitation. Compare the six digits on both devices, then type
 `accept <PeerId> <code>` or `reject <PeerId> <code>` on that terminal.
-Non-interactive starts do not approve incoming requests.
+Use `list` to see local pairings (including offline peers) and available
+introductions. Type `pair <PeerId>` to pair through a trusted introducer.
+If the introduction is no longer available, use a signed invitation. Type
+`unpair <PeerId>` to revoke that exact local pairing and clear its saved
+routes. Revocation survives restarts and prevents automatic reintroduction;
+explicit pairing is required to restore trust. Cloud membership is separate.
+Non-interactive starts do not prompt for first-time requests.
+
+Every identity, including the default ordinary daemon, uses
+`~/.memeloop/trust/<mode>/<sha256-of-local-PeerId>.json`. Replacing an
+identity at the same path starts with no pairings. The CLI leaves the old
+`~/.memeloop/trusted-devices.json` untouched and never imports it. After
+upgrading from shared trust, pair each device again using a fresh signed
+invitation, then verify the resulting PeerIds with `list`. SDK callers
+creating a store directly must now pass an explicit path, for example
+`new FileDeviceTrustStore(deviceTrustStorePath(identity.peerId))`.
 
 For a worker behind NAT, use the outbound `--pair-with-invite-file` flow
 above with a reachable peer. The default TCP and WebSocket listeners use
@@ -163,6 +178,23 @@ and does not need the expired invitation again. Keep the same OS account,
 identity, and data directory across restarts. Use a supervisor to restart
 the foreground `start` process. Set `--file-base-dir` to the intended
 workspace for `file.*` tools; this is not a sandbox for terminal commands.
+
+`file.search` accepts a directory (normal recursive ripgrep search), a single
+file, or a single `.zst` file streamed through Node's Zstandard decoder into
+`rg`. No `zstd` executable is required. For example, in `runToolScript`:
+
+```js
+export default async ({ tools }) =>
+  tools.call('file.search', { path: 'events.jsonl.zst', pattern: 'timeout', onlyMatching: true, maxColumns: 120, maxMatches: 20 });
+```
+
+Results retain `{ pattern, path, matches, count }` and line numbers. Omit
+`onlyMatching` to include line context. `maxColumns` previews long lines;
+`maxMatches` stops at the requested number of output rows across files.
+The hard limits are 10,000 rows and 2 MiB combined stdout/stderr. To limit
+access to specific inputs, use a separate read-only root containing only
+those files, with both the agent's tools and the CLI `tools.allowlist` set
+to `[file.search, runToolScript]`. Do not enable shell tools for this use.
 
 ### Quorum control plane
 
