@@ -178,6 +178,42 @@ describe('RemoteAgentExecutionCoordinator', () => {
     await expect(accepted).resolves.toMatchObject({ runId: 'first' });
   });
 
+  it('cancels port preparation without stopping a previously accepted concurrent run', async () => {
+    const first = deferred<{ runId: string }>();
+    const preparing = deferred<AbortSignal>();
+    const upload = deferred<undefined>();
+    const accepted = vi.fn();
+    const injected = ports({
+      allowConcurrentSends: true,
+      executeRemote: async (request, options) => {
+        if (request.message === 'first') {
+          options.onRunAccepted?.();
+          return first.promise;
+        }
+        preparing.resolve(options.signal);
+        await upload.promise;
+        options.signal.throwIfAborted();
+        options.onRunAccepted?.();
+        return { runId: 'second' };
+      },
+    });
+    const coordinator = new RemoteAgentExecutionCoordinator(injected);
+    const target = { kind: 'remote', peerId: 'host' } as const;
+    const running = coordinator.execute({ target, provenance: provenance(), message: 'first' });
+    const second = { ...provenance(), requestId: 'second', turnId: 'turn-2' };
+    const pending = coordinator.execute({ target, provenance: second, message: 'second' }, { onRunAccepted: accepted });
+    const signal = await preparing.promise;
+    await coordinator.cancel({ target, provenance: second });
+    expect(signal.aborted).toBe(true);
+    upload.resolve(undefined);
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(accepted).not.toHaveBeenCalled();
+    expect(injected.cancelRemote).not.toHaveBeenCalled();
+    expect(coordinator.getSnapshot('conversation-1')).toMatchObject({ status: 'running', provenance: provenance() });
+    first.resolve({ runId: 'first' });
+    await expect(running).resolves.toMatchObject({ runId: 'first' });
+  });
+
   it('releases failed admissions and fences every overlapping observer on target change', async () => {
     const secondStarted = deferred<undefined>();
     const terminal = deferred<{ runId: string }>();

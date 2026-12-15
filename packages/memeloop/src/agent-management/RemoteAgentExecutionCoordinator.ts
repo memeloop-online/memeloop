@@ -558,8 +558,13 @@ export class RemoteAgentExecutionCoordinator {
           }
           controller.signal.throwIfAborted();
         }
-        active.phase = 'dispatched';
-        const outcome = await invoke(controller.signal, admit);
+        // Execute ports may still be staging attachments. Only their admission
+        // callback guarantees the host has a run handle for cancellation.
+        if (operation !== 'execute') active.phase = 'dispatched';
+        const outcome = await invoke(controller.signal, () => {
+          active.phase = 'dispatched';
+          admit();
+        });
         controller.signal.throwIfAborted();
         if (!operations.has(active) || generation !== this.currentGeneration(conversationId)) {
           throw new RemoteAgentExecutionError('STALE_OPERATION', false);
