@@ -14,7 +14,9 @@ import {
   LocalTrustDeviceAuthorizer,
   MAX_CONVERSATION_MESSAGE_WINDOW_BYTES,
   MAX_CONVERSATION_MESSAGE_WINDOW_SIZE,
+  resolveAgentModelRoute,
 } from 'memeloop';
+import { createDeviceModelStreamHandler, listExecutionModelAccounts, resolvePeerModelRoute, type SharedModelAccount } from 'memeloop/device-network';
 
 import { authorizeAgentRuntimeRpcWithDeviceAuthorizer } from '../../deviceNetwork/authorizer.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
@@ -292,22 +294,73 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     }
   }, INTEGRATION_TEST_TIMEOUT_MS);
 
-  it('keeps native tool calls, results, output budget and conversation cache key across the default gateway', async () => {
+  it.each(['local', 'paired'])('keeps native tools, usage, budget and a stable hashed cache key across the %s gateway', async mode => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-oai-native-'));
     dirs.push(dataDir);
     const mock = await startMockOpenAI([
       { toolCall: { id: 'call-1', name: 'e2eEcho' }, response: '{"text":<stream_split>"input-1"}' },
       { toolCall: { id: 'call-2', name: 'e2eEcho' }, response: '{"text":<stream_split>"input-2"}' },
-      { response: 'finished native tools' },
+      { response: 'finished native tools', usage: { prompt_tokens: 23, completion_tokens: 5, total_tokens: 28 } },
     ]);
     const echo = vi.fn(async (args: Record<string, unknown>) => ({ echoed: `result-${String(args.text)}` }));
     let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
+    let owner: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
+    let server: Libp2pDeviceNetworkService | undefined;
+    let client: Libp2pDeviceNetworkService | undefined;
+    let controller: Libp2pDeviceNetworkService | undefined;
+    let rpcHandler: ReturnType<typeof createAgentRuntimeDeviceRpcHandler> | undefined;
+    const received: Array<{ conversationId?: string; conversationCacheKey?: string }> = [];
     try {
+      const providers = [{ ...configuredProvider(mock.baseUrl), models: [{ ...configuredModel.models[0], wireModelId: 'gpt-test' }] }];
+      const ownerId = await createDeviceIdentity('cli', 'owner');
+      const executorId = await createDeviceIdentity('cli', 'executor');
+      if (mode === 'paired') {
+        owner = await createNodeRuntime({ config: { providers }, dataDir: fs.mkdtempSync(path.join(dataDir, 'owner-')), localNodeId: ownerId.peerId });
+        const registry = owner.context.modelProviderRegistry!;
+        server = new Libp2pDeviceNetworkService({
+          identity: ownerId,
+          enableMdns: false,
+          listen: { addresses: ['/ip4/127.0.0.1/tcp/0/ws'] },
+          modelHandler: createDeviceModelStreamHandler({
+            isSharedWith: id => id === executorId.peerId,
+            listAccounts: async () => providers,
+            resolveLocal: async selection => {
+              const route = resolveAgentModelRoute(registry, selection);
+              return {
+                ...route,
+                provider: {
+                  ...route.provider,
+                  chat(request) {
+                    received.push({ conversationId: request.conversationId, conversationCacheKey: request.conversationCacheKey });
+                    return route.provider.chat(request);
+                  },
+                },
+              };
+            },
+          }),
+        });
+        client = new Libp2pDeviceNetworkService({
+          identity: executorId,
+          enableMdns: false,
+          listen: { addresses: ['/ip4/127.0.0.1/tcp/0/ws'] },
+          rpcHandler: async input => {
+            if (!rpcHandler) throw new Error('executor not ready');
+            return rpcHandler(input);
+          },
+        });
+        await server.start();
+        await client.start();
+        const session = await client.requestLocalPairing(ownerId.peerId, { multiaddrs: server.getMultiaddrs() });
+        await server.acceptPairing(session.sessionId);
+        await client.acceptPairing(session.sessionId);
+      }
       node = await createNodeRuntime({
+        localNodeId: executorId.peerId,
+        resolvePeerModelRoute: client ? resolvePeerModelRoute.bind(undefined, client) : undefined,
         config: {
-          providers: [{ ...configuredProvider(mock.baseUrl), models: [{ ...configuredModel.models[0], wireModelId: 'gpt-test' }] }],
+          providers: client ? [] : providers,
           agents: [{ id: 'echo-agent', name: 'Echo', description: 'Test native tools', systemPrompt: 'Use echo.', tools: ['e2eEcho'], version: '1' }],
-          defaultModelConfig: configuredModel.defaultModelConfig,
+          ...(client ? {} : { defaultModelConfig: configuredModel.defaultModelConfig }),
           tools: { allowlist: ['e2eEcho'] },
         },
         dataDir,
@@ -317,25 +370,77 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         },
       });
       expect(node.modelGateway).toBeDefined();
+      if (client) expect(node.providerRegistry.list()).toEqual([]);
       const { runtime, storage } = node;
       const { conversationId } = await runtime.createAgent({ definitionId: 'echo-agent' });
-      const handle = await runtime.sendMessage({ conversationId, message: 'use echo twice' });
+      let handle: { runId: string };
+      if (client) {
+        const executor = client;
+        const authorizer = new LocalTrustDeviceAuthorizer({ getTrustedDevice: id => executor.getTrustedDevice(id) });
+        rpcHandler = createAgentRuntimeDeviceRpcHandler({
+          runtime,
+          storage: storage as Parameters<typeof createAgentRuntimeDeviceRpcHandler>[0]['storage'],
+          localNodeId: executorId.peerId,
+          scheduledTaskHandler: vi.fn(),
+          authorize: authorizeAgentRuntimeRpcWithDeviceAuthorizer(authorizer),
+          listExecutionModels: (peerId, signal) => listExecutionModelAccounts(executor, peerId, {
+            isSharedWith: () => false,
+            listAccounts: async () => [],
+          }, signal),
+        });
+        const controllerId = await createDeviceIdentity('desktop', 'controller');
+        controller = new Libp2pDeviceNetworkService({ identity: controllerId, enableMdns: false, listen: { addresses: [] } });
+        await controller.start();
+        const pairing = await controller.requestLocalPairing(executorId.peerId, { multiaddrs: executor.getMultiaddrs() });
+        await executor.acceptPairing(pairing.sessionId);
+        await controller.acceptPairing(pairing.sessionId);
+        expect(controller.getTrustedDevice(ownerId.peerId)).toBeUndefined();
+        const scope = { conversationId, definitionId: 'echo-agent' };
+        const { accounts } = await controller.sendRpc<{ accounts: SharedModelAccount[] }>(executorId.peerId, AGENT_DEVICE_RPC_METHODS.listExecutionModels, scope);
+        expect(accounts).toHaveLength(1);
+        const [account] = accounts;
+        expect(account).toMatchObject({ ownerPeerId: ownerId.peerId, providerId: 'oai' });
+        expect(account).not.toHaveProperty('baseUrl');
+        expect(account).not.toHaveProperty('secretRef');
+        handle = await controller.sendRpc<{ runId: string }>(executorId.peerId, AGENT_DEVICE_RPC_METHODS.runTurn, {
+          ...scope,
+          modelConfig: { ownerPeerId: account.ownerPeerId, providerId: account.providerId, modelId: account.models[0].modelId },
+          requestId: 'remote-echo-request',
+          turnId: 'remote-echo-turn',
+          message: 'use echo twice',
+          userMessage: { content: 'use echo twice' },
+        });
+      } else {
+        handle = await runtime.sendMessage({ conversationId, message: 'use echo twice' });
+      }
       const status = await vi.waitUntil(async () => {
         const current = await runtime.getRunStatus(handle.runId);
         return current?.state === 'completed' || current?.state === 'failed' ? current : undefined;
       }, { timeout: 10_000 });
       const requests = mock.requestBodies.map(body => JSON.parse(body) as { messages: unknown[]; tools: unknown[]; max_tokens: number; prompt_cache_key: string });
       const cacheKey = createHash('sha256').update(conversationId).digest('hex');
+      expect(requests.map(request => request.prompt_cache_key)).toEqual([cacheKey, cacheKey, cacheKey]);
+      if (client) {
+        expect(received).toHaveLength(3);
+        for (const metadata of received) expect(metadata).toStrictEqual({ conversationId: undefined, conversationCacheKey: cacheKey });
+      }
       for (const request of requests) {
         expect(request.max_tokens).toBe(321);
-        expect(request.prompt_cache_key).toBe(cacheKey);
         expect(request.tools).toContainEqual(expect.objectContaining({
           type: 'function',
           function: expect.objectContaining({ name: 'e2eEcho', parameters: expect.objectContaining({ required: ['text'] }) }),
         }));
       }
-      expect(status.state).toBe('completed');
-      expect(requests).toHaveLength(3);
+      expect(status.state, JSON.stringify(status.error)).toBe('completed');
+      for (const host of owner ? [node, owner] : [node]) {
+        const audit = await host.controlStore!.list({ apiVersion: 'models.memeloop.io/v1alpha1', kind: 'ModelCallRecord' });
+        expect(audit.items).toHaveLength(3);
+        expect(JSON.stringify(audit.items)).not.toContain(cacheKey);
+        expect(audit.items.map(record => record.status)).toContainEqual(expect.objectContaining({
+          phase: 'Completed',
+          usage: expect.objectContaining({ inputTokens: 23, outputTokens: 5 }),
+        }));
+      }
       expect(echo).toHaveBeenCalledTimes(2);
       for (const round of [1, 2]) {
         expect(requests[round].messages).toContainEqual(expect.objectContaining({
@@ -349,6 +454,10 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
       expect(messages.at(-1)?.content).toBe('finished native tools');
     } finally {
       await node?.stop();
+      await controller?.stop();
+      await client?.stop();
+      await server?.stop();
+      await owner?.stop();
       await mock.stop();
     }
   }, INTEGRATION_TEST_TIMEOUT_MS);

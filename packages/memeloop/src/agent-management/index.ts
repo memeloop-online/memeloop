@@ -163,6 +163,7 @@ export { RemoteAgentExecutionCoordinator, RemoteAgentExecutionError } from './Re
 export { REMOTE_AGENT_EXECUTION_LIMITS } from './RemoteAgentExecutionCoordinator.js';
 export type {
   RemoteAgentCancelRequest,
+  RemoteAgentContinueRequest,
   RemoteAgentDeleteRequest,
   RemoteAgentDeleteResult,
   RemoteAgentExecuteRequest,

@@ -135,6 +135,7 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
   }
 
   const getDefinitions = bindOptional(AGENT_DEVICE_RPC_METHODS.getDefinitions, () => ({}));
+  const listExecutionModels = bind(AGENT_DEVICE_RPC_METHODS.listExecutionModels);
   const createAgent = bind(AGENT_DEVICE_RPC_METHODS.create);
   const send = bind(AGENT_DEVICE_RPC_METHODS.send);
   const runTurn = bind(AGENT_DEVICE_RPC_METHODS.runTurn);
@@ -281,6 +282,7 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
   return {
     request,
     getDefinitions,
+    listExecutionModels,
     createAgent,
     send,
     runTurn,

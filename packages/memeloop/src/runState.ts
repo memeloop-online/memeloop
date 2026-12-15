@@ -1,3 +1,4 @@
+import type { AgentModelConfig } from './agent/types.js';
 import type { PendingLocalChatMessage, WorkflowSendMode } from './loopAPI/types.js';
 
 export type AgentRunState =
@@ -143,6 +144,7 @@ export interface AgentRunRecord {
   /** Private execution-host outbox. Never returned by public run status APIs. */
   pendingSend?: {
     message: string;
+    modelConfig?: AgentModelConfig;
     userMessage?: PendingLocalChatMessage;
     sendMode?: string;
     delivery?: WorkflowSendMode['delivery'];

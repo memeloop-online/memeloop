@@ -26,11 +26,13 @@ import {
   type DeviceConnectionGrant,
   encodeDevicePairingInvite,
   LocalTrustDeviceAuthorizer,
+  resolveAgentModelRoute,
   type ScheduledAgentTaskStore,
   ScheduledTaskExecutionCoordinator,
   type ScheduledTaskExecutionStore,
   type TrustedDeviceRecord,
 } from 'memeloop';
+import { createDeviceModelStreamHandler, listExecutionModelAccounts, resolvePeerModelRoute } from 'memeloop/device-network';
 import { parseBoundedIntegerOption } from './cliOptionParsing.js';
 import { getDefaultConfigPath, loadConfig } from './config.js';
 import { startDaemonPairing } from './deviceNetwork/daemonPairing.js';
@@ -49,8 +51,8 @@ import {
   pairWithInviteFile,
 } from './deviceNetwork/index.js';
 import { type CliCloudDirectorySnapshotTrustStore, deviceTrustStorePath, FileDeviceTrustStore } from './deviceNetwork/trustStore.js';
-import { resolveUnconfiguredDaemonModelRuntime } from './providers/unconfiguredProvider.js';
 import { MEMELOOP_CLI_VERSION } from './remote/bootstrap.js';
+import { PROVIDER_CREDENTIAL_RESOLVED_CAPABILITY } from './runtime/providerPreflight.js';
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof Error) {
@@ -61,6 +63,7 @@ function getErrorMessage(error: unknown): string {
 }
 
 class CachedCliDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
+  public onRevoke?: (peerId: string) => void;
   private readonly records = new Map<string, TrustedDeviceRecord>();
 
   public localRecords(): TrustedDeviceRecord[] {
@@ -79,11 +82,13 @@ class CachedCliDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
   }
 
   public async saveTrustedDevice(record: TrustedDeviceRecord): Promise<void> {
+    if (record.trustMode !== 'local-pairing' || record.revokedAt !== undefined) this.onRevoke?.(record.peerId);
     await this.store.saveTrustedDevice(record);
     this.records.set(record.peerId, record);
   }
 
   public async removeTrustedDevice(peerId: string): Promise<void> {
+    this.onRevoke?.(peerId);
     this.records.delete(peerId);
     await this.store.removeTrustedDevice(peerId);
   }
@@ -268,6 +273,7 @@ program
   .option('-d, --data-dir <path>', 'Data directory for SQLite', process.cwd())
   .option('--file-base-dir <path>', 'Root directory exposed to file.* tools')
   .option('--interactive-pairing', 'Confirm requests, list local pairings, or unpair a PeerId on this terminal')
+  .option('--share-models-with <peerId>', 'Share local models with a locally paired PeerId (repeatable)', (value: string, ids: string[]) => [...ids, value], [])
   .option(
     '--pair-with-invite-file <path>',
     'Pair with one identity-bound signed device invite after the node starts',
@@ -304,6 +310,7 @@ program
       fileBaseDir?: string;
       pairWithInviteFile?: string;
       interactivePairing?: boolean;
+      shareModelsWith: string[];
       mode: string;
       workerGatewayPublicUrl?: string;
       workerGatewayListen?: string;
@@ -344,6 +351,8 @@ program
         config.name ?? 'memeloop-cli',
       );
       const trustClass = trustClassForWorkerMode(workerMode.mode);
+      const sharedPeers = new Set(options.shareModelsWith);
+      if (sharedPeers.size && workerMode.mode !== 'ordinary') throw new Error('Model sharing requires ordinary mode');
       if (Boolean(options.workerGatewayPublicUrl) !== Boolean(options.workerGatewayListen)) {
         throw new Error(
           '--worker-gateway-public-url and --worker-gateway-listen must be configured together',
@@ -465,7 +474,6 @@ program
         authorizer.resetDelegate(signal);
         cloudGrantVerificationPublicKeyMultibase = undefined;
       };
-      const unconfiguredModelRuntime = resolveUnconfiguredDaemonModelRuntime(config);
       const nodeRuntime = await createNodeRuntime({
         config,
         dataDir: dataDirectory,
@@ -479,7 +487,7 @@ program
           projectRoot: process.cwd(),
           allowedPluginPaths: workerMode.allowedPluginPaths,
         },
-        ...(unconfiguredModelRuntime ?? {}),
+        resolvePeerModelRoute: selection => resolvePeerModelRoute(deviceNetwork, selection),
         ...(configuredControlStore ? { controlStore: configuredControlStore } : {}),
         ...(options.workerGatewayPublicUrl
           ? {
@@ -652,8 +660,47 @@ program
           },
         },
       });
-      await scheduledTaskCoordinator.restore();
-      const deviceNetwork = createCliDeviceNetworkService({
+      const localAccounts = (config.providers ?? []).filter(account =>
+        account.enabled !== false && !('ownerPeerId' in account) &&
+        (account.secretRef === undefined || nodeRuntime.providerRegistry.getConfig(account.providerId)?.capabilities?.includes(PROVIDER_CREDENTIAL_RESOLVED_CAPABILITY))
+      );
+      const localModelSharing = {
+        isSharedWith: (peerId: string) => {
+          const record = locallyPairedRecord(trustStore.getTrustedDevice(peerId));
+          return sharedPeers.has(peerId) && !!record && record.revokedAt === undefined;
+        },
+        listAccounts: async () => localAccounts,
+      };
+      const modelHandler = createDeviceModelStreamHandler({
+        ...localModelSharing,
+        resolveLocal: async selection => {
+          const registry = nodeRuntime.context.modelProviderRegistry;
+          if (
+            !registry || (selection.ownerPeerId !== undefined && selection.ownerPeerId !== identity.peerId) ||
+            !localAccounts.some(account => account.providerId === selection.providerId && account.models.some(model => model.modelId === selection.modelId))
+          ) {
+            throw new Error('peer_model_route_unavailable');
+          }
+          return resolveAgentModelRoute(registry, selection);
+        },
+      });
+      trustStore.onRevoke = peerId => {
+        if (sharedPeers.delete(peerId)) modelHandler.revoke(peerId);
+      };
+      const interactive = Boolean(options.interactivePairing && process.stdin.isTTY);
+      const interactiveSharing = interactive && workerMode.mode === 'ordinary'
+        ? {
+          enabled: (peerId: string) => sharedPeers.has(peerId),
+          set(peerId: string, enabled: boolean) {
+            if (!enabled) return trustStore.onRevoke?.(peerId);
+            const record = locallyPairedRecord(trustStore.getTrustedDevice(peerId));
+            if (!record || record.revokedAt !== undefined) throw new Error('Not a locally paired PeerId');
+            sharedPeers.add(peerId);
+          },
+        }
+        : undefined;
+      const deviceNetwork: ReturnType<typeof createCliDeviceNetworkService> = createCliDeviceNetworkService({
+        ...(sharedPeers.size || interactiveSharing ? { modelHandler } : {}),
         identity,
         capabilities,
         trustStore,
@@ -664,6 +711,7 @@ program
           storage: rpcStorage,
           scheduledTaskHandler,
           getAgentDefinitions: () => nodeRuntime.agentDefinitions,
+          listExecutionModels: (remotePeerId, signal) => listExecutionModelAccounts(deviceNetwork, remotePeerId, localModelSharing, signal),
           localNodeId: identity.peerId,
           authorize: authorizeAgentRuntimeRpcWithDeviceAuthorizer(authorizer),
           retryTurn: (request, requestPeerId) =>
@@ -709,11 +757,13 @@ program
         }
       }
       await deviceNetwork.start();
+      await scheduledTaskCoordinator.restore();
       console.log('Device addresses:', deviceNetwork.getMultiaddrs().join(' '));
       const stopPairing = startDaemonPairing(
         deviceNetwork,
         () => trustStore.localRecords(),
-        Boolean(options.interactivePairing && process.stdin.isTTY),
+        interactive,
+        interactiveSharing,
       );
       if (options.pairWithInviteFile) {
         try {
@@ -753,6 +803,7 @@ program
       }
       const shutdown = async (): Promise<void> => {
         stopPairing();
+        for (const peerId of sharedPeers) trustStore.onRevoke?.(peerId);
         scheduledTaskCoordinator.stopAll();
         await cloudConnection?.stop();
         if (workerGatewayServer) {

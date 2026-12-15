@@ -1,3 +1,4 @@
+import type { AgentModelConfig } from '../agent/types.js';
 import type { ChatMessage, ConversationEventDraft, ConversationMessageEvent, ConversationMessagePayload, ConversationTombstoneEvent } from '../conversation/index.js';
 import { assertCanonicalConversationEvent } from '../conversation/index.js';
 import { canonicalJsonBytes, domainSeparatedCanonicalJsonBytes } from '../encoding/canonicalJson.js';
@@ -133,6 +134,7 @@ export async function portableSha256Hex(
 }
 
 export async function digestAtomicAgentRetryPayload(input: {
+  modelConfig?: AgentModelConfig;
   conversationId: string;
   definitionId: string;
   sourceTurnId: string;
@@ -141,6 +143,7 @@ export async function digestAtomicAgentRetryPayload(input: {
 }, sha256Hex: Sha256HexProvider = portableSha256Hex): Promise<string> {
   const bytes = domainSeparatedCanonicalJsonBytes('memeloop-run-payload-v1', {
     operation: 'retry-turn-v2',
+    ...(input.modelConfig ? { modelConfig: input.modelConfig } : {}),
     conversationId: input.conversationId,
     definitionId: input.definitionId,
     sourceTurnId: input.sourceTurnId,

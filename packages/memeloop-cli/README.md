@@ -135,6 +135,27 @@ If the introduction is no longer available, use a signed invitation. Type
 `unpair <PeerId>` to revoke that exact local pairing and clear its saved
 routes. Revocation survives restarts and prevents automatic reintroduction;
 explicit pairing is required to restore trust. Cloud membership is separate.
+
+Model sharing is off by default. On the model owner, run
+`memeloop start --share-models-with <executor-PeerId>` (repeat for each
+locally paired executor). Only ordinary mode can serve models. Unpairing
+cancels active streams and removes that permission for the current process.
+Omit the flag on restart to disable sharing.
+With `--interactive-pairing`, type `share-models <PeerId>` after pairing,
+`list` to check access, or `unshare-models <PeerId>` to cancel access and
+active requests without unpairing. Interactive changes last until restart.
+
+An executor may have no local providers. Set `ownerPeerId` to the model
+owner's PeerId alongside `providerId` and `modelId` in `defaultModelConfig`
+or an agent's `modelConfig`. Omit it for local execution. The owner receives
+the model request, including conversation context and tool definitions;
+its API credentials stay there. An unavailable owner fails the request
+without substituting a same-named local model.
+
+A paired controller can query the executor's available models for a
+conversation. For example, when Windows shares with the CLI executor, a Mac
+paired with that executor can select the Windows model for runs there.
+This does not grant the Mac direct access to the Windows model or credentials.
 Non-interactive starts do not prompt for first-time requests.
 
 Every identity, including the default ordinary daemon, uses

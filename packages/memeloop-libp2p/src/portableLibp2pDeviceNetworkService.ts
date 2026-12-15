@@ -21,7 +21,7 @@ import type {
   TrustedDeviceRecord,
 } from 'memeloop/device-network/portable';
 import { ChatSyncEngine, Libp2pDeviceSyncTransport, LocalTrustDeviceAuthorizer, PeerNodeSyncAdapter } from 'memeloop/device-network/portable';
-import { assertDeviceRpcRequest } from 'memeloop/device-network/portable';
+import { assertDeviceRpcRequest, DEVICE_MODEL_PROTOCOL } from 'memeloop/device-network/portable';
 import { defaultListen, emptyCapabilities } from './network/deviceDefaults.js';
 import { privateKeyFromIdentity } from './network/deviceIdentity.js';
 import { dialPeerRoutes } from './network/dialPeerRoutes.js';
@@ -200,6 +200,9 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     this.introductions = undefined;
     this.lanDialAddresses.clear();
     this.lanDialAttempts.clear();
+    if (this.options.modelHandler) {
+      for (const peerId of this.trustedDevices.keys()) this.options.modelHandler.revoke(peerId);
+    }
     try {
       if (node) await node.stop();
     } finally {
@@ -314,6 +317,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       const revoked: TrustedDeviceRecord = { ...record, revokedAt: Date.now(), locallyUnpaired: true, multiaddrs: [] };
       await this.options.trustStore?.saveTrustedDevice(revoked);
       this.trustedDevices.set(peerId, revoked);
+      this.options.modelHandler?.revoke(peerId);
       if (this.libp2p) await revokePairedRelay(this.libp2p, peerIdFromString(peerId));
     } else {
       await this.options.trustStore?.removeTrustedDevice(peerId);
@@ -342,6 +346,9 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     const node = this.requireNode();
     const targetPeer = peerIdFromString(peerId);
     const record = this.trustedDevices.get(peerId);
+    if (protocol === DEVICE_MODEL_PROTOCOL && (record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined)) {
+      throw new Error('device_not_trusted');
+    }
     const pairedRoutes = record?.trustMode === 'local-pairing' && record.revokedAt === undefined
       ? [...(record.multiaddrs ?? []), ...(this.introductions?.routes(peerId) ?? [])].filter(address => address.endsWith(`/p2p/${peerId}`))
       : [];
@@ -429,8 +436,15 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   }
 
   public upsertTrustedDevice(record: TrustedDeviceRecord): void {
+    const previous = this.trustedDevices.get(record.peerId);
     this.trustedDevices.set(record.peerId, record);
-    this.updateDeviceTrust(record.peerId, record.trustMode, true);
+    if (
+      previous?.trustMode === 'local-pairing' &&
+      (record.trustMode !== 'local-pairing' || record.revokedAt !== undefined || record.publicKeyMultibase !== previous.publicKeyMultibase)
+    ) {
+      this.options.modelHandler?.revoke(record.peerId);
+    }
+    this.updateDeviceTrust(record.peerId, record.trustMode, record.revokedAt === undefined);
     this.emitDevices();
   }
 
@@ -698,6 +712,26 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   }
 
   private async registerProtocolHandlers(node: Libp2p): Promise<void> {
+    const handler = this.options.modelHandler;
+    if (handler) {
+      await node.handle(DEVICE_MODEL_PROTOCOL, async (stream, connection) => {
+        const remotePeerId = connection.remotePeer.toString();
+        const record = this.trustedDevices.get(remotePeerId);
+        try {
+          if (
+            record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined ||
+            !await this.authorizer.canOpenProtocol({ remotePeerId, protocol: DEVICE_MODEL_PROTOCOL, direction: 'inbound' }) ||
+            this.trustedDevices.get(remotePeerId) !== record || this.libp2p !== node || stream.status !== 'open'
+          ) {
+            abortLibp2pStreamOnce(stream, new Error('device_not_trusted'));
+            return;
+          }
+          await handler({ remotePeerId, stream: wrapStream(stream) });
+        } catch {
+          abortLibp2pStreamOnce(stream, new Error('model_stream_failed'));
+        }
+      }, { runOnLimitedConnection: true });
+    }
     const protocols: MemeLoopProtocol[] = [
       PAIRING_PROTOCOL,
       RPC_PROTOCOL,

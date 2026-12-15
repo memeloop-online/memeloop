@@ -273,6 +273,10 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
     } finally {
       inFlight.delete(request.callId);
       const completedAt = now();
+      // A provider can echo prompt_cache_key in a rejected request's diagnostics.
+      if (request.conversationCacheKey && failure?.message.includes(request.conversationCacheKey)) {
+        failure = { ...failure, message: 'Model gateway failed' };
+      }
       await record(buildRecord(request, claims, {
         phase,
         usage: {

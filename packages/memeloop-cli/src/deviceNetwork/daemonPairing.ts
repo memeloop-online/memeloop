@@ -25,16 +25,24 @@ export async function confirmInbound(network: Network, sessions: PairingSession[
   else await network.rejectPairing(matching[0].sessionId);
 }
 
-export async function pairingCommand(network: Network, sessions: PairingSession[], line: string): Promise<string> {
+interface ModelSharing {
+  enabled(peerId: string): boolean;
+  set(peerId: string, enabled: boolean): void;
+}
+
+export async function pairingCommand(network: Network, sessions: PairingSession[], line: string, sharing?: ModelSharing): Promise<string> {
   const [command, peerId, extra] = line.trim().split(/\s+/u);
-  if (command === 'list' || command === 'unpair' || command === 'pair') {
+  const toggle = command === 'share-models' || command === 'unshare-models';
+  if (command === 'list' || command === 'unpair' || command === 'pair' || toggle) {
     if (extra || (command === 'list' ? peerId : !peerId)) throw new Error('Expected list or pair|unpair <PeerId>');
     const devices = (await network.listDevices()).filter(device => device.trustMode === 'local-pairing');
     const paired = devices.filter(device => device.trusted);
     const candidates = devices.filter(device => !device.trusted && device.introducedBy && device.reachability.state !== 'offline');
     if (command === 'list') {
       return [
-        ...paired.map(device => `${device.peerId} ${JSON.stringify(device.displayName)} (${device.reachability.state})`),
+        ...paired.map(device =>
+          `${device.peerId} ${JSON.stringify(device.displayName)} (${device.reachability.state})${sharing?.enabled(device.peerId) ? ' [sharing models]' : ''}`
+        ),
         ...candidates.map(device => `${device.peerId} ${JSON.stringify(device.displayName)} (introduced by ${JSON.stringify(device.introducedBy?.displayName)})`),
       ].join('\n') || 'No locally paired or introduced devices.';
     }
@@ -47,6 +55,11 @@ export async function pairingCommand(network: Network, sessions: PairingSession[
       throw new Error('Introduction did not complete. Use a signed pairing invite for manual confirmation.');
     }
     if (!paired.some(device => device.peerId === peerId)) throw new Error('Not a locally paired PeerId');
+    if (toggle) {
+      if (!sharing) throw new Error('Model sharing unavailable');
+      sharing.set(peerId, command === 'share-models');
+      return `Model sharing ${sharing.enabled(peerId) ? 'enabled' : 'disabled'} for ${peerId}.`;
+    }
     await network.removeTrustedDevice(peerId);
     return `Unpaired ${peerId}.`;
   }
@@ -54,7 +67,7 @@ export async function pairingCommand(network: Network, sessions: PairingSession[
   return 'Pairing decision recorded.';
 }
 
-export function startDaemonPairing(network: Network, records: () => TrustedDeviceRecord[], interactive: boolean): () => void {
+export function startDaemonPairing(network: Network, records: () => TrustedDeviceRecord[], interactive: boolean, sharing?: ModelSharing): () => void {
   const shutdown = new AbortController();
   const input = interactive ? createInterface({ input: process.stdin }) : undefined;
   let pending: PairingSession[] = [];
@@ -68,8 +81,9 @@ export function startDaemonPairing(network: Network, records: () => TrustedDevic
     pending = next;
   });
   if (input) console.log('Pairing commands: list | pair|unpair <PeerId> | accept|reject <PeerId> <code>');
+  if (input && sharing) console.log('Model sharing: share-models|unshare-models <PeerId>');
   input?.on('line', line => {
-    void pairingCommand(network, pending, line).then(result => {
+    void pairingCommand(network, pending, line, sharing).then(result => {
       console.log(result);
     }, (error: unknown) => {
       console.warn(error instanceof Error ? error.message : error);

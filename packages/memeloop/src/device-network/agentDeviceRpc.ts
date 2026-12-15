@@ -1,7 +1,7 @@
 import { assertConversationEditText } from '../agent-management/conversationEditing.js';
 import type { ConversationBranchState, ConversationDraftWrite, ConversationEditSource, ConversationForkRequest } from '../agent-management/conversationEditing.js';
 import { isConversationMentionText } from '../agent-management/conversationMention.js';
-import type { AgentDefinition } from '../agent/types.js';
+import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig } from '../agent/types.js';
 import {
   assertCanonicalChatMessageProjection,
   conversationEventToMessage,
@@ -15,7 +15,7 @@ import { buildCanonicalChatMessageParts } from '../conversation/parts.js';
 import { validateMessageDetailRequest } from '../conversation/sqliteMessageDetail.js';
 import type { AttachmentReference, ChatMessage } from '../conversation/types.js';
 import { decodeBase64 } from '../encoding/base64.js';
-import { canonicalJsonBytes } from '../encoding/canonicalJson.js';
+import { canonicalJsonBytes, canonicalJsonString } from '../encoding/canonicalJson.js';
 import type { PendingLocalChatMessage } from '../loopAPI/types.js';
 import { normalizeAgentRunError } from '../runState.js';
 import type { MemeLoopRunState, MemeLoopRunStatus } from '../runtime.js';
@@ -64,6 +64,7 @@ import {
   type UploadAttachmentChunkRequest,
   type UploadAttachmentChunkResponse,
 } from './attachmentUpload.js';
+import { publicModelAccounts } from './deviceModelWire.js';
 import { assertGoalRpcCorrelation, assertGoalRpcRequest, GOAL_RPC_METHODS, type GoalRpcContract, type GoalRpcMethod, isGoalRpcMethod, parseGoalRpcResponse } from './goalRpc.js';
 import {
   assertScheduledTaskRpcRequest,
@@ -77,6 +78,7 @@ import {
   type ScheduledTaskRpcRequest,
   type ScheduledTaskRpcResponse,
 } from './scheduledTaskRpc.js';
+import type { SharedModelAccount } from './sharedModelDirectory.js';
 
 export * from './agentInspectionRpc.js';
 export * from './attachmentUpload.js';
@@ -126,6 +128,7 @@ export const AGENT_DEVICE_RPC_METHODS = Object.freeze(
   {
     ...AGENT_INSPECTION_RPC_METHODS,
     getDefinitions: 'memeloop.agent.getDefinitions',
+    listExecutionModels: 'memeloop.agent.listExecutionModels',
     create: 'memeloop.agent.create',
     send: 'memeloop.agent.send',
     runTurn: 'memeloop.agent.runTurn',
@@ -226,6 +229,7 @@ export function getAgentDeviceRpcGrantResources<M extends AgentDeviceRpcMethod>(
       };
     case AGENT_DEVICE_RPC_METHODS.continueConversation:
       return { conversationId: record.conversationId as string };
+    case AGENT_DEVICE_RPC_METHODS.listExecutionModels:
     case AGENT_DEVICE_RPC_METHODS.runTurn:
       return {
         conversationId: record.conversationId as string,
@@ -310,6 +314,7 @@ export interface AgentDeviceRpcCreateResponse {
 }
 
 export interface AgentDeviceRpcSendRequest {
+  modelConfig?: AgentModelConfig;
   /** Caller-generated durable idempotency key. Reuse it for transport retries. */
   requestId: string;
   /** Stable logical turn identity, independent of its individual messages. */
@@ -404,6 +409,7 @@ export interface AgentDeviceRpcDeleteTurnResponse {
 }
 
 export interface AgentDeviceRpcRetryTurnRequest {
+  modelConfig?: AgentModelConfig;
   conversationId: string;
   /** Existing turn hidden by the atomically appended tombstone. */
   turnId: string;
@@ -697,6 +703,10 @@ export interface AgentDeviceRpcContract extends AgentInspectionRpcContract {
     request: AgentDeviceRpcGetDefinitionsRequest;
     response: AgentDeviceRpcGetDefinitionsResponse;
   };
+  [AGENT_DEVICE_RPC_METHODS.listExecutionModels]: {
+    request: { conversationId: string; definitionId: string };
+    response: { accounts: SharedModelAccount[] };
+  };
   [AGENT_DEVICE_RPC_METHODS.create]: {
     request: AgentDeviceRpcCreateRequest;
     response: AgentDeviceRpcCreateResponse;
@@ -706,7 +716,7 @@ export interface AgentDeviceRpcContract extends AgentInspectionRpcContract {
     response: AgentDeviceRpcTurnAcceptedResponse;
   };
   [AGENT_DEVICE_RPC_METHODS.continueConversation]: {
-    request: { conversationId: string; requestId: string };
+    request: { conversationId: string; requestId: string; modelConfig?: AgentModelConfig };
     response: AgentDeviceRpcTurnAcceptedResponse;
   };
   [AGENT_DEVICE_RPC_METHODS.runTurn]: {
@@ -822,6 +832,11 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
     case AGENT_DEVICE_RPC_METHODS.getMainConversation:
       assertOnlyKeys(record, [], 'request');
       return;
+    case AGENT_DEVICE_RPC_METHODS.listExecutionModels:
+      assertOnlyKeys(record, ['conversationId', 'definitionId'], 'request');
+      assertIdentifier(record.conversationId, 'request.conversationId');
+      assertIdentifier(record.definitionId, 'request.definitionId');
+      return;
     case AGENT_DEVICE_RPC_METHODS.loadConversationEditSource:
       assertOnlyKeys(record, ['conversationId', 'messageId'], 'request');
       assertIdentifier(record.conversationId, 'request.conversationId');
@@ -856,11 +871,12 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
       optionalIdentifier(record.conversationId, 'request.conversationId');
       return;
     case AGENT_DEVICE_RPC_METHODS.send:
-      assertOnlyKeys(record, ['requestId', 'turnId', 'conversationId', 'message', 'sendMode', 'definitionId', 'userMessage'], 'request');
+      assertOnlyKeys(record, ['requestId', 'turnId', 'conversationId', 'message', 'sendMode', 'definitionId', 'userMessage', 'modelConfig'], 'request');
       assertSendRequest(record, false);
       return;
     case AGENT_DEVICE_RPC_METHODS.continueConversation:
-      assertOnlyKeys(record, ['conversationId', 'requestId'], 'request');
+      assertOnlyKeys(record, ['conversationId', 'requestId', 'modelConfig'], 'request');
+      if (record.modelConfig !== undefined) assertAgentModelConfig(record.modelConfig);
       assertIdentifier(record.conversationId, 'request.conversationId');
       assertIdentifier(record.requestId, 'request.requestId');
       return;
@@ -871,6 +887,7 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
         'conversationId',
         'message',
         'sendMode',
+        'modelConfig',
         'definitionId',
         'userMessage',
         'conversation',
@@ -900,7 +917,9 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
         'requestId',
         'newTurnId',
         'definitionId',
+        'modelConfig',
       ], 'request');
+      if (record.modelConfig !== undefined) assertAgentModelConfig(record.modelConfig);
       assertTurnControlIdentity(record);
       assertIdentifier(record.newTurnId, 'request.newTurnId');
       if (record.newTurnId === record.turnId) fail('request.newTurnId');
@@ -1192,6 +1211,30 @@ export function parseAgentDeviceRpcResponse<M extends AgentDeviceRpcMethod>(
         }
       }
       break;
+    case AGENT_DEVICE_RPC_METHODS.listExecutionModels: {
+      assertOnlyKeys(record, ['accounts'], 'response');
+      assertArray(record.accounts, 'response.accounts');
+      assertJsonBytes(record, AGENT_DEVICE_RPC_LIMITS.definitionsBytes, 'response');
+      const seen = new Set<string>();
+      for (const item of record.accounts) {
+        const { ownerPeerId, ownerDisplayName, ...account } = asRecord(item, 'response.accounts[]');
+        assertIdentifier(ownerPeerId, 'response.accounts[].ownerPeerId');
+        assertIdentifier(ownerDisplayName, 'response.accounts[].ownerDisplayName');
+        // Require the same public projection on the executor and the controller. Never
+        // serialize private host fields or trust a peer to have filtered its response.
+        try {
+          const [safe] = publicModelAccounts([account]);
+          const limits = { maxBytes: AGENT_DEVICE_RPC_LIMITS.definitionsBytes, maxNodes: 200_000 };
+          if (!safe || canonicalJsonString(safe, limits) !== canonicalJsonString(account, limits)) fail('response.accounts[]');
+          const identity = JSON.stringify([ownerPeerId, safe.providerId]);
+          if (seen.has(identity)) fail('response.accounts[]');
+          seen.add(identity);
+        } catch {
+          fail('response.accounts[]');
+        }
+      }
+      break;
+    }
     case AGENT_DEVICE_RPC_METHODS.getDefinitions:
       assertOnlyKeys(record, ['definitions'], 'response');
       assertArray(record.definitions, 'response.definitions');
@@ -1617,6 +1660,7 @@ export function assertAgentDeviceRpcResponseCorrelation<M extends AgentDeviceRpc
     case GOAL_RPC_METHODS.complete:
       assertGoalRpcCorrelation(request as GoalRpcContract[GoalRpcMethod]['request'], response as GoalRpcContract[GoalRpcMethod]['response']);
       return;
+    case AGENT_DEVICE_RPC_METHODS.listExecutionModels:
     case AGENT_DEVICE_RPC_METHODS.getDefinitions:
       return;
   }
@@ -1729,6 +1773,7 @@ function assertRequestedByteBudget(
 }
 
 function assertSendRequest(record: Record<string, unknown>, requireDefinition: boolean): void {
+  if (record.modelConfig !== undefined) assertAgentModelConfig(record.modelConfig);
   assertIdentifier(record.requestId, 'request.requestId');
   assertIdentifier(record.turnId, 'request.turnId');
   assertIdentifier(record.conversationId, 'request.conversationId');

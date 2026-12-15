@@ -1,4 +1,10 @@
-import { type DeviceAuthorizer, deviceConnectionGrantAllowsProtocol, type MemeLoopProtocol, type TrustedDeviceRecord } from 'memeloop/device-network/portable';
+import {
+  DEVICE_MODEL_PROTOCOL,
+  type DeviceAuthorizer,
+  deviceConnectionGrantAllowsProtocol,
+  type MemeLoopProtocol,
+  type TrustedDeviceRecord,
+} from 'memeloop/device-network/portable';
 
 import { verifyDeviceConnectionGrant } from './portableLibp2pDeviceNetworkService.js';
 
@@ -30,6 +36,7 @@ export class CloudDeviceAuthorizer implements DeviceAuthorizer {
     // directory record is only discovery metadata: it must never outlive or
     // replace the short-lived signed grant used for each connection.
     if (record?.trustMode === 'local-pairing') return true;
+    if (input.protocol === DEVICE_MODEL_PROTOCOL) return false;
     if (!input.presentedGrant) return false;
     if (!deviceConnectionGrantAllowsProtocol(input.presentedGrant, input.protocol)) return false;
 

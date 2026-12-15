@@ -353,6 +353,21 @@ describe('createModelGateway (plan §12)', () => {
     await pendingSecond;
   });
 
+  it('keeps a provider-echoed cache key out of failure records', async () => {
+    const broker = makeBroker();
+    const conversationCacheKey = 'ab'.repeat(32);
+    const recordCall = vi.fn();
+    const gateway = createModelGateway({
+      broker,
+      executor: makeExecutor({ chunks: [{ type: 'error', error: { code: 'INVALID', message: `bad prompt_cache_key: ${conversationCacheKey}`, retryable: false } }] }),
+      recorder: { recordCall },
+    });
+    const handle = await issue(broker);
+    await drain(gateway.generate(makeRequest({ accessHandle: handle.token, conversationCacheKey })));
+    expect(recordCall).toHaveBeenCalledOnce();
+    expect(JSON.stringify(recordCall.mock.calls)).not.toContain(conversationCacheKey);
+  });
+
   it('recorder failures never break calls (reported via onError)', async () => {
     const broker = makeBroker();
     const onError = vi.fn();
@@ -402,13 +417,13 @@ describe('createGatewayMediatedLLMProvider (24.35 loop routing)', () => {
     return text;
   }
 
-  it('preserves the conversation, tool stream and cache usage through the real driver and charges its budget', async () => {
+  it.each([{ conversationId: 'sticky-session' }, { conversationCacheKey: 'ab'.repeat(32) }])('preserves cache, tools and budget (%#)', async identity => {
     const broker = makeBroker();
     const records: ModelGatewayCallRecord[] = [];
     const route = { providerId: 'test', logicalModelId: 'chat', wireModelId: 'wire', apiMode: 'responses' as const };
     const request: PortableLlmRequest = {
       ...route,
-      conversationId: 'sticky-session',
+      ...identity,
       messages: [{ role: 'user', content: 'search' }],
       tools: [{ name: 'search', inputSchema: { type: 'object' } }],
       toolChoice: { type: 'tool', toolName: 'search' },
@@ -451,6 +466,7 @@ describe('createGatewayMediatedLLMProvider (24.35 loop routing)', () => {
     expect(chat).toHaveBeenCalledWith({ ...request, maxOutputTokens: 20, stream: true, signal: expect.any(AbortSignal) });
     await expect(run(9)).rejects.toMatchObject({ code: 'EXHAUSTED' });
     expect(records.map(record => record.status.phase)).toEqual(['Completed', 'Failed']);
+    expect(JSON.stringify(records)).not.toContain('ab'.repeat(32));
     expect(records[0].status.usage).toMatchObject({ inputTokens: 100, outputTokens: 10 });
   });
 

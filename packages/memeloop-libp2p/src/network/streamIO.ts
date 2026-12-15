@@ -210,6 +210,7 @@ export function wrapStream(stream: Stream, signal?: AbortSignal): MemeLoopDuplex
   let removeAbortListener = (): void => {};
   const streamLifecycle = new AbortController();
   const onStreamClose = (event: Event): void => {
+    removeAbortListener();
     if (streamLifecycle.signal.aborted) return;
     const closeEvent = event as Event & { error?: Error };
     streamLifecycle.abort(closeEvent.error ?? new Error('device_stream_closed'));
@@ -232,6 +233,7 @@ export function wrapStream(stream: Stream, signal?: AbortSignal): MemeLoopDuplex
     removeAbortListener = () => {
       signal.removeEventListener('abort', onAbort);
     };
+    if (signal.aborted) onAbort();
   }
   const source = streamSource(stream);
   return {
@@ -245,7 +247,8 @@ export function wrapStream(stream: Stream, signal?: AbortSignal): MemeLoopDuplex
     })(),
     async sink(source) {
       for await (const chunk of source) {
-        stream.send(chunk);
+        streamLifecycle.signal.throwIfAborted();
+        if (!stream.send(chunk)) await stream.onDrain({ signal: streamLifecycle.signal });
       }
       await stream.close();
     },

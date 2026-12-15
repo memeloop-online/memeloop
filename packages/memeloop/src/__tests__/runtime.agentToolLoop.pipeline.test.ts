@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { AgentModelConfig } from '../agent/types.js';
 import { ProviderRegistry } from '../llm/providerRegistry.js';
 import type { PortableLlmStreamPart } from '../llm/response.js';
 import { createAgentToolLoopRunner } from '../loopAPI/agent-tool-loop/loop.js';
@@ -130,6 +131,46 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     context.runAgentToolLoop = runLocal;
     return { context, storage, llmRounds, requests, toolCalls };
   }
+
+  it('pins the selected peer through tool calls and distinguishes a changed owner from an acknowledgement retry', async () => {
+    const { context, requests, toolCalls } = buildContextWithEchoTool();
+    const selection = { ownerPeerId: 'windows', providerId: 'scripted', modelId: 'test-model', parameters: { temperature: 0.3 } };
+    const original = { ...selection, parameters: { ...selection.parameters } };
+    const local = context.modelProviderRegistry!.resolve(selection.providerId, selection.modelId);
+    const resolvePeer = vi.fn(async (config: AgentModelConfig) => ({
+      ...local,
+      ownerPeerId: config.ownerPeerId,
+      remote: true,
+      parameters: config.parameters ?? {},
+    }));
+    context.resolvePeerModelRoute = resolvePeer;
+    context.preflightAgentRun = vi.fn(async () => {
+      throw new Error('local provider used');
+    });
+    const runtime = createMemeLoopRuntime(context, { allowEphemeralRunState: true });
+    const { conversationId } = await runtime.createAgent({ definitionId: 'memeloop:general-assistant' });
+    const request = { conversationId, message: 'use echo', requestId: 'pinned', modelConfig: selection };
+    const pending = runtime.sendMessage(request);
+    selection.ownerPeerId = 'mac';
+    selection.parameters.temperature = 0.9;
+    const first = await pending;
+    await vi.waitFor(async () => {
+      expect((await runtime.getRunStatus(first.runId))?.state).toBe('completed');
+    });
+    expect(toolCalls.value).toBe(1);
+    expect(requests).toMatchObject([{ temperature: 0.3 }, { temperature: 0.3 }]);
+    expect(resolvePeer).toHaveBeenCalledWith(original);
+    expect(await runtime.sendMessage({ ...request, modelConfig: original })).toEqual(first);
+    await expect(runtime.sendMessage(request)).rejects.toThrow();
+    expect(resolvePeer).toHaveBeenCalledTimes(1);
+    const next = await runtime.continueConversation({ conversationId, modelConfig: selection });
+    await vi.waitFor(async () => {
+      expect((await runtime.getRunStatus(next.runId))?.state).toBe('completed');
+    });
+    expect(resolvePeer).toHaveBeenLastCalledWith(selection);
+    expect(requests[2]).toMatchObject({ temperature: 0.9 });
+    await runtime.dispose();
+  });
 
   it('continues a completed turn with saved tool results and no synthetic user message', async () => {
     const { context, storage, llmRounds, requests, toolCalls } = buildContextWithEchoTool();

@@ -26,10 +26,16 @@
 import type { JSONValue, LanguageModel, ModelMessage, ToolModelMessage } from 'ai';
 
 import type { AgentReasoningEffort } from '../agent/types.js';
-import { sha256HexSync } from '../encoding/sha256.js';
 import type { ILLMProvider } from '../types.js';
 import type { ProviderApiMode } from './providerRegistry.js';
-import { assertPortableLlmJsonValue, assertPortableLlmRequest, type PortableLlmFileData, type PortableLlmMessage, type PortableLlmRequest } from './request.js';
+import {
+  assertPortableLlmJsonValue,
+  assertPortableLlmRequest,
+  type PortableLlmFileData,
+  type PortableLlmMessage,
+  type PortableLlmRequest,
+  resolveConversationCacheKey,
+} from './request.js';
 import { assertPortableLlmStreamPart, type PortableLlmStreamPart } from './response.js';
 import { toPortableGenerateResultParts } from './sdkGenerateResultTranslator.js';
 import { translateSdkFullStream } from './sdkStreamTranslator.js';
@@ -39,7 +45,6 @@ export type * from './request.js';
 
 function conversationOptions(body: FetchLLMChatRequest, provider?: string, compatibleChat = false) {
   const options = body.providerOptions;
-  if (!body.conversationId) return options;
   // The compatible SDK passes raw wire fields through the account namespace.
   // The OpenAI SDK translates its own camelCase options for both APIs.
   const raw = compatibleChat && /^gpt-/i.test(body.wireModelId);
@@ -48,7 +53,8 @@ function conversationOptions(body: FetchLLMChatRequest, provider?: string, compa
   const field = raw ? 'prompt_cache_key' : 'promptCacheKey';
   const existing = options?.[namespace];
   if (existing?.[field] !== undefined) return options;
-  const key = sha256HexSync(new TextEncoder().encode(body.conversationId));
+  const key = resolveConversationCacheKey(body);
+  if (key === undefined) return options;
   return { ...options, [namespace]: { ...existing, [field]: key } };
 }
 

@@ -45,8 +45,10 @@ it('keeps a shared conversation key across mobile, desktop and Responses wire re
     const [first, next] = bodies.slice(-2);
     expect(next.tools).toEqual(first.tools);
     expect((next.messages ?? next.input)?.slice(0, 1)).toEqual(first.messages ?? first.input);
+    const { conversationId: _private, ...remote } = request;
+    await provider.chat({ ...remote, apiMode, conversationCacheKey: first.prompt_cache_key });
   }
-  expect(bodies).toHaveLength(6);
+  expect(bodies).toHaveLength(9);
   expect(bodies[0].prompt_cache_key).toMatch(/^[a-f0-9]{64}$/);
   expect(new Set(bodies.map(body => body.prompt_cache_key)).size).toBe(1);
   const settings = (extra: Partial<PortableLlmRequest>) => resolveFetchLLMCallSettings({ ...request, ...extra }, 'openai.chat').providerOptions;
@@ -54,5 +56,10 @@ it('keeps a shared conversation key across mobile, desktop and Responses wire re
   expect(settings({ conversationId: undefined })).toBeUndefined();
   const providerOptions = { openai: { promptCacheKey: 'explicit', store: false } };
   expect(settings({ providerOptions })).toEqual(providerOptions);
+  const remote = { ...request, conversationId: undefined, conversationCacheKey: bodies[0].prompt_cache_key };
+  expect(settings({ ...remote, providerOptions })).toEqual(providerOptions);
+  expect(() => settings({ conversationCacheKey: remote.conversationCacheKey })).toThrow('invalid portable LLM conversationCacheKey');
+  expect(() => settings({ ...remote, conversationCacheKey: 'invalid' })).toThrow('invalid portable LLM conversationCacheKey');
+  expect(resolveFetchLLMCallSettings(remote, 'anthropic.messages').providerOptions).toBeUndefined();
   expect(resolveFetchLLMCallSettings(request, 'anthropic.messages').providerOptions).toBeUndefined();
 });

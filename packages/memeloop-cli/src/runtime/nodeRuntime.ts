@@ -127,11 +127,13 @@ import { type WorkerArtifactUploadStore, type WorkerArtifactUploadStoreOptions }
 import { normalizeWorkerGatewaySessionTtlMs, type WorkerGatewayHttpHandler, type WorkerGatewayHttpHandlerOptions } from '../orchestration/workerGatewayHttpHandler.js';
 import { loadAllPlugins } from '../plugin/filePluginLoader.js';
 import { createConfiguredProvider, resolveConfiguredModels } from '../providers/configuredProvider.js';
+import { createUnconfiguredLLMProvider } from '../providers/unconfiguredProvider.js';
 import { FileCheckpointStore } from '../storage/fileCheckpointStore.js';
 import { SQLiteAgentStorage } from '../storage/sqliteStorage.js';
 import type { ITerminalSessionManager } from '../terminal/index.js';
 import { registerNodeEnvironmentTools } from '../tools/registerNodeEnvironmentTools.js';
 import { createDriverRequestBuilder, sha256DriverValue } from './envelopeBuilders.js';
+import { createPeerModelGateway } from './peerModelGateway.js';
 import { createProviderPreflight, providerCredentialMetadata } from './providerPreflight.js';
 import { createRuntimeLifecycle } from './runtimeLifecycle.js';
 import { createToolOperationRuntime, type ManagedPolicyRequestFactory } from './toolOperationRuntime.js';
@@ -280,6 +282,8 @@ export interface NodeRuntimeOptions {
   providerRegistry?: ProviderRegistry;
   /** Read the host's current default at each model request; undefined means no default selection. */
   resolveDefaultModelConfig?: () => AgentModelConfig | undefined | Promise<AgentModelConfig | undefined>;
+  /** Resolve an explicitly selected remote owner without adding it to the local provider registry. */
+  resolvePeerModelRoute?: AgentFrameworkContext['resolvePeerModelRoute'];
   /**
    * Custom tool registry (e.g. simple Map-based). If omitted, a `ToolRegistry` is created with `config.tools` permissions.
    */
@@ -1042,13 +1046,13 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
         config.providers ?? [],
       ),
     );
-    if (providerRegistry.list().length === 0) {
+    if (providerRegistry.list().length === 0 && !options.resolvePeerModelRoute) {
       throw new Error('createNodeRuntime: at least one configured exact provider/model route is required');
     }
-    if (defaultModelConfig) {
+    if (defaultModelConfig && (!defaultModelConfig.ownerPeerId || defaultModelConfig.ownerPeerId === options.localNodeId)) {
       providerRegistry.resolve(defaultModelConfig.providerId, defaultModelConfig.modelId);
     }
-    llmProvider = createRegistryRoutedProvider(providerRegistry);
+    llmProvider = providerRegistry.list().length ? createRegistryRoutedProvider(providerRegistry) : createUnconfiguredLLMProvider();
   }
 
   const toolRegistry: IToolRegistry = options.toolRegistry ?? new ToolRegistry(config.tools);
@@ -1461,7 +1465,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   // the explicit modelId (or a stable host/provider fallback) in ModelClass.
   const advertisedModelId = llmProvider.modelId ??
     (typeof llmProvider.model === 'string' ? llmProvider.model : undefined) ??
-    (defaultModelConfig
+    (defaultModelConfig && (!defaultModelConfig.ownerPeerId || defaultModelConfig.ownerPeerId === syncNodeId)
       ? providerRegistry.resolve(
         defaultModelConfig.providerId,
         defaultModelConfig.modelId,
@@ -1469,7 +1473,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       : undefined) ??
     llmProvider.name ??
     'default';
-  const advertisedModels = configuredModels.length > 0
+  const advertisedModels = providerRegistry.list().length === 0
+    ? []
+    : configuredModels.length > 0
     ? configuredModels
     : registryModels.length > 0
     ? registryModels
@@ -1484,7 +1490,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     }))
   );
   let modelEndpointRegistrar: ModelEndpointRegistrarHandle | undefined;
-  if (controlStore && options.modelEndpointRegistration?.enabled !== false) {
+  if (controlStore && advertisedModels.length && options.modelEndpointRegistration?.enabled !== false) {
     const driver = createModelProviderDriverFromLLMProvider(llmProvider, {
       models: advertisedModels,
       routes: advertisedRoutes,
@@ -1512,16 +1518,19 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   // the provider credentials inside the daemon; workers receive short-lived
   // handles from the broker and never see provider keys (24.35).
   let modelGateway: NodeModelGateway | undefined;
+  let peerGateway: ReturnType<typeof createPeerModelGateway> | undefined;
   if (controlStore && options.dataDir && options.modelGateway?.enabled !== false) {
+    const localExecutor = createModelProviderDriverFromLLMProvider(llmProvider, {
+      models: advertisedModels,
+      routes: advertisedRoutes,
+    });
+    if (options.resolvePeerModelRoute) peerGateway = createPeerModelGateway(localExecutor);
     modelGateway = createNodeModelGateway({
       dataDir: options.dataDir,
       nodeId: syncNodeId,
       actor: { id: `controller/model-gateway-${syncNodeId}`, kind: 'controller' },
       controlStore,
-      executor: createModelProviderDriverFromLLMProvider(llmProvider, {
-        models: advertisedModels,
-        routes: advertisedRoutes,
-      }),
+      executor: peerGateway?.executor ?? localExecutor,
       ...(options.modelGateway?.costPerToken !== undefined ? { costPerToken: options.modelGateway.costPerToken } : {}),
       ...(options.modelGateway?.currency !== undefined ? { currency: options.modelGateway.currency } : {}),
       ...(options.modelGateway?.maxRequestsPerSecond !== undefined
@@ -1594,7 +1603,19 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   // default. Explicit direct-local execution remains available for trusted
   // embedders, but still uses the canonical provider registry and prepared
   // request route; all execution uses the canonical request construction path.
-  if (modelGateway && options.modelGateway?.routeLoops !== false) {
+  if (options.resolvePeerModelRoute) {
+    const resolvePeer = options.resolvePeerModelRoute;
+    context.resolvePeerModelRoute = async selection => {
+      if (!selection.ownerPeerId || selection.ownerPeerId === syncNodeId) return undefined;
+      const route = await resolvePeer(selection);
+      if (!route?.remote || route.ownerPeerId !== selection.ownerPeerId || route.providerId !== selection.providerId || route.modelId !== selection.modelId) {
+        throw new Error('peer_model_selection_mismatch');
+      }
+      if (!peerGateway || !modelGateway) throw new Error('peer_model_gateway_required');
+      return peerGateway.bind(route, modelGateway, options.modelGateway?.loopBudget);
+    };
+  }
+  if (modelGateway && advertisedModels.length && options.modelGateway?.routeLoops !== false) {
     const primaryAdvertisement = advertisedModels[0];
     const rawModelName = llmProvider.modelId ??
       (typeof llmProvider.model === 'string' ? llmProvider.model : undefined) ??

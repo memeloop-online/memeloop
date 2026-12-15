@@ -54,9 +54,10 @@ type GenerationOptions = Omit<PortableLlmRequest, 'providerId' | 'logicalModelId
 
 /** Both sides use the same generation options, while the driver owns the provider route. */
 export function generationOptions(request: GenerationOptions): GenerationOptions {
-  const { conversationId, tools, toolChoice, output, stream, maxOutputTokens, temperature, topP, reasoningEffort, providerOptions, signal } = request;
+  const { conversationId, conversationCacheKey, tools, toolChoice, output, stream, maxOutputTokens, temperature, topP, reasoningEffort, providerOptions, signal } = request;
   return {
     ...(conversationId === undefined ? {} : { conversationId }),
+    ...(conversationCacheKey === undefined ? {} : { conversationCacheKey }),
     ...(tools === undefined ? {} : { tools }),
     ...(toolChoice === undefined ? {} : { toolChoice }),
     ...(output === undefined ? {} : { output }),

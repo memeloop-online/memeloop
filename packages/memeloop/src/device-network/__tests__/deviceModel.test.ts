@@ -1,0 +1,250 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { ProviderAccountConfig } from '../../llm/providerAccount.js';
+import type { PortableLlmRequest } from '../../llm/request.js';
+import { streamLlm } from '../../loopAPI/agent-tool-loop/llmStream.js';
+import type { ILLMProvider } from '../../types.js';
+import { createDeviceModelProvider, createDeviceModelStreamHandler, DEVICE_MODEL_PROTOCOL, listDeviceModelAccounts } from '../deviceModel.js';
+import { decodeModelRequest, encodeModelRequest } from '../deviceModelWire.js';
+import { createJsonFrameReader, encodeJsonFrames } from '../jsonFrame.js';
+import type { MemeLoopDuplexStream } from '../types.js';
+
+const model = { modelId: 'alias', wireModelId: 'native', apiMode: 'responses' } as const;
+const request: PortableLlmRequest = {
+  providerId: 'host',
+  logicalModelId: model.modelId,
+  wireModelId: model.wireModelId,
+  apiMode: model.apiMode,
+  messages: [{ role: 'user', content: 'test' }],
+};
+const account: ProviderAccountConfig = {
+  providerId: 'host',
+  providerType: 'openai-compatible',
+  baseUrl: 'https://private.invalid/v1',
+  secretRef: 'private-ref',
+  models: [{
+    ...model,
+    limit: { context: 8192 },
+    requestDefaults: { temperature: 0.4, providerOptions: { vendor: { value: 'private-option' } } },
+  }],
+  catalogProvider: {
+    id: 'host',
+    name: 'Display provider',
+    env: ['PRIVATE_ENV'],
+    api: 'https://private.invalid',
+    npm: 'private-package',
+    doc: 'https://private.invalid/docs',
+    parameterDefaults: { temperature: true },
+    models: ['alias', 'private-unlisted'].map(id => ({ id, name: id, attachment: true, reasoning: true, toolCall: true })),
+  },
+};
+const finish = { type: 'finish', finishReason: 'stop' } as const;
+const operation = { operation: 'chat', request };
+
+async function collect<T>(parts: AsyncIterable<T>): Promise<T[]> {
+  const values: T[] = [];
+  for await (const part of parts) values.push(part);
+  return values;
+}
+
+function streamWith(...frames: unknown[]) {
+  const sent: unknown[] = [];
+  const stream: MemeLoopDuplexStream = {
+    source: encodeJsonFrames(frames),
+    async sink(source) {
+      sent.push(...await collect(createJsonFrameReader(source, { idleTimeoutMs: 1000, totalTimeoutMs: 1000, maxPayloadBytes: 65536 })));
+    },
+    abort: vi.fn(),
+    close: vi.fn(async () => {}),
+  };
+  return { stream, sent };
+}
+
+function owner(provider: ILLMProvider) {
+  const resolveLocal = vi.fn(async () => ({
+    ...model,
+    provider,
+    providerId: 'host',
+    parameters: {},
+    requestDefaults: { providerOptions: { vendor: { value: 'owner-only' } } },
+  }));
+  return {
+    resolveLocal,
+    handler: createDeviceModelStreamHandler({
+      isSharedWith: id => id === 'permitted',
+      listAccounts: async () => [account, { ...account, enabled: false }, { ...account, ownerPeerId: 'elsewhere' }],
+      resolveLocal,
+    }),
+  };
+}
+
+describe('device model protocol', () => {
+  it('discloses only enabled local route metadata and capabilities, on both sides', async () => {
+    const { stream, sent } = streamWith({ operation: 'list' });
+    const { handler, resolveLocal } = owner({ name: 'host', chat: vi.fn() });
+    await handler({ remotePeerId: 'permitted', stream });
+    expect(resolveLocal).not.toHaveBeenCalled();
+    expect(JSON.stringify(sent)).not.toMatch(/private|secretRef|baseUrl|providerOptions|ownerPeerId/iu);
+    const outbound = streamWith([account]);
+    const openStream = vi.fn(async () => outbound.stream);
+    const result = await listDeviceModelAccounts({ openStream }, 'owner');
+    expect(openStream).toHaveBeenCalledWith('owner', DEVICE_MODEL_PROTOCOL, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+    expect(sent).toEqual([result]);
+    expect(result[0]?.catalogProvider).toMatchObject({ name: 'Display provider', env: [], models: [{ id: 'alias', toolCall: true }] });
+    expect(result[0]?.models).toEqual([{ ...model, limit: { context: 8192 }, requestDefaults: { temperature: 0.4 } }]);
+  });
+
+  it('keeps native binary data and tool JSON distinct and never sends host options or local identifiers', async () => {
+    const parts = [
+      { type: 'text-delta', id: 'a', text: 'answer' },
+      { type: 'usage', inputTokens: 3, outputTokens: 1 },
+      finish,
+    ];
+    const outgoing = streamWith(...parts);
+    const provider = createDeviceModelProvider({ openStream: async () => outgoing.stream }, 'owner', 'host');
+    const messages: PortableLlmRequest['messages'] = [
+      { role: 'user', content: [{ type: 'image', data: { type: 'bytes', bytes: new Uint8Array([0, 255, 4]) } }] },
+      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 't', toolName: 'find', input: { type: 'bytes', bytes: 'not a file' } }] },
+    ];
+    // SHA-256 of the UTF-8 ID, checked independently of the transport implementation.
+    const cacheKey = 'eb9822829390271bb2b98f021ed4691fa74bd70f76edf20021cdc2472c460247';
+    const actual = await collect(streamLlm(provider, {
+      ...request,
+      messages,
+      conversationId: 'private-id-会话',
+      providerOptions: { vendor: { token: 'private' } },
+      signal: new AbortController().signal,
+    }));
+    expect(actual).toEqual(parts);
+    expect(JSON.stringify(outgoing.sent)).not.toMatch(/private|providerOptions|signal|conversationId|conversationCacheKey/u);
+    expect(outgoing.sent).toMatchObject([{ request: { cacheKey } }]);
+    const chat = vi.fn(async function*(input: PortableLlmRequest) {
+      expect(input.conversationId).toBeUndefined();
+      expect(input.conversationCacheKey).toBe(cacheKey);
+      expect(input.messages).toEqual(messages);
+      expect(input.providerOptions).toEqual({ vendor: { value: 'owner-only' } });
+      yield finish;
+    });
+    const incoming = streamWith(...outgoing.sent);
+    await owner({ name: 'host', chat }).handler({ remotePeerId: 'permitted', stream: incoming.stream });
+    expect(chat).toHaveBeenCalledOnce();
+    expect(incoming.sent).toEqual([finish]);
+  });
+
+  it('accepts requests without cache metadata, but refuses invalid hashes, aliases and second hops', () => {
+    expect(encodeModelRequest(request)).toEqual(request);
+    expect(decodeModelRequest(request)).toEqual(request);
+    const cacheKey = 'ab'.repeat(32);
+    for (const invalid of [null, 1, {}, '', 'private-id', cacheKey.slice(1), `${cacheKey}0`, cacheKey.toUpperCase(), 'g'.repeat(64)]) {
+      expect(() => decodeModelRequest({ ...request, cacheKey: invalid })).toThrow('invalid portable LLM conversationCacheKey');
+    }
+    for (const fields of [{ conversationId: 'private-id' }, { conversationCacheKey: cacheKey }, { providerOptions: {} }]) {
+      expect(() => decodeModelRequest({ ...request, cacheKey, ...fields })).toThrow('invalid_model_request');
+    }
+    const received = decodeModelRequest({ ...request, cacheKey });
+    expect(() => encodeModelRequest(received)).toThrow('invalid_model_request');
+    expect(() => encodeModelRequest({ ...received, conversationId: 'private-id' })).toThrow('invalid portable LLM conversationCacheKey');
+  });
+
+  it('rejects unapproved callers, forged routes, private options, extra requests and provider-local references before inference', async () => {
+    const chat = vi.fn();
+    const { handler } = owner({ name: 'host', chat });
+    for (
+      const [remotePeerId, ...frames] of [
+        ['unknown', operation],
+        ['permitted', { operation: 'chat', request: { ...request, wireModelId: 'other' } }],
+        ['permitted', { operation: 'chat', request: { ...request, providerOptions: {} } }],
+        ['permitted', operation, operation],
+      ] as const
+    ) {
+      const { stream } = streamWith(...frames);
+      await expect(handler({ remotePeerId, stream })).rejects.toThrow('device_model_unavailable');
+      expect(stream.abort).toHaveBeenCalledOnce();
+    }
+    expect(chat).not.toHaveBeenCalled();
+    const media = { ...request, messages: [{ role: 'user', content: [{ type: 'image', data: { type: 'url', url: 'https://example.invalid' } }] }] };
+    expect(() => decodeModelRequest(media)).toThrow();
+    expect(() => encodeModelRequest(media as PortableLlmRequest)).toThrow();
+  });
+
+  it('does not re-forward an incoming inference, and does not expose provider diagnostics', async () => {
+    const openStream = vi.fn();
+    const remote = createDeviceModelProvider({ openStream }, 'third', 'host');
+    const failed = {
+      name: 'host',
+      chat() {
+        throw new Error('private endpoint and token');
+      },
+    };
+    for (const provider of [remote, failed]) {
+      const { stream, sent } = streamWith(operation);
+      await expect(owner(provider).handler({ remotePeerId: 'permitted', stream })).rejects.toThrow(/^device_model_unavailable$/u);
+      expect(sent).toEqual([]);
+      expect(stream.abort).toHaveBeenCalledWith(new Error('device_model_unavailable'));
+    }
+    expect(openStream).not.toHaveBeenCalled();
+  });
+
+  it('releases an in-flight host lookup immediately on revocation even when the host has no cancellation API', async () => {
+    const { stream, sent } = streamWith(operation);
+    const { handler, resolveLocal } = owner({ name: 'host', chat: vi.fn() });
+    let started: () => void = () => {};
+    const ready = new Promise<void>(resolve => {
+      started = resolve;
+    });
+    resolveLocal.mockImplementationOnce(() => {
+      started();
+      return new Promise(() => {});
+    });
+    const pending = handler({ remotePeerId: 'permitted', stream });
+    await ready;
+    handler.revoke('permitted');
+    await expect(pending).rejects.toThrow('device_model_unavailable');
+    expect(sent).toEqual([]);
+    expect(stream.abort).toHaveBeenCalledOnce();
+    expect(stream.close).toHaveBeenCalledOnce();
+  });
+
+  it('does not reset a normally closed stream when both halves have finished', async () => {
+    const { stream } = streamWith({ operation: 'list' });
+    const ended = new AbortController();
+    stream.signal = ended.signal;
+    const write = stream.sink.bind(stream);
+    stream.sink = async frames => {
+      await write(frames);
+      ended.abort();
+    };
+    await owner({ name: 'host', chat: vi.fn() }).handler({ remotePeerId: 'permitted', stream });
+    expect(stream.abort).not.toHaveBeenCalled();
+  });
+
+  it('aborts a late directory dial without sending a request after its caller has cancelled', async () => {
+    const { stream, sent } = streamWith([]);
+    const caller = new AbortController();
+    let finishDial: (value: MemeLoopDuplexStream) => void = () => {};
+    const opening = new Promise<MemeLoopDuplexStream>(resolve => {
+      finishDial = resolve;
+    });
+    const directory = listDeviceModelAccounts({ openStream: () => opening }, 'owner', caller.signal);
+    caller.abort(new Error('cancelled'));
+    await expect(directory).rejects.toThrow('cancelled');
+    finishDial(stream);
+    await Promise.resolve();
+    expect(stream.abort).toHaveBeenCalledOnce();
+    expect(sent).toEqual([]);
+  });
+
+  it('fails closed on truncated streams, injected tool results and duplicate terminal parts', async () => {
+    for (
+      const frames of [
+        [{ type: 'text-delta', id: 't', text: 'incomplete' }],
+        [{ type: 'tool-result', toolCallId: '1', toolName: 'find', output: { type: 'text', value: 'not allowed' } }, finish],
+        [finish, finish],
+        [{ type: 'usage' }, { type: 'usage' }, finish],
+      ]
+    ) {
+      const { stream } = streamWith(...frames);
+      const provider = createDeviceModelProvider({ openStream: async () => stream }, 'owner', 'host');
+      await expect(collect(streamLlm(provider, request))).rejects.toThrow();
+    }
+  });
+});

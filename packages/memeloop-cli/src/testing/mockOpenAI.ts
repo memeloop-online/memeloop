@@ -9,6 +9,7 @@ export interface MockRule {
   toolCall?: { id: string; name: string };
   /** Whether to simulate streaming via SSE chunks (default false). */
   stream?: boolean;
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
   /** Optional: split response into multiple SSE chunks via this separator. */
   splitSeparator?: string;
 }
@@ -108,6 +109,7 @@ export async function startMockOpenAI(rules: MockRule[]): Promise<StartedMockOpe
               created: Math.floor(Date.now() / 1000),
               model: 'mock-model',
               choices: [{ index: 0, delta, finish_reason: finishReason }],
+              ...(finishReason && rule.usage ? { usage: rule.usage } : {}),
             };
             response.write(`data: ${JSON.stringify(payload)}\n\n`);
           };

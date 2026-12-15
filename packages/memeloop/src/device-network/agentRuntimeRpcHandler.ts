@@ -1,7 +1,7 @@
 import type { ConversationEditingPort } from '../agent-management/conversationEditing.js';
 import type { ConversationInboxSend } from '../agent-management/conversationInbox.js';
 import type { GoalClient } from '../agent-management/goal.js';
-import type { AgentDefinition } from '../agent/types.js';
+import { type AgentDefinition, sameModelSelection } from '../agent/types.js';
 import type { ChatMessage, ConversationMessageEvent, ConversationTombstoneEvent } from '../conversation/index.js';
 import { decodeBase64, encodeBase64 } from '../encoding/base64.js';
 import { canonicalJsonBytes } from '../encoding/canonicalJson.js';
@@ -71,6 +71,7 @@ import {
   type ScheduledTaskRpcValidatedHandler,
   type ScheduledTaskRpcValidatedHandlerInput,
 } from './scheduledTaskRpc.js';
+import type { SharedModelAccount } from './sharedModelDirectory.js';
 import type { DeviceConnectionGrantStringScope, DeviceRpcHandler } from './types.js';
 
 export interface AgentRuntimeRpcDefinitionQueryContext extends AgentRuntimeRpcReadContext {
@@ -128,6 +129,8 @@ export interface AgentRuntimeDeviceRpcHandlerOptions {
   getAgentDefinitions?: (
     context: AgentRuntimeRpcDefinitionQueryContext,
   ) => AgentDefinition[] | Promise<AgentDefinition[]>;
+  /** Use listExecutionModelAccounts to enforce the live local pairing and local sharing policy. */
+  listExecutionModels?: (remotePeerId: string, signal?: AbortSignal) => Promise<SharedModelAccount[]>;
   localNodeId?: string;
   /**
    * Explicit opt-in for an in-process handler that can never receive an
@@ -162,6 +165,7 @@ const RPC_METHOD_PERMISSION: Readonly<Record<string, AgentRuntimeRpcPermission>>
   [AGENT_DEVICE_RPC_METHODS.goalResume]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.goalComplete]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.getDefinitions]: 'agent.read',
+  [AGENT_DEVICE_RPC_METHODS.listExecutionModels]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.create]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.send]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.runTurn]: 'agent.execute',
@@ -412,7 +416,7 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         const request = parameters as AgentDeviceRpcRequest<typeof method>;
         const port = requireModelParameters(options);
         const current = await port.get(request.conversationId);
-        if (current.selection.providerId !== request.selection.providerId || current.selection.modelId !== request.selection.modelId) {
+        if (!sameModelSelection(current.selection, request.selection)) {
           throw new Error('conversation_model_selection_changed');
         }
         signal?.throwIfAborted();
@@ -480,6 +484,12 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         }
         signal?.throwIfAborted();
         return validatedResponse(method, { branches }, request);
+      }
+      case AGENT_DEVICE_RPC_METHODS.listExecutionModels: {
+        const request = parameters as AgentDeviceRpcRequest<typeof method>;
+        const accounts = await options.listExecutionModels?.(remotePeerId, signal) ?? [];
+        signal?.throwIfAborted();
+        return validatedResponse(method, { accounts }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.getDefinitions: {
         const request = parameters as AgentDeviceRpcRequest<typeof method>;
@@ -971,11 +981,10 @@ async function resolveAuthorizationResources(
   const metadata = await options.storage.getConversationMeta(claimed.conversationId, { signal });
   signal?.throwIfAborted();
   if (!metadata) {
-    // Only explicit create/open operations may authorize a genuinely new
-    // conversation from caller claims. Every other method targets durable
-    // state and must make unknown resources indistinguishable.
+    // Opening a new conversation includes choosing the model before its first turn.
     if (
       method === AGENT_DEVICE_RPC_METHODS.create ||
+      method === AGENT_DEVICE_RPC_METHODS.listExecutionModels ||
       method === AGENT_DEVICE_RPC_METHODS.runTurn
     ) return claimed;
     throw new Error('rpc_resource_not_found');
@@ -991,6 +1000,9 @@ async function authorizeRpc(
   request: AgentRuntimeRpcAuthorizationRequest,
   preflight = false,
 ): Promise<void> {
+  if (request.method === AGENT_DEVICE_RPC_METHODS.listExecutionModels && request.presentedGrant !== undefined) {
+    throw new Error(`rpc_permission_denied:${request.method}`);
+  }
   if (
     request.presentedGrant === undefined &&
     options.authorize === undefined &&
