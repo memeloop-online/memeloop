@@ -24,10 +24,13 @@ import { ChatSyncEngine, Libp2pDeviceSyncTransport, LocalTrustDeviceAuthorizer, 
 import { assertDeviceRpcRequest } from 'memeloop/device-network/portable';
 import { defaultListen, emptyCapabilities } from './network/deviceDefaults.js';
 import { privateKeyFromIdentity } from './network/deviceIdentity.js';
+import { dialPeerRoutes } from './network/dialPeerRoutes.js';
 import { deviceAgentVersion, isPrivateLanIPv4, lanWebSocketAddresses, parseDeviceAgentVersion } from './network/lanDiscovery.js';
 import { strictPairingMultiaddrs, strictPeerBoundMultiaddrs } from './network/networkAddresses.js';
 import type { Libp2pDeviceNetworkServiceOptions } from './network/networkTypes.js';
+import { refreshPairedRelays } from './network/pairedRelay.js';
 import { PairingCoordinator } from './network/pairingCoordinator.js';
+import { PeerIntroductions } from './network/peerIntroductions.js';
 import { sendRpc, syncWithDevice } from './network/peerRequests.js';
 import { ORCHESTRATION_PROTOCOL, PAIRING_MAX_MULTIADDRS, PAIRING_PROTOCOL, RPC_PROTOCOL, SYNC_PROTOCOL } from './network/protocolConstants.js';
 import { RelayReservationManager } from './network/relayReservationManager.js';
@@ -62,6 +65,7 @@ export {
   verifyDeviceRelayReservationToken,
 } from './network/deviceIdentity.js';
 export type { RawSeedDeviceIdentity } from './network/deviceIdentity.js';
+export { pairedBootstrapAddresses } from './network/networkAddresses.js';
 export type {
   DeviceRpcRunGrantResources,
   Libp2pDeviceNetworkServiceOptions,
@@ -81,6 +85,7 @@ export type { Libp2pRelayTransportManager } from './network/relayTransport.js';
 
 export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService {
   private readonly pairing: PairingCoordinator;
+  private introductions?: PeerIntroductions;
   private readonly relay: RelayReservationManager;
   private libp2p?: Libp2p;
 
@@ -131,6 +136,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       },
       updateDeviceTrust: (peerId, mode, trusted) => {
         this.updateDeviceTrust(peerId, mode, trusted);
+        if (trusted) this.refreshPairedPeers(peerId);
       },
       emitDevices: () => {
         this.emitDevices();
@@ -144,6 +150,10 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     await this.loadTrustedDevicesFromStore();
     const relayReservation = this.relay.currentVerifiedRelayReservation();
     this.libp2p = await this.createNode(relayReservation);
+    this.introductions = new PeerIntroductions(this.libp2p, this.trustedDevices, this.discoveredDevices, this.pairing, () => {
+      this.emitDevices();
+    });
+    await this.introductions.register();
     this.registerDiscoveryListeners(this.libp2p);
     await this.registerProtocolHandlers(this.libp2p);
     try {
@@ -186,6 +196,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   public async stop(): Promise<void> {
     const node = this.libp2p;
     this.libp2p = undefined;
+    this.introductions = undefined;
     this.lanDialAddresses.clear();
     this.lanDialAttempts.clear();
     try {
@@ -235,7 +246,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   }
 
   public requestLocalPairing(peerId: string, options: LocalPairingRequestOptions = {}): Promise<PairingSession> {
-    return this.pairing.requestLocalPairing(peerId, options);
+    return this.introductions?.pair(peerId, options) ?? this.pairing.requestLocalPairing(peerId, options);
   }
 
   /** Verify a user-selected route for an existing local pairing without sending pairing frames. */
@@ -290,10 +301,20 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   }
 
   public async removeTrustedDevice(peerId: string): Promise<void> {
-    this.trustedDevices.delete(peerId);
+    const record = this.trustedDevices.get(peerId);
+    if (record?.trustMode === 'local-pairing') {
+      // A mutual peer must not silently re-introduce a removed device after a
+      // restart. An explicit pairing from this device replaces the revocation.
+      const revoked = { ...record, revokedAt: Date.now(), multiaddrs: [] };
+      this.trustedDevices.set(peerId, revoked);
+      await this.options.trustStore?.saveTrustedDevice(revoked);
+    } else {
+      this.trustedDevices.delete(peerId);
+      await this.options.trustStore?.removeTrustedDevice(peerId);
+    }
     this.explicitPairingAddresses.delete(peerId);
-    await this.options.trustStore?.removeTrustedDevice(peerId);
     this.updateDeviceTrust(peerId, 'local-pairing', false);
+    this.introductions?.changed(peerId);
     this.emitDevices();
   }
 
@@ -313,39 +334,29 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     if (!authorized) throw new Error('device_not_trusted');
     const node = this.requireNode();
     const targetPeer = peerIdFromString(peerId);
+    const record = this.trustedDevices.get(peerId);
+    const pairedRoutes = record?.trustMode === 'local-pairing' && record.revokedAt === undefined
+      ? [...(record.multiaddrs ?? []), ...(this.introductions?.routes(peerId) ?? [])].filter(address => address.endsWith(`/p2p/${peerId}`))
+      : [];
+    const cloudRoutes = this.cloudDirectoryAddresses.get(peerId) ?? [];
     const addresses = [
       ...new Set([
         ...(this.explicitPairingAddresses.get(peerId) ?? []),
         ...(this.discoveredDevices.get(peerId)?.multiaddrs ?? []),
+        ...pairedRoutes,
+        ...cloudRoutes,
       ]),
     ];
-    if (addresses.length > 0) {
-      await node.peerStore.merge(targetPeer, { multiaddrs: addresses.map((address) => multiaddr(address)) });
-    }
     signal?.throwIfAborted();
-    // Discovery may report raw transport addresses. Dial by the authorized
-    // identity so libp2p reuses its connection and retains other known routes.
-    const dialOptions = {
-      runOnLimitedConnection: true,
-      ...(signal ? { signal } : {}),
-    };
+    // Browser WS permits only explicit destinations. Newly introduced and
+    // Cloud routes may not appear in the current discovery snapshot.
+    const pending = [...pairedRoutes, ...cloudRoutes];
+    this.pendingPairedDialAddresses.add(pending);
     let stream: Stream;
     try {
-      stream = await node.dialProtocol(targetPeer, protocol, dialOptions);
-    } catch (error) {
-      const retainedAddresses = this.explicitPairingAddresses.get(peerId) ?? [];
-      if (!(error instanceof Error) || error.name !== 'NoValidAddressesError' || retainedAddresses.length === 0) throw error;
-      signal?.throwIfAborted();
-      // libp2p preserves an address's original observed timestamp when merging
-      // it again. After its one-hour expiry, peer-id dialing can therefore see
-      // no addresses even after the merge above. Retained pairing routes remain
-      // explicitly bound to the authorized Noise identity and can be dialed
-      // directly without resetting peer-store metadata or extending trust.
-      stream = await node.dialProtocol(
-        strictPairingMultiaddrs(peerId, retainedAddresses).map(address => multiaddr(address)),
-        protocol,
-        dialOptions,
-      );
+      stream = await dialPeerRoutes(node, targetPeer, protocol, addresses, this.trustedDevices, signal);
+    } finally {
+      this.pendingPairedDialAddresses.delete(pending);
     }
     this.rememberConnectedPairingAddress(peerId);
     if (signal?.aborted) {
@@ -541,7 +552,13 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   ): Promise<Libp2p> {
     const privateKey = await privateKeyFromIdentity(this.options.identity);
     const listen = this.options.listen ?? defaultListen;
+    const isPairedRelayPeer = (peerId: string) => {
+      const record = this.trustedDevices.get(peerId);
+      return record?.trustMode === 'local-pairing' && record.revokedAt === undefined;
+    };
     return await this.options.nodeFactory({
+      isPairedRelayPeer,
+      isPairedRelayAddress: address => isPairedRelayPeer(address.match(/\/p2p\/([^/]+)\/p2p-circuit/u)?.[1] ?? ''),
       agentVersion: deviceAgentVersion(this.options.identity),
       isPreferredDialAddress: address => {
         const peerId = multiaddr(address).getComponents().at(-1)?.value;
@@ -559,7 +576,8 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
         for (const addresses of [...this.explicitPairingAddresses.values(), ...this.pendingPairedDialAddresses]) {
           if (addresses.some(value => transportAddress(value) === target)) return true;
         }
-        for (const peerId of this.trustedDevices.keys()) {
+        for (const { peerId, revokedAt } of this.trustedDevices.values()) {
+          if (revokedAt !== undefined) continue;
           if (this.discoveredDevices.get(peerId)?.multiaddrs?.some(value => transportAddress(value) === target)) return true;
         }
         return false;
@@ -596,12 +614,12 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
         displayName: trustedRecord?.deviceName ?? current?.displayName ?? peerId,
         platform: trustedRecord?.platform ?? current?.platform ?? 'cli',
         trustMode: trustedRecord?.trustMode ?? 'local-pairing',
-        trusted: trustedRecord !== undefined,
+        trusted: trustedRecord !== undefined && trustedRecord.revokedAt === undefined,
         reachability: {
           state: current?.reachability.state === 'online' ? 'online' : 'nearby',
           paths: ['lan'],
         },
-        capabilities: emptyCapabilities,
+        capabilities: current?.capabilities ?? emptyCapabilities,
         multiaddrs: current?.multiaddrs?.length ? current.multiaddrs : detail.multiaddrs.map((address) => address.toString()),
         lastSeen: Date.now(),
       });
@@ -733,9 +751,28 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     );
   }
 
+  private refreshPairedPeers(peerId: string): void {
+    if (!this.libp2p) return;
+    refreshPairedRelays(this.libp2p);
+    this.introductions?.changed(peerId);
+  }
+
   private markPeerOnline(peerId: PeerId): void {
     const id = peerId.toString();
     this.rememberConnectedPairingAddress(id);
+    const record = this.trustedDevices.get(id);
+    if (record && record.revokedAt === undefined && !this.discoveredDevices.has(id)) {
+      this.discoveredDevices.set(id, {
+        peerId: id,
+        displayName: record.deviceName,
+        platform: record.platform,
+        trustMode: record.trustMode,
+        trusted: true,
+        reachability: { state: 'online', paths: ['direct'] },
+        capabilities: emptyCapabilities,
+      });
+    }
+    if (record?.trustMode === 'local-pairing') this.refreshPairedPeers(id);
     const current = this.discoveredDevices.get(id);
     if (current) {
       current.reachability = { state: 'online', paths: current.reachability.paths };
@@ -758,6 +795,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
 
   private markPeerOffline(peerId: PeerId): void {
     const id = peerId.toString();
+    if (this.trustedDevices.has(id)) this.introductions?.changed(id);
     const current = this.discoveredDevices.get(id);
     if (current) {
       current.reachability = { state: 'offline', paths: [] };
@@ -811,6 +849,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
         lastSeen: record.lastSeen,
       });
     }
+    this.introductions?.addCandidates(visible);
     return [...visible.values()];
   }
 

@@ -149,6 +149,21 @@ signs it with the selected local device identity; never edit the payload after
 generation. Use `--identity <path>` when the node does not use the default
 identity file.
 
+For first-time incoming requests, run `memeloop start --interactive-pairing`
+in a terminal. Use a reachable WebSocket address printed at startup for the
+invitation. Compare the six digits on both devices, then type
+`accept <PeerId> <code>` or `reject <PeerId> <code>` on that terminal.
+Non-interactive starts do not approve incoming requests.
+
+For a worker behind NAT, use the outbound `--pair-with-invite-file` flow
+above with a reachable peer. The default TCP and WebSocket listeners use
+ephemeral ports. After successful pairing, the CLI saves peer-bound routes
+with local trust, retries offline peers on startup and every 30 seconds,
+and does not need the expired invitation again. Keep the same OS account,
+identity, and data directory across restarts. Use a supervisor to restart
+the foreground `start` process. Set `--file-base-dir` to the intended
+workspace for `file.*` tools; this is not a sandbox for terminal commands.
+
 ### Quorum control plane
 
 Use real etcd when multiple CLI/controller processes must share one

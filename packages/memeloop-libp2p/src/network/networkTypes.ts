@@ -57,6 +57,9 @@ export interface RelayReservationVerificationOptions {
 }
 
 export interface Libp2pNodeFactoryOptions {
+  /** Live local pairing check. Without it a node must not provide relay service. */
+  isPairedRelayPeer?: (peerId: string) => boolean | Promise<boolean>;
+  isPairedRelayAddress?: (address: string) => boolean;
   agentVersion?: string;
   /** Prefer a retained successful pairing route over newly advertised addresses. */
   isPreferredDialAddress?: (address: string) => boolean;

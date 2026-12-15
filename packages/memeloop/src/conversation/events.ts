@@ -98,6 +98,8 @@ export type ConversationCompactionEvent =
 
 export interface ConversationMetadataPatchFields {
   title?: string;
+  /** Stable execution host, independent of the device authoring or forwarding this patch. */
+  executionPeerId?: string;
   shortName?: string;
   /** Portable image reference; binary data and device-local URLs stay in the host. */
   avatar?: AttachmentReference | null;
@@ -480,6 +482,7 @@ function normalizeMetadataPatch(value: unknown): unknown {
     value,
     new Set([
       'title',
+      'executionPeerId',
       'avatar',
       'definitionId',
       'instanceDelta',
@@ -588,7 +591,7 @@ function isCompactionSummary(value: unknown): boolean {
 function isMetadataPatch(value: unknown): value is ConversationMetadataPatchFields {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const patch = value as Record<string, unknown>;
-  const allowed = new Set(['title', 'shortName', 'avatar', 'definitionId', 'instanceDelta', 'isUserInitiated', 'sourceChannel']);
+  const allowed = new Set(['title', 'executionPeerId', 'shortName', 'avatar', 'definitionId', 'instanceDelta', 'isUserInitiated', 'sourceChannel']);
   if (Object.keys(patch).length === 0 || Object.keys(patch).some(key => !allowed.has(key))) return false;
   if (
     patch.title !== undefined &&
@@ -597,6 +600,7 @@ function isMetadataPatch(value: unknown): value is ConversationMetadataPatchFiel
   if (patch.shortName !== undefined && !isBoundedText(patch.shortName, 512, false)) return false;
   if (patch.avatar !== undefined && patch.avatar !== null && !isAttachmentReference(patch.avatar)) return false;
   if (patch.definitionId !== undefined && !isIdentifier(patch.definitionId)) return false;
+  if (patch.executionPeerId !== undefined && !isExecutionPeerId(patch.executionPeerId)) return false;
   if (patch.instanceDelta !== undefined && !isBoundedJsonRecord(patch.instanceDelta)) return false;
   if (patch.isUserInitiated !== undefined && typeof patch.isUserInitiated !== 'boolean') return false;
   if (patch.sourceChannel !== undefined && patch.sourceChannel !== null) {
@@ -786,6 +790,10 @@ function isCompactionBoundaryWithinEventLimits(boundary: ContextCompactionBounda
   }
   if (maps.some(map => Object.keys(map).some(key => !isIdentifier(key)))) return false;
   return boundary.previousSummaryMessageIds?.every(isIdentifier) ?? true;
+}
+
+export function isExecutionPeerId(value: unknown): value is string {
+  return isIdentifier(value) && value.trim() === value;
 }
 
 function isIdentifier(value: unknown): value is string {

@@ -259,7 +259,8 @@ async function collectDirectoryEntries(
     if (entries.length >= FILE_TOOL_LIMITS.listEntries) {
       throw new Error(`Directory entry count exceeds ${FILE_TOOL_LIMITS.listEntries}.`);
     }
-    const name = path.join(relativePath, entry.name);
+    // Tool results travel between operating systems; keep native paths for disk I/O only.
+    const name = path.join(relativePath, entry.name).split(path.sep).join('/');
     if (entry.isDirectory()) {
       entries.push({ name, type: 'dir' });
       if (recursive) {

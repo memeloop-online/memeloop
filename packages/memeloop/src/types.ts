@@ -366,6 +366,7 @@ export interface AgentInstanceLatestStatus {
  */
 export interface AgentInstanceMetadata {
   id: string;
+  executionPeerId?: string;
   agentDefId: string;
   name?: string;
   shortName?: string;

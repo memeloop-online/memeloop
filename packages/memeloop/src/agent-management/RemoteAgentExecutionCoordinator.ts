@@ -140,7 +140,7 @@ export interface RemoteAgentExecutionCoordinatorOptions {
   readonly retryRemote: RetryPort;
   readonly deleteLocal: DeletePort;
   readonly deleteRemote: DeletePort;
-  /** Called only after a successful remote mutation, never for local or failed work. */
+  /** Synchronize just this conversation before remote dispatch and after success. Reject incomplete syncs. */
   readonly syncConversation?: (
     peerId: string,
     conversationId: string,
@@ -535,6 +535,17 @@ export class RemoteAgentExecutionCoordinator {
       this.publish(conversationId, { generation, status: 'running', target, operation, provenance });
       try {
         controller.signal.throwIfAborted();
+        // A new host must see the original creation event and history before runTurn
+        // can create its own conflicting copy. Keep cancellation outside this queue.
+        if (target.kind === 'remote' && this.options.syncConversation) {
+          try {
+            await this.options.syncConversation(target.peerId, conversationId, { signal: controller.signal });
+          } catch {
+            controller.signal.throwIfAborted();
+            throw new RemoteAgentExecutionError('SYNC_FAILED', true);
+          }
+          controller.signal.throwIfAborted();
+        }
         const outcome = await invoke(controller.signal, admit);
         controller.signal.throwIfAborted();
         if (!operations.has(active) || generation !== this.currentGeneration(conversationId)) {

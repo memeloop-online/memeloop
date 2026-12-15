@@ -7,6 +7,7 @@ import { createDeviceIdentity, createSignedDevicePairingInvite } from '@memeloop
 import { AGENT_DEVICE_RPC_METHODS, encodeDevicePairingInvite, type TrustedDeviceRecord } from 'memeloop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { confirmInbound, startDaemonPairing } from '../daemonPairing.js';
 import { pairWithInviteFile } from '../pairingInviteFile.js';
 import { FileDeviceTrustStore } from '../trustStore.js';
 
@@ -96,7 +97,7 @@ describe('CLI signed-invite pairing E2E', () => {
     );
     expect(remoteTrustRecords.size).toBe(0);
 
-    await remote.acceptPairing(inbound!.sessionId);
+    await confirmInbound(remote, [inbound!], `accept ${localIdentity.peerId} ${evidence.confirmCode}`);
     expect(remoteTrustRecords.get(localIdentity.peerId)).toMatchObject({
       publicKeyMultibase: localIdentity.publicKeyMultibase,
       trustMode: 'local-pairing',
@@ -117,6 +118,27 @@ describe('CLI signed-invite pairing E2E', () => {
       from: 'cli',
       method: AGENT_DEVICE_RPC_METHODS.getDefinitions,
     });
+    await local.stop();
+    const restarted = new Libp2pDeviceNetworkService({
+      identity: localIdentity,
+      trustStore: new FileDeviceTrustStore(localTrustPath),
+      enableMdns: false,
+      enableCircuitRelay: false,
+      listen: { addresses: [] },
+      rpcHandler: async ({ method }) => ({ from: 'restarted-cli', method }),
+    });
+    services.push(restarted);
+    await restarted.start();
+    const records = await localTrustStore.loadTrustedDevices();
+    const stopReconnect = startDaemonPairing(restarted, () => records, false);
+    try {
+      await vi.waitFor(async () => {
+        expect(await remote.sendRpc(localIdentity.peerId, AGENT_DEVICE_RPC_METHODS.getDefinitions, {}))
+          .toMatchObject({ from: 'restarted-cli' });
+      }, { timeout: 5_000 });
+    } finally {
+      stopReconnect();
+    }
   }, 30_000);
 
   it('rejects an oversized invite before parsing or dialing', async () => {

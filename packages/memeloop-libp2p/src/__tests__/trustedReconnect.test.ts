@@ -4,6 +4,43 @@ import { expect, it, vi } from 'vitest';
 import { createBrowserLibp2p } from '../browserLibp2pFactory.js';
 import { createDeviceIdentity, type Libp2pNodeFactoryOptions, PortableLibp2pDeviceNetworkService } from '../portableLibp2pDeviceNetworkService.js';
 
+it('permits paired browser WS routes, stops on cancellation and releases permission on unpair', async () => {
+  const local = await createDeviceIdentity('mobile', 'phone');
+  const remote = await createDeviceIdentity('desktop', 'desktop');
+  const helper = await createDeviceIdentity('cli', 'helper');
+  const ws = `/ip4/100.64.1.5/tcp/41001/ws/p2p/${remote.peerId}`;
+  const circuit = `/p2p/${helper.peerId}/p2p-circuit/p2p/${remote.peerId}`;
+  let node!: Libp2p;
+  let options!: Libp2pNodeFactoryOptions;
+  const service = new PortableLibp2pDeviceNetworkService({
+    identity: local,
+    trustedDevices: [{ ...remote, trustMode: 'local-pairing', multiaddrs: [ws, circuit] }, { ...helper, trustMode: 'local-pairing' }],
+    nodeFactory: async input => {
+      options = input;
+      node = await createBrowserLibp2p(input);
+      return node;
+    },
+  });
+  try {
+    await service.start();
+    const controller = new AbortController();
+    const dial = vi.spyOn(node, 'dialProtocol').mockImplementation(async (target, _protocol, dialOptions) => {
+      expect(Array.isArray(target) && target.map(address => address.toString())).toEqual([ws]);
+      expect(options.isExplicitDialAddress!(ws)).toBe(true);
+      controller.abort(new Error('cancelled_route'));
+      dialOptions?.signal?.throwIfAborted();
+      throw new Error('expected_cancellation');
+    });
+    await expect(service.openStream(remote.peerId, '/memeloop/rpc/2.0.0', { signal: controller.signal })).rejects.toThrow('cancelled_route');
+    expect(dial).toHaveBeenCalledOnce();
+    await service.removeTrustedDevice(remote.peerId);
+    expect(options.isExplicitDialAddress!(ws)).toBe(false);
+  } finally {
+    vi.restoreAllMocks();
+    await service.stop();
+  }
+});
+
 it('restores trusted invite addresses into the real peer store before the first RPC, without authorizing unrelated bootstrap peers', async () => {
   const local = await createDeviceIdentity('mobile', 'phone');
   const desktop = await createDeviceIdentity('desktop', 'desktop');

@@ -48,7 +48,7 @@ function deferred<Result>() {
 }
 
 describe('RemoteAgentExecutionCoordinator', () => {
-  it('routes local and remote execution exactly once and syncs only successful remote work', async () => {
+  it('synchronizes only the selected remote conversation before dispatch and after success', async () => {
     const injected = ports();
     const coordinator = new RemoteAgentExecutionCoordinator(injected);
 
@@ -65,7 +65,7 @@ describe('RemoteAgentExecutionCoordinator', () => {
 
     expect(injected.executeLocal).toHaveBeenCalledTimes(1);
     expect(injected.executeRemote).toHaveBeenCalledTimes(1);
-    expect(injected.syncConversation).toHaveBeenCalledTimes(1);
+    expect(injected.syncConversation).toHaveBeenCalledTimes(2);
     expect(injected.syncConversation).toHaveBeenCalledWith(
       'peer-remote',
       'conversation-remote',
@@ -189,7 +189,30 @@ describe('RemoteAgentExecutionCoordinator', () => {
     expect(injected.executeLocal).not.toHaveBeenCalled();
   });
 
-  it('does not sync failed remote work and publishes a typed port failure', async () => {
+  it('awaits history on each host and never admits work after a failed preflight', async () => {
+    const pending = deferred<undefined>();
+    const syncConversation = vi.fn().mockImplementationOnce(() => pending.promise).mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('offline'));
+    const injected = ports({ syncConversation });
+    const coordinator = new RemoteAgentExecutionCoordinator(injected);
+    const request = { target: { kind: 'remote', peerId: 'first' } as const, provenance: provenance(), message: 'first' };
+    const run = coordinator.execute(request);
+    await vi.waitFor(() => {
+      expect(syncConversation).toHaveBeenCalledTimes(1);
+    });
+    expect(injected.executeRemote).not.toHaveBeenCalled();
+    pending.resolve(undefined);
+    await run;
+    const target = { kind: 'remote', peerId: 'second' } as const;
+    coordinator.switchTarget(request.provenance.conversationId, target);
+    await expect(coordinator.execute({ ...request, target, provenance: { ...provenance(), turnId: 'next', requestId: 'next' } }))
+      .rejects.toMatchObject({ code: 'SYNC_FAILED', retryable: true });
+    expect(syncConversation).toHaveBeenNthCalledWith(1, 'first', 'conversation-1', expect.anything());
+    expect(syncConversation).toHaveBeenNthCalledWith(2, 'first', 'conversation-1', expect.anything());
+    expect(syncConversation).toHaveBeenNthCalledWith(3, 'second', 'conversation-1', expect.anything());
+    expect(injected.executeRemote).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not post-sync failed remote work and publishes a typed port failure', async () => {
     const injected = ports({ executeRemote: vi.fn().mockRejectedValue(new Error('secret upstream body')) });
     const coordinator = new RemoteAgentExecutionCoordinator(injected);
 
@@ -198,7 +221,7 @@ describe('RemoteAgentExecutionCoordinator', () => {
       provenance: provenance(),
       message: 'run',
     })).rejects.toMatchObject({ code: 'PORT_FAILURE', retryable: true });
-    expect(injected.syncConversation).not.toHaveBeenCalled();
+    expect(injected.syncConversation).toHaveBeenCalledTimes(1);
     expect(coordinator.getSnapshot('conversation-1')).toMatchObject({
       status: 'failed',
       error: { code: 'PORT_FAILURE' },
@@ -207,7 +230,7 @@ describe('RemoteAgentExecutionCoordinator', () => {
   });
 
   it('reports post-success sync degradation without making execution retryable', async () => {
-    const injected = ports({ syncConversation: vi.fn().mockRejectedValue(new Error('offline')) });
+    const injected = ports({ syncConversation: vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error('offline')) });
     const coordinator = new RemoteAgentExecutionCoordinator(injected);
 
     await expect(coordinator.execute({
@@ -237,7 +260,7 @@ describe('RemoteAgentExecutionCoordinator', () => {
     expect(replay).toEqual(first);
     await expect(coordinator.retry(request)).resolves.toEqual(first);
     expect(injected.retryRemote).toHaveBeenCalledTimes(1);
-    expect(injected.syncConversation).toHaveBeenCalledTimes(1);
+    expect(injected.syncConversation).toHaveBeenCalledTimes(2);
 
     await expect(coordinator.retry({ ...request, sourceTurnId: 'different-old-turn' }))
       .rejects.toMatchObject({ code: 'REQUEST_ID_CONFLICT', retryable: false });
@@ -304,7 +327,7 @@ describe('RemoteAgentExecutionCoordinator', () => {
     expect(injected.retryRemote).not.toHaveBeenCalled();
     expect(injected.deleteRemote).toHaveBeenCalledTimes(1);
     expect(injected.deleteLocal).not.toHaveBeenCalled();
-    expect(injected.syncConversation).toHaveBeenCalledTimes(1);
+    expect(injected.syncConversation).toHaveBeenCalledTimes(2);
   });
 
   it('generates explicit provenance and validates remote PeerIds before dispatch', async () => {

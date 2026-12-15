@@ -1,0 +1,57 @@
+import type { PairingSession, TrustedDeviceRecord } from 'memeloop';
+import { expect, it, vi } from 'vitest';
+import { confirmInbound, startDaemonPairing } from '../daemonPairing.js';
+
+const session = {
+  direction: 'inbound',
+  status: 'pending',
+  sessionId: 's',
+  remotePeerId: 'peer',
+  confirmCode: '012345',
+  expiresAt: Date.now() + 60_000,
+} as PairingSession;
+
+function fakeNetwork() {
+  return {
+    observePairingSessions: vi.fn(() => vi.fn()),
+    listDevices: vi.fn().mockResolvedValue([]),
+    acceptPairing: vi.fn(),
+    rejectPairing: vi.fn(),
+    connectLocalPairedDevice: vi.fn().mockResolvedValue({}),
+  };
+}
+
+it('requires one matching live inbound request, including the leading zero in its code', async () => {
+  const network = fakeNetwork();
+  for (const line of ['accept peer 12345', 'accept other 012345', 'accept peer 012345 extra']) {
+    await expect(confirmInbound(network, [session], line)).rejects.toThrow();
+  }
+  await expect(confirmInbound(network, [session, session], 'accept peer 012345')).rejects.toThrow();
+  await expect(confirmInbound(network, [{ ...session, expiresAt: 0 }], 'accept peer 012345')).rejects.toThrow();
+  expect(network.acceptPairing).not.toHaveBeenCalled();
+  await confirmInbound(network, [session], 'accept peer 012345');
+  expect(network.acceptPairing).toHaveBeenCalledWith('s');
+});
+
+it('redials only offline local pairings with matching addresses and stops retrying on shutdown', async () => {
+  vi.useFakeTimers();
+  const network = fakeNetwork();
+  const address = '/ip4/127.0.0.1/tcp/123/ws/p2p/peer';
+  const record = { peerId: 'peer', trustMode: 'local-pairing', multiaddrs: [address, `${address}2`] } as TrustedDeviceRecord;
+  const stop = startDaemonPairing(network, () => [record, { ...record, revokedAt: 10 }, { ...record, trustMode: 'cloud-account' }], false);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(network.connectLocalPairedDevice).toHaveBeenCalledWith('peer', expect.objectContaining({ multiaddrs: [address] }));
+    network.listDevices.mockResolvedValue([{ peerId: 'peer', reachability: { state: 'online' } }]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    network.listDevices.mockResolvedValue([]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    stop();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(network.connectLocalPairedDevice).toHaveBeenCalledTimes(2);
+    expect(network.acceptPairing).not.toHaveBeenCalled();
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});

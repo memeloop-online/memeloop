@@ -123,6 +123,7 @@ interface ConversationRow {
   sourceChannelJson: string | null;
   avatarJson?: string | null;
   shortNameJson?: string | null;
+  executionPeerIdJson?: string | null;
   instanceDeltaBytes?: number | null;
   sourceChannelBytes?: number | null;
 }
@@ -472,6 +473,8 @@ const CONVERSATION_COLUMNS = `
   messageCount, originNodeId, originClock, definitionId,
   (SELECT avatar.valueJson FROM conversation_metadata_fields AS avatar
    WHERE avatar.conversationId = conversations.conversationId AND avatar.field = 'avatar') AS avatarJson,
+  (SELECT host.valueJson FROM conversation_metadata_fields AS host
+   WHERE host.conversationId = conversations.conversationId AND host.field = 'executionPeerId') AS executionPeerIdJson,
   (SELECT identity.valueJson FROM conversation_metadata_fields AS identity
    WHERE identity.conversationId = conversations.conversationId AND identity.field = 'shortName') AS shortNameJson,
   CASE WHEN length(CAST(instanceDeltaJson AS BLOB)) <= ${MAX_CONVERSATION_METADATA_JSON_BYTES}
@@ -1013,6 +1016,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       conversationId: row.conversationId,
       title: row.title,
       ...(row.shortNameJson ? { shortName: JSON.parse(row.shortNameJson) as string } : {}),
+      ...(row.executionPeerIdJson ? { executionPeerId: JSON.parse(row.executionPeerIdJson) as string } : {}),
       ...(row.avatarJson ? { avatar: JSON.parse(row.avatarJson) as ConversationMeta['avatar'] } : {}),
       lastMessagePreview: row.lastMessagePreview,
       lastMessageTimestamp: row.lastMessageTimestamp,
@@ -3823,6 +3827,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         timestamp: now,
         patch: {
           definitionId: parent.definitionId,
+          ...(parent.executionPeerId === undefined ? {} : { executionPeerId: parent.executionPeerId }),
           title: parent.title,
           ...(parent.avatar === undefined ? {} : { avatar: parent.avatar }),
           ...(parent.instanceDelta === undefined ? {} : { instanceDelta: parent.instanceDelta }),

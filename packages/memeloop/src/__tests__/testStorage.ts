@@ -61,6 +61,7 @@ export function createTestStorage(
         originClock: Math.max(previous?.originClock ?? 0, event.lamportClock),
         definitionId: previous?.definitionId ?? '',
         instanceDelta: previous?.instanceDelta,
+        executionPeerId: previous?.executionPeerId,
         ...(previous?.avatar === undefined ? {} : { avatar: previous.avatar }),
         isUserInitiated: previous?.isUserInitiated ?? message.role === 'user',
         sourceChannel: previous?.sourceChannel,
@@ -83,6 +84,7 @@ export function createTestStorage(
         originClock: Math.max(previous?.originClock ?? 0, event.lamportClock),
         definitionId: event.patch.definitionId ?? previous?.definitionId ?? '',
         instanceDelta: event.patch.instanceDelta ?? previous?.instanceDelta,
+        executionPeerId: event.patch.executionPeerId ?? previous?.executionPeerId,
         isUserInitiated: event.patch.isUserInitiated ?? previous?.isUserInitiated ?? false,
         sourceChannel,
       });

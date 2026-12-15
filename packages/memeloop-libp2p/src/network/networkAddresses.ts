@@ -1,6 +1,28 @@
 import { peerIdFromString } from '@libp2p/peer-id';
+import { isLoopback } from '@libp2p/utils';
 import { type Multiaddr, multiaddr } from '@multiformats/multiaddr';
+import type { TrustedDeviceRecord } from 'memeloop/device-network/portable';
 import { CLOUD_DIRECTORY_MAX_ADDRESS_LENGTH, CLOUD_DIRECTORY_MAX_ADDRESSES, PAIRING_MAX_MULTIADDR_LENGTH, PAIRING_MAX_MULTIADDRS } from './protocolConstants.js';
+
+/** Bootstrap only direct, peer-bound endpoints. Circuit reservations are renewed live. */
+export function pairedBootstrapAddresses(records: readonly TrustedDeviceRecord[]): string[] {
+  const addresses = new Set<string>();
+  for (const record of records) {
+    if (record.trustMode !== 'local-pairing' || record.revokedAt !== undefined || !Array.isArray(record.multiaddrs)) continue;
+    for (const value of record.multiaddrs) {
+      try {
+        const address = multiaddr(strictPairingMultiaddrs(record.peerId, [value])[0]);
+        const [host, transport] = address.getComponents();
+        if (transport?.name !== 'tcp' || Number(transport.value) <= 0 || Number(transport.value) > 65_535) continue;
+        if (isLoopback(address) || host.value === '0.0.0.0' || host.value === '::' || address.toString().includes('/p2p-circuit')) continue;
+        addresses.add(address.toString());
+      } catch {
+        // Keep the other saved routes when one address can no longer be parsed.
+      }
+    }
+  }
+  return [...addresses];
+}
 
 export function strictMultiaddrs(addresses: unknown): string[] | undefined {
   if (!Array.isArray(addresses)) return undefined;

@@ -2206,6 +2206,7 @@ function assertAgentDefinition(value: unknown, field: string): void {
 function assertConversationMeta(value: unknown, field: string): asserts value is ConversationMeta {
   const record = asRecord(value, field);
   assertIdentifier(record.conversationId, `${field}.conversationId`);
+  if (record.executionPeerId !== undefined) assertIdentifier(record.executionPeerId, `${field}.executionPeerId`);
   if (
     typeof record.title !== 'string' || record.title.length > 512 ||
     (record.shortName !== undefined && (typeof record.shortName !== 'string' || record.shortName.length > 256)) ||

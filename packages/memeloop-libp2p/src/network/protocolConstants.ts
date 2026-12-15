@@ -1,6 +1,7 @@
 import type { MemeLoopProtocol } from 'memeloop/device-network/portable';
 
 export const PAIRING_PROTOCOL: MemeLoopProtocol = '/memeloop/pairing/2.0.0';
+export const INTRODUCTION_PROTOCOL = '/memeloop/introductions/1.0.0';
 
 export const RPC_PROTOCOL: MemeLoopProtocol = '/memeloop/rpc/2.0.0';
 
@@ -78,6 +79,8 @@ export const RELAY_ADMISSION_DIAL_TIMEOUT_MS = PAIRING_IDLE_TIMEOUT_MS;
 export const RELAY_ADMISSION_DIAL_MAX_ATTEMPTS = 3;
 
 export const BOOTSTRAP_DIAL_TIMEOUT_MS = PAIRING_IDLE_TIMEOUT_MS;
+
+export const ROUTE_DIAL_TIMEOUT_MS = 3_000;
 
 export const RPC_MESSAGE_MAX_BYTES = LIBP2P_DEVICE_NETWORK_FRAME_LIMITS.rpc.maxPayloadBytes;
 
