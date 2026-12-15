@@ -64,56 +64,32 @@ node and run `memeloop start` separately.
 
 The CLI reads YAML configuration files (e.g. `memeloop-cli.yaml`) for node identity, relay endpoints, and profile selection.
 
-Both the historic model map and a richer model array are supported. The array
-form allows each model behind one OpenAI-compatible gateway to select its wire
-API and default request settings independently:
+Configure each provider as a credential-free account with an array of model
+routes. `modelId` is the local name used by agents; `wireModelId` is the model
+name sent to the gateway. Replace the example URL and wire model names with
+values supported by your gateway:
 
 ```yaml
 name: remote-test-node
 providers:
-  - name: cpa
-    baseUrl: https://cpa.example.invalid
-    apiKey: ${env:CPA_API_KEY}
+  - providerId: gateway
+    providerType: openai-compatible
+    baseUrl: https://gateway.example.invalid/v1
+    secretRef: provider-config/gateway/api-key
     models:
-      - id: westlake/deepseek
-        name: DeepSeek V4 Flash
+      - modelId: chat
+        wireModelId: example-chat
         apiMode: chat-completions
-        maxInputTokens: 1000000
-        maxOutputTokens: 32768
-        toolCalling: true
-        vision: false
-        thinking: true
-        supportsReasoningEffort: [minimal, low, medium, high]
-        reasoningEffortFormat: chat-completions
-      - id: kimi-k3-256k
-        name: Kimi K3 256K
-        apiMode: chat-completions
-        limit: { context: 262144, output: 131072 }
-        modelOptions: { top_p: 0.95 }
-        toolCalling: true
-        vision: true
-        thinking: true
-      - id: gpt-5.6-luna
-        name: GPT-5.6 Luna
+      - modelId: reasoning
+        wireModelId: example-reasoning
         apiMode: responses
-        maxInputTokens: 1050000
-        maxOutputTokens: 128000
-        toolCalling: true
-        vision: true
-        thinking: true
-      - id: gpt-5.6-sol
-        name: GPT-5.6 Sol
-        apiMode: responses
-        maxInputTokens: 1050000
-        maxOutputTokens: 128000
-        toolCalling: true
-        vision: true
-        thinking: true
+defaultModelConfig:
+  providerId: gateway
+  modelId: chat
 ```
 
-Prefer `memeloop config` for entering credentials into the mode-`0600` auth
-store. Environment interpolation is useful for an ephemeral test node; never
-commit the resolved key.
+Run `memeloop config` in the configuration directory to store credentials
+separately from YAML. Provider entries do not accept `name` or `apiKey`.
 
 ### Pair a LAN node with a Desktop invite
 

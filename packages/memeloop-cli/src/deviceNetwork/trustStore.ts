@@ -63,9 +63,7 @@ function writeTrustedDevices(filePath: string, records: TrustedDeviceRecord[]): 
 }
 
 export class FileDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
-  constructor(filePath: string);
-  /** @deprecated For shared-file SDK clients only. Pass deviceTrustStorePath(peerId) for new identities. */
-  constructor(filePath?: string);
+  /** The default preserves the shared-file SDK API. Daemons pass deviceTrustStorePath(peerId, mode). */
   constructor(private readonly filePath = getDefaultDeviceTrustStorePath()) {}
 
   public async loadTrustedDevices(): Promise<TrustedDeviceRecord[]> {
