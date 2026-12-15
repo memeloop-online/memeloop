@@ -3,8 +3,10 @@ import http from 'node:http';
 // ─── Types ──────────────────────────────────────────────────────────────
 
 export interface MockRule {
-  /** Assistant content to return for this call. */
+  /** Assistant content, or the JSON arguments when returning a native tool call. */
   response: string;
+  /** Return a native function call rather than assistant text. */
+  toolCall?: { id: string; name: string };
   /** Whether to simulate streaming via SSE chunks (default false). */
   stream?: boolean;
   /** Optional: split response into multiple SSE chunks via this separator. */
@@ -15,6 +17,8 @@ export interface StartedMockOpenAI {
   server: http.Server;
   port: number;
   baseUrl: string;
+  /** Raw chat completion bodies in arrival order. */
+  readonly requestBodies: readonly string[];
   /** Replace all rules. Does NOT reset call count. */
   setRules(rules: MockRule[]): void;
   /** Append additional rules to the end. */
@@ -30,6 +34,7 @@ export interface StartedMockOpenAI {
 export async function startMockOpenAI(rules: MockRule[]): Promise<StartedMockOpenAI> {
   let currentRules: MockRule[] = [...rules];
   let callIndex = 0;
+  const requestBodies: string[] = [];
 
   const server = http.createServer((request, response) => {
     const url = request.url ?? '/';
@@ -59,6 +64,7 @@ export async function startMockOpenAI(rules: MockRule[]): Promise<StartedMockOpe
         body += d.toString();
       });
       request.on('end', () => {
+        requestBodies.push(body);
         const ruleIndex = Math.min(callIndex, currentRules.length - 1);
         const rule = currentRules[ruleIndex];
         callIndex += 1;
@@ -92,7 +98,7 @@ export async function startMockOpenAI(rules: MockRule[]): Promise<StartedMockOpe
           const completionId = `chatcmpl_mock_${callIndex}`;
 
           const writeChunk = (
-            delta: Record<string, string | null>,
+            delta: Record<string, unknown>,
             finishReason: string | null = null,
           ) => {
             if (response.writableEnded) return;
@@ -109,11 +115,19 @@ export async function startMockOpenAI(rules: MockRule[]): Promise<StartedMockOpe
           // 1) role chunk
           writeChunk({ role: 'assistant', content: null });
           // 2) content chunks
-          for (const chunk of chunks) {
-            writeChunk({ content: chunk });
+          const tool = rule.toolCall;
+          for (const [index, chunk] of chunks.entries()) {
+            if (tool) {
+              const call = index === 0
+                ? { index: 0, id: tool.id, type: 'function', function: { name: tool.name, arguments: chunk } }
+                : { index: 0, function: { arguments: chunk } };
+              writeChunk({ tool_calls: [call] });
+            } else {
+              writeChunk({ content: chunk });
+            }
           }
           // 3) final done chunk
-          writeChunk({}, 'stop');
+          writeChunk({}, tool ? 'tool_calls' : 'stop');
           response.write(`data: [DONE]\n\n`);
           response.end();
           return;
@@ -128,8 +142,14 @@ export async function startMockOpenAI(rules: MockRule[]): Promise<StartedMockOpe
           choices: [
             {
               index: 0,
-              message: { role: 'assistant', content: rule.response },
-              finish_reason: 'stop',
+              message: rule.toolCall
+                ? {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [{ id: rule.toolCall.id, type: 'function', function: { name: rule.toolCall.name, arguments: rule.response } }],
+                }
+                : { role: 'assistant', content: rule.response },
+              finish_reason: rule.toolCall ? 'tool_calls' : 'stop',
             },
           ],
           usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
@@ -161,6 +181,7 @@ export async function startMockOpenAI(rules: MockRule[]): Promise<StartedMockOpe
     server,
     port: address.port,
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    requestBodies,
     setRules(r: MockRule[]) {
       currentRules = [...r];
     },

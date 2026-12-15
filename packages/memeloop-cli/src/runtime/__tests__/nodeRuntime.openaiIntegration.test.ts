@@ -1,5 +1,6 @@
 import { createDeviceIdentity, Libp2pDeviceNetworkService } from '@memeloop/libp2p';
 import { Libp2pDeviceNetworkService as BrowserNetwork } from '@memeloop/libp2p/browser';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,16 +79,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
       dataDir,
       localNodeId: identity.peerId,
     });
-    const requests: string[] = [];
-    model.server.on('request', request => {
-      let body = '';
-      request.on('data', chunk => {
-        body += String(chunk);
-      });
-      request.on('end', () => {
-        requests.push(body);
-      });
-    });
+    const requests = model.requestBodies;
     const authorizer = new LocalTrustDeviceAuthorizer({ getTrustedDevice: id => server.getTrustedDevice(id) });
     const server: Libp2pDeviceNetworkService = new Libp2pDeviceNetworkService({
       identity,
@@ -296,6 +288,101 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         ),
       ).toBe(true);
     } finally {
+      await mock.stop();
+    }
+  }, INTEGRATION_TEST_TIMEOUT_MS);
+
+  it('keeps native tool calls, results, output budget and conversation cache key across the default gateway', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-oai-native-'));
+    dirs.push(dataDir);
+    const mock = await startMockOpenAI([
+      { toolCall: { id: 'call-1', name: 'e2eEcho' }, response: '{"text":<stream_split>"input-1"}' },
+      { toolCall: { id: 'call-2', name: 'e2eEcho' }, response: '{"text":<stream_split>"input-2"}' },
+      { response: 'finished native tools' },
+    ]);
+    const echo = vi.fn(async (args: Record<string, unknown>) => ({ echoed: `result-${String(args.text)}` }));
+    let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
+    try {
+      node = await createNodeRuntime({
+        config: {
+          providers: [{ ...configuredProvider(mock.baseUrl), models: [{ ...configuredModel.models[0], wireModelId: 'gpt-test' }] }],
+          agents: [{ id: 'echo-agent', name: 'Echo', description: 'Test native tools', systemPrompt: 'Use echo.', tools: ['e2eEcho'], version: '1' }],
+          defaultModelConfig: configuredModel.defaultModelConfig,
+          tools: { allowlist: ['e2eEcho'] },
+        },
+        dataDir,
+        modelGateway: { loopBudget: { maxOutputTokens: 321 } },
+        configureTools(registry) {
+          registry.registerTool('e2eEcho', echo, z.object({ text: z.string() }).strict());
+        },
+      });
+      expect(node.modelGateway).toBeDefined();
+      const { runtime, storage } = node;
+      const { conversationId } = await runtime.createAgent({ definitionId: 'echo-agent' });
+      const handle = await runtime.sendMessage({ conversationId, message: 'use echo twice' });
+      const status = await vi.waitUntil(async () => {
+        const current = await runtime.getRunStatus(handle.runId);
+        return current?.state === 'completed' || current?.state === 'failed' ? current : undefined;
+      }, { timeout: 10_000 });
+      const requests = mock.requestBodies.map(body => JSON.parse(body) as { messages: unknown[]; tools: unknown[]; max_tokens: number; prompt_cache_key: string });
+      const cacheKey = createHash('sha256').update(conversationId).digest('hex');
+      for (const request of requests) {
+        expect(request.max_tokens).toBe(321);
+        expect(request.prompt_cache_key).toBe(cacheKey);
+        expect(request.tools).toContainEqual(expect.objectContaining({
+          type: 'function',
+          function: expect.objectContaining({ name: 'e2eEcho', parameters: expect.objectContaining({ required: ['text'] }) }),
+        }));
+      }
+      expect(status.state).toBe('completed');
+      expect(requests).toHaveLength(3);
+      expect(echo).toHaveBeenCalledTimes(2);
+      for (const round of [1, 2]) {
+        expect(requests[round].messages).toContainEqual(expect.objectContaining({
+          role: 'tool',
+          tool_call_id: `call-${round}`,
+          content: expect.stringContaining(`result-input-${round}`),
+        }));
+      }
+      const messages = await readTestMessages(storage, conversationId);
+      expect(messages.filter(message => message.role === 'tool')).toHaveLength(2);
+      expect(messages.at(-1)?.content).toBe('finished native tools');
+    } finally {
+      await node?.stop();
+      await mock.stop();
+    }
+  }, INTEGRATION_TEST_TIMEOUT_MS);
+
+  it('preserves non-streaming structured output through the default gateway', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-oai-structured-'));
+    dirs.push(dataDir);
+    const mock = await startMockOpenAI([{ response: '{"answer":"verified"}' }]);
+    let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
+    try {
+      node = await createNodeRuntime({
+        config: { providers: [configuredProvider(mock.baseUrl)], defaultModelConfig: configuredModel.defaultModelConfig },
+        dataDir,
+      });
+      const stream = await node.context.llmProvider.chat({
+        providerId: 'oai',
+        logicalModelId: 'test-model',
+        wireModelId: 'test-model',
+        apiMode: 'chat-completions',
+        messages: [{ role: 'user', content: 'Return an answer as JSON.' }],
+        stream: false,
+        output: { type: 'json', schema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] } },
+      });
+      if (typeof stream !== 'object' || !(Symbol.asyncIterator in stream)) throw new Error('expected gateway stream');
+      const parts = [];
+      for await (const part of stream) parts.push(part);
+      expect(mock.requestBodies).toHaveLength(1);
+      const request = JSON.parse(mock.requestBodies[0]) as { stream?: boolean; response_format?: unknown };
+      expect(request.stream).not.toBe(true);
+      expect(request.response_format).toBeDefined();
+      expect(parts).toContainEqual({ type: 'structured-output', output: { answer: 'verified' } });
+      expect(parts.at(-1)).toMatchObject({ type: 'finish', finishReason: 'stop' });
+    } finally {
+      await node?.stop();
       await mock.stop();
     }
   }, INTEGRATION_TEST_TIMEOUT_MS);
