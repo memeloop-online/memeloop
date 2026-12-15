@@ -1,5 +1,5 @@
 import { assertPortableLlmRequest, type PortableLlmMessage, type PortableLlmRequest } from '../../llm/request.js';
-import type { PortableLlmStreamPart } from '../../llm/response.js';
+import { type PortableLlmStreamPart, PortableLlmStreamProtocolError } from '../../llm/response.js';
 import type { ILLMProvider } from '../../types.js';
 
 import { OrchestrationError } from '../errors.js';
@@ -50,7 +50,27 @@ export interface ModelGenerateMessage {
   content: PortableLlmMessage['content'];
 }
 
-export interface ModelGenerateRequest {
+type GenerationOptions = Omit<PortableLlmRequest, 'providerId' | 'logicalModelId' | 'wireModelId' | 'apiMode' | 'messages'>;
+
+/** Both sides use the same generation options, while the driver owns the provider route. */
+export function generationOptions(request: GenerationOptions): GenerationOptions {
+  const { conversationId, tools, toolChoice, output, stream, maxOutputTokens, temperature, topP, reasoningEffort, providerOptions, signal } = request;
+  return {
+    ...(conversationId === undefined ? {} : { conversationId }),
+    ...(tools === undefined ? {} : { tools }),
+    ...(toolChoice === undefined ? {} : { toolChoice }),
+    ...(output === undefined ? {} : { output }),
+    ...(stream === undefined ? {} : { stream }),
+    ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+    ...(temperature === undefined ? {} : { temperature }),
+    ...(topP === undefined ? {} : { topP }),
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+    ...(providerOptions === undefined ? {} : { providerOptions }),
+    ...(signal === undefined ? {} : { signal }),
+  };
+}
+
+export interface ModelGenerateRequest extends GenerationOptions {
   /** ModelCallRecord name; correlates the call and anchors idempotency. */
   callId: string;
   modelClassRef: {
@@ -61,22 +81,17 @@ export interface ModelGenerateRequest {
   /** Required digest from the ModelClass; drivers must not serve a mismatch. */
   modelDigest?: string;
   messages: ModelGenerateMessage[];
-  maxOutputTokens?: number;
-  temperature?: number;
-  topP?: number;
-  reasoningEffort?: PortableLlmRequest['reasoningEffort'];
-  providerOptions?: PortableLlmRequest['providerOptions'];
   inputClassification?: DataClassification;
-  signal?: AbortSignal;
 }
 
+type ModelUsage = Omit<Extract<PortableLlmStreamPart, { type: 'usage' }>, 'type'>;
+
 export interface ModelStreamChunk {
-  type: 'delta' | 'usage' | 'error' | 'done';
+  type: 'delta' | 'usage' | 'error' | 'done' | 'part';
   delta?: string;
-  usage?: {
-    inputTokens?: number;
-    outputTokens?: number;
-  };
+  part?: Exclude<PortableLlmStreamPart, { type: 'text-delta' | 'tool-result' | 'usage' | 'finish' }>;
+  finishReason?: string;
+  usage?: ModelUsage;
   error?: {
     code: string;
     message: string;
@@ -160,16 +175,7 @@ export function createModelProviderDriverFromLLMProvider(
         apiMode: route.apiMode,
         messages: request.messages as PortableLlmMessage[],
         stream: true,
-        ...(request.maxOutputTokens === undefined
-          ? {}
-          : { maxOutputTokens: request.maxOutputTokens }),
-        ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-        ...(request.topP === undefined ? {} : { topP: request.topP }),
-        ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }),
-        ...(request.providerOptions === undefined
-          ? {}
-          : { providerOptions: request.providerOptions }),
-        ...(request.signal === undefined ? {} : { signal: request.signal }),
+        ...generationOptions(request),
       } satisfies PortableLlmRequest;
     });
   const toDelta = options.toDelta ?? ((chunk: PortableLlmStreamPart) => chunk.type === 'text-delta' ? chunk.text : undefined);
@@ -199,27 +205,29 @@ export function createModelProviderDriverFromLLMProvider(
         const providerRequest = toProviderRequest({ ...request, signal: controller.signal });
         assertPortableLlmRequest(providerRequest);
         const output = await provider.chat(providerRequest);
-        if (output != null && typeof output === 'object' && Symbol.asyncIterator in output) {
-          for await (const chunk of output) {
-            if (controller.signal.aborted) {
-              yield {
-                type: 'error',
-                error: { code: 'CANCELLED', message: 'generate cancelled', retryable: false },
-              };
-              return;
-            }
-            const delta = toDelta(chunk);
-            if (delta !== undefined) {
-              yield { type: 'delta', delta };
-            }
+        const parts = typeof output === 'object' && Symbol.asyncIterator in output ? output : [output];
+        let finishReason: string | undefined;
+        for await (const chunk of parts) {
+          if (controller.signal.aborted) {
+            yield { type: 'error', error: { code: 'CANCELLED', message: 'generate cancelled', retryable: false } };
+            return;
           }
-        } else if (typeof output === 'string') {
-          yield { type: 'delta', delta: output };
-        } else {
-          const delta = toDelta(output);
-          if (delta !== undefined) yield { type: 'delta', delta };
+          if (typeof chunk === 'string') {
+            yield { type: 'delta', delta: chunk };
+          } else if (chunk.type === 'usage') {
+            const { type: _type, ...usage } = chunk;
+            yield { type: 'usage', usage };
+          } else if (chunk.type === 'finish') {
+            finishReason = chunk.finishReason;
+          } else if (chunk.type === 'tool-result') {
+            throw new PortableLlmStreamProtocolError('LLM_STREAM_UNEXPECTED_TOOL_RESULT');
+          } else {
+            const delta = toDelta(chunk);
+            if (delta !== undefined) yield { type: 'delta', delta };
+            else if (chunk.type !== 'text-delta') yield { type: 'part', part: chunk };
+          }
         }
-        yield { type: 'done' };
+        yield { type: 'done', ...(finishReason === undefined ? {} : { finishReason }) };
       } finally {
         request.signal?.removeEventListener('abort', onExternalAbort);
         inFlight.delete(request.callId);
