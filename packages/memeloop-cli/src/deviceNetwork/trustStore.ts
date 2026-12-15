@@ -63,9 +63,10 @@ function writeTrustedDevices(filePath: string, records: TrustedDeviceRecord[]): 
 }
 
 export class FileDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
-  constructor(private readonly filePath: string) {
-    if (!filePath) throw new Error('An explicit device trust store path is required');
-  }
+  constructor(filePath: string);
+  /** @deprecated For shared-file SDK clients only. Pass deviceTrustStorePath(peerId) for new identities. */
+  constructor(filePath?: string);
+  constructor(private readonly filePath = getDefaultDeviceTrustStorePath()) {}
 
   public async loadTrustedDevices(): Promise<TrustedDeviceRecord[]> {
     return readTrustedDevices(this.filePath);

@@ -63,6 +63,7 @@ describe('FileDeviceTrustStore Cloud snapshot CAS', () => {
     const legacy = getDefaultDeviceTrustStorePath();
     expect(legacy).toBe(path.join(home, '.memeloop', 'trusted-devices.json'));
     await new FileDeviceTrustStore(legacy).saveTrustedDevice(record('existing', 'local-pairing'));
+    expect(await new PublicFileDeviceTrustStore().loadTrustedDevices()).toEqual([record('existing', 'local-pairing')]);
     const originalBytes = fs.readFileSync(legacy);
     const custom = resolveWorkerModeConfig({ identityPath: path.join(home, 'custom.json') });
     const paths = [
@@ -83,17 +84,11 @@ describe('FileDeviceTrustStore Cloud snapshot CAS', () => {
     expect(fs.readFileSync(legacy)).toEqual(originalBytes);
   });
 
-  it('is available from the package public entry with its strict host type', () => {
-    const constructor: new(filePath: string) => CliCloudDirectorySnapshotTrustStore = PublicFileDeviceTrustStore;
-    expect(constructor).toBe(FileDeviceTrustStore);
-    expect(() => new PublicFileDeviceTrustStore('')).toThrow('explicit device trust store path');
-  });
-
   it('persists one fenced snapshot atomically and preserves it across restart', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cloud-trust-'));
     temporaryDirectories.push(directory);
     const filePath = path.join(directory, 'trusted-devices.json');
-    const store = new FileDeviceTrustStore(filePath);
+    const store: CliCloudDirectorySnapshotTrustStore = new PublicFileDeviceTrustStore(filePath);
     await store.saveTrustedDevice(record('local-peer', 'local-pairing'));
     let current = true;
 

@@ -166,9 +166,9 @@ Every identity, including the default ordinary daemon, uses
 identity at the same path starts with no pairings. The CLI leaves the old
 `~/.memeloop/trusted-devices.json` untouched and never imports it. After
 upgrading from shared trust, pair each device again using a fresh signed
-invitation, then verify the resulting PeerIds with `list`. SDK callers
-creating a store directly must now pass an explicit path, for example
-`new FileDeviceTrustStore(deviceTrustStorePath(identity.peerId))`.
+invitation, then verify the resulting PeerIds with `list`. SDK clients
+should use `new FileDeviceTrustStore(deviceTrustStorePath(identity.peerId))`.
+The deprecated zero-argument SDK constructor still opens the legacy shared file.
 
 For a worker behind NAT, use the outbound `--pair-with-invite-file` flow
 above with a reachable peer. The default TCP and WebSocket listeners use
