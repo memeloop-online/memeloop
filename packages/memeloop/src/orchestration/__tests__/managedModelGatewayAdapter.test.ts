@@ -95,7 +95,7 @@ function executor(): ModelGatewayExecutor {
   };
 }
 
-async function fixture(): Promise<{
+async function fixture(modelExecutor = executor()): Promise<{
   broker: ModelAccessHandleBroker;
   driver: ModelManagementDriver;
   records: ModelGatewayCallRecord[];
@@ -121,7 +121,7 @@ async function fixture(): Promise<{
   const records: ModelGatewayCallRecord[] = [];
   const gateway = createModelGateway({
     broker,
-    executor: executor(),
+    executor: modelExecutor,
     recorder: {
       recordCall: (record) => {
         records.push(record);
@@ -188,6 +188,16 @@ async function consume(
 }
 
 describe('managed ModelGateway adapter', () => {
+  it('reports a tool call on the text-only management API as an error', async () => {
+    const { driver, token } = await fixture({
+      async *generate() {
+        yield { type: 'part', part: { type: 'tool-call', toolName: 'search', toolCallId: 'a', input: {} } };
+      },
+    });
+    const chunks = await consume(driver.generate(request('model.generate', modelPayload(), token)));
+    expect(chunks.at(-1)).toMatchObject({ type: 'error', error: { code: 'INVALID' } });
+  });
+
   it('uses a real signed gateway handle and produces auditable, replayable calls', async () => {
     const { driver, records, token } = await fixture();
     const generate = request('model.generate', modelPayload(), token);

@@ -10,7 +10,7 @@ import {
   type ModelGatewayExecutor,
   type ModelGatewayGenerateRequest,
 } from '../drivers/modelGateway.js';
-import type { ModelGenerateRequest, ModelStreamChunk } from '../drivers/modelProviderDriver.js';
+import { createModelProviderDriverFromLLMProvider, type ModelGenerateRequest, type ModelStreamChunk } from '../drivers/modelProviderDriver.js';
 import { createInMemoryModelAccessHandleBroker, type IssueModelAccessHandleRequest, type ModelAccessHandleBroker, type ModelHandleSigner } from '../security/modelAccessHandle.js';
 
 const fakeSigner: ModelHandleSigner = {
@@ -401,6 +401,58 @@ describe('createGatewayMediatedLLMProvider (24.35 loop routing)', () => {
     }
     return text;
   }
+
+  it('preserves the conversation, tool stream and cache usage through the real driver and charges its budget', async () => {
+    const broker = makeBroker();
+    const records: ModelGatewayCallRecord[] = [];
+    const route = { providerId: 'test', logicalModelId: 'chat', wireModelId: 'wire', apiMode: 'responses' as const };
+    const request: PortableLlmRequest = {
+      ...route,
+      conversationId: 'sticky-session',
+      messages: [{ role: 'user', content: 'search' }],
+      tools: [{ name: 'search', inputSchema: { type: 'object' } }],
+      toolChoice: { type: 'tool', toolName: 'search' },
+      maxOutputTokens: 500,
+    };
+    const parts: PortableLlmStreamPart[] = [
+      { type: 'reasoning-delta', id: 'r', text: 'searching' },
+      { type: 'tool-input-start', toolName: 'search', toolCallId: 'a' },
+      { type: 'tool-input-delta', toolCallId: 'a', delta: '{}' },
+      { type: 'tool-input-end', toolCallId: 'a' },
+      { type: 'tool-call', toolCallId: 'a', toolName: 'search', input: {} },
+      { type: 'usage', inputTokens: 100, outputTokens: 10, cachedInputTokens: 95, reasoningTokens: 2, totalTokens: 110 },
+      { type: 'finish', finishReason: 'tool-calls' },
+    ];
+    const chat = vi.fn(async function*() {
+      yield* parts;
+    });
+    const executor = createModelProviderDriverFromLLMProvider({ name: 'test', chat }, {
+      models: [],
+      routes: [{ ...route, modelClassName: MODEL_REF.name }],
+    });
+    const gateway = createModelGateway({
+      broker,
+      executor,
+      recorder: {
+        recordCall: record => {
+          records.push(record);
+        },
+      },
+    });
+    async function run(maxOutputTokens: number) {
+      const provider = createGatewayMediatedLLMProvider({ broker, gateway, modelClassRef: MODEL_REF, budget: { maxOutputTokens } });
+      const stream = await provider.chat(request);
+      if (!isAsyncParts(stream)) throw new Error('Expected a stream');
+      const result: PortableLlmStreamPart[] = [];
+      for await (const part of stream) result.push(part);
+      return result;
+    }
+    await expect(run(20)).resolves.toEqual(parts);
+    expect(chat).toHaveBeenCalledWith({ ...request, maxOutputTokens: 20, stream: true, signal: expect.any(AbortSignal) });
+    await expect(run(9)).rejects.toMatchObject({ code: 'EXHAUSTED' });
+    expect(records.map(record => record.status.phase)).toEqual(['Completed', 'Failed']);
+    expect(records[0].status.usage).toMatchObject({ inputTokens: 100, outputTokens: 10 });
+  });
 
   it('issues a per-call handle, streams deltas, and revokes the handle at call end', async () => {
     const broker = makeBroker();

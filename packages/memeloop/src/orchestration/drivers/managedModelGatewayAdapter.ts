@@ -442,6 +442,12 @@ export function createManagedModelGatewayAdapter(
             const delta: ManagedModelChunk = { type: 'delta', delta: chunk.delta };
             record.chunks.push(delta);
             yield structuredClone(delta);
+          } else if (chunk.type === 'part' && (chunk.part?.type === 'tool-call' || chunk.part?.type === 'structured-output')) {
+            throw new OrchestrationError({
+              code: 'INVALID',
+              message: `Managed text generation received ${chunk.part.type}`,
+              retryable: false,
+            });
           } else if (chunk.type === 'error') {
             const existingCancellation = record.chunks.at(-1);
             if (

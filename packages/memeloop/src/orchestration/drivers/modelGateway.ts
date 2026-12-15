@@ -6,7 +6,7 @@ import type { ModelCallRecordSpec, ModelCallRecordStatus } from '../resources.js
 import type { ModelClassSpec } from '../resources.js';
 import type { ModelAccessHandleBroker, ModelAccessHandleClaims } from '../security/modelAccessHandle.js';
 import type { ModelProviderHealth } from './modelProviderDriver.js';
-import type { ModelGenerateRequest, ModelStreamChunk } from './modelProviderDriver.js';
+import { generationOptions, type ModelGenerateRequest, type ModelStreamChunk } from './modelProviderDriver.js';
 
 /**
  * ModelGateway (plan §12, §21.3): the trusted model path.
@@ -223,6 +223,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
 
     let inputTokens = 0;
     let outputTokens = 0;
+    let usage: ModelStreamChunk['usage'];
     let phase: ModelCallRecordStatus['phase'] = 'Completed';
     let failure: OrchestrationErrorData | undefined;
 
@@ -230,6 +231,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
       for await (const chunk of options.executor.generate(effectiveRequest)) {
         if (chunk.type === 'usage') {
           // Usage chunks are cumulative; take the max to tolerate duplicates.
+          usage = { ...usage, ...chunk.usage };
           inputTokens = Math.max(inputTokens, chunk.usage?.inputTokens ?? 0);
           outputTokens = Math.max(outputTokens, chunk.usage?.outputTokens ?? 0);
           const cost = (inputTokens + outputTokens) * costPerToken;
@@ -252,6 +254,10 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
         if (chunk.type === 'error') {
           phase = chunk.error?.code === 'CANCELLED' ? 'Cancelled' : 'Failed';
           failure = chunk.error as OrchestrationErrorData;
+        }
+        if (chunk.type === 'done' && usage) {
+          yield { ...chunk, usage: { ...usage, inputTokens, outputTokens } };
+          continue;
         }
         yield chunk;
       }
@@ -374,6 +380,7 @@ export function createGatewayMediatedLLMProvider(options: GatewayBackedProviderO
       sequence += 1;
       const conversationId = request.conversationId ?? 'anonymous';
       const callId = options.callIdForRequest?.(request, sequence) ?? `chat-${conversationId}-${sequence}`;
+      const textId = `gateway-${sequence}`;
       const messages = request.messages as ModelGenerateMessage[];
       const runReference = options.runRefForRequest?.(request) ?? options.runRef;
 
@@ -395,28 +402,25 @@ export function createGatewayMediatedLLMProvider(options: GatewayBackedProviderO
           ...(options.handleTtlMs !== undefined ? { ttlMs: options.handleTtlMs } : {}),
         });
         try {
+          let finishReason = 'stop';
           for await (
             const chunk of options.gateway.generate({
               callId,
               modelClassRef: selectedModel.modelClassRef,
               ...(selectedModel.modelDigest !== undefined ? { modelDigest: selectedModel.modelDigest } : {}),
               messages,
-              ...(request.maxOutputTokens === undefined
-                ? {}
-                : { maxOutputTokens: request.maxOutputTokens }),
-              ...(request.temperature === undefined ? {} : { temperature: request.temperature }),
-              ...(request.topP === undefined ? {} : { topP: request.topP }),
-              ...(request.reasoningEffort === undefined ? {} : { reasoningEffort: request.reasoningEffort }),
-              ...(request.providerOptions === undefined
-                ? {}
-                : { providerOptions: request.providerOptions }),
+              ...generationOptions(request),
               accessHandle: handle.token,
               ...(options.workerKey !== undefined ? { workerKey: options.workerKey } : {}),
-              ...(request.signal === undefined ? {} : { signal: request.signal }),
             })
           ) {
             if (chunk.type === 'delta' && chunk.delta !== undefined) {
-              yield { type: 'text-delta', id: `gateway-${sequence}`, text: chunk.delta };
+              yield { type: 'text-delta', id: textId, text: chunk.delta };
+            } else if (chunk.type === 'part' && chunk.part) {
+              yield chunk.part;
+            } else if (chunk.type === 'done') {
+              if (chunk.usage) yield { type: 'usage', ...chunk.usage };
+              finishReason = chunk.finishReason ?? 'stop';
             } else if (chunk.type === 'error') {
               throw new OrchestrationError(
                 (chunk.error as OrchestrationErrorData | undefined) ?? {
@@ -427,7 +431,7 @@ export function createGatewayMediatedLLMProvider(options: GatewayBackedProviderO
               );
             }
           }
-          yield { type: 'finish', finishReason: 'stop' };
+          yield { type: 'finish', finishReason };
         } finally {
           // §12.1 step 6: the handle dies with the call.
           options.broker.revokeModelAccessHandle(handle.claims.handleId);
