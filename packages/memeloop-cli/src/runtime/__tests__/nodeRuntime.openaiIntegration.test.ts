@@ -1,11 +1,21 @@
+import { createDeviceIdentity, Libp2pDeviceNetworkService } from '@memeloop/libp2p';
+import { Libp2pDeviceNetworkService as BrowserNetwork } from '@memeloop/libp2p/browser';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { type ChatMessage, MAX_CONVERSATION_MESSAGE_WINDOW_BYTES, MAX_CONVERSATION_MESSAGE_WINDOW_SIZE } from 'memeloop';
+import {
+  AGENT_DEVICE_RPC_METHODS,
+  type ChatMessage,
+  createAgentRuntimeDeviceRpcHandler,
+  LocalTrustDeviceAuthorizer,
+  MAX_CONVERSATION_MESSAGE_WINDOW_BYTES,
+  MAX_CONVERSATION_MESSAGE_WINDOW_SIZE,
+} from 'memeloop';
 
+import { authorizeAgentRuntimeRpcWithDeviceAuthorizer } from '../../deviceNetwork/authorizer.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
 import { startMockOpenAI } from '../../testing/mockOpenAI.js';
 import { createNodeRuntime } from '../nodeRuntime.js';
@@ -57,6 +67,96 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     }
     dirs.length = 0;
   });
+
+  it('runs two clients on one CLI host and syncs the original conversation and both replies', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-host-'));
+    dirs.push(dataDir);
+    const model = await startMockOpenAI([{ response: 'first reply' }, { response: 'second reply' }]);
+    const identity = await createDeviceIdentity('cli', 'execution host');
+    const host = await createNodeRuntime({
+      config: { providers: [configuredProvider(model.baseUrl)], defaultModelConfig: configuredModel.defaultModelConfig },
+      dataDir,
+      localNodeId: identity.peerId,
+    });
+    const requests: string[] = [];
+    model.server.on('request', request => {
+      let body = '';
+      request.on('data', chunk => {
+        body += String(chunk);
+      });
+      request.on('end', () => {
+        requests.push(body);
+      });
+    });
+    const authorizer = new LocalTrustDeviceAuthorizer({ getTrustedDevice: id => server.getTrustedDevice(id) });
+    const server: Libp2pDeviceNetworkService = new Libp2pDeviceNetworkService({
+      identity,
+      enableMdns: false,
+      listen: { addresses: ['/ip4/127.0.0.1/tcp/0/ws'] },
+      syncStorage: host.storage,
+      rpcHandler: createAgentRuntimeDeviceRpcHandler({
+        runtime: host.runtime,
+        storage: host.storage as Parameters<typeof createAgentRuntimeDeviceRpcHandler>[0]['storage'],
+        localNodeId: identity.peerId,
+        scheduledTaskHandler: vi.fn(),
+        authorize: authorizeAgentRuntimeRpcWithDeviceAuthorizer(authorizer),
+      }),
+    });
+    const conversationId = 'handoff';
+    const definitionId = 'memeloop:general-assistant';
+    try {
+      await server.start();
+      for (const platform of ['desktop', 'mobile'] as const) {
+        const clientId = await createDeviceIdentity(platform, platform);
+        const storage = new SQLiteAgentStorage({ filename: path.join(dataDir, `${platform}.sqlite`) });
+        const Network = platform === 'mobile' ? BrowserNetwork : Libp2pDeviceNetworkService;
+        const client = new Network({ identity: clientId, syncStorage: storage, enableMdns: false, listen: { addresses: [] } });
+        const sync = () => client.syncWithDevice(identity.peerId, { conversationIds: [conversationId] });
+        try {
+          await client.start();
+          const session = await client.requestLocalPairing(identity.peerId, { multiaddrs: server.getMultiaddrs() });
+          await server.acceptPairing(session.sessionId);
+          await client.acceptPairing(session.sessionId);
+          if (platform === 'desktop') {
+            await storage.appendLocalEvent({
+              kind: 'metadataPatch',
+              eventId: `metadata:create:${conversationId}`,
+              conversationId,
+              originNodeId: clientId.peerId,
+              timestamp: Date.now(),
+              patch: { definitionId, executionPeerId: identity.peerId, title: 'handoff', isUserInitiated: true },
+            });
+          }
+          expect((await sync()).complete).toBe(true);
+          expect((await storage.getConversationMeta(conversationId))?.executionPeerId).toBe(identity.peerId);
+          const handle = await client.sendRpc<{ runId: string }>(identity.peerId, AGENT_DEVICE_RPC_METHODS.runTurn, {
+            definitionId,
+            conversationId,
+            requestId: `request-${platform}`,
+            turnId: `turn-${platform}`,
+            message: `from ${platform}`,
+            userMessage: { content: `from ${platform}` },
+          });
+          await vi.waitFor(async () => {
+            expect((await host.runtime.getRunStatus(handle.runId))?.state).toBe('completed');
+          }, { timeout: 10_000 });
+          expect((await sync()).complete).toBe(true);
+          const messages = await readTestMessages(storage, conversationId);
+          expect(messages.at(-1)?.content).toContain(platform === 'desktop' ? 'first reply' : 'second reply');
+        } finally {
+          await client.stop();
+          storage.close();
+        }
+      }
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toContain('first reply');
+      expect(requests[1]).toContain('from mobile');
+    } finally {
+      await server.stop();
+      await host.stop();
+      await model.stop();
+    }
+  }, INTEGRATION_TEST_TIMEOUT_MS);
 
   it('completes a user turn with JSON chat/completions (dialogue)', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-oai-'));
