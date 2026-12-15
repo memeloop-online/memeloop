@@ -1,3 +1,4 @@
+import { type AgentModelConfig, assertAgentModelConfig } from '../agent/types.js';
 import { assertAgentUserMessageContentWithinLimits } from '../userMessageAdmission.js';
 import { normalizeAgentAttachmentInput } from './attachmentInput.js';
 import type { AgentAttachmentInput, WikiTiddlerAttachment } from './types.js';
@@ -16,6 +17,7 @@ export interface RemoteAgentExecutionProvenance {
 }
 
 export interface RemoteAgentExecuteRequest {
+  readonly modelConfig?: AgentModelConfig;
   readonly target: RemoteAgentExecutionTarget;
   readonly provenance: RemoteAgentExecutionProvenance;
   readonly message: string;
@@ -27,6 +29,7 @@ export interface RemoteAgentExecuteRequest {
 }
 
 export interface RemoteAgentRetryRequest {
+  readonly modelConfig?: AgentModelConfig;
   readonly target: RemoteAgentExecutionTarget;
   readonly provenance: RemoteAgentExecutionProvenance;
   /** Durable user-root turn being replaced. Content is resolved by the target. */
@@ -36,6 +39,10 @@ export interface RemoteAgentRetryRequest {
 export interface RemoteAgentDeleteRequest {
   readonly target: RemoteAgentExecutionTarget;
   readonly provenance: RemoteAgentExecutionProvenance;
+}
+
+export interface RemoteAgentContinueRequest extends RemoteAgentDeleteRequest {
+  readonly modelConfig?: AgentModelConfig;
 }
 
 export interface RemoteAgentCancelRequest {
@@ -134,8 +141,8 @@ export interface RemoteAgentExecutionCoordinatorOptions {
   readonly executeRemote: ExecutePort;
   readonly cancelLocal: CancelPort;
   readonly cancelRemote: CancelPort;
-  readonly continueLocal?: (request: RemoteAgentDeleteRequest, options: RemoteAgentExecutionCallOptions) => Promise<RemoteAgentExecutionResult>;
-  readonly continueRemote?: (request: RemoteAgentDeleteRequest, options: RemoteAgentExecutionCallOptions) => Promise<RemoteAgentExecutionResult>;
+  readonly continueLocal?: (request: RemoteAgentContinueRequest, options: RemoteAgentExecutionCallOptions) => Promise<RemoteAgentExecutionResult>;
+  readonly continueRemote?: (request: RemoteAgentContinueRequest, options: RemoteAgentExecutionCallOptions) => Promise<RemoteAgentExecutionResult>;
   readonly retryLocal: RetryPort;
   readonly retryRemote: RetryPort;
   readonly deleteLocal: DeletePort;
@@ -328,8 +335,8 @@ export class RemoteAgentExecutionCoordinator {
     return pending;
   }
 
-  continueConversation(request: RemoteAgentDeleteRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteAgentExecutionResult> {
-    const validated = validateDeleteRequest(request);
+  continueConversation(request: RemoteAgentContinueRequest, options: { signal?: AbortSignal } = {}): Promise<RemoteAgentExecutionResult> {
+    const validated = validateContinueRequest(request);
     return this.enqueue(validated.provenance.conversationId, 'continue', validated.target, validated.provenance, options.signal, async signal => {
       const port = validated.target.kind === 'local' ? this.options.continueLocal : this.options.continueRemote;
       if (!port) throw new RemoteAgentExecutionError('PORT_FAILURE', false);
@@ -741,11 +748,33 @@ export class RemoteAgentExecutionCoordinator {
   }
 }
 
+/** Snapshot only data properties, in stable field order for the retry ledger. */
+function modelSelection(descriptors: DataDescriptorRecord): { modelConfig?: AgentModelConfig } {
+  const value = readOptionalDataValue(descriptors, 'modelConfig', 'INVALID_PROVENANCE');
+  if (value === undefined) return {};
+  const fields = readExactDataRecord(value, ['providerId', 'modelId'], ['ownerPeerId', 'parameters'], 'INVALID_PROVENANCE');
+  const parameters = readOptionalDataValue(fields, 'parameters', 'INVALID_PROVENANCE');
+  const parameterKeys = ['temperature', 'maxOutputTokens', 'topP', 'reasoningEffort'];
+  const parameterFields = parameters === undefined ? undefined : readExactDataRecord(parameters, [], parameterKeys, 'INVALID_PROVENANCE');
+  const snapshot = (record: DataDescriptorRecord, keys: string[]) =>
+    Object.fromEntries(keys.filter(key => record.has(key)).map(key => [key, readDataValue(record, key, 'INVALID_PROVENANCE')]));
+  const modelConfig = {
+    ...snapshot(fields, ['ownerPeerId', 'providerId', 'modelId']),
+    ...(parameterFields ? { parameters: Object.freeze(snapshot(parameterFields, parameterKeys)) } : {}),
+  };
+  try {
+    assertAgentModelConfig(modelConfig);
+  } catch {
+    throw new RemoteAgentExecutionError('INVALID_PROVENANCE', false);
+  }
+  return { modelConfig: Object.freeze(modelConfig) };
+}
+
 function validateExecuteRequest(request: RemoteAgentExecuteRequest): RemoteAgentExecuteRequest {
   const descriptors = readExactDataRecord(
     request,
     ['target', 'provenance', 'message'],
-    ['attachment', 'wikiTiddlers', 'sendMode'],
+    ['attachment', 'wikiTiddlers', 'sendMode', 'modelConfig'],
     'INVALID_PROVENANCE',
   );
   const target = validateTarget(readDataValue(descriptors, 'target', 'INVALID_TARGET') as RemoteAgentExecutionTarget);
@@ -777,6 +806,7 @@ function validateExecuteRequest(request: RemoteAgentExecuteRequest): RemoteAgent
     target,
     provenance,
     message,
+    ...modelSelection(descriptors),
     ...(sendMode === undefined ? {} : { sendMode }),
     ...(attachment === undefined ? {} : { attachment }),
     ...(wikiTiddlers === undefined ? {} : { wikiTiddlers }),
@@ -787,7 +817,7 @@ function validateRetryRequest(request: RemoteAgentRetryRequest): RemoteAgentRetr
   const descriptors = readExactDataRecord(
     request,
     ['target', 'provenance', 'sourceTurnId'],
-    [],
+    ['modelConfig'],
     'INVALID_PROVENANCE',
   );
   const target = validateTarget(
@@ -801,7 +831,16 @@ function validateRetryRequest(request: RemoteAgentRetryRequest): RemoteAgentRetr
   if (sourceTurnId === provenance.turnId) {
     throw new RemoteAgentExecutionError('INVALID_PROVENANCE', false);
   }
-  return Object.freeze({ target, provenance, sourceTurnId });
+  return Object.freeze({ target, provenance, sourceTurnId, ...modelSelection(descriptors) });
+}
+
+function validateContinueRequest(request: RemoteAgentContinueRequest): RemoteAgentContinueRequest {
+  const descriptors = readExactDataRecord(request, ['target', 'provenance'], ['modelConfig'], 'INVALID_PROVENANCE');
+  return Object.freeze({
+    target: validateTarget(readDataValue(descriptors, 'target', 'INVALID_TARGET') as RemoteAgentExecutionTarget),
+    provenance: validateProvenance(readDataValue(descriptors, 'provenance', 'INVALID_PROVENANCE') as RemoteAgentExecutionProvenance),
+    ...modelSelection(descriptors),
+  });
 }
 
 function validateDeleteRequest(request: RemoteAgentDeleteRequest): RemoteAgentDeleteRequest {
@@ -1060,6 +1099,7 @@ function retryFingerprint(request: RemoteAgentRetryRequest): string {
     request.provenance.turnId,
     request.provenance.requestId,
     request.sourceTurnId,
+    request.modelConfig,
   ]);
 }
 

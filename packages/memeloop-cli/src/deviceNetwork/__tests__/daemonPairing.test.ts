@@ -35,6 +35,19 @@ it('only lists and unpairs exact active local pairings, never cloud or introduce
     await expect(pairingCommand(network, [], line)).rejects.toThrow();
   }
   expect(network.removeTrustedDevice).not.toHaveBeenCalled();
+  const peers = new Set<string>();
+  const sharing = {
+    enabled: (id: string) => peers.has(id),
+    set: (id: string, enabled: boolean) => enabled ? peers.add(id) : peers.delete(id),
+  };
+  for (const line of ['share-models cloud', 'share-models other', 'share-models peer extra']) {
+    await expect(pairingCommand(network, [], line, sharing)).rejects.toThrow();
+  }
+  expect(peers.size).toBe(0);
+  await pairingCommand(network, [], 'share-models peer', sharing);
+  expect(await pairingCommand(network, [], 'list', sharing)).toContain('[sharing models]');
+  await pairingCommand(network, [], 'unshare-models peer', sharing);
+  expect(peers.size).toBe(0);
   await pairingCommand(network, [], 'unpair peer');
   expect(network.removeTrustedDevice).toHaveBeenCalledWith('peer');
 });

@@ -335,6 +335,7 @@ describe('normalizeProviderAccountSettings', () => {
       }],
       modelAssignments: {
         default: {
+          ownerPeerId: 'windows',
           providerId: '提供方2',
           modelId: 'friendly-model',
           parameters: { temperature: 0.2, reasoningEffort: 'high' as const },
@@ -347,6 +348,7 @@ describe('normalizeProviderAccountSettings', () => {
     source.modelAssignments.default.parameters.temperature = 1;
     expect(normalized.accounts[0]?.models[0]?.wireModelId).toBe('vendor/model:v2');
     expect(normalized.modelAssignments.default?.parameters?.temperature).toBe(0.2);
+    expect(normalized.modelAssignments.default?.ownerPeerId).toBe('windows');
     expect(Object.isFrozen(normalized.accounts[0])).toBe(true);
     expect(Object.isFrozen(normalized.modelAssignments.default)).toBe(true);
     expect(Object.isFrozen(normalized.modelAssignments.default?.parameters)).toBe(true);

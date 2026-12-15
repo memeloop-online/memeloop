@@ -38,6 +38,7 @@ export function createCliDeviceNetworkService(input: {
   authorizer?: DeviceAuthorizer;
   syncStorage?: FullAgentStorage;
   rpcHandler?: DeviceRpcHandler;
+  modelHandler?: ConstructorParameters<typeof Libp2pDeviceNetworkService>[0]['modelHandler'];
   resolveRunGrantResources?: (
     runId: string,
     remotePeerId: string,
@@ -60,6 +61,7 @@ export function createCliDeviceNetworkService(input: {
     enableMdns: true,
     syncStorage: input.syncStorage,
     rpcHandler: input.rpcHandler,
+    modelHandler: input.modelHandler,
     resolveRunGrantResources: input.resolveRunGrantResources,
     orchestrationHandler: input.orchestrationHandler,
     ...(input.getRelayAdmissionVerificationPublicKeyMultibase

@@ -1,8 +1,27 @@
 import { describe, expect, it } from 'vitest';
 
-import { assertAgentModelConfig, assertModelAssignments, type ModelAssignments, normalizeModelAssignments } from '../types.js';
+import { assertAgentModelConfig, assertModelAssignments, type ModelAssignments, normalizeModelAssignments, resolveAgentModelConfig, sameModelSelection } from '../types.js';
 
 describe('assertAgentModelConfig', () => {
+  it.each(['', 'a b', 'peer/path', '\u007f', 'x'.repeat(513), null, 42])('rejects invalid model owners', ownerPeerId => {
+    expect(() => {
+      assertAgentModelConfig({ ownerPeerId, providerId: 'p', modelId: 'a/b' });
+    }).toThrow('ownerPeerId');
+  });
+
+  it('retains ownership through default and instance resolution and compares only route identity', () => {
+    const legacy = { providerId: 'p', modelId: 'a/b' };
+    const selected = { ...legacy, ownerPeerId: 'other' };
+    expect(resolveAgentModelConfig({ definition: {}, hostDefault: legacy })).toStrictEqual(legacy);
+    expect(resolveAgentModelConfig({ definition: {}, hostDefault: selected })).toStrictEqual(selected);
+    expect(resolveAgentModelConfig({ definition: { modelConfig: legacy }, instanceDelta: { modelConfig: selected } })).toStrictEqual(selected);
+    expect(sameModelSelection(selected, { ...selected, parameters: { temperature: 1 } })).toBe(true);
+    expect(sameModelSelection(selected, { ...selected, ownerPeerId: 'local' })).toBe(false);
+    expect(sameModelSelection(selected, legacy)).toBe(false);
+    expect(sameModelSelection(undefined, legacy)).toBe(false);
+    expect(sameModelSelection(undefined, undefined)).toBe(true);
+  });
+
   it('exposes one canonical model assignment shape to hosts', () => {
     const assignments: ModelAssignments = {
       default: {
@@ -41,6 +60,7 @@ describe('ModelAssignments', () => {
   it('validates and detaches every canonical route', () => {
     const input: ModelAssignments = {
       default: {
+        ownerPeerId: 'phone',
         providerId: '提供方',
         modelId: 'model/default',
         parameters: { reasoningEffort: 'high' },

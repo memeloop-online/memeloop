@@ -169,8 +169,7 @@ function freezeModelAssignments(
     ][]
   ) {
     result[key] = Object.freeze({
-      providerId: selection.providerId,
-      modelId: selection.modelId,
+      ...selection,
       ...(selection.parameters === undefined
         ? {}
         : { parameters: Object.freeze({ ...selection.parameters }) }),

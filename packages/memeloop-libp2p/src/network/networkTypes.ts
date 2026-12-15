@@ -2,6 +2,7 @@ import type { Libp2p, PrivateKey } from '@libp2p/interface';
 import type {
   DeviceAuthorizer,
   DeviceCapabilities,
+  DeviceModelStreamHandler,
   DeviceNetworkListenOptions,
   DeviceOrchestrationStreamHandler,
   DeviceRpcHandler,
@@ -36,6 +37,8 @@ export interface Libp2pDeviceNetworkServiceOptions {
     remotePeerId: string,
   ) => Promise<DeviceRpcRunGrantResources | undefined>;
   orchestrationHandler?: DeviceOrchestrationStreamHandler;
+  /** Optional host-local model sharing, independently authorized for each paired peer. */
+  modelHandler?: DeviceModelStreamHandler;
   relayReservationVerification?: RelayReservationVerificationOptions;
   nodeFactory: Libp2pNodeFactory;
 }

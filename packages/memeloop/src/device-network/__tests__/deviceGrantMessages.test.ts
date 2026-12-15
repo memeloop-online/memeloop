@@ -34,6 +34,12 @@ function scopedGrant(overrides: Partial<DeviceConnectionGrant> = {}): DeviceConn
 }
 
 describe('device grant signature messages', () => {
+  it('does not allow cloud claims to authorize local-only model sharing', () => {
+    const grant = scopedGrant({ protocols: ['/memeloop/model/1.0.0'] });
+    expect(hasCanonicalDeviceConnectionGrantClaims(grant)).toBe(false);
+    expect(deviceConnectionGrantAllowsProtocol(grant, '/memeloop/model/1.0.0')).toBe(false);
+  });
+
   it('builds the exact v2 account binding bytes', () => {
     expect(new TextDecoder().decode(buildDeviceBindingMessage({
       accountId: 'account-1',

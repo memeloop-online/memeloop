@@ -348,6 +348,21 @@ describe('portable conversation editing over serialized transport', () => {
     expect((await client('reconnected').getMainConversation()).conversation?.conversationId).toBe('main');
   });
 
+  it('rejects model parameter changes and acknowledgments that switch the owner of an identically named account', async () => {
+    const current = { ownerPeerId: 'desktop', providerId: 'same', modelId: 'same' };
+    const changed = { ...current, parameters: { temperature: 0.2 } };
+    const other = { ...changed, ownerPeerId: 'phone' };
+    const set = vi.fn(async (_id: string, selection: AgentModelConfig) => ({ selection }));
+    const { client } = await fixture({ conversationModelParameters: { get: async () => ({ selection: current }), set } });
+    const caller = client('mac');
+    await expect(caller.setConversationModelParameters({ conversationId: 'main', selection: other })).rejects.toThrow('selection_changed');
+    await expect(caller.setConversationModelParameters({ conversationId: 'main', selection: { providerId: 'same', modelId: 'same' } })).rejects.toThrow('selection_changed');
+    expect(set).not.toHaveBeenCalled();
+    await expect(caller.setConversationModelParameters({ conversationId: 'main', selection: changed })).resolves.toEqual({ selection: changed });
+    set.mockResolvedValueOnce({ selection: other });
+    await expect(caller.setConversationModelParameters({ conversationId: 'main', selection: changed })).rejects.toThrow();
+  });
+
   it('authorizes the selected main and fork target before any durable change', async () => {
     const { client, storage } = await fixture({
       authorize: async request => request.conversationId !== 'other' && request.conversationId !== 'forbidden-branch',

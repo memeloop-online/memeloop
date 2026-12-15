@@ -22,6 +22,7 @@ const DEVICE_SIGNATURE_LIMITS = Object.freeze({
   maxBytes: 1_048_576,
 });
 
+// Model sharing is consented to locally per paired peer, never by Cloud grant.
 const DEVICE_PROTOCOLS: ReadonlySet<string> = new Set<MemeLoopProtocol>([
   '/memeloop/orchestration/2.0.0',
   '/memeloop/pairing/2.0.0',

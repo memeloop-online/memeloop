@@ -13,6 +13,7 @@ import { canonicalJsonString, domainSeparatedCanonicalJsonBytes } from './encodi
 import { type ResolvedAgentModelRoute, resolveExecutionModelRoute } from './llm/prepareModelRequest.js';
 
 import { AgentProfileRegistry } from './agent/agentProfileRegistry.js';
+import { type AgentModelConfig, resolveAgentModelConfig } from './agent/types.js';
 import { appendLocalMessageEvent, requireLocalNodeId } from './loopAPI/agent-tool-loop/localMessageEvent.js';
 import { AgentRunInterrupted } from './loopAPI/agent-tool-loop/toolCallRunner.js';
 import { HookRegistry } from './loopAPI/hooks/registry.js';
@@ -59,30 +60,32 @@ export interface CreateAgentOptions {
   conversationId?: string;
 }
 
-export interface SendMessageOptions {
+export interface ContinueConversationOptions {
   conversationId: string;
+  /** Snapshot chosen by the sender, independent of the host executing this turn. */
+  modelConfig?: AgentModelConfig;
+  /** Caller-stable idempotency key. Local callers may omit it to create a new run. */
+  requestId?: string;
+  /** Authenticated caller identity. RPC hosts bind this to the verified peer. */
+  requestPeerId?: string;
+}
+
+export interface SendMessageOptions extends ContinueConversationOptions {
   message: string;
   /** Optional one-shot ID from the effective workflow's sendModes. */
   sendMode?: string;
   definitionId?: string;
   userMessage?: AgentLoopInput['userMessage'];
-  /** Caller-stable idempotency key. Local callers may omit it to create a new run. */
-  requestId?: string;
-  /** Authenticated caller identity. RPC hosts must bind this to the verified peer. */
-  requestPeerId?: string;
   /** Caller-selected user-root turn identity; must equal the persisted user messageId. */
   turnId?: string;
 }
 
 /** Durable turn identity is the only retry input; content is loaded by the target host. */
-export interface RetryTurnOptions {
-  conversationId: string;
+export interface RetryTurnOptions extends ContinueConversationOptions {
   turnId: string;
   newTurnId: string;
   requestId: string;
   definitionId?: string;
-  /** Authenticated caller identity. RPC hosts bind this to the verified peer. */
-  requestPeerId?: string;
 }
 
 export type MemeLoopRunState = AgentRunState;
@@ -174,7 +177,7 @@ export interface MemeLoopRuntime {
   createAgent(options: CreateAgentOptions): Promise<{ conversationId: string }>;
   sendMessage(options: SendMessageOptions): Promise<MemeLoopRunHandle>;
   /** Continue the latest persisted turn without appending a synthetic user message. */
-  continueConversation(options: { conversationId: string; requestId?: string; requestPeerId?: string }): Promise<MemeLoopRunHandle>;
+  continueConversation(options: ContinueConversationOptions): Promise<MemeLoopRunHandle>;
   /** Indexed, durable, idempotent retry that never accepts caller-supplied message content. */
   retryTurn(options: RetryTurnOptions): Promise<MemeLoopRetryTurnResult>;
   getRunStatus(runId: string): Promise<MemeLoopRunStatus | undefined>;
@@ -320,6 +323,13 @@ function safeLogLoopFailure(
       return;
     }
   }
+}
+
+/** Detach the caller's selection before waiting for the conversation queue. */
+function snapshotRunOptions<T extends ContinueConversationOptions>(options: T): T {
+  return options.modelConfig
+    ? { ...options, modelConfig: resolveAgentModelConfig({ definition: options }) }
+    : options;
 }
 
 async function digestRunPayload(
@@ -522,6 +532,7 @@ export function createMemeLoopRuntime(
             record.conversationId,
             record.definitionId,
             record.requestId,
+            record.pendingSend?.modelConfig,
           );
           const interrupt = interruptTargets.get(record.runId);
           if (interrupt?.conversationId === record.conversationId) pendingInterrupts.set(record.runId, interrupt.runId);
@@ -1533,6 +1544,7 @@ export function createMemeLoopRuntime(
     conversationId: string,
     explicitDefinitionId?: string,
     requestId?: string,
+    modelConfig?: AgentModelConfig,
   ): Promise<{
     definitionId: string;
     resolvedProfile: LoopProfile | undefined;
@@ -1562,9 +1574,11 @@ export function createMemeLoopRuntime(
       throw new Error(`RUNNER_UNAVAILABLE:${definitionId}`);
     }
     let resolvedModelRoute: ResolvedAgentModelRoute | undefined;
-    if (resolvedProfile) {
-      resolvedModelRoute = await resolveExecutionModelRoute(context, resolvedProfile);
-      const preflightError = await context.preflightAgentRun?.({
+    if (modelConfig && resolvedProfile) resolvedProfile = { ...resolvedProfile, modelConfig };
+    if (resolvedProfile || modelConfig) {
+      resolvedModelRoute = await resolveExecutionModelRoute(context, resolvedProfile ?? { modelConfig });
+      // A peer route was resolved against its owner's live directory, not this host's accounts.
+      const preflightError = resolvedModelRoute.remote ? undefined : await context.preflightAgentRun?.({
         conversationId,
         definitionId,
         providerId: resolvedModelRoute.providerId,
@@ -1588,7 +1602,7 @@ export function createMemeLoopRuntime(
     return { modes: capabilities.sendModes, settings };
   }
 
-  async function continueConversationImpl(options: { conversationId: string; requestId?: string; requestPeerId?: string }): Promise<MemeLoopRunHandle> {
+  async function continueConversationImpl(options: ContinueConversationOptions): Promise<MemeLoopRunHandle> {
     await recovery;
     const requestPeerId = options.requestPeerId?.trim() || requireLocalNodeId(context);
     const existing = options.requestId ? await runStateStore.getByRequest(requestPeerId, options.requestId) : undefined;
@@ -1630,6 +1644,7 @@ export function createMemeLoopRuntime(
         definitionId,
         message: options.message,
         turnId: proposedTurnId,
+        ...(options.modelConfig && { modelConfig: options.modelConfig }),
         ...(options.sendMode === undefined ? {} : { sendMode: options.sendMode }),
         ...(options.userMessage === undefined ? {} : { userMessage: options.userMessage }),
       }, sha256Hex);
@@ -1645,6 +1660,7 @@ export function createMemeLoopRuntime(
       options.conversationId,
       options.definitionId,
       options.requestId,
+      options.modelConfig,
     );
     const payloadDigest = await digest(definitionId);
     if (!prior && !continuation && options.userMessage?.metadata?.supplementToRunId !== undefined) {
@@ -1673,6 +1689,7 @@ export function createMemeLoopRuntime(
     const pendingSend: NonNullable<AgentRunRecord['pendingSend']> = {
       message: options.message,
       order: ++sendOrder,
+      ...(options.modelConfig && { modelConfig: options.modelConfig }),
       ...(options.userMessage ? { userMessage: options.userMessage } : {}),
       ...(mode ? { sendMode: mode.id } : {}),
       ...(mode?.beforeSend === 'compact' ? { compactFirst: true, delivery: 'queue' } : { delivery: mode?.delivery ?? 'queue' }),
@@ -1829,16 +1846,15 @@ export function createMemeLoopRuntime(
       !requestId ||
       newTurnId === turnId
     ) throw new Error('invalid_retry_turn_identity');
-    const { definitionId, resolvedProfile, resolvedModelRoute } = await resolveRunExecution(
-      conversationId,
-      options.definitionId,
-    );
     const requestPeerId = options.requestPeerId?.trim() || localNodeId;
     if (!context.storage.getMessageById) {
       throw new Error('retry_turn_indexed_point_read_unavailable');
     }
     const getMessageById = (targetConversationId: string, messageId: string) => context.storage.getMessageById!(targetConversationId, messageId);
     const existingRequest = await runStateStore.getByRequest(requestPeerId, requestId);
+    const { definitionId, resolvedProfile, resolvedModelRoute } = existingRequest
+      ? { definitionId: options.definitionId ?? existingRequest.definitionId, resolvedProfile: undefined, resolvedModelRoute: undefined }
+      : await resolveRunExecution(conversationId, options.definitionId, undefined, options.modelConfig);
     if (
       existingRequest && (
         existingRequest.conversationId !== conversationId ||
@@ -1868,6 +1884,7 @@ export function createMemeLoopRuntime(
       sourceTurnId: turnId,
       newTurnId,
       replacementPayload: payload,
+      modelConfig: options.modelConfig,
     }, sha256Hex);
     const candidateInput: RunCandidateInput = {
       conversationId,
@@ -1877,6 +1894,7 @@ export function createMemeLoopRuntime(
       requestId,
       payloadDigest,
       retrySourceTurnId: turnId,
+      ...(options.modelConfig && { pendingSend: { message: source.content, order: ++sendOrder, modelConfig: options.modelConfig } }),
     };
     const atomicStore = isAtomicAgentRetryStore(runStateStore) ? runStateStore : undefined;
     if (
@@ -1969,6 +1987,7 @@ export function createMemeLoopRuntime(
       options.turnId.trim(),
       options.newTurnId.trim(),
       options.definitionId?.trim() ?? null,
+      options.modelConfig && canonicalJsonString(options.modelConfig),
     ]);
     const existing = retryRequests.get(key);
     if (existing) {
@@ -2074,13 +2093,14 @@ export function createMemeLoopRuntime(
       return withActiveOperation(() => createAgentImpl(options));
     },
     continueConversation(options) {
-      return withActiveOperation(() => conversationRunQueues.admit(options.conversationId, () => continueConversationImpl(options)));
+      const request = snapshotRunOptions(options);
+      return withActiveOperation(() => conversationRunQueues.admit(request.conversationId, () => continueConversationImpl(request)));
     },
     sendMessage(options) {
-      return withActiveOperation(() => sendMessageImpl(options));
+      return withActiveOperation(() => sendMessageImpl(snapshotRunOptions(options)));
     },
     retryTurn(options) {
-      return withActiveOperation(() => coalesceRetryTurn(options));
+      return withActiveOperation(() => coalesceRetryTurn(snapshotRunOptions(options)));
     },
     getRunStatus(runId) {
       return withActiveOperation(async () => {

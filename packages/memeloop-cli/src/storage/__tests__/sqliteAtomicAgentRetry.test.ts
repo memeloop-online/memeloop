@@ -127,6 +127,34 @@ async function storageWithSource(): Promise<SQLiteAgentStorage> {
 }
 
 describe('SQLiteAgentStorage AtomicAgentRetryStore', () => {
+  it('pins the selected model owner across atomic retry replay and rejects owner drift', async () => {
+    const storage = await storageWithSource();
+    try {
+      const input = await freshInput();
+      const modelConfig = { ownerPeerId: 'phone', providerId: 'personal', modelId: 'logical' };
+      const run = input.candidateRun;
+      const pendingSend = { message: sourceMessage.content, order: 1, modelConfig };
+      const payloadDigest = await digestAtomicAgentRetryPayload({
+        modelConfig,
+        conversationId: run.conversationId,
+        definitionId: run.definitionId,
+        sourceTurnId: input.sourceTurnId,
+        newTurnId: run.turnId,
+        replacementPayload: input.replacementPayload,
+      });
+      const candidateRun = { ...run, pendingSend, payloadDigest };
+      await storage.retryTurnAtomic({ ...input, candidateRun });
+      const replay = await storage.retryTurnAtomic(replayInput(input, candidateRun));
+      expect(replay.run.pendingSend).toEqual(pendingSend);
+      await expect(storage.retryTurnAtomic(replayInput(input, {
+        ...candidateRun,
+        pendingSend: { ...pendingSend, modelConfig: { ...modelConfig, ownerPeerId: 'other' } },
+      }))).rejects.toThrow('atomic_agent_retry_payload_digest');
+    } finally {
+      storage.close();
+    }
+  });
+
   it('rejects an existing pre-canonical run table without modifying it', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'memeloop-atomic-retry-migration-'));
     const filename = join(directory, 'storage.db');

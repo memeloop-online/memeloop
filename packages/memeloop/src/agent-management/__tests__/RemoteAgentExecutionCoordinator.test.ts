@@ -48,6 +48,49 @@ function deferred<Result>() {
 }
 
 describe('RemoteAgentExecutionCoordinator', () => {
+  it.each(['local', 'remote'] as const)('pins a detached selection for %s execute, retry and continue before dispatch', async kind => {
+    const continuation = vi.fn().mockResolvedValue({ runId: 'continuation' });
+    const injected = ports({ continueLocal: continuation, continueRemote: continuation });
+    const coordinator = new RemoteAgentExecutionCoordinator(injected);
+    const target = kind === 'local' ? { kind: 'local' as const } : { kind: 'remote' as const, peerId: 'executor' };
+    const modelConfig = { ownerPeerId: 'phone', providerId: 'shared', modelId: 'model', parameters: { topP: 0.8, temperature: 0.2 } };
+    const request = { target, provenance: provenance(), modelConfig };
+    const retry = { ...request, sourceTurnId: 'previous' };
+    const results = [
+      coordinator.execute({ ...request, message: 'first' }),
+      coordinator.retry(retry),
+      coordinator.continueConversation(request),
+    ];
+    modelConfig.ownerPeerId = 'other';
+    modelConfig.parameters.topP = 0.3;
+    await Promise.all(results);
+    const original = { ...modelConfig, ownerPeerId: 'phone', parameters: { temperature: 0.2, topP: 0.8 } };
+    const execute = kind === 'local' ? injected.executeLocal : injected.executeRemote;
+    const retryPort = kind === 'local' ? injected.retryLocal : injected.retryRemote;
+    for (const port of [execute, retryPort, continuation]) {
+      expect(port).toHaveBeenCalledWith(expect.objectContaining({ modelConfig: original }), expect.anything());
+    }
+    await coordinator.retry({ ...retry, modelConfig: original });
+    expect(retryPort).toHaveBeenCalledOnce();
+    await expect(coordinator.retry({ ...retry, modelConfig: { ...original, ownerPeerId: 'other' } })).rejects.toMatchObject({ code: 'REQUEST_ID_CONFLICT' });
+    await expect(coordinator.retry({ ...retry, modelConfig: { ...original, parameters: { topP: 0.5 } } })).rejects.toMatchObject({ code: 'REQUEST_ID_CONFLICT' });
+  });
+
+  it('rejects malformed selections and parameter accessors before dispatch without invoking them', () => {
+    const injected = ports();
+    const coordinator = new RemoteAgentExecutionCoordinator(injected);
+    const getter = vi.fn(() => 1);
+    const parameters = Object.defineProperty({}, 'topP', { get: getter, enumerable: true });
+    const modelConfig = { providerId: 'p', modelId: 'm', parameters };
+    const request = { target: { kind: 'local' as const }, provenance: provenance(), modelConfig };
+    expect(() => coordinator.execute({ ...request, message: 'hello' })).toThrow('invalid_provenance');
+    expect(() => coordinator.retry({ ...request, sourceTurnId: 'previous' })).toThrow('invalid_provenance');
+    expect(() => coordinator.continueConversation({ ...request, modelConfig: { providerId: 'p', modelId: 'm', ownerPeerId: '' } })).toThrow('invalid_provenance');
+    expect(() => coordinator.delete(request)).toThrow('invalid_provenance');
+    expect(getter).not.toHaveBeenCalled();
+    expect(injected.executeLocal).not.toHaveBeenCalled();
+  });
+
   it('synchronizes only the selected remote conversation before dispatch and after success', async () => {
     const injected = ports();
     const coordinator = new RemoteAgentExecutionCoordinator(injected);

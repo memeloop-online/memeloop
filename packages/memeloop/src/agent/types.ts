@@ -13,9 +13,26 @@ export type AgentReasoningEffort = 'minimal' | 'low' | 'medium' | 'high';
 
 /** The only model-selection shape accepted by definitions, instances, profiles, and hosts. */
 export interface AgentModelConfig {
+  /** Credential owner. Legacy selections without an owner use the execution host. */
+  ownerPeerId?: string;
   providerId: string;
   modelId: string;
   parameters?: AgentModelParameters;
+}
+
+/** Compare routing identity only: editing generation parameters must not switch accounts. */
+export function sameModelSelection(a?: AgentModelConfig, b?: AgentModelConfig): boolean {
+  return a === b || (a !== undefined && b !== undefined &&
+    a.ownerPeerId === b.ownerPeerId && a.providerId === b.providerId && a.modelId === b.modelId);
+}
+
+function copyModelSelection(selection: AgentModelConfig): AgentModelConfig {
+  return {
+    ...(selection.ownerPeerId === undefined ? {} : { ownerPeerId: selection.ownerPeerId }),
+    providerId: selection.providerId,
+    modelId: selection.modelId,
+    ...(selection.parameters === undefined ? {} : { parameters: { ...selection.parameters } }),
+  };
 }
 
 /** Canonical model routes used by agent hosts and auxiliary AI capabilities. */
@@ -57,13 +74,7 @@ export function normalizeModelAssignments(value: unknown): ModelAssignments {
   for (const key of MODEL_ASSIGNMENT_KEYS) {
     const selection = value[key];
     if (selection === undefined) continue;
-    normalized[key] = {
-      providerId: selection.providerId,
-      modelId: selection.modelId,
-      ...(selection.parameters === undefined
-        ? {}
-        : { parameters: { ...selection.parameters } }),
-    };
+    normalized[key] = copyModelSelection(selection);
   }
   return normalized;
 }
@@ -134,11 +145,7 @@ export function resolveAgentModelConfig(options: {
     options.definition.modelConfig ?? options.hostDefault;
   if (!selected) throw new Error('agent model selection is not configured');
   assertAgentModelConfig(selected);
-  return {
-    providerId: selected.providerId,
-    modelId: selected.modelId,
-    ...(selected.parameters === undefined ? {} : { parameters: { ...selected.parameters } }),
-  };
+  return copyModelSelection(selected);
 }
 
 export function assertAgentModelConfig(value: unknown): asserts value is AgentModelConfig {
@@ -146,8 +153,11 @@ export function assertAgentModelConfig(value: unknown): asserts value is AgentMo
     throw new TypeError('invalid agent modelConfig');
   }
   const config = value as Record<string, unknown>;
-  if (Object.keys(config).some(key => !['providerId', 'modelId', 'parameters'].includes(key))) {
+  if (Object.keys(config).some(key => !['ownerPeerId', 'providerId', 'modelId', 'parameters'].includes(key))) {
     throw new TypeError('invalid agent modelConfig fields');
+  }
+  if (config.ownerPeerId !== undefined && !isModelIdentifier(config.ownerPeerId, false)) {
+    throw new TypeError('invalid agent modelConfig ownerPeerId');
   }
   if (!isProviderId(config.providerId) || !isModelIdentifier(config.modelId, true)) {
     throw new TypeError('invalid agent modelConfig providerId/modelId');

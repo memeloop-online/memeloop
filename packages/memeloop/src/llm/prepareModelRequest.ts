@@ -1,4 +1,4 @@
-import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig, resolveAgentModelConfig } from '../agent/types.js';
+import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig, resolveAgentModelConfig, sameModelSelection } from '../agent/types.js';
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
 import type { AgentFrameworkContext, ILLMProvider } from '../types.js';
 import {
@@ -18,6 +18,9 @@ import {
 } from './request.js';
 
 export interface ResolvedAgentModelRoute {
+  ownerPeerId?: string;
+  /** The credential check belongs to the remote host, not this execution host. */
+  remote?: boolean;
   provider: ILLMProvider;
   providerId: string;
   modelId: string;
@@ -50,11 +53,21 @@ export async function resolveExecutionModelRoute(
   context: AgentFrameworkContext,
   definition: Pick<AgentDefinition, 'modelConfig'>,
 ): Promise<ResolvedAgentModelRoute> {
-  const { modelProviderRegistry, defaultModelConfig } = context.resolveModelBindings
-    ? await context.resolveModelBindings()
-    : context;
+  // Explicit peer selections must work even when the executor has no local accounts.
+  const bindings = !definition.modelConfig && context.resolveModelBindings ? await context.resolveModelBindings() : undefined;
+  const modelConfig = resolveAgentModelConfig({ definition, hostDefault: (bindings ?? context).defaultModelConfig });
+  if (modelConfig.ownerPeerId !== undefined) {
+    const peerRoute = await context.resolvePeerModelRoute?.(modelConfig);
+    if (peerRoute) {
+      if (!sameModelSelection(modelConfig, peerRoute) || !peerRoute.remote) throw new Error('peer_model_route_mismatch');
+      return peerRoute;
+    }
+    if ((!context.resolvePeerModelRoute || context.localNodeId !== undefined) && modelConfig.ownerPeerId !== context.localNodeId) {
+      throw new Error('peer_model_route_unavailable');
+    }
+  }
+  const { modelProviderRegistry } = bindings ?? (context.resolveModelBindings ? await context.resolveModelBindings() : context);
   if (!modelProviderRegistry) throw new Error('model provider registry is not configured');
-  const modelConfig = resolveAgentModelConfig({ definition, hostDefault: defaultModelConfig });
   return resolveAgentModelRoute(modelProviderRegistry, modelConfig);
 }
 
@@ -91,6 +104,7 @@ export function resolveAgentModelRoute(
   });
   return Object.freeze({
     ...resolved,
+    ...(modelConfig.ownerPeerId === undefined ? {} : { ownerPeerId: modelConfig.ownerPeerId }),
     ...(requestDefaults === undefined ? {} : { requestDefaults }),
     parameters,
   });

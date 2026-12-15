@@ -115,7 +115,7 @@ describe('libp2p RPC cancellation', () => {
       rejectRead = reject;
     });
     const stream = {
-      send: vi.fn(),
+      send: vi.fn(() => true),
       close: vi.fn(async () => {}),
       abort: vi.fn((error: Error) => {
         rejectRead(error);
@@ -174,7 +174,7 @@ describe('libp2p RPC cancellation', () => {
       createDeviceIdentity('cli', 'remote'),
     ]);
     const stream = {
-      send: vi.fn(),
+      send: vi.fn(() => true),
       close: vi.fn(async () => {}),
       abort: vi.fn(),
       async *[Symbol.asyncIterator]() {},

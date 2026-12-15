@@ -77,6 +77,7 @@ export function tiddlerToAgentDefinition(
       throw new Error('ai_api_config uses removed provider/model fields; use providerId/modelId');
     }
     const candidate = {
+      ...(rawAsRecord.ownerPeerId === undefined ? {} : { ownerPeerId: rawAsRecord.ownerPeerId }),
       providerId: typeof rawAsRecord.providerId === 'string' ? rawAsRecord.providerId : '',
       modelId: typeof rawAsRecord.modelId === 'string' ? rawAsRecord.modelId : '',
       ...(rawAsRecord.parameters === undefined ? {} : { parameters: rawAsRecord.parameters }),

@@ -2,6 +2,7 @@
 
 import type { AgentReasoningEffort } from '../agent/types.js';
 import type { CanonicalJsonValue } from '../encoding/canonicalJson.js';
+import { sha256HexSync } from '../encoding/sha256.js';
 import { isProviderApiMode, isProviderId } from './providerRegistry.js';
 
 export const PORTABLE_LLM_REQUEST_LIMITS = Object.freeze(
@@ -123,6 +124,8 @@ export interface PortableLlmRequest {
   tools?: PortableLlmToolDefinition[];
   toolChoice?: PortableLlmToolChoice;
   conversationId?: string;
+  /** Owner-side SHA-256 of a peer's UTF-8 conversation ID. Never use as an ID or forward to another peer. */
+  conversationCacheKey?: string;
   stream?: boolean;
   maxOutputTokens?: number;
   temperature?: number;
@@ -144,6 +147,18 @@ interface ValidationState {
 const textEncoder = new TextEncoder();
 const MIME_TYPE_PATTERN = /^[!#$%&'*+.^_`|~\dA-Za-z-]+\/(?:\*|[!#$%&'*+.^_`|~\dA-Za-z-]+)$/;
 
+function assertConversationCacheKey(key: unknown, conversationId: unknown): void {
+  if (key !== undefined && (conversationId !== undefined || typeof key !== 'string' || !/^[a-f0-9]{64}$/u.test(key))) {
+    throw new TypeError('invalid portable LLM conversationCacheKey');
+  }
+}
+
+/** Derive the same provider key locally and across the device boundary, hashing exactly once. */
+export function resolveConversationCacheKey({ conversationId, conversationCacheKey }: Pick<PortableLlmRequest, 'conversationId' | 'conversationCacheKey'>): string | undefined {
+  assertConversationCacheKey(conversationCacheKey, conversationId);
+  return conversationId === undefined ? conversationCacheKey : sha256HexSync(textEncoder.encode(conversationId));
+}
+
 export function assertPortableLlmRequest(value: unknown): asserts value is PortableLlmRequest {
   const state: ValidationState = {
     active: new WeakSet(),
@@ -162,6 +177,7 @@ export function assertPortableLlmRequest(value: unknown): asserts value is Porta
       'tools',
       'toolChoice',
       'conversationId',
+      'conversationCacheKey',
       'stream',
       'maxOutputTokens',
       'temperature',
@@ -206,6 +222,7 @@ export function assertPortableLlmRequest(value: unknown): asserts value is Porta
   if (value.conversationId !== undefined && !isIdentifier(value.conversationId)) {
     throw new TypeError('invalid portable LLM conversationId');
   }
+  assertConversationCacheKey(value.conversationCacheKey, value.conversationId);
   if (value.stream !== undefined && typeof value.stream !== 'boolean') {
     throw new TypeError('invalid portable LLM stream setting');
   }

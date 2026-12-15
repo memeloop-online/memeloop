@@ -4482,6 +4482,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       sourceTurnId: atomicInput.sourceTurnId,
       newTurnId: candidate.turnId,
       replacementPayload: atomicInput.replacementPayload,
+      modelConfig: candidate.pendingSend?.modelConfig,
     });
     this.assertWriter();
 
@@ -4570,6 +4571,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(...this.agentRunValues(candidate));
       if (insertedRun.changes !== 1) throw new Error('atomic_agent_retry_run_insert_failed');
+      if (candidate.pendingSend) {
+        this.db.prepare('INSERT INTO pending_agent_sends (runId, payloadJson) VALUES (?, ?)').run(candidate.runId, JSON.stringify(candidate.pendingSend));
+      }
 
       const events = this.prepareLocalEventsInTransaction(
         createAtomicAgentRetryEventDrafts(candidate, atomicInput),

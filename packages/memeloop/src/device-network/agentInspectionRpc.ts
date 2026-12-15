@@ -15,7 +15,7 @@ import type {
   PromptPreviewPreparedExecution,
   PromptPreviewPrepareRequest,
 } from '../agent-management/types.js';
-import { type AgentModelConfig, assertAgentModelConfig } from '../agent/types.js';
+import { type AgentModelConfig, assertAgentModelConfig, sameModelSelection } from '../agent/types.js';
 import { decodeBase64, encodeBase64 } from '../encoding/base64.js';
 import type { WorkflowSendMode } from '../loopAPI/types.js';
 import { isWorkflowSendModes } from '../loopAPI/workflowCapabilities.js';
@@ -200,7 +200,7 @@ export function assertAgentInspectionRpcCorrelation(method: AgentInspectionRpcMe
   } else if (method === AGENT_INSPECTION_RPC_METHODS.setConversationModelParameters) {
     const selected = input.selection as AgentModelConfig;
     const saved = output.selection as AgentModelConfig;
-    if (selected.providerId !== saved.providerId || selected.modelId !== saved.modelId) invalid();
+    if (!sameModelSelection(selected, saved)) invalid();
   }
 }
 

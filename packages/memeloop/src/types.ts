@@ -229,6 +229,8 @@ export interface AgentFrameworkContext {
   defaultModelConfig?: AgentModelConfig;
   /** Read the current provider routes and default when preparing a new request. */
   resolveModelBindings?: () => Promise<Pick<AgentFrameworkContext, 'modelProviderRegistry' | 'defaultModelConfig'>>;
+  /** Resolve an explicit owner before local credential lookup. Return undefined only for this device. */
+  resolvePeerModelRoute?: (selection: AgentModelConfig) => Promise<ResolvedAgentModelRoute | undefined>;
   /** Current run cancellation, present only on per-run context projections. */
   operationSignal?: AbortSignal;
   /** Portable runtime digest capability; native hosts may inject a non-blocking implementation. */

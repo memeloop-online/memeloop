@@ -13,7 +13,7 @@ import type {
 } from '../../storage/ports.js';
 import type { ConversationMeta } from '../../sync/protocol.js';
 import type { FullAgentStorage } from '../../types.js';
-import { AGENT_DEVICE_RPC_LIMITS, AGENT_DEVICE_RPC_METHODS } from '../agentDeviceRpc.js';
+import { AGENT_DEVICE_RPC_LIMITS, AGENT_DEVICE_RPC_METHODS, parseAgentDeviceRpcResponse } from '../agentDeviceRpc.js';
 import { createAgentDeviceRpcClient, readAgentRpcMessageDetailPage } from '../agentDeviceRpcClient.js';
 import { type AgentRuntimeDeviceRpcHandlerOptions, type AgentRuntimeRpcStorage, createAgentRuntimeDeviceRpcHandler } from '../agentRuntimeRpcHandler.js';
 import { DEVICE_CONNECTION_GRANT_MAX_TTL_MS } from '../deviceGrantMessages.js';
@@ -23,6 +23,61 @@ import type { DeviceConnectionGrant } from '../types.js';
 const CONVERSATION_ID = 'conversation-1';
 const DEFINITION_ID = 'assistant';
 const REMOTE_PEER_ID = 'peer-a';
+
+describe('execution model discovery', () => {
+  const method = AGENT_DEVICE_RPC_METHODS.listExecutionModels;
+  const parameters = { conversationId: CONVERSATION_ID, definitionId: DEFINITION_ID };
+  const account = {
+    ownerPeerId: 'win',
+    ownerDisplayName: 'Windows',
+    providerId: 'test',
+    providerType: 'openai',
+    models: [{ modelId: 'test', wireModelId: 'gpt-test', apiMode: 'responses' as const }],
+  };
+
+  it('uses execute permission for a matching or new conversation, never a cloud grant', async () => {
+    const authorize = vi.fn().mockResolvedValue(true);
+    const listExecutionModels = vi.fn(async () => [account]);
+    const getConversationMeta = vi.fn().mockResolvedValue(metadata());
+    const handler = createAgentRuntimeDeviceRpcHandler({
+      runtime: runtime(),
+      storage: storage({ getConversationMeta }),
+      scheduledTaskHandler: vi.fn(),
+      authorize,
+      listExecutionModels,
+    });
+    const sendRpc = vi.fn(async (_peer: string, method: string, parameters: unknown) => handler({ remotePeerId: REMOTE_PEER_ID, method, parameters }));
+    const client = createAgentDeviceRpcClient({ peerId: 'mwc', sendRpc });
+    await expect(handler({ remotePeerId: REMOTE_PEER_ID, method, parameters, presentedGrant: grant() })).rejects.toThrow('rpc_permission_denied');
+    expect(getConversationMeta).not.toHaveBeenCalled();
+    authorize.mockResolvedValueOnce(false);
+    await expect(client.listExecutionModels(parameters)).rejects.toThrow('rpc_permission_denied');
+    expect(getConversationMeta).not.toHaveBeenCalled();
+    await expect(client.listExecutionModels({ ...parameters, definitionId: 'other' })).rejects.toThrow('rpc_resource_not_found');
+    expect(listExecutionModels).not.toHaveBeenCalled();
+    await expect(client.listExecutionModels(parameters)).resolves.toEqual({ accounts: [account] });
+    expect(authorize).toHaveBeenLastCalledWith(expect.objectContaining({ ...parameters, permission: 'agent.execute', remotePeerId: REMOTE_PEER_ID }));
+    expect(listExecutionModels).toHaveBeenCalledWith(REMOTE_PEER_ID, undefined);
+    getConversationMeta.mockResolvedValueOnce(undefined);
+    await expect(client.listExecutionModels({ ...parameters, conversationId: 'new' })).resolves.toEqual({ accounts: [account] });
+  });
+
+  it('rejects invalid, duplicate, private or oversized responses, allowing same-named providers from distinct owners', () => {
+    const parse = (accounts: unknown[]) => parseAgentDeviceRpcResponse(method, { accounts });
+    expect(parse([account, { ...account, ownerPeerId: 'mwc' }]).accounts).toHaveLength(2);
+    expect(() => parse([account, account])).toThrow('response.accounts');
+    for (
+      const fields of [
+        { ownerPeerId: '' },
+        { baseUrl: 'https://private.invalid' },
+        { secretRef: 'secret' },
+        { models: [{ ...account.models[0], requestDefaults: { providerOptions: { vendor: { value: 'private' } } } }] },
+        { catalogProvider: { id: 'test', name: 'Test', env: ['PRIVATE'], models: [] } },
+      ]
+    ) expect(() => parse([{ ...account, ...fields }])).toThrow('response.accounts');
+    expect(() => parse([{ ...account, ownerDisplayName: 'a'.repeat(AGENT_DEVICE_RPC_LIMITS.definitionsBytes) }])).toThrow('response');
+  });
+});
 
 function grant(
   methods: DeviceConnectionGrant['rpcMethodScope'] = { mode: 'all' },
