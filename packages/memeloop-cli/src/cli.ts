@@ -721,15 +721,12 @@ program
             inviteFile: options.pairWithInviteFile,
             network: deviceNetwork,
           });
-          console.log(
-            'Pairing accepted locally | Remote PeerId:',
-            evidence.remotePeerId,
-            '| Confirm code:',
-            evidence.confirmCode,
-          );
-          console.log(
-            'Confirm the same code on the remote device, then explicitly accept its pending pairing request.',
-          );
+          if (evidence.alreadyAccepted) {
+            console.log('Paired | Remote PeerId:', evidence.remotePeerId);
+          } else {
+            console.log('Pairing accepted locally | Remote PeerId:', evidence.remotePeerId, '| Confirm code:', evidence.confirmCode);
+            console.log('Confirm the same code on the remote device, then explicitly accept its pending pairing request.');
+          }
         } catch (error) {
           console.warn('[memeloop-cli] pairing invite failed:', getErrorMessage(error));
         }

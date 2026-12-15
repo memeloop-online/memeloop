@@ -9,13 +9,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { confirmInbound, pairingCommand, pairingRoutes, startDaemonPairing } from '../daemonPairing.js';
 import { pairWithInviteFile } from '../pairingInviteFile.js';
-import { FileDeviceTrustStore } from '../trustStore.js';
+import { deviceTrustStorePath, FileDeviceTrustStore } from '../trustStore.js';
 
 describe('CLI signed-invite pairing E2E', () => {
   const directories: string[] = [];
   const services: Libp2pDeviceNetworkService[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await Promise.all(services.splice(0).map(service => service.stop().catch(() => undefined)));
     for (const directory of directories.splice(0)) {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -25,8 +26,7 @@ describe('CLI signed-invite pairing E2E', () => {
   it('pairs two real libp2p nodes, requires remote confirmation, persists trust, and enables RPC', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-pair-'));
     directories.push(directory);
-    const localTrustPath = path.join(directory, 'trusted-devices.json');
-    const localTrustStore = new FileDeviceTrustStore(localTrustPath);
+    vi.spyOn(os, 'homedir').mockReturnValue(directory);
     const remoteTrustRecords = new Map<string, TrustedDeviceRecord>();
     const remoteTrustStore = {
       async loadTrustedDevices() {
@@ -44,6 +44,8 @@ describe('CLI signed-invite pairing E2E', () => {
       createDeviceIdentity('cli', 'CLI worker'),
       createDeviceIdentity('desktop', 'TidGi Desktop'),
     ]);
+    const localTrustPath = deviceTrustStorePath(localIdentity.peerId);
+    const localTrustStore = new FileDeviceTrustStore(localTrustPath);
     const local = new Libp2pDeviceNetworkService({
       identity: localIdentity,
       trustStore: localTrustStore,
@@ -77,6 +79,7 @@ describe('CLI signed-invite pairing E2E', () => {
     );
 
     expect(evidence).toMatchObject({
+      alreadyAccepted: false,
       remotePeerId: remoteIdentity.peerId,
       remoteDeviceName: 'TidGi Desktop',
       direction: 'outbound',
@@ -119,6 +122,8 @@ describe('CLI signed-invite pairing E2E', () => {
       method: AGENT_DEVICE_RPC_METHODS.getDefinitions,
     });
     await local.stop();
+    const replacement = await createDeviceIdentity('cli', 'CLI worker');
+    expect(await new FileDeviceTrustStore(deviceTrustStorePath(replacement.peerId)).loadTrustedDevices()).toEqual([]);
     const restarted = new Libp2pDeviceNetworkService({
       identity: localIdentity,
       trustStore: new FileDeviceTrustStore(localTrustPath),
@@ -172,6 +177,7 @@ describe('CLI signed-invite pairing E2E', () => {
       rejectPairing: vi.fn().mockResolvedValue(undefined),
     };
     await expect(pairWithInviteFile({ inviteFile, network })).resolves.toMatchObject({
+      alreadyAccepted: true,
       sessionId: 'introduced',
       trustedLocally: true,
       remotePeerId: identity.peerId,

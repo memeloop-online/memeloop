@@ -5,7 +5,6 @@ import path from 'node:path';
 
 import type { DeviceCloudCommitFence, DeviceTrustStore, TrustedDeviceRecord } from 'memeloop';
 import type { WorkerModeConfig } from '../runtime/workerMode.js';
-import { getDefaultDeviceIdentityPath } from './identity.js';
 
 /**
  * CLI host contract for a durable, generation-CAS Cloud directory snapshot.
@@ -18,18 +17,16 @@ export interface CliCloudDirectorySnapshotTrustStore extends DeviceTrustStore {
   ): readonly TrustedDeviceRecord[] | undefined;
 }
 
+/** Legacy shared file, for explicit inspection only. Never selected by a daemon. */
 export function getDefaultDeviceTrustStorePath(): string {
   return path.join(os.homedir(), '.memeloop', 'trusted-devices.json');
 }
 
-/** Only the ordinary daemon at its original identity path owns the legacy trust file. */
-export function deviceTrustStorePath(peerId: string, worker?: Pick<WorkerModeConfig, 'mode' | 'identityPath'>): string {
-  if (worker?.mode === 'ordinary' && path.resolve(worker.identityPath) === getDefaultDeviceIdentityPath()) {
-    return getDefaultDeviceTrustStorePath();
-  }
+/** Replacing a key at the same path must never transfer the previous identity's trust. */
+export function deviceTrustStorePath(peerId: string, worker?: Pick<WorkerModeConfig, 'mode'>): string {
   if (!peerId.trim()) throw new Error('Device trust requires a local PeerId');
   const fingerprint = createHash('sha256').update(peerId).digest('hex');
-  return path.join(path.dirname(getDefaultDeviceTrustStorePath()), 'trust', worker?.mode ?? 'ordinary', `${fingerprint}.json`);
+  return path.join(os.homedir(), '.memeloop', 'trust', worker?.mode ?? 'ordinary', `${fingerprint}.json`);
 }
 
 function isTrustedDeviceRecord(value: unknown): value is TrustedDeviceRecord {
@@ -66,7 +63,9 @@ function writeTrustedDevices(filePath: string, records: TrustedDeviceRecord[]): 
 }
 
 export class FileDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
-  constructor(private readonly filePath = getDefaultDeviceTrustStorePath()) {}
+  constructor(private readonly filePath: string) {
+    if (!filePath) throw new Error('An explicit device trust store path is required');
+  }
 
   public async loadTrustedDevices(): Promise<TrustedDeviceRecord[]> {
     return readTrustedDevices(this.filePath);

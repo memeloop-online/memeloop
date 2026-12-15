@@ -22,6 +22,7 @@ export interface PairingInviteEvidence {
   remotePeerId: string;
   sessionId: string;
   trustedLocally: true;
+  alreadyAccepted: boolean;
 }
 
 function readInviteFile(inviteFile: string): string {
@@ -75,12 +76,14 @@ export async function pairWithInviteFile(input: {
     throw new Error('pairing response identity does not match the signed invite');
   }
   // A trusted introduction can finish both sides during requestLocalPairing.
+  const alreadyAccepted = session.status === 'accepted';
   if (session.status === 'pending') {
     await input.network.acceptPairing(session.sessionId);
   } else if (session.status !== 'accepted') {
     throw new Error(`pairing session is not active: ${session.status}`);
   }
   return {
+    alreadyAccepted,
     confirmCode: session.confirmCode,
     direction: 'outbound',
     remoteDeviceName: session.remoteDeviceName,

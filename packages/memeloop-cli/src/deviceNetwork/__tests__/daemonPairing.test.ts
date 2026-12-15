@@ -18,6 +18,7 @@ function fakeNetwork() {
     acceptPairing: vi.fn(),
     rejectPairing: vi.fn(),
     removeTrustedDevice: vi.fn(),
+    requestLocalPairing: vi.fn(),
     connectLocalPairedDevice: vi.fn().mockResolvedValue({}),
   };
 }
@@ -36,6 +37,30 @@ it('only lists and unpairs exact active local pairings, never cloud or introduce
   expect(network.removeTrustedDevice).not.toHaveBeenCalled();
   await pairingCommand(network, [], 'unpair peer');
   expect(network.removeTrustedDevice).toHaveBeenCalledWith('peer');
+});
+
+it('offers only reachable introductions and never approves a pending fallback', async () => {
+  const network = fakeNetwork();
+  const multiaddrs = ['/p2p/relay/p2p-circuit/p2p/worker'];
+  const worker = {
+    peerId: 'worker',
+    displayName: 'Worker',
+    trustMode: 'local-pairing',
+    trusted: false,
+    multiaddrs,
+    introducedBy: { peerId: 'relay', displayName: 'Laptop' },
+    reachability: { state: 'nearby' },
+  };
+  network.listDevices.mockResolvedValue([worker, { ...worker, peerId: 'offline', reachability: { state: 'offline' } }]);
+  expect(await pairingCommand(network, [], 'list')).toBe('worker "Worker" (introduced by "Laptop")');
+  await expect(pairingCommand(network, [], 'pair offline')).rejects.toThrow('Not an available');
+  expect(network.requestLocalPairing).not.toHaveBeenCalled();
+  network.requestLocalPairing.mockResolvedValueOnce({ status: 'accepted' }).mockResolvedValueOnce({ status: 'pending', sessionId: 'fallback' });
+  expect(await pairingCommand(network, [], 'pair worker')).toBe('Paired worker.');
+  expect(network.requestLocalPairing).toHaveBeenCalledWith('worker', { multiaddrs });
+  await expect(pairingCommand(network, [], 'pair worker')).rejects.toThrow('signed pairing invite');
+  expect(network.rejectPairing).toHaveBeenCalledWith('fallback');
+  expect(network.acceptPairing).not.toHaveBeenCalled();
 });
 
 it('requires one matching live inbound request, including the leading zero in its code', async () => {

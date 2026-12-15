@@ -54,17 +54,20 @@ describe('FileDeviceTrustStore Cloud snapshot CAS', () => {
     }
   });
 
-  it('keeps legacy trust only for the default ordinary identity and separates modes and replacement keys', async () => {
+  it('never inherits legacy trust, including after replacing the default identity at the same path', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-identity-trust-'));
     temporaryDirectories.push(home);
     vi.spyOn(os, 'homedir').mockReturnValue(home);
     const identityPath = getDefaultDeviceIdentityPath();
     const ordinary = resolveWorkerModeConfig({ identityPath });
-    const legacy = deviceTrustStorePath('local', ordinary);
+    const legacy = getDefaultDeviceTrustStorePath();
     expect(legacy).toBe(path.join(home, '.memeloop', 'trusted-devices.json'));
     await new FileDeviceTrustStore(legacy).saveTrustedDevice(record('existing', 'local-pairing'));
+    const originalBytes = fs.readFileSync(legacy);
     const custom = resolveWorkerModeConfig({ identityPath: path.join(home, 'custom.json') });
     const paths = [
+      deviceTrustStorePath('local', ordinary),
+      deviceTrustStorePath('new-local', ordinary),
       deviceTrustStorePath('custom', custom),
       deviceTrustStorePath('replacement', custom),
       deviceTrustStorePath('custom', resolveWorkerModeConfig({ identityPath, mode: 'restricted' })),
@@ -76,13 +79,14 @@ describe('FileDeviceTrustStore Cloud snapshot CAS', () => {
       await new FileDeviceTrustStore(filePath).saveTrustedDevice(record('isolated', 'local-pairing'));
     }
     expect(await new FileDeviceTrustStore(deviceTrustStorePath('custom', custom)).loadTrustedDevices()).toEqual([record('isolated', 'local-pairing')]);
-    expect(await new FileDeviceTrustStore().loadTrustedDevices()).toEqual([record('existing', 'local-pairing')]);
+    expect(deviceTrustStorePath('local')).toBe(deviceTrustStorePath('local', ordinary));
+    expect(fs.readFileSync(legacy)).toEqual(originalBytes);
   });
 
   it('is available from the package public entry with its strict host type', () => {
-    const constructor: new(filePath?: string) => CliCloudDirectorySnapshotTrustStore = PublicFileDeviceTrustStore;
+    const constructor: new(filePath: string) => CliCloudDirectorySnapshotTrustStore = PublicFileDeviceTrustStore;
     expect(constructor).toBe(FileDeviceTrustStore);
-    expect(path.isAbsolute(getDefaultDeviceTrustStorePath())).toBe(true);
+    expect(() => new PublicFileDeviceTrustStore('')).toThrow('explicit device trust store path');
   });
 
   it('persists one fenced snapshot atomically and preserves it across restart', async () => {

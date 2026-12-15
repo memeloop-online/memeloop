@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 
 type Network = Pick<
   Libp2pDeviceNetworkService,
-  'observePairingSessions' | 'acceptPairing' | 'rejectPairing' | 'connectLocalPairedDevice' | 'listDevices' | 'removeTrustedDevice'
+  'observePairingSessions' | 'acceptPairing' | 'rejectPairing' | 'connectLocalPairedDevice' | 'listDevices' | 'removeTrustedDevice' | 'requestLocalPairing'
 >;
 
 export function pairingRoutes(record: TrustedDeviceRecord): string[] {
@@ -27,12 +27,24 @@ export async function confirmInbound(network: Network, sessions: PairingSession[
 
 export async function pairingCommand(network: Network, sessions: PairingSession[], line: string): Promise<string> {
   const [command, peerId, extra] = line.trim().split(/\s+/u);
-  if (command === 'list' || command === 'unpair') {
-    if (extra || (command === 'list' ? peerId : !peerId)) throw new Error('Expected list or unpair <PeerId>');
-    const paired = (await network.listDevices()).filter(device => device.trustMode === 'local-pairing' && device.trusted);
+  if (command === 'list' || command === 'unpair' || command === 'pair') {
+    if (extra || (command === 'list' ? peerId : !peerId)) throw new Error('Expected list or pair|unpair <PeerId>');
+    const devices = (await network.listDevices()).filter(device => device.trustMode === 'local-pairing');
+    const paired = devices.filter(device => device.trusted);
+    const candidates = devices.filter(device => !device.trusted && device.introducedBy && device.reachability.state !== 'offline');
     if (command === 'list') {
-      return paired.map(device => `${device.peerId} ${JSON.stringify(device.displayName)} (${device.reachability.state})`).join('\n') ||
-        'No locally paired devices.';
+      return [
+        ...paired.map(device => `${device.peerId} ${JSON.stringify(device.displayName)} (${device.reachability.state})`),
+        ...candidates.map(device => `${device.peerId} ${JSON.stringify(device.displayName)} (introduced by ${JSON.stringify(device.introducedBy?.displayName)})`),
+      ].join('\n') || 'No locally paired or introduced devices.';
+    }
+    if (command === 'pair') {
+      const candidate = candidates.find(device => device.peerId === peerId);
+      if (!candidate) throw new Error('Not an available introduced PeerId');
+      const session = await network.requestLocalPairing(peerId, { multiaddrs: candidate.multiaddrs });
+      if (session.status === 'accepted') return `Paired ${peerId}.`;
+      if (session.status === 'pending') await network.rejectPairing(session.sessionId);
+      throw new Error('Introduction did not complete. Use a signed pairing invite for manual confirmation.');
     }
     if (!paired.some(device => device.peerId === peerId)) throw new Error('Not a locally paired PeerId');
     await network.removeTrustedDevice(peerId);
@@ -55,7 +67,7 @@ export function startDaemonPairing(network: Network, records: () => TrustedDevic
     }
     pending = next;
   });
-  if (input) console.log('Pairing commands: list | unpair <PeerId> | accept|reject <PeerId> <code>');
+  if (input) console.log('Pairing commands: list | pair|unpair <PeerId> | accept|reject <PeerId> <code>');
   input?.on('line', line => {
     void pairingCommand(network, pending, line).then(result => {
       console.log(result);

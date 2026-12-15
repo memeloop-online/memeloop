@@ -4,6 +4,7 @@ export {
   createCliDeviceNetworkService,
   createOrdinaryPeerOrchestrationHandler,
   DeviceCloudClient,
+  deviceTrustStorePath,
   FileDeviceTrustStore,
   getDefaultDeviceIdentityPath,
   getDefaultDeviceTrustStorePath,

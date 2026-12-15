@@ -28,7 +28,7 @@ export type { CliDeviceIdentity, DeviceIdentitySecretStore, LoadOrCreateDeviceId
 export { createOrdinaryPeerOrchestrationHandler, ordinaryPeerNamespace } from './ordinaryPeerOrchestration.js';
 export { pairWithInviteFile } from './pairingInviteFile.js';
 export type { PairingInviteEvidence, PairingInviteNetwork } from './pairingInviteFile.js';
-export { FileDeviceTrustStore, getDefaultDeviceTrustStorePath } from './trustStore.js';
+export { deviceTrustStorePath, FileDeviceTrustStore, getDefaultDeviceTrustStorePath } from './trustStore.js';
 export type { CliCloudDirectorySnapshotTrustStore } from './trustStore.js';
 
 export function createCliDeviceNetworkService(input: {
