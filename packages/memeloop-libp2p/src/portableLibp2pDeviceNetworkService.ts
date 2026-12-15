@@ -150,13 +150,13 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     await this.loadTrustedDevicesFromStore();
     const relayReservation = this.relay.currentVerifiedRelayReservation();
     this.libp2p = await this.createNode(relayReservation);
-    this.introductions = new PeerIntroductions(this.libp2p, this.trustedDevices, this.discoveredDevices, this.pairing, () => {
-      this.emitDevices();
-    });
-    await this.introductions.register();
-    this.registerDiscoveryListeners(this.libp2p);
-    await this.registerProtocolHandlers(this.libp2p);
     try {
+      this.introductions = new PeerIntroductions(this.libp2p, this.trustedDevices, this.discoveredDevices, this.pairing, this.denyRelayAddress, () => {
+        this.emitDevices();
+      });
+      await this.introductions.register();
+      this.registerDiscoveryListeners(this.libp2p);
+      await this.registerProtocolHandlers(this.libp2p);
       await this.libp2p.start();
       // Restored invitations are already peer-bound trusted destinations.
       // Bootstrap discovery is asynchronous; the first RPC must not depend on it.
@@ -188,6 +188,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     } catch (error) {
       await Promise.resolve(this.libp2p.stop()).catch(() => undefined);
       this.libp2p = undefined;
+      this.introductions = undefined;
       throw error;
     }
     this.emitDevices();
@@ -311,14 +312,12 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       // restart. An explicit pairing from this device replaces the revocation.
       if (record.revokedAt !== undefined) return;
       const revoked: TrustedDeviceRecord = { ...record, revokedAt: Date.now(), locallyUnpaired: true, multiaddrs: [] };
+      await this.options.trustStore?.saveTrustedDevice(revoked);
       this.trustedDevices.set(peerId, revoked);
-      await Promise.all([
-        this.options.trustStore?.saveTrustedDevice(revoked),
-        this.libp2p && revokePairedRelay(this.libp2p, peerIdFromString(peerId)),
-      ]);
+      if (this.libp2p) await revokePairedRelay(this.libp2p, peerIdFromString(peerId));
     } else {
-      this.trustedDevices.delete(peerId);
       await this.options.trustStore?.removeTrustedDevice(peerId);
+      this.trustedDevices.delete(peerId);
     }
     this.explicitPairingAddresses.delete(peerId);
     this.updateDeviceTrust(peerId, 'local-pairing', false);
@@ -365,6 +364,11 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       stream = await dialPeerRoutes(node, targetPeer, protocol, addresses, this.trustedDevices, signal);
     } finally {
       this.pendingPairedDialAddresses.delete(pending);
+    }
+    if (record?.trustMode === 'local-pairing' && this.trustedDevices.get(peerId) !== record) {
+      const error = new Error('device_not_trusted');
+      abortLibp2pStreamOnce(stream, error);
+      throw error;
     }
     this.rememberConnectedPairingAddress(peerId);
     if (signal?.aborted) {
@@ -555,31 +559,33 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     return this.libp2p?.getMultiaddrs().map((address) => address.toString()) ?? [];
   }
 
+  private readonly isPairedRelayPeer = (peerId: string): boolean => {
+    const record = this.trustedDevices.get(peerId);
+    return record?.trustMode === 'local-pairing' && record.revokedAt === undefined;
+  };
+
+  /** Discovery and the peer store can retain circuits beyond a pairing or Cloud login. */
+  private readonly denyRelayAddress = (address: string): boolean => {
+    for (const [, relayId] of address.matchAll(/\/p2p\/([^/]+)\/p2p-circuit/gu)) {
+      if (this.isPairedRelayPeer(relayId)) continue;
+      if (this.trustedDevices.get(relayId)?.revokedAt !== undefined) return true;
+      const configured = this.relay.currentVerifiedRelayReservation()?.relayMultiaddrs;
+      if (configured?.some(route => route.endsWith(`/p2p/${relayId}`))) continue;
+      const target = address.match(/\/p2p-circuit\/p2p\/([^/]+)$/u)?.[1];
+      if (!target || !this.cloudDirectoryAddresses.get(target)?.includes(address)) return true;
+    }
+    return false;
+  };
+
   private async createNode(
     relayReservation?: VerifiedRelayReservation,
   ): Promise<Libp2p> {
     const privateKey = await privateKeyFromIdentity(this.options.identity);
     const listen = this.options.listen ?? defaultListen;
-    const isPairedRelayPeer = (peerId: string) => {
-      const record = this.trustedDevices.get(peerId);
-      return record?.trustMode === 'local-pairing' && record.revokedAt === undefined;
-    };
     return await this.options.nodeFactory({
-      isPairedRelayPeer,
-      denyRelayAddress: address => {
-        for (const [, relayId] of address.matchAll(/\/p2p\/([^/]+)\/p2p-circuit/gu)) {
-          if (isPairedRelayPeer(relayId)) continue;
-          if (this.trustedDevices.get(relayId)?.revokedAt !== undefined) return true;
-          // Identify and the peer store can retain old circuits beyond a local
-          // pairing or Cloud login. Only current routes grant use of a relay.
-          const configured = this.relay.currentVerifiedRelayReservation()?.relayMultiaddrs;
-          if (configured?.some(route => route.endsWith(`/p2p/${relayId}`))) continue;
-          const target = address.match(/\/p2p-circuit\/p2p\/([^/]+)$/u)?.[1];
-          if (!target || !this.cloudDirectoryAddresses.get(target)?.includes(address)) return true;
-        }
-        return false;
-      },
-      isPairedRelayAddress: address => isPairedRelayPeer(address.match(/\/p2p\/([^/]+)\/p2p-circuit/u)?.[1] ?? ''),
+      isPairedRelayPeer: this.isPairedRelayPeer,
+      denyRelayAddress: this.denyRelayAddress,
+      isPairedRelayAddress: address => this.isPairedRelayPeer(address.match(/\/p2p\/([^/]+)\/p2p-circuit/u)?.[1] ?? ''),
       agentVersion: deviceAgentVersion(this.options.identity),
       isPreferredDialAddress: address => {
         const peerId = multiaddr(address).getComponents().at(-1)?.value;

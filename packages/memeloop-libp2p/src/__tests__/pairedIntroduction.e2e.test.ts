@@ -86,6 +86,11 @@ it('retries a partially committed introduction without replacing the headless ta
     expect(target.records.get(source.identity.peerId)).toBe(approved);
     expect((await target.service.listPairingSessions()).find(session => session.sessionId === retry.sessionId)?.status).toBe('accepted');
     await expect(source.service.sendRpc(target.identity.peerId, 'memeloop.chat.getMainConversation', {})).resolves.toEqual({ conversationId: 'MWC' });
+    fail = true;
+    await expect(source.service.removeTrustedDevice(target.identity.peerId)).rejects.toThrow('local_write_failed');
+    expect((await source.service.listDevices()).find(item => item.peerId === target.identity.peerId)?.trusted).toBe(true);
+    await source.service.removeTrustedDevice(target.identity.peerId);
+    expect(source.records.get(target.identity.peerId)?.revokedAt).toEqual(expect.any(Number));
   } finally {
     await Promise.allSettled(nodes.map(node => node.service.stop()));
   }

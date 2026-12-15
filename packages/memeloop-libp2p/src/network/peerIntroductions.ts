@@ -26,6 +26,7 @@ export class PeerIntroductions {
     private readonly records: Map<string, TrustedDeviceRecord>,
     private readonly devices: Map<string, Device>,
     private readonly pairing: PairingCoordinator,
+    private readonly denyRelayAddress: (address: string) => boolean,
     private readonly onChange: () => void,
   ) {}
 
@@ -180,7 +181,9 @@ export class PeerIntroductions {
     for (const [via, directory] of this.directories) {
       const peer = directory.get(id);
       if (!peer || !this.paired(via)) continue;
-      for (const address of peer.multiaddrs) routes.add(address);
+      for (const address of peer.multiaddrs) {
+        if (!this.denyRelayAddress(address)) routes.add(address);
+      }
     }
     return [...routes].slice(0, PAIRING_MAX_MULTIADDRS);
   }
@@ -191,6 +194,7 @@ export class PeerIntroductions {
       for (const peer of directory.values()) {
         const id = peer.peerId;
         const current = visible.get(id);
+        if (current?.introducedBy) continue;
         const multiaddrs = this.routes(id);
         if (!multiaddrs.length && !this.connection(id)) continue;
         const paths: Device['reachability']['paths'] = [];
