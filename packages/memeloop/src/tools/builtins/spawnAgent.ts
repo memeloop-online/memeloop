@@ -118,7 +118,7 @@ async function createSpawnMetadata(context: BuiltinToolContext, definitionId: st
     conversationId,
     originNodeId: requireBuiltinLocalNodeId(context.localNodeId),
     timestamp: Date.now(),
-    patch: { definitionId, title, isUserInitiated: false },
+    patch: { definitionId, title, executionPeerId: requireBuiltinLocalNodeId(context.localNodeId), isUserInitiated: false },
   });
   void generateTaskConversationTitle(context, conversationId, message);
 }

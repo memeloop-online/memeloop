@@ -7,14 +7,16 @@ import { createDeviceIdentity, createSignedDevicePairingInvite } from '@memeloop
 import { AGENT_DEVICE_RPC_METHODS, encodeDevicePairingInvite, type TrustedDeviceRecord } from 'memeloop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { confirmInbound, pairingCommand, pairingRoutes, startDaemonPairing } from '../daemonPairing.js';
 import { pairWithInviteFile } from '../pairingInviteFile.js';
-import { FileDeviceTrustStore } from '../trustStore.js';
+import { deviceTrustStorePath, FileDeviceTrustStore } from '../trustStore.js';
 
 describe('CLI signed-invite pairing E2E', () => {
   const directories: string[] = [];
   const services: Libp2pDeviceNetworkService[] = [];
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await Promise.all(services.splice(0).map(service => service.stop().catch(() => undefined)));
     for (const directory of directories.splice(0)) {
       fs.rmSync(directory, { recursive: true, force: true });
@@ -24,8 +26,7 @@ describe('CLI signed-invite pairing E2E', () => {
   it('pairs two real libp2p nodes, requires remote confirmation, persists trust, and enables RPC', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-pair-'));
     directories.push(directory);
-    const localTrustPath = path.join(directory, 'trusted-devices.json');
-    const localTrustStore = new FileDeviceTrustStore(localTrustPath);
+    vi.spyOn(os, 'homedir').mockReturnValue(directory);
     const remoteTrustRecords = new Map<string, TrustedDeviceRecord>();
     const remoteTrustStore = {
       async loadTrustedDevices() {
@@ -43,6 +44,8 @@ describe('CLI signed-invite pairing E2E', () => {
       createDeviceIdentity('cli', 'CLI worker'),
       createDeviceIdentity('desktop', 'TidGi Desktop'),
     ]);
+    const localTrustPath = deviceTrustStorePath(localIdentity.peerId);
+    const localTrustStore = new FileDeviceTrustStore(localTrustPath);
     const local = new Libp2pDeviceNetworkService({
       identity: localIdentity,
       trustStore: localTrustStore,
@@ -76,6 +79,7 @@ describe('CLI signed-invite pairing E2E', () => {
     );
 
     expect(evidence).toMatchObject({
+      alreadyAccepted: false,
       remotePeerId: remoteIdentity.peerId,
       remoteDeviceName: 'TidGi Desktop',
       direction: 'outbound',
@@ -96,7 +100,7 @@ describe('CLI signed-invite pairing E2E', () => {
     );
     expect(remoteTrustRecords.size).toBe(0);
 
-    await remote.acceptPairing(inbound!.sessionId);
+    await confirmInbound(remote, [inbound!], `accept ${localIdentity.peerId} ${evidence.confirmCode}`);
     expect(remoteTrustRecords.get(localIdentity.peerId)).toMatchObject({
       publicKeyMultibase: localIdentity.publicKeyMultibase,
       trustMode: 'local-pairing',
@@ -117,7 +121,77 @@ describe('CLI signed-invite pairing E2E', () => {
       from: 'cli',
       method: AGENT_DEVICE_RPC_METHODS.getDefinitions,
     });
+    await local.stop();
+    const replacement = await createDeviceIdentity('cli', 'CLI worker');
+    expect(await new FileDeviceTrustStore(deviceTrustStorePath(replacement.peerId)).loadTrustedDevices()).toEqual([]);
+    const restarted = new Libp2pDeviceNetworkService({
+      identity: localIdentity,
+      trustStore: new FileDeviceTrustStore(localTrustPath),
+      enableMdns: false,
+      enableCircuitRelay: false,
+      listen: { addresses: [] },
+      rpcHandler: async ({ method }) => ({ from: 'restarted-cli', method }),
+    });
+    services.push(restarted);
+    await restarted.start();
+    const records = await localTrustStore.loadTrustedDevices();
+    const stopReconnect = startDaemonPairing(restarted, () => records, false);
+    try {
+      await vi.waitFor(async () => {
+        expect(await remote.sendRpc(localIdentity.peerId, AGENT_DEVICE_RPC_METHODS.getDefinitions, {}))
+          .toMatchObject({ from: 'restarted-cli' });
+      }, { timeout: 5_000 });
+      expect(await pairingCommand(restarted, [], 'list')).toContain(remoteIdentity.peerId);
+      await pairingCommand(restarted, [], `unpair ${remoteIdentity.peerId}`);
+      expect(await pairingCommand(restarted, [], 'list')).not.toContain(remoteIdentity.peerId);
+      const [revoked] = await new FileDeviceTrustStore(localTrustPath).loadTrustedDevices();
+      expect(revoked).toMatchObject({ peerId: remoteIdentity.peerId, revokedAt: expect.any(Number), multiaddrs: [] });
+      expect(pairingRoutes(revoked)).toEqual([]);
+    } finally {
+      stopReconnect();
+    }
   }, 30_000);
+
+  it('returns evidence for an already accepted introduction without confirming twice or trusting failed sessions', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-introduced-'));
+    directories.push(directory);
+    const identity = await createDeviceIdentity('desktop', 'Introduced desktop');
+    const invite = await createSignedDevicePairingInvite({
+      identity,
+      multiaddrs: [`/ip4/127.0.0.1/tcp/9000/ws/p2p/${identity.peerId}`],
+    });
+    const inviteFile = path.join(directory, 'invite.txt');
+    fs.writeFileSync(inviteFile, encodeDevicePairingInvite(invite), { mode: 0o600 });
+    const session = {
+      sessionId: 'introduced',
+      status: 'accepted',
+      direction: 'outbound',
+      remotePeerId: identity.peerId,
+      remoteDeviceName: identity.deviceName,
+      remotePublicKeyMultibase: identity.publicKeyMultibase,
+      confirmCode: '001234',
+    };
+    const network = {
+      requestLocalPairing: vi.fn().mockResolvedValue(session),
+      acceptPairing: vi.fn(),
+      rejectPairing: vi.fn().mockResolvedValue(undefined),
+    };
+    await expect(pairWithInviteFile({ inviteFile, network })).resolves.toMatchObject({
+      alreadyAccepted: true,
+      sessionId: 'introduced',
+      trustedLocally: true,
+      remotePeerId: identity.peerId,
+      confirmCode: '001234',
+    });
+    for (const status of ['rejected', 'expired']) {
+      network.requestLocalPairing.mockResolvedValueOnce({ ...session, status });
+      await expect(pairWithInviteFile({ inviteFile, network })).rejects.toThrow('not active');
+    }
+    network.requestLocalPairing.mockResolvedValueOnce({ ...session, remotePeerId: 'other' });
+    await expect(pairWithInviteFile({ inviteFile, network })).rejects.toThrow('identity does not match');
+    expect(network.rejectPairing).toHaveBeenCalledWith('introduced');
+    expect(network.acceptPairing).not.toHaveBeenCalled();
+  });
 
   it('rejects an oversized invite before parsing or dialing', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-pair-bounds-'));

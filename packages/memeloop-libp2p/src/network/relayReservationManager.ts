@@ -4,6 +4,7 @@ import type { DeviceCloudCommitFence, DeviceRelayReservationToken } from 'memelo
 import { verifyDeviceRelayReservationToken } from './deviceIdentity.js';
 import { strictMultiaddrs } from './networkAddresses.js';
 import type { Libp2pDeviceNetworkServiceOptions } from './networkTypes.js';
+import { refreshPairedRelays } from './pairedRelay.js';
 import {
   BOOTSTRAP_DIAL_TIMEOUT_MS,
   DEFAULT_RELAY_RESERVATION_SAFETY_MARGIN_MS,
@@ -354,17 +355,17 @@ export class RelayReservationManager {
         fence.throwIfStale();
         const listenersBefore = new Set(transportManager.getListeners());
         try {
-          await transportManager.listen([relayCircuitMultiaddr(address)]);
+          // libp2p registers its listener synchronously. Snapshot before await:
+          // a paired reservation can start while Cloud negotiation is in flight.
+          const listening = transportManager.listen([relayCircuitMultiaddr(address)]);
           for (const listener of transportManager.getListeners()) {
             if (!listenersBefore.has(listener)) effects.listeners.add(listener);
           }
+          await listening;
           signal.throwIfAborted();
           fence.throwIfStale();
           return;
         } catch (error) {
-          for (const listener of transportManager.getListeners()) {
-            if (!listenersBefore.has(listener)) effects.listeners.add(listener);
-          }
           signal.throwIfAborted();
           fence.throwIfStale();
           errors.push(
@@ -399,10 +400,16 @@ export class RelayReservationManager {
         listener.getAddrs().some((address) => relayListenerAddresses.has(address.toString()))
       ) listeners.add(listener);
     }
-    for (const listener of listeners) {
-      signal.throwIfAborted();
-      await listener.close().catch(() => undefined);
-      signal.throwIfAborted();
+    try {
+      for (const listener of listeners) {
+        signal.throwIfAborted();
+        await listener.close().catch(() => undefined);
+        signal.throwIfAborted();
+      }
+    } finally {
+      // Even a cancelled Cloud rotation may already have cleared all paired
+      // reservations. Recovery belongs to the live node, not this generation.
+      if (listeners.size && node?.status === 'started') refreshPairedRelays(node, true);
     }
     if (!node) return;
     for (

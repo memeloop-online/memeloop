@@ -2,6 +2,7 @@ import type { Libp2p, PeerId, Stream } from '@libp2p/interface';
 import { peerIdFromString } from '@libp2p/peer-id';
 import { multiaddr } from '@multiformats/multiaddr';
 import type { Device, DeviceCapabilities, LocalPairingRequestOptions, PairingSession, TrustedDeviceRecord } from 'memeloop/device-network/portable';
+import { dialStages, groupRoutes } from './dialPeerRoutes.js';
 import { strictPairingMultiaddrs } from './networkAddresses.js';
 import type { Libp2pDeviceNetworkServiceOptions } from './networkTypes.js';
 import {
@@ -20,6 +21,8 @@ import {
 } from './pairingMessages.js';
 import {
   PAIRING_IDLE_TIMEOUT_MS,
+  PAIRING_MAX_CAPABILITY_ITEMS,
+  PAIRING_MAX_CAPABILITY_STRING_LENGTH,
   PAIRING_MAX_MULTIADDRS,
   PAIRING_MAX_PENDING_GLOBAL,
   PAIRING_MAX_PENDING_PER_PEER,
@@ -90,14 +93,11 @@ export class PairingCoordinator {
     let stream: Stream | undefined;
     let removeAbortListener = (): void => {};
     try {
-      stream = await this.host.requireNode().dialProtocol(
-        this.pairingDialTarget(peerId, options),
-        PAIRING_PROTOCOL,
-        {
-          runOnLimitedConnection: true,
-          ...(signal ? { signal } : {}),
-        },
-      );
+      const target = this.pairingDialTarget(peerId, options);
+      const node = this.host.requireNode();
+      stream = Array.isArray(target)
+        ? await dialStages(node, groupRoutes(target, this.host.trustedDevices), PAIRING_PROTOCOL, signal)
+        : await node.dialProtocol(target, PAIRING_PROTOCOL, { runOnLimitedConnection: true, signal });
       if (signal) {
         const onAbort = (): void => {
           if (stream) abortLibp2pStreamOnce(stream, abortSignalError(signal));
@@ -156,6 +156,20 @@ export class PairingCoordinator {
     }
   }
 
+  /** A previous introduction committed here but its acknowledgement was lost.
+   * Finish only this fresh handshake; never replace the existing trust record. */
+  public confirmExistingIntroduction(sessionId: string): boolean {
+    const session = this.requirePairingSession(sessionId);
+    const record = this.host.trustedDevices.get(session.remotePeerId);
+    if (
+      session.direction !== 'inbound' || session.status !== 'pending' || session.expiresAt <= Date.now() ||
+      record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined || record.publicKeyMultibase !== session.remotePublicKeyMultibase
+    ) return false;
+    session.status = 'accepted';
+    this.emitPairingSessions();
+    return true;
+  }
+
   public async acceptPairing(sessionId: string): Promise<void> {
     const session = this.requirePairingSession(sessionId);
     if (session.expiresAt <= Date.now()) {
@@ -166,6 +180,7 @@ export class PairingCoordinator {
     if (session.status !== 'pending') throw new Error('pairing_session_not_pending');
     const trustedDevice: TrustedDeviceRecord = {
       peerId: session.remotePeerId,
+      multiaddrs: session.remoteMultiaddrs,
       publicKeyMultibase: session.remotePublicKeyMultibase,
       deviceName: session.remoteDeviceName,
       platform: session.remotePlatform,
@@ -173,8 +188,8 @@ export class PairingCoordinator {
       createdAt: Date.now(),
       lastSeen: Date.now(),
     };
-    this.host.trustedDevices.set(session.remotePeerId, trustedDevice);
     await this.host.options.trustStore?.saveTrustedDevice(trustedDevice);
+    this.host.trustedDevices.set(session.remotePeerId, trustedDevice);
     session.status = 'accepted';
     this.host.updateDeviceTrust(session.remotePeerId, 'local-pairing', true);
     this.emitPairingSessions();
@@ -201,14 +216,22 @@ export class PairingCoordinator {
     return normalized.map((address) => multiaddr(address));
   }
 
-  private localPairingDevice(): PairingDeviceEnvelope {
+  public localPairingDevice(): PairingDeviceEnvelope {
+    const { tools, mcpServers, hasWiki, agentLoop, imChannels, wikis } = this.host.capabilities;
     const device = normalizePairingDevice({
       peerId: this.host.options.identity.peerId,
       publicKeyMultibase: this.host.options.identity.publicKeyMultibase,
       deviceName: this.host.options.identity.deviceName,
       platform: this.host.options.identity.platform,
-      capabilities: this.host.capabilities,
-      multiaddrs: this.host.getMultiaddrs(),
+      capabilities: {
+        tools: tools.filter(id => id.length <= PAIRING_MAX_CAPABILITY_STRING_LENGTH).slice(0, PAIRING_MAX_CAPABILITY_ITEMS),
+        mcpServers,
+        hasWiki,
+        agentLoop,
+        imChannels,
+        wikis,
+      },
+      multiaddrs: this.host.getMultiaddrs().slice(0, PAIRING_MAX_MULTIADDRS),
     });
     if (!device) throw new Error('invalid_local_pairing_device');
     return device;
@@ -422,7 +445,7 @@ export class PairingCoordinator {
       displayName: device.deviceName,
       platform: device.platform,
       trustMode: current?.trustMode ?? 'local-pairing',
-      trusted: current?.trusted ?? this.host.trustedDevices.has(peerId),
+      trusted: current?.trusted ?? (this.host.trustedDevices.has(peerId) && this.host.trustedDevices.get(peerId)?.revokedAt === undefined),
       reachability: current?.reachability ?? {
         state: 'nearby',
         paths: device.multiaddrs.length > 0 ? ['lan'] : [],

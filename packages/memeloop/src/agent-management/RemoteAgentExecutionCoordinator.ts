@@ -140,7 +140,7 @@ export interface RemoteAgentExecutionCoordinatorOptions {
   readonly retryRemote: RetryPort;
   readonly deleteLocal: DeletePort;
   readonly deleteRemote: DeletePort;
-  /** Called only after a successful remote mutation, never for local or failed work. */
+  /** Synchronize just this conversation before remote dispatch and after success. Reject incomplete syncs. */
   readonly syncConversation?: (
     peerId: string,
     conversationId: string,
@@ -159,6 +159,7 @@ export interface RemoteAgentExecutionCoordinatorOptions {
 }
 
 interface ActiveOperation {
+  phase: 'queued' | 'preparing' | 'dispatched';
   readonly generation: number;
   readonly controller: AbortController;
   readonly target: RemoteAgentExecutionTarget;
@@ -359,6 +360,15 @@ export class RemoteAgentExecutionCoordinator {
     // must retain both their polling signals and their position in the queue.
     const concurrent = this.options.allowConcurrentSends;
     const generation = concurrent ? this.currentGeneration(conversationId) : this.bumpGeneration(conversationId);
+    const selected = [...this.active.get(conversationId) ?? []].find(active => active.operation !== 'delete' && active.provenance.requestId === validated.provenance.requestId);
+    if (concurrent && selected && selected.phase !== 'dispatched') {
+      // There is no remote run to cancel yet. Asking the host would stop an
+      // earlier, already accepted turn instead of the selected send.
+      selected.controller.abort(new RemoteAgentExecutionError('CANCELLED', false));
+      this.publish(conversationId, { generation, status: 'cancelled', target: validated.target, provenance: validated.provenance, operation: 'cancel' });
+      this.publishRemainingRun(conversationId, generation);
+      return;
+    }
     if (!concurrent) this.abortActive(conversationId, new RemoteAgentExecutionError('CANCELLED', false));
     const linked = linkSignals(this.lifetime.signal, options.signal);
     this.publish(conversationId, {
@@ -483,7 +493,6 @@ export class RemoteAgentExecutionCoordinator {
     this.assertUsable();
     this.stoppedConversations.delete(conversationId);
     const generation = this.currentGeneration(conversationId);
-    this.publish(conversationId, { generation, status: 'queued', target, operation, provenance });
     const previous = this.queues.get(conversationId);
     const concurrent = this.options.allowConcurrentSends && operation === 'execute';
     const sameTarget = previous?.target.kind === target.kind &&
@@ -504,8 +513,25 @@ export class RemoteAgentExecutionCoordinator {
     // A later send can finish first (e.g. a supplement). Deletion, retry and
     // switching peers still wait for the entire preceding batch to settle.
     const terminal = previous && concurrent ? Promise.all([previous.terminal, done]).then(() => {}) : done;
+    const controller = new AbortController();
+    const linked = linkIntoController(controller, this.lifetime.signal, callerSignal);
+    const active: ActiveOperation = {
+      generation,
+      controller,
+      target,
+      operation,
+      provenance,
+      phase: 'queued',
+      cleanupCallerSignal: () => {
+        linked.cleanup();
+      },
+    };
+    const operations = this.active.get(conversationId) ?? new Set<ActiveOperation>();
+    operations.add(active);
+    this.active.set(conversationId, operations);
     const tail = { target, generation, terminal, admission };
     this.queues.set(conversationId, tail);
+    this.publish(conversationId, { generation, status: 'queued', target, operation, provenance });
     void terminal.then(() => {
       if (this.queues.get(conversationId) === tail) this.queues.delete(conversationId);
       if (this.stoppedConversations.has(conversationId) && !this.queues.has(conversationId)) {
@@ -517,25 +543,28 @@ export class RemoteAgentExecutionCoordinator {
       if (generation !== this.currentGeneration(conversationId)) {
         throw new RemoteAgentExecutionError('STALE_OPERATION', false);
       }
-      const controller = new AbortController();
-      const linked = linkIntoController(controller, this.lifetime.signal, callerSignal);
-      const active: ActiveOperation = {
-        generation,
-        controller,
-        target,
-        operation,
-        provenance,
-        cleanupCallerSignal: () => {
-          linked.cleanup();
-        },
-      };
-      const operations = this.active.get(conversationId) ?? new Set<ActiveOperation>();
-      operations.add(active);
-      this.active.set(conversationId, operations);
-      this.publish(conversationId, { generation, status: 'running', target, operation, provenance });
+      active.phase = 'preparing';
       try {
         controller.signal.throwIfAborted();
-        const outcome = await invoke(controller.signal, admit);
+        this.publish(conversationId, { generation, status: 'running', target, operation, provenance });
+        // A new host must see the original creation event and history before runTurn
+        // can create its own conflicting copy. Keep cancellation outside this queue.
+        if (target.kind === 'remote' && this.options.syncConversation) {
+          try {
+            await this.options.syncConversation(target.peerId, conversationId, { signal: controller.signal });
+          } catch {
+            controller.signal.throwIfAborted();
+            throw new RemoteAgentExecutionError('SYNC_FAILED', true);
+          }
+          controller.signal.throwIfAborted();
+        }
+        // Execute ports may still be staging attachments. Only their admission
+        // callback guarantees the host has a run handle for cancellation.
+        if (operation !== 'execute') active.phase = 'dispatched';
+        const outcome = await invoke(controller.signal, () => {
+          active.phase = 'dispatched';
+          admit();
+        });
         controller.signal.throwIfAborted();
         if (!operations.has(active) || generation !== this.currentGeneration(conversationId)) {
           throw new RemoteAgentExecutionError('STALE_OPERATION', false);
@@ -563,14 +592,13 @@ export class RemoteAgentExecutionCoordinator {
           });
         }
         throw normalized;
-      } finally {
-        active.cleanupCallerSignal();
-        if (operations.delete(active)) {
-          if (!operations.size) this.active.delete(conversationId);
-          else this.publishRemainingRun(conversationId, generation);
-        }
       }
     }).finally(() => {
+      active.cleanupCallerSignal();
+      if (operations.delete(active)) {
+        if (!operations.size) this.active.delete(conversationId);
+        else this.publishRemainingRun(conversationId, generation);
+      }
       admit();
       release();
     });
@@ -578,7 +606,7 @@ export class RemoteAgentExecutionCoordinator {
   }
 
   private publishRemainingRun(conversationId: string, generation: number): void {
-    const remaining = this.active.get(conversationId)?.values().next().value;
+    const remaining = [...this.active.get(conversationId) ?? []].find(active => active.phase !== 'queued' && !active.controller.signal.aborted);
     if (!remaining || remaining.generation !== generation || generation !== this.currentGeneration(conversationId)) return;
     const { target, operation, provenance } = remaining;
     this.publish(conversationId, { generation, status: 'running', target, operation, provenance });

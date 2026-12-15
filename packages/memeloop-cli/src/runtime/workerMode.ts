@@ -40,6 +40,7 @@ export function resolveWorkerModeConfig(options: {
   enableOrdinaryPlugins?: boolean;
 }): WorkerModeConfig {
   const mode = options.mode ?? 'ordinary';
+  if (!Object.hasOwn(MODE_DIRECTORY_SUFFIX, mode)) throw new Error('Invalid worker mode');
   const baseDataDirectory = options.dataDir ?? process.cwd();
   const baseIdentityPath = options.identityPath ?? path.join(baseDataDirectory, 'device-identity.json');
 

@@ -17,7 +17,7 @@ it('persists independent names across reopen and canonical event sync, while sam
       conversationId: 'child',
       originNodeId: 'host',
       timestamp: 1,
-      patch: { definitionId: 'definition', title: 'Task' },
+      patch: { definitionId: 'definition', title: 'Task', executionPeerId: 'worker' },
     });
     const generator = vi.fn(async () => '{"title":"Describe the full task","shortName":"Astra"}');
     expect(await generateTaskConversationTitle({ storage: host, localNodeId: 'host', generateConversationTitle: generator }, 'child', 'Task')).toBe(true);
@@ -27,7 +27,16 @@ it('persists independent names across reopen and canonical event sync, while sam
     expect(await host.getConversationMeta('child')).toMatchObject({ title: 'Describe the full task', shortName: 'Astra' });
     const page = await host.getConversationEventPage('child', { limit: 100, direction: 'forward' });
     await replica.insertEventsIfAbsent(page.items);
-    expect(await replica.getConversationMeta('child')).toMatchObject({ title: 'Describe the full task', shortName: 'Astra' });
+    expect(await replica.getConversationMeta('child')).toMatchObject({ title: 'Describe the full task', shortName: 'Astra', executionPeerId: 'worker' });
+    await replica.appendLocalEvent({
+      kind: 'metadataPatch',
+      eventId: 'metadata:switch',
+      conversationId: 'child',
+      originNodeId: 'phone',
+      timestamp: 3,
+      patch: { executionPeerId: 'another-worker' },
+    });
+    expect(await replica.getConversationMeta('child')).toMatchObject({ executionPeerId: 'another-worker' });
     await host.appendLocalEvent({
       kind: 'metadataPatch',
       eventId: 'metadata:manual',

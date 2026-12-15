@@ -1,8 +1,11 @@
+import type { CircuitRelayService } from '@libp2p/circuit-relay-v2';
+import { generateKeyPair } from '@libp2p/crypto/keys';
 import type { Ed25519PrivateKey, Libp2p } from '@libp2p/interface';
 import { peerIdFromString } from '@libp2p/peer-id';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { DeviceCloudCommitFence, DeviceRelayReservationToken, LocalDeviceIdentity } from 'memeloop';
+import { createNodeLibp2p } from '../nodeLibp2pFactory.js';
 import {
   buildDeviceRelayReservationTokenMessage,
   createDeviceIdentity,
@@ -127,6 +130,64 @@ async function configureRelayReservation(
 }
 
 describe('portable relay reservation validation', () => {
+  it('renews live paired reservations after Cloud rotates or clears its own listener', async () => {
+    const identity = await createDeviceIdentity('desktop', 'local');
+    const relay = async () =>
+      createNodeLibp2p({
+        privateKey: await generateKeyPair('Ed25519'),
+        listen: { addresses: ['/ip4/127.0.0.1/tcp/0'] },
+        bootstrapMultiaddrs: [],
+        enableMdns: false,
+        enableCircuitRelay: true,
+        isPairedRelayPeer: id => id === identity.peerId,
+      });
+    const [paired, cloud] = await Promise.all([relay(), relay()]);
+    const { publicKeyMultibase } = await signingKey();
+    let node!: Libp2p;
+    const service = createService({
+      identity,
+      key: () => publicKeyMultibase,
+      now: () => 2_000,
+      nodeFactory: async options => {
+        node = await createNodeLibp2p({
+          ...options,
+          listen: { addresses: ['/ip4/127.0.0.1/tcp/0'] },
+          enableMdns: false,
+          isPairedRelayPeer: id => id === paired.peerId.toString(),
+        });
+        return node;
+      },
+    });
+    // Isolate listener ownership from admission; both actual HOP servers still
+    // authenticate the client, and the client verifies signed generation tokens.
+    const manager = Reflect.get(service, 'relay') as { admitRelayReservation(): Promise<void> };
+    vi.spyOn(manager, 'admitRelayReservation').mockResolvedValue(undefined);
+    try {
+      await Promise.all([paired.start(), cloud.start(), service.start()]);
+      await node.dial(paired.getMultiaddrs());
+      const reservations = (paired.services.circuitRelay as CircuitRelayService).reservations;
+      const waitForReservation = async () =>
+        vi.waitFor(() => {
+          expect(reservations.has(node.peerId)).toBe(true);
+          expect(node.getMultiaddrs().some(address => address.toString().includes(`/p2p/${paired.peerId.toString()}/p2p-circuit`))).toBe(true);
+        }, { timeout: 5_000 });
+      await waitForReservation();
+      const token = await signedToken({ peerId: identity.peerId, relayMultiaddrs: cloud.getMultiaddrs().map(address => address.toString()) });
+      await configureRelayReservation(service, token);
+      for (const rotate of [true, false]) {
+        // The stale local listener still reports an address. Require a fresh
+        // server-side RESERVE, not just the continued presence of that address.
+        reservations.delete(node.peerId);
+        if (rotate) await configureRelayReservation(service, token, generationContext(2));
+        else await service.clearRelayReservation();
+        await waitForReservation();
+        expect(node.getMultiaddrs().some(address => address.toString().includes(`/p2p/${cloud.peerId.toString()}/p2p-circuit`))).toBe(rotate);
+      }
+    } finally {
+      await Promise.allSettled([service.stop(), paired.stop(), cloud.stop()]);
+    }
+  }, 20_000);
+
   it('rejects missing keys, forged signatures, wrong subjects, and insufficient lifetimes locally', async () => {
     const local = await createDeviceIdentity('cli', 'local');
     const relay = await createDeviceIdentity('cli', 'relay');

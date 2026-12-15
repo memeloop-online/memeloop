@@ -33,6 +33,7 @@ import {
 } from 'memeloop';
 import { parseBoundedIntegerOption } from './cliOptionParsing.js';
 import { getDefaultConfigPath, loadConfig } from './config.js';
+import { startDaemonPairing } from './deviceNetwork/daemonPairing.js';
 import {
   authorizeAgentRuntimeRpcWithDeviceAuthorizer,
   CliCloudConnection,
@@ -47,7 +48,7 @@ import {
   MutableDeviceAuthorizer,
   pairWithInviteFile,
 } from './deviceNetwork/index.js';
-import { type CliCloudDirectorySnapshotTrustStore, FileDeviceTrustStore } from './deviceNetwork/trustStore.js';
+import { type CliCloudDirectorySnapshotTrustStore, deviceTrustStorePath, FileDeviceTrustStore } from './deviceNetwork/trustStore.js';
 import { resolveUnconfiguredDaemonModelRuntime } from './providers/unconfiguredProvider.js';
 import { MEMELOOP_CLI_VERSION } from './remote/bootstrap.js';
 
@@ -62,7 +63,11 @@ function getErrorMessage(error: unknown): string {
 class CachedCliDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
   private readonly records = new Map<string, TrustedDeviceRecord>();
 
-  constructor(private readonly store = new FileDeviceTrustStore()) {}
+  public localRecords(): TrustedDeviceRecord[] {
+    return [...this.records.values()];
+  }
+
+  constructor(private readonly store: FileDeviceTrustStore) {}
 
   public async loadTrustedDevices(): Promise<TrustedDeviceRecord[]> {
     const records = await this.store.loadTrustedDevices();
@@ -74,8 +79,8 @@ class CachedCliDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
   }
 
   public async saveTrustedDevice(record: TrustedDeviceRecord): Promise<void> {
-    this.records.set(record.peerId, record);
     await this.store.saveTrustedDevice(record);
+    this.records.set(record.peerId, record);
   }
 
   public async removeTrustedDevice(peerId: string): Promise<void> {
@@ -262,6 +267,7 @@ program
   .option('-i, --identity <path>', 'Device identity path', getDefaultDeviceIdentityPath())
   .option('-d, --data-dir <path>', 'Data directory for SQLite', process.cwd())
   .option('--file-base-dir <path>', 'Root directory exposed to file.* tools')
+  .option('--interactive-pairing', 'Confirm requests, list local pairings, or unpair a PeerId on this terminal')
   .option(
     '--pair-with-invite-file <path>',
     'Pair with one identity-bound signed device invite after the node starts',
@@ -297,6 +303,7 @@ program
       dataDir: string;
       fileBaseDir?: string;
       pairWithInviteFile?: string;
+      interactivePairing?: boolean;
       mode: string;
       workerGatewayPublicUrl?: string;
       workerGatewayListen?: string;
@@ -425,7 +432,7 @@ program
           ? { workerGateway: { publicUrl: options.workerGatewayPublicUrl } }
           : {}),
       };
-      const trustStore = new CachedCliDeviceTrustStore();
+      const trustStore = new CachedCliDeviceTrustStore(new FileDeviceTrustStore(deviceTrustStorePath(identity.peerId, workerMode)));
       const cloudClient = config.cloudUrl && config.cloudAccessToken
         ? new DeviceCloudClient(config.cloudUrl, config.cloudAccessToken)
         : undefined;
@@ -496,6 +503,7 @@ program
           },
         },
       });
+      capabilities.tools = nodeRuntime.toolRegistry.listTools();
       let workerGatewayServer: Server | undefined;
       if (options.workerGatewayPublicUrl && options.workerGatewayListen) {
         if (!nodeRuntime.workerGateway) {
@@ -701,21 +709,24 @@ program
         }
       }
       await deviceNetwork.start();
+      console.log('Device addresses:', deviceNetwork.getMultiaddrs().join(' '));
+      const stopPairing = startDaemonPairing(
+        deviceNetwork,
+        () => trustStore.localRecords(),
+        Boolean(options.interactivePairing && process.stdin.isTTY),
+      );
       if (options.pairWithInviteFile) {
         try {
           const evidence = await pairWithInviteFile({
             inviteFile: options.pairWithInviteFile,
             network: deviceNetwork,
           });
-          console.log(
-            'Pairing accepted locally | Remote PeerId:',
-            evidence.remotePeerId,
-            '| Confirm code:',
-            evidence.confirmCode,
-          );
-          console.log(
-            'Confirm the same code on the remote device, then explicitly accept its pending pairing request.',
-          );
+          if (evidence.alreadyAccepted) {
+            console.log('Paired | Remote PeerId:', evidence.remotePeerId);
+          } else {
+            console.log('Pairing accepted locally | Remote PeerId:', evidence.remotePeerId, '| Confirm code:', evidence.confirmCode);
+            console.log('Confirm the same code on the remote device, then explicitly accept its pending pairing request.');
+          }
         } catch (error) {
           console.warn('[memeloop-cli] pairing invite failed:', getErrorMessage(error));
         }
@@ -741,6 +752,7 @@ program
         }
       }
       const shutdown = async (): Promise<void> => {
+        stopPairing();
         scheduledTaskCoordinator.stopAll();
         await cloudConnection?.stop();
         if (workerGatewayServer) {

@@ -7,6 +7,7 @@ import { ping } from '@libp2p/ping';
 import { tcp } from '@libp2p/tcp';
 import { webSockets } from '@libp2p/websockets';
 import { createLibp2p } from 'libp2p';
+import { createServer, type Socket } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -1551,6 +1552,8 @@ describe('local pairing e2e', () => {
     });
     const remoteRelayGeneration = relayGenerationContext(1);
     const localRelayGeneration = relayGenerationContext(2);
+    const sockets = new Set<Socket>();
+    const stalled = createServer(socket => sockets.add(socket));
     try {
       await withStageTimeout('local-start', 10_000, local.start());
       await withStageTimeout('remote-start', 10_000, remote.start());
@@ -1583,6 +1586,14 @@ describe('local pairing e2e', () => {
         5_000,
         waitForRelayAddress(remote),
       );
+      // Both endpoints are dial-only. Simulate an older direct address whose
+      // TCP handshake succeeds but Noise never completes, and an offline helper.
+      await new Promise<void>(resolve => stalled.listen(0, '127.0.0.1', resolve));
+      const bound = stalled.address();
+      if (!bound || typeof bound === 'string') throw new Error('missing_test_port');
+      const helper = await createDeviceIdentity('cli', 'offline helper');
+      local.upsertTrustedDevice({ ...helper, trustMode: 'local-pairing' });
+      local.setCloudDeviceAddresses(remoteIdentity.peerId, [remoteRelayAddress]);
       local.upsertDiscoveredDevice({
         peerId: remoteIdentity.peerId,
         displayName: 'Relay Desktop',
@@ -1598,7 +1609,10 @@ describe('local pairing e2e', () => {
           imChannels: [],
           wikis: [],
         },
-        multiaddrs: [remoteRelayAddress],
+        multiaddrs: [
+          `/ip4/127.0.0.1/tcp/${bound.port}/p2p/${remoteIdentity.peerId}`,
+          `/p2p/${helper.peerId}/p2p-circuit/p2p/${remoteIdentity.peerId}`,
+        ],
         lastSeen: Date.now(),
       });
 
@@ -1617,6 +1631,7 @@ describe('local pairing e2e', () => {
         pong: true,
         via: 'relay',
       });
+      expect(sockets.size).toBeGreaterThan(0);
       expect(remoteRpcHandler).toHaveBeenCalledWith(
         expect.objectContaining({
           remotePeerId: localIdentity.peerId,
@@ -1625,6 +1640,8 @@ describe('local pairing e2e', () => {
         }),
       );
     } finally {
+      for (const socket of sockets) socket.destroy();
+      stalled.close();
       // Tear down all three ends concurrently. Sequential shutdown can make a
       // relay wait on a peer whose close handshake is itself waiting on the
       // relay, and under a loaded monorepo test run those waits accumulate until

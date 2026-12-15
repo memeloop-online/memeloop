@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -78,6 +79,53 @@ describe('fileSystem tools', () => {
     };
     expect(res.error).toBeUndefined();
     expect((res.count ?? 0) >= 1).toBe(true);
+  });
+
+  it.each(['events.log', 'events.log.zst'])('searches one %s with Unicode previews and literal option-like patterns', async name => {
+    const root = mkRoot();
+    const text = Buffer.from(`前一行\n--help 中文测试很长一行\n中文${'汉字'.repeat(40_000)}😀\n`);
+    fs.writeFileSync(path.join(root, name), name.endsWith('.zst') ? zstdCompressSync(text) : text);
+    const search = (pattern: string, options = {}) => runFileSearchRpc({ path: name, pattern, ...options }, root);
+    expect(await search('--help', { onlyMatching: true })).toMatchObject({ count: 1, matches: ['2:--help'] });
+    expect(await search('^中文', { maxColumns: 3 })).toMatchObject({ matches: [expect.stringMatching(/^3:中文汉 .*omitted/u)] });
+    expect(await search('^中文')).toMatchObject({ matches: [`3:中文${'汉字'.repeat(40_000)}😀`] });
+    expect(await search('unknown')).toMatchObject({ count: 0, matches: [] });
+  });
+
+  it('limits matching fragments across a large compressed stream and the entire directory', async () => {
+    const root = mkRoot();
+    const text = '匹配 匹配 匹配\n';
+    fs.writeFileSync(path.join(root, 'large.zst'), zstdCompressSync(text.repeat(300_000)));
+    fs.writeFileSync(path.join(root, 'one.txt'), text);
+    fs.writeFileSync(path.join(root, 'two.txt'), text);
+    expect(await runFileSearchRpc({ path: 'large.zst', pattern: '匹配', onlyMatching: true, maxMatches: 2 }, root))
+      .toMatchObject({ count: 2, matches: ['1:匹配', '1:匹配'] });
+    expect(await runFileSearchRpc({ pattern: '匹配', maxMatches: 1 }, root)).toMatchObject({ count: 1 });
+    expect(await runFileSearchRpc({ path: 'large.zst', pattern: '匹配' }, root)).toMatchObject({ error: expect.stringContaining('match count exceeds') });
+  });
+
+  it('keeps the byte budget even for a single compressed match and offers a bounded preview', async () => {
+    const root = mkRoot();
+    fs.writeFileSync(path.join(root, 'huge.zst'), zstdCompressSync('大'.repeat(750_000)));
+    const query = { path: 'huge.zst', pattern: '^大', maxMatches: 1 };
+    expect(await runFileSearchRpc(query, root)).toMatchObject({ error: expect.stringContaining('byte limit') });
+    expect(await runFileSearchRpc({ ...query, maxColumns: 2 }, root)).toMatchObject({ matches: [expect.stringMatching(/^1:大大 .*omitted/u)] });
+  });
+
+  it('rejects escaped directory links, external files via linked parents, and corrupt compressed streams', async () => {
+    const root = mkRoot();
+    const outside = mkRoot();
+    fs.writeFileSync(path.join(outside, 'other.txt'), 'not in root');
+    fs.symlinkSync(outside, path.join(root, 'linked'), 'junction');
+    for (const target of ['linked', 'linked/other.txt']) {
+      expect(await runFileSearchRpc({ path: target, pattern: '.' }, root)).toMatchObject({ error: expect.stringContaining('escapes base') });
+    }
+    expect(await runFileSearchRpc({ pattern: 'not in root' }, root)).toMatchObject({ count: 0 });
+    fs.writeFileSync(path.join(root, 'invalid.zst'), 'bad data');
+    expect(await runFileSearchRpc({ path: 'invalid.zst', pattern: '.' }, root)).toMatchObject({ error: expect.any(String) });
+    for (const invalid of [{ maxMatches: 0 }, { maxMatches: 10_001 }, { maxColumns: 1.5 }, { onlyMatching: 'yes' }]) {
+      expect(await runFileSearchRpc({ pattern: '.', ...invalid }, root)).toMatchObject({ error: expect.any(String) });
+    }
   });
 
   it('validates required args and common error branches', async () => {

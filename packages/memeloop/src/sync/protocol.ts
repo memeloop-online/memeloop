@@ -1,4 +1,5 @@
 import type { ConversationEvent, ConversationEventCursor } from '../conversation/index.js';
+import { isExecutionPeerId } from '../conversation/events.js';
 import type { AttachmentReference } from '../conversation/types.js';
 
 /** Highest contiguous originSequence for each conversation+origin pair. */
@@ -35,6 +36,8 @@ export function parseVersionVectorKey(
 
 export interface ConversationMeta {
   conversationId: string;
+  /** Selected host's durable device identity. Never inferred from a sync sender. */
+  executionPeerId?: string;
   title: string;
   shortName?: string;
   avatar?: AttachmentReference | null;
@@ -59,6 +62,7 @@ export function isConversationMeta(value: unknown): value is ConversationMeta {
   const o = value as Record<string, unknown>;
   return (
     typeof o.conversationId === 'string' &&
+    (o.executionPeerId === undefined || isExecutionPeerId(o.executionPeerId)) &&
     typeof o.title === 'string' &&
     (o.shortName === undefined || (typeof o.shortName === 'string' && o.shortName.length <= 256)) &&
     typeof o.originNodeId === 'string' &&

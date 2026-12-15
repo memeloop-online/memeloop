@@ -2042,6 +2042,7 @@ export function createMemeLoopRuntime(
       patch: {
         title: definitionId,
         definitionId,
+        executionPeerId: localNodeId,
         isUserInitiated: true,
       },
     });

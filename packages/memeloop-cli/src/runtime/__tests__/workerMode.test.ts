@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { isPluginAllowedInMode, resolveWorkerModeConfig, trustClassForWorkerMode } from '../workerMode.js';
 
 describe('resolveWorkerModeConfig', () => {
+  it('rejects unknown CLI modes before deriving identity and trust paths', () => {
+    expect(() => resolveWorkerModeConfig({ mode: '../other' as 'ordinary' })).toThrow('Invalid worker mode');
+  });
+
   it('returns ordinary config by default', () => {
     const config = resolveWorkerModeConfig({});
     expect(config.mode).toBe('ordinary');

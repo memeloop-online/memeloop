@@ -67,6 +67,7 @@ async function ensureConversationDefinition(
     patch: {
       title: definitionId,
       definitionId,
+      executionPeerId: requireLocalNodeId(context),
       isUserInitiated: false,
     },
   });

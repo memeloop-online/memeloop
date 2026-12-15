@@ -134,7 +134,7 @@ describe('libp2p RPC cancellation', () => {
         throw new Error('node factory must not run');
       },
     });
-    Reflect.set(service, 'libp2p', { dialProtocol, peerStore: { merge: vi.fn(async () => {}) } });
+    Reflect.set(service, 'libp2p', { dialProtocol, getConnections: () => [], peerStore: { merge: vi.fn(async () => ({ addresses: [] })) } });
     service.upsertDiscoveredDevice({
       peerId: remoteIdentity.peerId,
       displayName: 'remote',
@@ -189,8 +189,8 @@ describe('libp2p RPC cancellation', () => {
         throw new Error('node factory must not run');
       },
     });
-    const merge = vi.fn(async (_peer: unknown, _options: { multiaddrs: Array<{ toString(): string }> }) => {});
-    Reflect.set(service, 'libp2p', { dialProtocol, peerStore: { merge } });
+    const merge = vi.fn(async (_peer: unknown, _options: { multiaddrs: Array<{ toString(): string }> }) => ({ addresses: [] }));
+    Reflect.set(service, 'libp2p', { dialProtocol, getConnections: () => [], peerStore: { merge } });
     const address = `/ip4/127.0.0.1/tcp/43123/ws/p2p/${remoteIdentity.peerId}`;
     service.setCloudDeviceAddresses(remoteIdentity.peerId, [address]);
     service.upsertCloudDiscoveredDevice({

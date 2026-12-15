@@ -32,6 +32,17 @@ const messageEvent = {
 } as const;
 
 describe('isConversationEvent', () => {
+  it('keeps the execution host separate from the author of a metadata patch', () => {
+    const event = {
+      eventId: 'target-1', conversationId: 'conversation-1', originNodeId: 'phone', originSequence: 1, lamportClock: 1, timestamp: 1,
+      kind: 'metadataPatch', patch: { executionPeerId: 'desktop' },
+    };
+    expect(normalizeCanonicalConversationEvent(event)).toEqual(event);
+    for (const executionPeerId of ['', ' ', ' desk', 'desk\n', 'x'.repeat(513), { kind: 'local' }]) {
+      expect(isConversationEvent({ ...event, patch: { executionPeerId } })).toBe(false);
+    }
+  });
+
   it('carries portable avatar references through canonical metadata events and attachment discovery', () => {
     const reference = { contentHash: 'sha256:' + 'a'.repeat(64), filename: 'avatar.png', mimeType: 'image/png', size: 68 };
     const event = {

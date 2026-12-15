@@ -21,7 +21,9 @@ export class CloudDeviceAuthorizer implements DeviceAuthorizer {
 
   public async canOpenProtocol(input: Parameters<DeviceAuthorizer['canOpenProtocol']>[0]): Promise<boolean> {
     const record = this.options.getTrustedDevice?.(input.remotePeerId);
-    if (record?.revokedAt !== undefined) return false;
+    if (record?.revokedAt !== undefined) {
+      return this.allowPairingProtocol && input.protocol === PAIRING_PROTOCOL && record.trustMode === 'local-pairing' && record.locallyUnpaired === true;
+    }
     if (input.protocol === PAIRING_PROTOCOL) return this.allowPairingProtocol;
     // A local pairing is an explicit, device-to-device trust decision and may
     // authorize business protocols without involving Cloud. A cloud-account

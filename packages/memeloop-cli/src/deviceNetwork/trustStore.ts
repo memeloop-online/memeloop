@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 import type { DeviceCloudCommitFence, DeviceTrustStore, TrustedDeviceRecord } from 'memeloop';
+import type { WorkerModeConfig } from '../runtime/workerMode.js';
 
 /**
  * CLI host contract for a durable, generation-CAS Cloud directory snapshot.
@@ -16,8 +17,16 @@ export interface CliCloudDirectorySnapshotTrustStore extends DeviceTrustStore {
   ): readonly TrustedDeviceRecord[] | undefined;
 }
 
+/** Legacy shared file, for explicit inspection only. Never selected by a daemon. */
 export function getDefaultDeviceTrustStorePath(): string {
   return path.join(os.homedir(), '.memeloop', 'trusted-devices.json');
+}
+
+/** Replacing a key at the same path must never transfer the previous identity's trust. */
+export function deviceTrustStorePath(peerId: string, worker?: Pick<WorkerModeConfig, 'mode'>): string {
+  if (!peerId.trim()) throw new Error('Device trust requires a local PeerId');
+  const fingerprint = createHash('sha256').update(peerId).digest('hex');
+  return path.join(os.homedir(), '.memeloop', 'trust', worker?.mode ?? 'ordinary', `${fingerprint}.json`);
 }
 
 function isTrustedDeviceRecord(value: unknown): value is TrustedDeviceRecord {
@@ -54,6 +63,7 @@ function writeTrustedDevices(filePath: string, records: TrustedDeviceRecord[]): 
 }
 
 export class FileDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
+  /** The default preserves the shared-file SDK API. Daemons pass deviceTrustStorePath(peerId, mode). */
   constructor(private readonly filePath = getDefaultDeviceTrustStorePath()) {}
 
   public async loadTrustedDevices(): Promise<TrustedDeviceRecord[]> {

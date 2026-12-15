@@ -10,6 +10,7 @@ import { WebSockets } from '@multiformats/multiaddr-matcher';
 import { createLibp2p } from 'libp2p';
 
 import { preferredDialAddressSorter } from './dialAddressSorter.js';
+import { installPairedRelayClient } from './network/pairedRelay.js';
 import type { Libp2pNodeFactory } from './portableLibp2pDeviceNetworkService.js';
 
 /**
@@ -22,20 +23,22 @@ export const createBrowserLibp2p: Libp2pNodeFactory = async (options) => {
     : [bootstrap({
       list: options.bootstrapMultiaddrs,
       tagName: 'memeloop-bootstrap',
-      tagTTL: Infinity,
     })];
-  return await createLibp2p({
+  const check = options.enableCircuitRelay ? options.isPairedRelayPeer : undefined;
+  const node = await createLibp2p({
     nodeInfo: { userAgent: options.agentVersion },
-    connectionManager: { addressSorter: preferredDialAddressSorter(options.isPreferredDialAddress) },
+    connectionManager: { addressSorter: preferredDialAddressSorter(options.isPreferredDialAddress, options.isPairedRelayAddress) },
     connectionGater: {
+      denyInboundRelayedConnection: relay => options.denyRelayAddress?.(`/p2p/${relay.toString()}/p2p-circuit`) ?? false,
       denyDialMultiaddr: address => {
+        if (options.denyRelayAddress?.(address.toString())) return true;
         if (options.isExplicitDialAddress?.(address.toString())) return false;
         return WebSockets.matches(address) || isPrivate(address);
       },
     },
     privateKey: options.privateKey,
     addresses: {
-      listen: options.enableCircuitRelay ? ['/p2p-circuit'] : options.listen.addresses,
+      listen: options.enableCircuitRelay ? (check ? [] : ['/p2p-circuit']) : options.listen.addresses,
       announce: options.listen.announce,
     },
     transports: options.enableCircuitRelay
@@ -50,4 +53,6 @@ export const createBrowserLibp2p: Libp2pNodeFactory = async (options) => {
     },
     start: false,
   });
+  if (check) installPairedRelayClient(node, check);
+  return node;
 };

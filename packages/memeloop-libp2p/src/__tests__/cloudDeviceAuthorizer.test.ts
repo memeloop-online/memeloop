@@ -49,6 +49,18 @@ function trustedDevice(overrides: Partial<TrustedDeviceRecord> = {}): TrustedDev
 }
 
 describe('CloudDeviceAuthorizer', () => {
+  it('allows only a fresh pairing handshake after a local unpair, never an account revocation', async () => {
+    const record = trustedDevice({ locallyUnpaired: true, revokedAt: 2 });
+    const options = { localPeerId: 'local', grantVerificationPublicKeyMultibase: 'unused', getTrustedDevice: () => record };
+    const authorizer = new CloudDeviceAuthorizer(options);
+    const pairing = { remotePeerId: record.peerId, protocol: '/memeloop/pairing/2.0.0' as const };
+    await expect(authorizer.canOpenProtocol(pairing)).resolves.toBe(true);
+    await expect(authorizer.canOpenProtocol({ ...pairing, protocol: '/memeloop/rpc/2.0.0' })).resolves.toBe(false);
+    await expect(new CloudDeviceAuthorizer({ ...options, allowPairingProtocol: false }).canOpenProtocol(pairing)).resolves.toBe(false);
+    record.trustMode = 'cloud-account';
+    await expect(authorizer.canOpenProtocol(pairing)).resolves.toBe(false);
+  });
+
   it('allows explicitly paired devices from the local trust store', async () => {
     const local = await createDeviceIdentity('desktop', 'local');
     const { publicKeyMultibase } = await createGrant({

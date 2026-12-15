@@ -6,13 +6,13 @@
  * imported by rpcHandlers.ts for memeloop.file.* JSON-RPC methods.
  */
 
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { buildMemeloopFileUri } from 'memeloop';
 
 import { MEMELOOP_STRUCTURED_TOOL_KEY } from 'memeloop';
+import { searchFiles, searchLimits } from './fileSearch.js';
 import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedToolRegistry.js';
 
 const FILE_READ_ID = 'file.read';
@@ -29,8 +29,6 @@ const FILE_TOOL_LIMITS = Object.freeze(
   {
     listEntries: 10_000,
     listDepth: 64,
-    searchOutputBytes: 2 * 1024 * 1024,
-    searchMatches: 10_000,
     tailLineCharacters: 1 * 1024 * 1024,
     tailOutputBytes: 4 * 1024 * 1024,
     tailLines: 10_000,
@@ -75,7 +73,10 @@ export const fileToolSchemas = {
     type: 'object',
     properties: {
       pattern: { type: 'string', minLength: 1 },
-      path: pathProperty,
+      path: { ...pathProperty, description: 'Directory, regular file, or a single .zst file below the configured file root' },
+      onlyMatching: { type: 'boolean', description: 'Return only the matching text with line numbers' },
+      maxColumns: { type: 'integer', minimum: 1, maximum: searchLimits.bytes, description: 'Preview long lines instead of returning their entire contents' },
+      maxMatches: { type: 'integer', minimum: 1, maximum: searchLimits.matches, description: 'Stop after this many output rows across all files' },
     },
     required: ['pattern'],
     additionalProperties: false,
@@ -259,7 +260,8 @@ async function collectDirectoryEntries(
     if (entries.length >= FILE_TOOL_LIMITS.listEntries) {
       throw new Error(`Directory entry count exceeds ${FILE_TOOL_LIMITS.listEntries}.`);
     }
-    const name = path.join(relativePath, entry.name);
+    // Tool results travel between operating systems; keep native paths for disk I/O only.
+    const name = path.join(relativePath, entry.name).split(path.sep).join('/');
     if (entry.isDirectory()) {
       entries.push({ name, type: 'dir' });
       if (recursive) {
@@ -277,52 +279,12 @@ async function searchImpl(
   root: string,
 ): Promise<unknown> {
   const pattern = arguments_.pattern as string | undefined;
-  const directory = (arguments_.path as string) ?? '.';
   if (!pattern || typeof pattern !== 'string') {
     return { error: "Missing 'pattern'. Example: { pattern: 'function', path?: '.' }" };
   }
   try {
-    const full = resolvePath(directory, root);
-    const result = await new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
-      const proc = spawn('rg', [pattern, '--line-number', '--no-heading', '.'], {
-        cwd: full,
-        windowsHide: true,
-      });
-      let out = '';
-      let error = '';
-      let overflow = false;
-      let outputBytes = 0;
-      const append = (current: string, chunk: Buffer): string => {
-        const text = chunk.toString();
-        const chunkBytes = Buffer.byteLength(text, 'utf8');
-        if (outputBytes + chunkBytes > FILE_TOOL_LIMITS.searchOutputBytes) {
-          overflow = true;
-          proc.kill('SIGTERM');
-          return current;
-        }
-        outputBytes += chunkBytes;
-        return current + text;
-      };
-      proc.stdout?.on('data', (d: Buffer) => {
-        out = append(out, d);
-      });
-      proc.stderr?.on('data', (d: Buffer) => {
-        error = append(error, d);
-      });
-      proc.on('close', (code) => {
-        if (overflow) {
-          reject(new Error(`Search output exceeds ${FILE_TOOL_LIMITS.searchOutputBytes} byte limit.`));
-          return;
-        }
-        if (code === 0 || code === 1) resolve({ stdout: out, stderr: error });
-        else reject(new Error(`rg exited ${code}: ${error}`));
-      });
-      proc.on('error', reject);
-    });
-    const lines = result.stdout.trim() ? result.stdout.trim().split('\n') : [];
-    if (lines.length > FILE_TOOL_LIMITS.searchMatches) {
-      return { error: `Search match count exceeds ${FILE_TOOL_LIMITS.searchMatches} limit.` };
-    }
+    const full = resolvePath((arguments_.path as string) ?? '.', root);
+    const lines = await searchFiles(root, full, pattern, arguments_);
     return { pattern, path: full, matches: lines, count: lines.length };
   } catch (error) {
     return { error: String(error), hint: 'Ensure ripgrep (rg) is installed and in PATH.' };

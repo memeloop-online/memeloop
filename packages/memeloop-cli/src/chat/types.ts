@@ -53,17 +53,22 @@ export async function createCliAgentRunner(
   conversationId: string,
   definitionId = DEFAULT_CHAT_DEFINITION_ID,
 ): Promise<AgentLoopRunnerFunction | undefined> {
-  await runtime.storage.upsertConversationMetadata({
-    conversationId,
-    title: definitionId,
-    lastMessagePreview: '',
-    lastMessageTimestamp: Date.now(),
-    messageCount: 0,
-    originNodeId: 'memeloop-cli',
-    originClock: 0,
-    definitionId,
-    isUserInitiated: true,
-  });
+  const originNodeId = runtime.context.localNodeId;
+  if (!originNodeId) throw new Error('CLI chat requires a local device identity');
+  const existing = await runtime.storage.getConversationMeta(conversationId);
+  if (!existing?.executionPeerId) {
+    await runtime.storage.appendLocalEvent({
+      kind: 'metadataPatch',
+      eventId: `metadata:${existing ? 'host' : 'create'}:${conversationId}`,
+      conversationId,
+      originNodeId,
+      timestamp: Date.now(),
+      patch: {
+        ...(!existing ? { title: definitionId, definitionId, isUserInitiated: true } : {}),
+        executionPeerId: originNodeId,
+      },
+    });
+  }
   return (await createAgentLoopRunner(runtime.context, { definitionId, conversationId })) ?? undefined;
 }
 

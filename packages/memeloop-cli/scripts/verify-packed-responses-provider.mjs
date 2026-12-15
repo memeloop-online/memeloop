@@ -110,9 +110,8 @@ try {
   const runner = `
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { createNodeRuntime } from 'memeloop-cli';
+import { createNodeRuntime, loadConfig } from 'memeloop-cli';
 import { createLLMProviderFromAccountRoute } from 'memeloop/llm-providers';
 
 const coreManifest = JSON.parse(fs.readFileSync(new URL('./node_modules/memeloop/package.json', import.meta.url), 'utf8'));
@@ -190,68 +189,44 @@ assert.deepEqual(
 );
 requests.length = 0;
 
-const runtimeDataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-packed-multi-model-'));
+const runtimeDataDirectory = fs.mkdtempSync(path.join(process.cwd(), 'memeloop-packed-multi-model-'));
+process.env.MEMELOOP_DATA_DIR = runtimeDataDirectory;
+const secretRef = 'provider-config/packed-compatible/api-key';
+fs.writeFileSync(path.join(runtimeDataDirectory, 'auth.yaml'), JSON.stringify({
+  [secretRef]: { type: 'api', key: 'test-only' },
+}), { mode: 0o600 });
+const configPath = path.join(runtimeDataDirectory, 'memeloop-cli.yaml');
+fs.writeFileSync(configPath, JSON.stringify({
+  defaultModelConfig: { providerId: account.providerId, modelId: 'chat' },
+  providers: [{
+    ...account,
+    secretRef,
+    models: [
+      { ...account.models[1], requestDefaults: { maxOutputTokens: 32768 } },
+      { modelId: 'long-chat', wireModelId: 'kimi-k3-256k', apiMode: 'chat-completions', requestDefaults: { maxOutputTokens: 131072, topP: 0.95 } },
+      { ...account.models[0], requestDefaults: { maxOutputTokens: 128000 } },
+      { modelId: 'long-reasoning', wireModelId: 'gpt-5.6-sol', apiMode: 'responses', requestDefaults: { maxOutputTokens: 128000 } },
+    ],
+  }],
+}));
+const config = loadConfig(configPath);
 const runtime = await createNodeRuntime({
   dataDir: runtimeDataDirectory,
   includeVscodeCli: false,
   localNodeId: 'packed-multi-model',
-  config: {
-    providers: [{
-      name: 'cpa',
-      apiKey: 'test-only',
-      baseUrl: 'https://packed-provider.invalid/v1',
-      models: [
-        {
-          id: 'westlake/deepseek',
-          name: 'DeepSeek V4 Flash',
-          apiMode: 'chat-completions',
-          maxOutputTokens: 32768,
-          toolCalling: true,
-          vision: false,
-        },
-        {
-          id: 'kimi-k3-256k',
-          name: 'Kimi K3 256K',
-          apiMode: 'chat-completions',
-          maxOutputTokens: 131072,
-          modelOptions: { top_p: 0.95 },
-          toolCalling: true,
-          vision: true,
-        },
-        {
-          id: 'gpt-5.6-luna',
-          name: 'GPT-5.6 Luna',
-          apiMode: 'responses',
-          maxOutputTokens: 128000,
-          toolCalling: true,
-          vision: true,
-        },
-        {
-          id: 'gpt-5.6-sol',
-          name: 'GPT-5.6 Sol',
-          apiMode: 'responses',
-          maxOutputTokens: 128000,
-          toolCalling: true,
-          vision: true,
-        },
-      ],
-    }],
-  },
+  config,
 });
 try {
-  for (const model of [
-    'westlake/deepseek',
-    'kimi-k3-256k',
-    'gpt-5.6-luna',
-    'gpt-5.6-sol',
-  ]) {
+  for (const modelId of ['chat', 'long-chat', 'reasoning', 'long-reasoning']) {
+    const route = config.providers[0].models.find(model => model.modelId === modelId);
+    assert.ok(route, 'expected an exact configured route for ' + modelId);
     let interceptedError = false;
     try {
       const output = runtime.context.llmProvider.chat({
-        providerId: 'cpa',
-        logicalModelId: model,
-        wireModelId: model,
-        apiMode: model.startsWith('gpt-5.6-') ? 'responses' : 'chat-completions',
+        providerId: account.providerId,
+        logicalModelId: route.modelId,
+        wireModelId: route.wireModelId,
+        apiMode: route.apiMode,
         messages: [{ role: 'user', content: 'test' }],
         stream: true,
       });
@@ -281,12 +256,14 @@ try {
   await runtime.stop();
   fs.rmSync(runtimeDataDirectory, { recursive: true, force: true });
 }
+// The SDK may retain idle timers. This isolated runner has stopped the runtime
+// and finished every assertion; exit only once the result has been flushed.
 process.stdout.write(JSON.stringify({
   coreVersion: coreManifest.version,
   providers: ['openai.responses', 'packed-compatible.chat'],
   paths: requests.map(request => request.path),
   intercepted: true,
-}));
+}), () => process.exit(0));
 `;
   const runnerPath = path.join(installDirectory, 'verify.mjs');
   fs.writeFileSync(runnerPath, runner);

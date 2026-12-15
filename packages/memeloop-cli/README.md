@@ -64,56 +64,32 @@ node and run `memeloop start` separately.
 
 The CLI reads YAML configuration files (e.g. `memeloop-cli.yaml`) for node identity, relay endpoints, and profile selection.
 
-Both the historic model map and a richer model array are supported. The array
-form allows each model behind one OpenAI-compatible gateway to select its wire
-API and default request settings independently:
+Configure each provider as a credential-free account with an array of model
+routes. `modelId` is the local name used by agents; `wireModelId` is the model
+name sent to the gateway. Replace the example URL and wire model names with
+values supported by your gateway:
 
 ```yaml
 name: remote-test-node
 providers:
-  - name: cpa
-    baseUrl: https://cpa.example.invalid
-    apiKey: ${env:CPA_API_KEY}
+  - providerId: gateway
+    providerType: openai-compatible
+    baseUrl: https://gateway.example.invalid/v1
+    secretRef: provider-config/gateway/api-key
     models:
-      - id: westlake/deepseek
-        name: DeepSeek V4 Flash
+      - modelId: chat
+        wireModelId: example-chat
         apiMode: chat-completions
-        maxInputTokens: 1000000
-        maxOutputTokens: 32768
-        toolCalling: true
-        vision: false
-        thinking: true
-        supportsReasoningEffort: [minimal, low, medium, high]
-        reasoningEffortFormat: chat-completions
-      - id: kimi-k3-256k
-        name: Kimi K3 256K
-        apiMode: chat-completions
-        limit: { context: 262144, output: 131072 }
-        modelOptions: { top_p: 0.95 }
-        toolCalling: true
-        vision: true
-        thinking: true
-      - id: gpt-5.6-luna
-        name: GPT-5.6 Luna
+      - modelId: reasoning
+        wireModelId: example-reasoning
         apiMode: responses
-        maxInputTokens: 1050000
-        maxOutputTokens: 128000
-        toolCalling: true
-        vision: true
-        thinking: true
-      - id: gpt-5.6-sol
-        name: GPT-5.6 Sol
-        apiMode: responses
-        maxInputTokens: 1050000
-        maxOutputTokens: 128000
-        toolCalling: true
-        vision: true
-        thinking: true
+defaultModelConfig:
+  providerId: gateway
+  modelId: chat
 ```
 
-Prefer `memeloop config` for entering credentials into the mode-`0600` auth
-store. Environment interpolation is useful for an ephemeral test node; never
-commit the resolved key.
+Run `memeloop config` in the configuration directory to store credentials
+separately from YAML. Provider entries do not accept `name` or `apiKey`.
 
 ### Pair a LAN node with a Desktop invite
 
@@ -148,6 +124,53 @@ Transfer the single JSON line through the QR/file invitation flow. The command
 signs it with the selected local device identity; never edit the payload after
 generation. Use `--identity <path>` when the node does not use the default
 identity file.
+
+For first-time incoming requests, run `memeloop start --interactive-pairing`
+in a terminal. Use a reachable WebSocket address printed at startup for the
+invitation. Compare the six digits on both devices, then type
+`accept <PeerId> <code>` or `reject <PeerId> <code>` on that terminal.
+Use `list` to see local pairings (including offline peers) and available
+introductions. Type `pair <PeerId>` to pair through a trusted introducer.
+If the introduction is no longer available, use a signed invitation. Type
+`unpair <PeerId>` to revoke that exact local pairing and clear its saved
+routes. Revocation survives restarts and prevents automatic reintroduction;
+explicit pairing is required to restore trust. Cloud membership is separate.
+Non-interactive starts do not prompt for first-time requests.
+
+Every identity, including the default ordinary daemon, uses
+`~/.memeloop/trust/<mode>/<sha256-of-local-PeerId>.json`. Replacing an
+identity at the same path starts with no pairings. The CLI leaves the old
+`~/.memeloop/trusted-devices.json` untouched and never imports it. After
+upgrading from shared trust, pair each device again using a fresh signed
+invitation, then verify the resulting PeerIds with `list`. SDK clients
+should use `new FileDeviceTrustStore(deviceTrustStorePath(identity.peerId))`.
+The deprecated zero-argument SDK constructor still opens the legacy shared file.
+
+For a worker behind NAT, use the outbound `--pair-with-invite-file` flow
+above with a reachable peer. The default TCP and WebSocket listeners use
+ephemeral ports. After successful pairing, the CLI saves peer-bound routes
+with local trust, retries offline peers on startup and every 30 seconds,
+and does not need the expired invitation again. Keep the same OS account,
+identity, and data directory across restarts. Use a supervisor to restart
+the foreground `start` process. Set `--file-base-dir` to the intended
+workspace for `file.*` tools; this is not a sandbox for terminal commands.
+
+`file.search` accepts a directory (normal recursive ripgrep search), a single
+file, or a single `.zst` file streamed through Node's Zstandard decoder into
+`rg`. No `zstd` executable is required. For example, in `runToolScript`:
+
+```js
+export default async ({ tools }) =>
+  tools.call('file.search', { path: 'events.jsonl.zst', pattern: 'timeout', onlyMatching: true, maxColumns: 120, maxMatches: 20 });
+```
+
+Results retain `{ pattern, path, matches, count }` and line numbers. Omit
+`onlyMatching` to include line context. `maxColumns` previews long lines;
+`maxMatches` stops at the requested number of output rows across files.
+The hard limits are 10,000 rows and 2 MiB combined stdout/stderr. To limit
+access to specific inputs, use a separate read-only root containing only
+those files, with both the agent's tools and the CLI `tools.allowlist` set
+to `[file.search, runToolScript]`. Do not enable shell tools for this use.
 
 ### Quorum control plane
 

@@ -32,7 +32,9 @@ export class LocalTrustDeviceAuthorizer implements DeviceAuthorizer {
     protocol: MemeLoopProtocol;
   }): Promise<boolean> {
     const record = this.options.getTrustedDevice?.(input.remotePeerId) ?? this.trustedDevices.get(input.remotePeerId);
-    if (record?.revokedAt !== undefined) return false;
+    if (record?.revokedAt !== undefined) {
+      return this.allowPairingProtocol && input.protocol === PAIRING_PROTOCOL && record.trustMode === 'local-pairing' && record.locallyUnpaired === true;
+    }
     if (input.protocol === PAIRING_PROTOCOL) return this.allowPairingProtocol;
     // Cloud directory entries are discovery metadata, not local trust. Only
     // an explicit local pairing may authorize business protocols here;

@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { loadOrCreateDeviceIdentity } from '../deviceNetwork/identity.js';
 import { createTUIDispatcher } from '../tui/index.js';
 import { createChatHooks } from './hooks.js';
 import type { ChatOptions } from './types.js';
@@ -23,7 +24,7 @@ export type { ChatOptions } from './types.js';
 export async function launchChat(options: ChatOptions = {}): Promise<void> {
   const hooks = createChatHooks();
   const context = {
-    options,
+    options: { ...options, localNodeId: options.localNodeId ?? (await loadOrCreateDeviceIdentity()).peerId },
     dataDir: options.dataDir ?? path.join(os.homedir(), '.memeloop'),
     tui: createTUIDispatcher(),
     runtime: undefined,
