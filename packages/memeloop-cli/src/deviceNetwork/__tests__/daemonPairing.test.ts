@@ -1,6 +1,6 @@
 import type { PairingSession, TrustedDeviceRecord } from 'memeloop';
 import { expect, it, vi } from 'vitest';
-import { confirmInbound, startDaemonPairing } from '../daemonPairing.js';
+import { confirmInbound, pairingCommand, startDaemonPairing } from '../daemonPairing.js';
 
 const session = {
   direction: 'inbound',
@@ -17,9 +17,26 @@ function fakeNetwork() {
     listDevices: vi.fn().mockResolvedValue([]),
     acceptPairing: vi.fn(),
     rejectPairing: vi.fn(),
+    removeTrustedDevice: vi.fn(),
     connectLocalPairedDevice: vi.fn().mockResolvedValue({}),
   };
 }
+
+it('only lists and unpairs exact active local pairings, never cloud or introduced peers', async () => {
+  const network = fakeNetwork();
+  network.listDevices.mockResolvedValue([
+    { peerId: 'peer', trustMode: 'local-pairing', trusted: true, displayName: 'Laptop\nunpair other', reachability: { state: 'offline' } },
+    { peerId: 'other', trustMode: 'local-pairing', trusted: false },
+    { peerId: 'cloud', trustMode: 'cloud-account', trusted: true },
+  ]);
+  expect(await pairingCommand(network, [], 'list')).toBe('peer "Laptop\\nunpair other" (offline)');
+  for (const line of ['list peer', 'unpair', 'unpair peer extra', 'unpair other', 'unpair cloud', 'unpair pee']) {
+    await expect(pairingCommand(network, [], line)).rejects.toThrow();
+  }
+  expect(network.removeTrustedDevice).not.toHaveBeenCalled();
+  await pairingCommand(network, [], 'unpair peer');
+  expect(network.removeTrustedDevice).toHaveBeenCalledWith('peer');
+});
 
 it('requires one matching live inbound request, including the leading zero in its code', async () => {
   const network = fakeNetwork();

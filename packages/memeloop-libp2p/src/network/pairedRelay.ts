@@ -1,4 +1,4 @@
-import { RELAY_V2_HOP_CODEC } from '@libp2p/circuit-relay-v2';
+import { type CircuitRelayService, RELAY_V2_HOP_CODEC } from '@libp2p/circuit-relay-v2';
 import type { ConnectionGater, Libp2p, Listener, PeerId } from '@libp2p/interface';
 import { multiaddr } from '@multiformats/multiaddr';
 import type { Libp2pNodeFactoryOptions } from './networkTypes.js';
@@ -14,12 +14,42 @@ async function paired(check: CheckPairing, peer: PeerId): Promise<boolean> {
   }
 }
 
-export function pairedRelayGater(check: CheckPairing): ConnectionGater {
+export function pairedRelayGater(check: CheckPairing, revoked?: (address: string) => boolean): ConnectionGater {
   return {
+    denyDialMultiaddr: address => revoked?.(address.toString()) ?? false,
+    denyInboundRelayedConnection: relay => revoked?.(`/p2p/${relay.toString()}/p2p-circuit`) ?? false,
     denyInboundRelayReservation: async source => !await paired(check, source),
     // A reservation can outlive the pairing. Check both identities on every HOP.
     denyOutboundRelayedConnection: async (source, target) => !await paired(check, source) || !await paired(check, target),
   };
+}
+
+export function pairedRelayReservation(node: Libp2p, peer: PeerId) {
+  const service = node.services?.circuitRelay as CircuitRelayService | undefined;
+  return service?.reservations.get(peer);
+}
+
+/** Reject new HOPs via the live trust check and also interrupt existing pipes.
+ * Closing a circuit transport listener here would cancel unrelated reservations. */
+export async function revokePairedRelay(node: Libp2p, peer: PeerId): Promise<void> {
+  const via = `/p2p/${peer.toString()}/p2p-circuit`;
+  const reservation = pairedRelayReservation(node, peer);
+  const expired = reservation && !reservation.signal.aborted
+    ? new Promise<void>(resolve => {
+      reservation.signal.addEventListener('abort', () => {
+        resolve();
+      }, { once: true });
+      // The server's expiry handler removes exactly this reservation and
+      // aborts both halves of every circuit to the revoked destination.
+      reservation.signal.reset(0);
+    })
+    : undefined;
+  for (const connection of node.getConnections()) {
+    if (connection.remotePeer.equals(peer) || connection.remoteAddr.toString().includes(via)) {
+      connection.abort(new Error('device_pairing_revoked'));
+    }
+  }
+  await expired;
 }
 
 const refreshers = new WeakMap<Libp2p, (reservationsCleared: boolean) => void>();

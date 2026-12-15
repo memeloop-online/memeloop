@@ -85,6 +85,8 @@ export interface TrustedDeviceRecord {
   peerId: string;
   /** Peer-bound routes learned from the authenticated pairing exchange. */
   multiaddrs?: string[];
+  /** Local unpair tombstone: only a new, explicitly approved pairing may replace it. */
+  locallyUnpaired?: true;
   publicKeyMultibase: string;
   deviceName: string;
   platform: DevicePlatform;

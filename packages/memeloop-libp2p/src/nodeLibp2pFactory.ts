@@ -32,7 +32,7 @@ export const createNodeLibp2p: Libp2pNodeFactory = async (options) => {
   const node = await createLibp2p({
     nodeInfo: { userAgent: options.agentVersion },
     connectionManager: { addressSorter: preferredDialAddressSorter(options.isPreferredDialAddress, options.isPairedRelayAddress) },
-    ...(check ? { connectionGater: pairedRelayGater(check) } : {}),
+    ...(check ? { connectionGater: pairedRelayGater(check, options.denyRelayAddress) } : {}),
     privateKey: options.privateKey,
     addresses: {
       listen: options.enableCircuitRelay && !check

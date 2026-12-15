@@ -33,6 +33,16 @@ it('permits paired browser WS routes, stops on cancellation and releases permiss
     });
     await expect(service.openStream(remote.peerId, '/memeloop/rpc/2.0.0', { signal: controller.signal })).rejects.toThrow('cancelled_route');
     expect(dial).toHaveBeenCalledOnce();
+    expect(options.denyRelayAddress!(circuit)).toBe(false);
+    const cloud = await createDeviceIdentity('cli', 'cloud relay');
+    const cloudCircuit = `/p2p/${cloud.peerId}/p2p-circuit/p2p/${remote.peerId}`;
+    expect(options.denyRelayAddress!(cloudCircuit)).toBe(true);
+    service.setCloudDeviceAddresses(remote.peerId, [cloudCircuit]);
+    expect(options.denyRelayAddress!(cloudCircuit)).toBe(false);
+    service.removeCloudDeviceAddresses(remote.peerId);
+    expect(options.denyRelayAddress!(cloudCircuit)).toBe(true);
+    await service.removeTrustedDevice(helper.peerId);
+    expect(options.denyRelayAddress!(circuit)).toBe(true);
     await service.removeTrustedDevice(remote.peerId);
     expect(options.isExplicitDialAddress!(ws)).toBe(false);
   } finally {

@@ -2,7 +2,10 @@ import type { Libp2pDeviceNetworkService } from '@memeloop/libp2p';
 import type { PairingSession, TrustedDeviceRecord } from 'memeloop';
 import { createInterface } from 'node:readline';
 
-type Network = Pick<Libp2pDeviceNetworkService, 'observePairingSessions' | 'acceptPairing' | 'rejectPairing' | 'connectLocalPairedDevice' | 'listDevices'>;
+type Network = Pick<
+  Libp2pDeviceNetworkService,
+  'observePairingSessions' | 'acceptPairing' | 'rejectPairing' | 'connectLocalPairedDevice' | 'listDevices' | 'removeTrustedDevice'
+>;
 
 export function pairingRoutes(record: TrustedDeviceRecord): string[] {
   if (record.trustMode !== 'local-pairing' || record.revokedAt !== undefined || !Array.isArray(record.multiaddrs)) return [];
@@ -22,6 +25,23 @@ export async function confirmInbound(network: Network, sessions: PairingSession[
   else await network.rejectPairing(matching[0].sessionId);
 }
 
+export async function pairingCommand(network: Network, sessions: PairingSession[], line: string): Promise<string> {
+  const [command, peerId, extra] = line.trim().split(/\s+/u);
+  if (command === 'list' || command === 'unpair') {
+    if (extra || (command === 'list' ? peerId : !peerId)) throw new Error('Expected list or unpair <PeerId>');
+    const paired = (await network.listDevices()).filter(device => device.trustMode === 'local-pairing' && device.trusted);
+    if (command === 'list') {
+      return paired.map(device => `${device.peerId} ${JSON.stringify(device.displayName)} (${device.reachability.state})`).join('\n') ||
+        'No locally paired devices.';
+    }
+    if (!paired.some(device => device.peerId === peerId)) throw new Error('Not a locally paired PeerId');
+    await network.removeTrustedDevice(peerId);
+    return `Unpaired ${peerId}.`;
+  }
+  await confirmInbound(network, sessions, line);
+  return 'Pairing decision recorded.';
+}
+
 export function startDaemonPairing(network: Network, records: () => TrustedDeviceRecord[], interactive: boolean): () => void {
   const shutdown = new AbortController();
   const input = interactive ? createInterface({ input: process.stdin }) : undefined;
@@ -35,9 +55,10 @@ export function startDaemonPairing(network: Network, records: () => TrustedDevic
     }
     pending = next;
   });
+  if (input) console.log('Pairing commands: list | unpair <PeerId> | accept|reject <PeerId> <code>');
   input?.on('line', line => {
-    void confirmInbound(network, pending, line).then(() => {
-      console.log('Pairing decision recorded.');
+    void pairingCommand(network, pending, line).then(result => {
+      console.log(result);
     }, (error: unknown) => {
       console.warn(error instanceof Error ? error.message : error);
     });

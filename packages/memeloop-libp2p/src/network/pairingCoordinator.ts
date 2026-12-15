@@ -156,6 +156,20 @@ export class PairingCoordinator {
     }
   }
 
+  /** A previous introduction committed here but its acknowledgement was lost.
+   * Finish only this fresh handshake; never replace the existing trust record. */
+  public confirmExistingIntroduction(sessionId: string): boolean {
+    const session = this.requirePairingSession(sessionId);
+    const record = this.host.trustedDevices.get(session.remotePeerId);
+    if (
+      session.direction !== 'inbound' || session.status !== 'pending' || session.expiresAt <= Date.now() ||
+      record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined || record.publicKeyMultibase !== session.remotePublicKeyMultibase
+    ) return false;
+    session.status = 'accepted';
+    this.emitPairingSessions();
+    return true;
+  }
+
   public async acceptPairing(sessionId: string): Promise<void> {
     const session = this.requirePairingSession(sessionId);
     if (session.expiresAt <= Date.now()) {

@@ -46,13 +46,15 @@ export function groupRoutes(addresses: Multiaddr[], trusted: ReadonlyMap<string,
     const address = route.toString();
     const relay = address.match(/\/p2p\/([^/]+)\/p2p-circuit/u)?.[1];
     const via = relay && trusted.get(relay);
-    const paired = via && via.trustMode === 'local-pairing' && via.revokedAt === undefined;
+    if (via && via.revokedAt !== undefined) continue;
+    const paired = via && via.trustMode === 'local-pairing';
     groups[!relay ? 0 : paired ? 1 : 2].push(route);
   }
   return groups.filter(group => group.length);
 }
 
 export async function dialStages(node: Libp2p, stages: Multiaddr[][], protocol: string, signal?: AbortSignal): Promise<Stream> {
+  if (!stages.length) throw new Error('no_available_device_route');
   const options = { runOnLimitedConnection: true, signal };
   for (const stage of stages.slice(0, -1)) {
     const budget = linkedTimeoutController(signal ?? new AbortController().signal, ROUTE_DIAL_TIMEOUT_MS, 'route_dial_timeout');

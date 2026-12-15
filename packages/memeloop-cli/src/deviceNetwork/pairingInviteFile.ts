@@ -74,7 +74,12 @@ export async function pairWithInviteFile(input: {
     await input.network.rejectPairing(session.sessionId).catch(() => undefined);
     throw new Error('pairing response identity does not match the signed invite');
   }
-  await input.network.acceptPairing(session.sessionId);
+  // A trusted introduction can finish both sides during requestLocalPairing.
+  if (session.status === 'pending') {
+    await input.network.acceptPairing(session.sessionId);
+  } else if (session.status !== 'accepted') {
+    throw new Error(`pairing session is not active: ${session.status}`);
+  }
   return {
     confirmCode: session.confirmCode,
     direction: 'outbound',

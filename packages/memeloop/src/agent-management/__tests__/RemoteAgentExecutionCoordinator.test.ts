@@ -146,6 +146,38 @@ describe('RemoteAgentExecutionCoordinator', () => {
     await expect(deletion).resolves.toMatchObject({ ok: true });
   });
 
+  it('cancels a send during history sync while keeping the accepted turn on the host', async () => {
+    const first = deferred<{ runId: string }>();
+    const history = deferred<undefined>();
+    const syncing = deferred<AbortSignal>();
+    const injected = ports({
+      allowConcurrentSends: true,
+      syncConversation: vi.fn().mockResolvedValueOnce(undefined).mockImplementationOnce((_peer, _id, { signal }) => {
+        syncing.resolve(signal);
+        return history.promise;
+      }),
+      executeRemote: vi.fn((_request, options) => {
+        options.onRunAccepted();
+        return first.promise;
+      }),
+    });
+    const coordinator = new RemoteAgentExecutionCoordinator(injected);
+    const target = { kind: 'remote', peerId: 'host' } as const;
+    const accepted = coordinator.execute({ target, provenance: provenance(), message: 'first' });
+    const second = { ...provenance(), requestId: 'second', turnId: 'turn-2' };
+    const pending = coordinator.execute({ target, provenance: second, message: 'second' });
+    const signal = await syncing.promise;
+    await coordinator.cancel({ target, provenance: second });
+    expect(signal.aborted).toBe(true);
+    history.resolve(undefined);
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(injected.executeRemote).toHaveBeenCalledTimes(1);
+    expect(injected.cancelRemote).not.toHaveBeenCalled();
+    expect(coordinator.getSnapshot('conversation-1')).toMatchObject({ status: 'running', provenance: provenance() });
+    first.resolve({ runId: 'first' });
+    await expect(accepted).resolves.toMatchObject({ runId: 'first' });
+  });
+
   it('releases failed admissions and fences every overlapping observer on target change', async () => {
     const secondStarted = deferred<undefined>();
     const terminal = deferred<{ runId: string }>();

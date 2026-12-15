@@ -48,7 +48,7 @@ import {
   MutableDeviceAuthorizer,
   pairWithInviteFile,
 } from './deviceNetwork/index.js';
-import { type CliCloudDirectorySnapshotTrustStore, FileDeviceTrustStore } from './deviceNetwork/trustStore.js';
+import { type CliCloudDirectorySnapshotTrustStore, deviceTrustStorePath, FileDeviceTrustStore } from './deviceNetwork/trustStore.js';
 import { resolveUnconfiguredDaemonModelRuntime } from './providers/unconfiguredProvider.js';
 import { MEMELOOP_CLI_VERSION } from './remote/bootstrap.js';
 
@@ -67,7 +67,7 @@ class CachedCliDeviceTrustStore implements CliCloudDirectorySnapshotTrustStore {
     return [...this.records.values()];
   }
 
-  constructor(private readonly store = new FileDeviceTrustStore()) {}
+  constructor(private readonly store: FileDeviceTrustStore) {}
 
   public async loadTrustedDevices(): Promise<TrustedDeviceRecord[]> {
     const records = await this.store.loadTrustedDevices();
@@ -267,7 +267,7 @@ program
   .option('-i, --identity <path>', 'Device identity path', getDefaultDeviceIdentityPath())
   .option('-d, --data-dir <path>', 'Data directory for SQLite', process.cwd())
   .option('--file-base-dir <path>', 'Root directory exposed to file.* tools')
-  .option('--interactive-pairing', 'Confirm incoming pairing requests on this terminal')
+  .option('--interactive-pairing', 'Confirm requests, list local pairings, or unpair a PeerId on this terminal')
   .option(
     '--pair-with-invite-file <path>',
     'Pair with one identity-bound signed device invite after the node starts',
@@ -432,7 +432,7 @@ program
           ? { workerGateway: { publicUrl: options.workerGatewayPublicUrl } }
           : {}),
       };
-      const trustStore = new CachedCliDeviceTrustStore();
+      const trustStore = new CachedCliDeviceTrustStore(new FileDeviceTrustStore(deviceTrustStorePath(identity.peerId, workerMode)));
       const cloudClient = config.cloudUrl && config.cloudAccessToken
         ? new DeviceCloudClient(config.cloudUrl, config.cloudAccessToken)
         : undefined;

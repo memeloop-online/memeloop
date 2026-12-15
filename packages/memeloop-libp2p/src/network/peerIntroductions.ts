@@ -3,6 +3,7 @@ import { peerIdFromString } from '@libp2p/peer-id';
 import type { Device, LocalPairingRequestOptions, PairingSession, TrustedDeviceRecord } from 'memeloop/device-network/portable';
 import { emptyCapabilities } from './deviceDefaults.js';
 import { strictPairingMultiaddrs } from './networkAddresses.js';
+import { pairedRelayReservation } from './pairedRelay.js';
 import type { PairingCoordinator } from './pairingCoordinator.js';
 import { normalizePairingDevice, type PairingDeviceEnvelope } from './pairingMessages.js';
 import { INTRODUCTION_PROTOCOL, PAIRING_MAX_MULTIADDRS, PAIRING_TOTAL_TIMEOUT_MS } from './protocolConstants.js';
@@ -29,6 +30,13 @@ export class PeerIntroductions {
   ) {}
 
   async register(): Promise<void> {
+    // The first exchange can precede a successful RESERVE. Publish the new
+    // addresses once the relay listener is actually ready.
+    this.node.addEventListener('transport:listening', ({ detail }) => {
+      if (detail.getAddrs().some(address => address.toString().includes('/p2p-circuit'))) {
+        this.changed(this.node.peerId.toString());
+      }
+    });
     await this.node.handle(INTRODUCTION_PROTOCOL, async (stream, connection) => {
       try {
         const request = await readJsonMessage<Request>(stream);
@@ -58,14 +66,21 @@ export class PeerIntroductions {
       const record = this.records.get(peerId)!;
       const device = this.devices.get(peerId);
       // Share routing information, not wiki paths, tool lists or conversation data.
-      const multiaddrs = (device?.multiaddrs ?? record.multiaddrs ?? []).filter(address => address.endsWith(`/p2p/${peerId}`) && !address.includes('/p2p-circuit'));
+      const viaSelf = `/p2p/${this.node.peerId.toString()}/p2p-circuit`;
+      const multiaddrs = (device?.multiaddrs ?? record.multiaddrs ?? [])
+        .filter(address => address.endsWith(`/p2p/${peerId}`) && !address.includes(viaSelf))
+        .slice(0, PAIRING_MAX_MULTIADDRS - 1);
+      if (
+        pairedRelayReservation(this.node, peer) &&
+        this.node.getConnections(peer).some(connection => connection.status === 'open' && !connection.remoteAddr.toString().includes('/p2p-circuit'))
+      ) multiaddrs.push(`${viaSelf}/p2p/${peerId}`);
       peers.push({
         peerId,
         deviceName: record.deviceName,
         platform: record.platform,
         publicKeyMultibase: record.publicKeyMultibase,
         capabilities: { ...emptyCapabilities, agentLoop: device?.capabilities.agentLoop === true },
-        multiaddrs: multiaddrs.slice(0, PAIRING_MAX_MULTIADDRS - 1),
+        multiaddrs,
       });
     }
     return peers;
@@ -76,11 +91,14 @@ export class PeerIntroductions {
       const session = (await this.pairing.listPairingSessions()).find(value =>
         value.sessionId === request.sessionId && value.direction === 'inbound' && value.remotePeerId === sender
       );
-      if (!session || !this.canIntroduce(sender) || !this.paired(request.via)) return false;
+      if (!session || session.status !== 'pending' || !this.paired(request.via)) return false;
+      const existing = this.records.get(sender);
+      if (existing && (!this.paired(sender) || existing.publicKeyMultibase !== session.remotePublicKeyMultibase)) return false;
       // Check the introducer on its authenticated connection, not a key or claim
       // carried by the applicant. The ordinary pairing handshake verified sender.
       const confirmed = await this.request(request.via, { action: 'verify', peerId: sender });
-      if (confirmed !== true || !this.paired(request.via) || !this.canIntroduce(sender)) return false;
+      if (confirmed !== true || !this.paired(request.via) || this.records.get(sender) !== existing) return false;
+      if (existing) return this.pairing.confirmExistingIntroduction(session.sessionId);
       await this.pairing.acceptPairing(session.sessionId);
       return true;
     }
@@ -113,14 +131,15 @@ export class PeerIntroductions {
   private receive(sender: string, peers: unknown): void {
     if (!Array.isArray(peers) || !this.paired(sender) || !this.connection(sender)) return;
     const directory = new Map<string, PairingDeviceEnvelope>();
-    let capabilitiesChanged = false;
+    let changed = false;
     for (const raw of peers) {
       const peer = normalizePairingDevice(raw);
       if (!peer || peer.peerId === this.node.peerId.toString()) continue;
       if (peer.peerId === sender) {
         const device = this.devices.get(sender);
         if (device && this.records.get(sender)?.publicKeyMultibase === peer.publicKeyMultibase) {
-          capabilitiesChanged = device.capabilities.agentLoop !== peer.capabilities.agentLoop;
+          changed = device.capabilities.agentLoop !== peer.capabilities.agentLoop ||
+            device.multiaddrs?.join('\n') !== peer.multiaddrs.join('\n');
           device.capabilities = peer.capabilities;
           device.multiaddrs = peer.multiaddrs;
           device.reachability = { state: 'online', paths: [this.connection(sender)?.remoteAddr.toString().includes('/p2p-circuit') ? 'relay' : 'direct'] };
@@ -131,7 +150,7 @@ export class PeerIntroductions {
     }
     this.directories.set(sender, directory);
     this.onChange();
-    if (capabilitiesChanged) this.changed(sender);
+    if (changed) this.changed(sender);
   }
 
   changed(peerId: string): void {
@@ -162,7 +181,6 @@ export class PeerIntroductions {
       const peer = directory.get(id);
       if (!peer || !this.paired(via)) continue;
       for (const address of peer.multiaddrs) routes.add(address);
-      routes.add(`/p2p/${via}/p2p-circuit/p2p/${id}`);
     }
     return [...routes].slice(0, PAIRING_MAX_MULTIADDRS);
   }
@@ -173,6 +191,11 @@ export class PeerIntroductions {
       for (const peer of directory.values()) {
         const id = peer.peerId;
         const current = visible.get(id);
+        const multiaddrs = this.routes(id);
+        if (!multiaddrs.length && !this.connection(id)) continue;
+        const paths: Device['reachability']['paths'] = [];
+        if (multiaddrs.some(address => !address.includes('/p2p-circuit'))) paths.push('direct');
+        if (multiaddrs.some(address => address.includes('/p2p-circuit'))) paths.push('relay');
         // A cold client has the pairing key, but no live capability snapshot
         // until its first RPC. Show the execution host before that first call.
         if (current && this.paired(id)) {
@@ -180,8 +203,8 @@ export class PeerIntroductions {
             visible.set(id, {
               ...current,
               capabilities: { ...current.capabilities, agentLoop: true },
-              reachability: { state: 'nearby', paths: ['relay'] },
-              multiaddrs: this.routes(id),
+              reachability: { state: 'nearby', paths },
+              multiaddrs,
             });
           }
           continue;
@@ -195,8 +218,8 @@ export class PeerIntroductions {
           trustMode: 'local-pairing',
           trusted: false,
           capabilities: peer.capabilities,
-          reachability: current?.reachability.state === 'online' ? current.reachability : { state: 'nearby', paths: ['relay'] },
-          multiaddrs: this.routes(id),
+          reachability: current?.reachability.state === 'online' ? current.reachability : { state: 'nearby', paths },
+          multiaddrs,
         });
       }
     }
@@ -209,8 +232,13 @@ export class PeerIntroductions {
     const multiaddrs = strictPairingMultiaddrs(peerId, [...routes].slice(0, PAIRING_MAX_MULTIADDRS));
     const session = await this.pairing.requestLocalPairing(peerId, { ...options, multiaddrs });
     if (!this.paired(via) || !this.canIntroduce(peerId)) return session;
-    const accepted = await this.request(peerId, { action: 'accept', via, sessionId: session.sessionId }, options.signal);
-    if (accepted === true && this.paired(via) && this.canIntroduce(peerId)) await this.pairing.acceptPairing(session.sessionId);
+    try {
+      const accepted = await this.request(peerId, { action: 'accept', via, sessionId: session.sessionId }, options.signal);
+      if (accepted === true && this.paired(via) && this.canIntroduce(peerId)) await this.pairing.acceptPairing(session.sessionId);
+    } catch (error) {
+      if (session.status === 'pending') await this.pairing.rejectPairing(session.sessionId);
+      throw error;
+    }
     return session;
   }
 }

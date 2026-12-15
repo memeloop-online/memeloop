@@ -3,11 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { DeviceCloudCommitFence, TrustedDeviceRecord } from 'memeloop';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { FileDeviceTrustStore as PublicFileDeviceTrustStore, getDefaultDeviceTrustStorePath } from '../../index.js';
 import type { CliCloudDirectorySnapshotTrustStore } from '../../index.js';
-import { FileDeviceTrustStore } from '../trustStore.js';
+import { resolveWorkerModeConfig } from '../../runtime/workerMode.js';
+import { getDefaultDeviceIdentityPath } from '../identity.js';
+import { deviceTrustStorePath, FileDeviceTrustStore } from '../trustStore.js';
 
 const temporaryDirectories: string[] = [];
 
@@ -46,9 +48,35 @@ function record(
 
 describe('FileDeviceTrustStore Cloud snapshot CAS', () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const directory of temporaryDirectories.splice(0)) {
       fs.rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it('keeps legacy trust only for the default ordinary identity and separates modes and replacement keys', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-identity-trust-'));
+    temporaryDirectories.push(home);
+    vi.spyOn(os, 'homedir').mockReturnValue(home);
+    const identityPath = getDefaultDeviceIdentityPath();
+    const ordinary = resolveWorkerModeConfig({ identityPath });
+    const legacy = deviceTrustStorePath('local', ordinary);
+    expect(legacy).toBe(path.join(home, '.memeloop', 'trusted-devices.json'));
+    await new FileDeviceTrustStore(legacy).saveTrustedDevice(record('existing', 'local-pairing'));
+    const custom = resolveWorkerModeConfig({ identityPath: path.join(home, 'custom.json') });
+    const paths = [
+      deviceTrustStorePath('custom', custom),
+      deviceTrustStorePath('replacement', custom),
+      deviceTrustStorePath('custom', resolveWorkerModeConfig({ identityPath, mode: 'restricted' })),
+      deviceTrustStorePath('custom', resolveWorkerModeConfig({ identityPath, mode: 'quarantine' })),
+    ];
+    expect(new Set(paths).size).toBe(paths.length);
+    for (const filePath of paths) {
+      expect(await new FileDeviceTrustStore(filePath).loadTrustedDevices()).toEqual([]);
+      await new FileDeviceTrustStore(filePath).saveTrustedDevice(record('isolated', 'local-pairing'));
+    }
+    expect(await new FileDeviceTrustStore(deviceTrustStorePath('custom', custom)).loadTrustedDevices()).toEqual([record('isolated', 'local-pairing')]);
+    expect(await new FileDeviceTrustStore().loadTrustedDevices()).toEqual([record('existing', 'local-pairing')]);
   });
 
   it('is available from the package public entry with its strict host type', () => {

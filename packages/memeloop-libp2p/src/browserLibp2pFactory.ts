@@ -29,7 +29,9 @@ export const createBrowserLibp2p: Libp2pNodeFactory = async (options) => {
     nodeInfo: { userAgent: options.agentVersion },
     connectionManager: { addressSorter: preferredDialAddressSorter(options.isPreferredDialAddress, options.isPairedRelayAddress) },
     connectionGater: {
+      denyInboundRelayedConnection: relay => options.denyRelayAddress?.(`/p2p/${relay.toString()}/p2p-circuit`) ?? false,
       denyDialMultiaddr: address => {
+        if (options.denyRelayAddress?.(address.toString())) return true;
         if (options.isExplicitDialAddress?.(address.toString())) return false;
         return WebSockets.matches(address) || isPrivate(address);
       },

@@ -7,7 +7,7 @@ import { createDeviceIdentity, createSignedDevicePairingInvite } from '@memeloop
 import { AGENT_DEVICE_RPC_METHODS, encodeDevicePairingInvite, type TrustedDeviceRecord } from 'memeloop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { confirmInbound, startDaemonPairing } from '../daemonPairing.js';
+import { confirmInbound, pairingCommand, pairingRoutes, startDaemonPairing } from '../daemonPairing.js';
 import { pairWithInviteFile } from '../pairingInviteFile.js';
 import { FileDeviceTrustStore } from '../trustStore.js';
 
@@ -136,10 +136,56 @@ describe('CLI signed-invite pairing E2E', () => {
         expect(await remote.sendRpc(localIdentity.peerId, AGENT_DEVICE_RPC_METHODS.getDefinitions, {}))
           .toMatchObject({ from: 'restarted-cli' });
       }, { timeout: 5_000 });
+      expect(await pairingCommand(restarted, [], 'list')).toContain(remoteIdentity.peerId);
+      await pairingCommand(restarted, [], `unpair ${remoteIdentity.peerId}`);
+      expect(await pairingCommand(restarted, [], 'list')).not.toContain(remoteIdentity.peerId);
+      const [revoked] = await new FileDeviceTrustStore(localTrustPath).loadTrustedDevices();
+      expect(revoked).toMatchObject({ peerId: remoteIdentity.peerId, revokedAt: expect.any(Number), multiaddrs: [] });
+      expect(pairingRoutes(revoked)).toEqual([]);
     } finally {
       stopReconnect();
     }
   }, 30_000);
+
+  it('returns evidence for an already accepted introduction without confirming twice or trusting failed sessions', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-introduced-'));
+    directories.push(directory);
+    const identity = await createDeviceIdentity('desktop', 'Introduced desktop');
+    const invite = await createSignedDevicePairingInvite({
+      identity,
+      multiaddrs: [`/ip4/127.0.0.1/tcp/9000/ws/p2p/${identity.peerId}`],
+    });
+    const inviteFile = path.join(directory, 'invite.txt');
+    fs.writeFileSync(inviteFile, encodeDevicePairingInvite(invite), { mode: 0o600 });
+    const session = {
+      sessionId: 'introduced',
+      status: 'accepted',
+      direction: 'outbound',
+      remotePeerId: identity.peerId,
+      remoteDeviceName: identity.deviceName,
+      remotePublicKeyMultibase: identity.publicKeyMultibase,
+      confirmCode: '001234',
+    };
+    const network = {
+      requestLocalPairing: vi.fn().mockResolvedValue(session),
+      acceptPairing: vi.fn(),
+      rejectPairing: vi.fn().mockResolvedValue(undefined),
+    };
+    await expect(pairWithInviteFile({ inviteFile, network })).resolves.toMatchObject({
+      sessionId: 'introduced',
+      trustedLocally: true,
+      remotePeerId: identity.peerId,
+      confirmCode: '001234',
+    });
+    for (const status of ['rejected', 'expired']) {
+      network.requestLocalPairing.mockResolvedValueOnce({ ...session, status });
+      await expect(pairWithInviteFile({ inviteFile, network })).rejects.toThrow('not active');
+    }
+    network.requestLocalPairing.mockResolvedValueOnce({ ...session, remotePeerId: 'other' });
+    await expect(pairWithInviteFile({ inviteFile, network })).rejects.toThrow('identity does not match');
+    expect(network.rejectPairing).toHaveBeenCalledWith('introduced');
+    expect(network.acceptPairing).not.toHaveBeenCalled();
+  });
 
   it('rejects an oversized invite before parsing or dialing', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-pair-bounds-'));

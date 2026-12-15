@@ -1,7 +1,7 @@
 import { Libp2pDeviceNetworkService } from '@memeloop/libp2p';
 import type { DeviceAuthorizer, DeviceCapabilities, DeviceOrchestrationStreamHandler, DeviceRpcHandler, DeviceTrustStore, FullAgentStorage } from 'memeloop';
 import type { CliDeviceIdentity } from './identity.js';
-import { FileDeviceTrustStore } from './trustStore.js';
+import { deviceTrustStorePath, FileDeviceTrustStore } from './trustStore.js';
 
 export {
   buildDeviceConnectionGrantMessage,
@@ -51,7 +51,7 @@ export function createCliDeviceNetworkService(input: {
   orchestrationHandler?: DeviceOrchestrationStreamHandler;
   getRelayAdmissionVerificationPublicKeyMultibase?: () => string | undefined;
 }): Libp2pDeviceNetworkService {
-  const trustStore = input.trustStore ?? new FileDeviceTrustStore();
+  const trustStore = input.trustStore ?? new FileDeviceTrustStore(deviceTrustStorePath(input.identity.peerId));
   return new Libp2pDeviceNetworkService({
     identity: input.identity,
     capabilities: input.capabilities,
