@@ -95,7 +95,9 @@ function goalPolicy(value: unknown): boolean {
 }
 
 function composerAction(value: unknown): value is WorkflowComposerAction {
-  return record(value, ['id', 'kind', 'label', 'fieldLabel', 'description', 'handler']) &&
+  return record(value, ['id', 'kind', 'label', 'fieldLabel', 'description', 'handler', 'translations']) &&
+    (!('translations' in value) || (record(value.translations) && Object.values(value.translations).every(item =>
+      record(item, ['label', 'fieldLabel', 'description']) && Object.values(item).every(text)))) &&
     text(value.id) && value.kind === 'text' && text(value.label) &&
     (!('fieldLabel' in value) || typeof value.fieldLabel === 'string') &&
     (!('description' in value) || typeof value.description === 'string') &&
@@ -129,7 +131,10 @@ export function snapshotWorkflowCapabilities(value: unknown): LoopScriptCapabili
     ...(value.goalPolicy && { goalPolicy: Object.freeze({ ...value.goalPolicy }) }),
     ...(value.defaultTools && { defaultTools: Object.freeze([...value.defaultTools]) }),
     ...(value.sendModes && { sendModes: freezeItems(value.sendModes) }),
-    ...(value.composerActions && { composerActions: freezeItems(value.composerActions) }),
+    ...(value.composerActions && { composerActions: freezeItems(value.composerActions.map(action => action.translations ? {
+      ...action,
+      translations: Object.freeze(Object.fromEntries(Object.entries(action.translations).map(([locale, copy]) => [locale, Object.freeze({ ...copy })]))),
+    } : action)) }),
     ...(value.settings && {
       settings: Object.freeze(Object.fromEntries(
         Object.entries(value.settings).map(([key, item]) => [
