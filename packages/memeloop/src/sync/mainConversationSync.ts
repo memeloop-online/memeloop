@@ -1,0 +1,90 @@
+import type { ConversationEvent, ConversationMetadataPatchFields } from '../conversation/events.js';
+import { projectChatMessageParts } from '../conversation/parts.js';
+import type { FullAgentStorage } from '../storage/ports.js';
+import type { ChatSyncStorage } from './chatSyncEngine.js';
+
+/** Preserve the origin's contiguous sequence, even for a local-only step. */
+export function mainConversationEvent(event: ConversationEvent): ConversationEvent {
+  const { eventId, conversationId, originNodeId, originSequence, lamportClock, timestamp } = event;
+  const base = { eventId, conversationId, originNodeId, originSequence, lamportClock, timestamp };
+  if (event.kind === 'tombstone') return event;
+  if (event.kind === 'metadataPatch') {
+    const patch: ConversationMetadataPatchFields = {};
+    for (const key of ['title', 'shortName', 'executionPeerId', 'definitionId'] as const) {
+      if (event.patch[key] !== undefined) patch[key] = event.patch[key];
+    }
+    if (event.patch.isUserInitiated === true) patch.isUserInitiated = true;
+    if (Object.keys(patch).length) return { ...base, kind: 'metadataPatch', patch };
+  }
+  if (event.kind === 'message') {
+    const { messageId, turnId, role, hidden, contentType } = event.message;
+    if (!hidden && (role === 'user' || role === 'assistant')) {
+      const parts = event.message.parts.filter(part => part.type === 'text');
+      const content = projectChatMessageParts(parts).content;
+      if (content) {
+        return {
+          ...base,
+          kind: 'message',
+          message: { messageId, turnId, role, parts, content, ...(contentType && { contentType }) },
+        };
+      }
+    }
+  }
+  return { ...base, kind: 'omitted' };
+}
+
+/** Lookup one frontier page in bulk, using the host's main-chat list predicate. */
+async function mainIds(storage: FullAgentStorage, ids: string[], signal?: AbortSignal) {
+  const main = new Set<string>();
+  while (ids.length) {
+    const page = await storage.listConversationsPage({
+      query: { conversationIds: ids, isUserInitiated: true },
+      limit: Math.min(100, ids.length),
+      maxBytes: 1024 * 1024,
+    }, { signal });
+    if (page.reset) throw new Error('sync_directory_changed');
+    for (const row of page.items) main.add(row.conversationId);
+    if (page.total === page.items.length) break;
+    // Title lengths may make the byte budget smaller than the requested page.
+    const remaining = ids.filter(id => !main.has(id));
+    if (remaining.length === ids.length) throw new Error('sync_directory_page_stalled');
+    ids = remaining;
+  }
+  return main;
+}
+
+/** Both ends of a paired sync use the same view, including when forwarding another origin. */
+export function mainConversationSyncStorage(storage: FullAgentStorage): ChatSyncStorage {
+  return {
+    async getEventVersionFrontierPage(options) {
+      let after = options.after;
+      do {
+        const page = await storage.getEventVersionFrontierPage({ ...options, after });
+        const ids = [...new Set(page.items.map(row => row.conversationId))];
+        const main = await mainIds(storage, ids, options.signal);
+        const items = page.items.filter(row => main.has(row.conversationId));
+        after = page.nextCursor;
+        if (items.length) {
+          const { conversationId, originNodeId } = items[items.length - 1];
+          return { items, ...(after && { nextCursor: { conversationId, originNodeId } }) };
+        }
+      } while (after);
+      return { items: [] };
+    },
+    getEventVersionFrontiersForKeys: (keys, options) => storage.getEventVersionFrontiersForKeys(keys, options),
+    async getConversationEventPage(id, options) {
+      if (!(await mainIds(storage, [id], options.signal)).has(id)) throw new Error('sync_main_conversation_required');
+      const page = await storage.getConversationEventPage(id, options);
+      return { ...page, items: page.items.map(mainConversationEvent) };
+    },
+    async insertEventsIfAbsent(events) {
+      if (events.some(event => event.kind === 'metadataPatch' && event.patch.isUserInitiated === false)) throw new Error('sync_main_conversation_required');
+      for (const id of new Set(events.map(event => event.conversationId))) {
+        if ((await storage.getConversationMeta(id))?.isUserInitiated === false) throw new Error('sync_main_conversation_required');
+      }
+      await storage.insertEventsIfAbsent(events.map(mainConversationEvent));
+    },
+    getAttachment: async () => null,
+    conversationReferencesAttachment: async () => false,
+  };
+}

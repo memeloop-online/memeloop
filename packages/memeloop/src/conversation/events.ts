@@ -135,6 +135,7 @@ export interface ConversationLoopCheckpointEvent extends ConversationEventBase {
 }
 
 export type ConversationEvent =
+  | (ConversationEventBase & { kind: 'omitted' })
   | ConversationMessageEvent
   | ConversationTombstoneEvent
   | ConversationCompactionEvent
@@ -237,6 +238,8 @@ export function isConversationEvent(value: unknown): value is ConversationEvent 
   if (!isEventBase(value)) return false;
   const event = value as ConversationEvent & Record<string, unknown>;
   switch (event.kind) {
+    case 'omitted':
+      return hasOnlyKeys(event, [...eventBaseKeys, 'kind']);
     case 'message':
       return hasOnlyKeys(event, [...eventBaseKeys, 'kind', 'message']) &&
         isMessagePayload(event.message) && event.eventId === event.message.messageId;

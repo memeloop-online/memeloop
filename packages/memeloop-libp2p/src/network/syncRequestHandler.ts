@@ -1,4 +1,4 @@
-import type { FullAgentStorage, Libp2pSyncRequest } from 'memeloop/device-network/portable';
+import type { ChatSyncStorage, Libp2pSyncRequest } from 'memeloop/device-network/portable';
 import {
   attachmentChunkFromWire,
   attachmentChunkToWire,
@@ -24,7 +24,7 @@ import {
   versionRangeArrayParameter,
 } from './syncParameters.js';
 
-export async function handleSyncRequest(storage: FullAgentStorage | undefined, request: Libp2pSyncRequest, signal?: AbortSignal): Promise<unknown> {
+export async function handleSyncRequest(storage: ChatSyncStorage | undefined, request: Libp2pSyncRequest, signal?: AbortSignal): Promise<unknown> {
   const requestSignal = signal ?? new AbortController().signal;
   requestSignal.throwIfAborted();
   if (!storage) throw new Error('sync_storage_not_configured');

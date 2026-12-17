@@ -1,12 +1,16 @@
 import type { Stream } from '@libp2p/interface';
-import type { DeviceAuthorizer, FullAgentStorage } from 'memeloop/device-network/portable';
-import { isLibp2pSyncRequest, LIBP2P_SYNC_RESPONSE_TYPE } from 'memeloop/device-network/portable';
+import type { ChatSyncStorage, DeviceAuthorizer } from 'memeloop/device-network/portable';
+import { isLibp2pSyncRequest, LIBP2P_SYNC_RESPONSE_TYPE, MAIN_SYNC_REQUEST_TYPE } from 'memeloop/device-network/portable';
 import { SYNC_IDLE_TIMEOUT_MS, SYNC_MESSAGE_MAX_BYTES, SYNC_PROTOCOL, SYNC_TOTAL_TIMEOUT_MS } from './protocolConstants.js';
 import { syncErrorCode } from './protocolErrors.js';
 import { readJsonMessage, writeJsonMessage } from './streamIO.js';
 import { handleSyncRequest } from './syncRequestHandler.js';
 
-export async function handleSyncStream(host: { authorizer: DeviceAuthorizer; storage: FullAgentStorage | undefined }, stream: Stream, remotePeerId: string): Promise<void> {
+export async function handleSyncStream(
+  host: { authorizer: DeviceAuthorizer; storage: ChatSyncStorage | undefined; syncScope?: 'main' | 'full' },
+  stream: Stream,
+  remotePeerId: string,
+): Promise<void> {
   const requestAbort = new AbortController();
   let responseFinished = false;
   const onStreamClose = (event: Event): void => {
@@ -25,7 +29,13 @@ export async function handleSyncStream(host: { authorizer: DeviceAuthorizer; sto
       SYNC_TOTAL_TIMEOUT_MS,
     );
     requestAbort.signal.throwIfAborted();
-    if (!isLibp2pSyncRequest(request)) throw new Error('invalid_sync_request');
+    if (!isLibp2pSyncRequest(request, host.syncScope === 'main' ? MAIN_SYNC_REQUEST_TYPE : undefined)) {
+      if (isLibp2pSyncRequest(request)) {
+        requestId = request.id;
+        throw new Error('sync_update_required');
+      }
+      throw new Error('invalid_sync_request');
+    }
     requestId = request.id;
     const authorized = await host.authorizer.canOpenProtocol({
       remotePeerId,

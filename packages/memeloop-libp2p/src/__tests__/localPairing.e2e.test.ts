@@ -52,8 +52,8 @@ import type {
   TrustedDeviceRecord,
 } from 'memeloop';
 
-import { CloudDeviceAuthorizer } from '../cloudDeviceAuthorizer.js';
 import { BrowserLibp2pDeviceNetworkService } from '../browserLibp2pDeviceNetworkService.js';
+import { CloudDeviceAuthorizer } from '../cloudDeviceAuthorizer.js';
 import {
   buildDeviceConnectionGrantMessage,
   buildDeviceRelayReservationTokenMessage,
@@ -220,7 +220,10 @@ function createMemorySyncStorage(): FullAgentStorage & {
     attachmentReferences,
     attachmentData,
     listConversationsPage: async (options) => {
-      const ordered = [...conversations.values()].sort((left, right) =>
+      const ordered = [...conversations.values()].filter(row =>
+        (options.query?.conversationIds === undefined || options.query.conversationIds.includes(row.conversationId)) &&
+        (options.query?.isUserInitiated === undefined || row.isUserInitiated === options.query.isUserInitiated)
+      ).sort((left, right) =>
         right.lastMessageTimestamp - left.lastMessageTimestamp ||
         left.conversationId.localeCompare(right.conversationId)
       );
@@ -762,6 +765,7 @@ async function startMockPeerServer(
   options: {
     authorizer?: DeviceAuthorizer;
     syncStorage?: FullAgentStorage;
+    syncScope?: 'main' | 'full';
     rpcHandler?: DeviceRpcHandler;
     orchestrationHandler?: DeviceOrchestrationStreamHandler;
   } = {},
@@ -779,6 +783,7 @@ async function startMockPeerServer(
     enableCircuitRelay: false,
     listen: { addresses: ['/ip4/127.0.0.1/tcp/0'] },
     syncStorage: options.syncStorage,
+    syncScope: options.syncScope,
     rpcHandler: options.rpcHandler,
     orchestrationHandler: options.orchestrationHandler,
   });
@@ -959,11 +964,12 @@ describe('local pairing e2e', () => {
     }
   });
 
-  it('syncs conversations, messages and attachments with a paired mock peer server', async () => {
+  it('replicates attachments when both peers request full replication', async () => {
     let remotePeerId = '';
     const remoteStorage = createMemorySyncStorage();
     const mockPeer = await startMockPeerServer('mobile', 'Mock Mobile', {
       syncStorage: remoteStorage,
+      syncScope: 'full',
     });
     remotePeerId = mockPeer.identity.peerId;
     const attachment = {
@@ -1010,6 +1016,7 @@ describe('local pairing e2e', () => {
       enableCircuitRelay: false,
       listen: { addresses: [] },
       syncStorage: localStorage,
+      syncScope: 'full',
     });
     await local.start();
 
@@ -1159,8 +1166,9 @@ describe('local pairing e2e', () => {
 
       const localMessages = localStorage.messages.get('conv-detail') ?? [];
       expect(localMessages).toEqual([
-        expect.objectContaining({ messageId: 'msg-detail-summary', detailRef }),
+        expect.objectContaining({ messageId: 'msg-detail-summary', content: 'agent finished' }),
       ]);
+      expect(localMessages[0].detailRef).toBeUndefined();
       expect(localStorage.agentRunLogs.size).toBe(0);
 
       const pulled = await local.sendRpc<{ messages: ChatMessage[] }>(
@@ -1659,31 +1667,147 @@ describe('local pairing e2e', () => {
   }, 90_000);
 });
 
+it('forwards main chat text through a desktop after the source phone disconnects', async () => {
+  const middle = createMemorySyncStorage();
+  const desktop = await startMockPeerServer('desktop', 'Middle', { syncStorage: middle });
+  const phone = async (name: string, syncScope?: 'main' | 'full') => {
+    const identity = await createDeviceIdentity('mobile', name);
+    const store = createMemorySyncStorage();
+    const node = new Libp2pDeviceNetworkService({
+      identity,
+      trustStore: createMemoryTrustStore(),
+      enableMdns: false,
+      enableCircuitRelay: false,
+      listen: { addresses: [] },
+      syncStorage: store,
+      syncScope,
+    });
+    await node.start();
+    const pairing = await node.requestLocalPairing(desktop.identity.peerId, { multiaddrs: desktop.multiaddrs });
+    await desktop.service.acceptPairing(pairing.sessionId);
+    await node.acceptPairing(pairing.sessionId);
+    return { node, store, originNodeId: identity.peerId, sync: () => node.syncWithDevice(desktop.identity.peerId) };
+  };
+  try {
+    const source = await phone('Source');
+    const base = { originNodeId: source.originNodeId, conversationId: 'main', timestamp: 1 };
+    try {
+      await source.store.appendLocalEvent({
+        ...base,
+        kind: 'metadataPatch',
+        eventId: 'child-meta',
+        conversationId: 'child',
+        patch: { title: 'private child', definitionId: 'test', isUserInitiated: false },
+      });
+      await source.store.appendLocalEvent({
+        ...base,
+        kind: 'metadataPatch',
+        eventId: 'main-meta',
+        patch: { title: 'Travel', definitionId: 'test', isUserInitiated: true, executionPeerId: source.originNodeId, instanceDelta: { key: 'private' } },
+      });
+      const attachment = { contentHash: `sha256:${'a'.repeat(64)}`, filename: 'private.txt', mimeType: 'text/plain', size: 10 };
+      await source.store.appendLocalEvent({
+        ...base,
+        kind: 'message',
+        eventId: 'ask',
+        message: {
+          messageId: 'ask',
+          turnId: 'ask',
+          role: 'user',
+          content: 'question',
+          attachments: [attachment],
+          parts: [{ type: 'text', text: 'question' }, { type: 'attachment', attachment }],
+        },
+      });
+      await source.store.appendLocalEvent({
+        ...base,
+        kind: 'message',
+        eventId: 'work',
+        message: { messageId: 'work', turnId: 'ask', role: 'tool', content: 'private result', parts: [{ type: 'tool-result', toolName: 'read', result: 'private result' }] },
+      });
+      await source.store.appendLocalEvent({
+        ...base,
+        kind: 'message',
+        eventId: 'answer',
+        message: {
+          messageId: 'answer',
+          turnId: 'ask',
+          role: 'assistant',
+          content: 'private fallback',
+          metadata: { trace: 'private' },
+          parts: [{ type: 'tool-call', toolCallId: 'call', toolName: 'read', arguments: { key: 'private' } }, { type: 'text', text: 'answer' }],
+        },
+      });
+      await expect(source.sync()).resolves.toMatchObject({ complete: true });
+      expect(JSON.stringify([...source.store.events.values()])).toContain('private result');
+    } finally {
+      await source.node.stop();
+    }
+    const legacy = await phone('Full replica', 'full');
+    try {
+      await expect(legacy.sync()).rejects.toThrow('sync_update_required');
+      expect(legacy.store.events.size).toBe(0);
+    } finally {
+      await legacy.node.stop();
+    }
+    const destination = await phone('Destination');
+    try {
+      await expect(destination.sync()).resolves.toMatchObject({ complete: true });
+      for (const store of [middle, destination.store]) {
+        expect([...store.conversations.keys()]).toEqual(['main']);
+        expect(store.messages.get('main')?.map(message => message.content)).toEqual(['question', 'answer']);
+        expect(JSON.stringify([...store.events.values()])).not.toContain('private');
+        expect(store.events.get('main-meta')).toMatchObject({ patch: { executionPeerId: source.originNodeId } });
+        expect(store.events.get('work')).toMatchObject({ kind: 'omitted', originSequence: 3 });
+        expect(store.attachmentData.size).toBe(0);
+      }
+      await expect(destination.sync()).resolves.toMatchObject({ complete: true, progress: { events: 0 } });
+    } finally {
+      await destination.node.stop();
+    }
+  } finally {
+    await desktop.service.stop();
+  }
+}, 30_000);
+
 it('discovers existing and future conversations in both directions over mobile WebSocket pairing', async () => {
   const desktopIdentity = await createDeviceIdentity('desktop', 'Isolated Desktop');
   const phoneIdentity = await createDeviceIdentity('mobile', 'Isolated Phone');
   const desktopStorage = createMemorySyncStorage();
   const phoneStorage = createMemorySyncStorage();
   const desktop = new Libp2pDeviceNetworkService({
-    identity: desktopIdentity, trustStore: createMemoryTrustStore(),
-    enableMdns: false, enableCircuitRelay: false,
-    listen: { addresses: ['/ip4/127.0.0.1/tcp/0/ws'] }, syncStorage: desktopStorage,
+    identity: desktopIdentity,
+    trustStore: createMemoryTrustStore(),
+    enableMdns: false,
+    enableCircuitRelay: false,
+    listen: { addresses: ['/ip4/127.0.0.1/tcp/0/ws'] },
+    syncStorage: desktopStorage,
   });
   const phone = new BrowserLibp2pDeviceNetworkService({
-    identity: phoneIdentity, trustStore: createMemoryTrustStore(),
-    enableCircuitRelay: false, syncStorage: phoneStorage,
+    identity: phoneIdentity,
+    trustStore: createMemoryTrustStore(),
+    enableCircuitRelay: false,
+    syncStorage: phoneStorage,
   });
   await desktop.start();
   await phone.start();
   const seed = async (storage: ReturnType<typeof createMemorySyncStorage>, id: string, peerId: string) => {
     await storage.appendLocalEvent({
-      kind: 'metadataPatch', eventId: id + '-metadata', conversationId: id,
-      originNodeId: peerId, timestamp: 1,
+      kind: 'metadataPatch',
+      eventId: id + '-metadata',
+      conversationId: id,
+      originNodeId: peerId,
+      timestamp: 1,
       patch: { title: id, definitionId: 'memeloop:test', isUserInitiated: true },
     });
     await storage.appendLocalEvent(createLocalMessageDraft({
-      messageId: id + '-message', turnId: id + '-message', conversationId: id,
-      originNodeId: peerId, timestamp: 2, role: 'user', content: 'Isolated fixture ' + id,
+      messageId: id + '-message',
+      turnId: id + '-message',
+      conversationId: id,
+      originNodeId: peerId,
+      timestamp: 2,
+      role: 'user',
+      content: 'Isolated fixture ' + id,
     }));
   };
   try {

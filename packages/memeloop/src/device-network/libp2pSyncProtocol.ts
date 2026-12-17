@@ -3,6 +3,7 @@ import { hasOnlyKeys, isLibp2pRequestEnvelope, isLibp2pResponseEnvelope } from '
 import type { DeviceConnectionGrant } from './types.js';
 
 export const LIBP2P_SYNC_REQUEST_TYPE = 'memeloop-sync-request-v2';
+export const MAIN_SYNC_REQUEST_TYPE = 'memeloop-main-sync-request-v1';
 export const LIBP2P_SYNC_RESPONSE_TYPE = 'memeloop-sync-response-v2';
 
 export type Libp2pSyncMethod =
@@ -13,7 +14,7 @@ export type Libp2pSyncMethod =
   | 'pushAttachmentChunk';
 
 export interface Libp2pSyncRequest {
-  type: typeof LIBP2P_SYNC_REQUEST_TYPE;
+  type: typeof LIBP2P_SYNC_REQUEST_TYPE | typeof MAIN_SYNC_REQUEST_TYPE;
   id: string;
   method: Libp2pSyncMethod;
   params: unknown;
@@ -55,9 +56,9 @@ const syncMethods = new Set<Libp2pSyncMethod>([
   'pushAttachmentChunk',
 ]);
 
-export function isLibp2pSyncRequest(value: unknown): value is Libp2pSyncRequest {
+export function isLibp2pSyncRequest(value: unknown, type: Libp2pSyncRequest['type'] = LIBP2P_SYNC_REQUEST_TYPE): value is Libp2pSyncRequest {
   return isLibp2pRequestEnvelope(value, {
-    type: LIBP2P_SYNC_REQUEST_TYPE,
+    type,
     validateMethod: method => syncMethods.has(method as Libp2pSyncMethod),
   });
 }
