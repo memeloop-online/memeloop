@@ -3,12 +3,12 @@ import type { AgentModelParameters, ModelCatalogModel, ModelCatalogProvider } fr
 export type ReasoningEffortLabels = Record<NonNullable<AgentModelParameters['reasoningEffort']>, string>;
 
 const reasoningEffortLabels: Record<string, ReasoningEffortLabels> = {
-  en: { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High' },
-  'zh-Hans': { minimal: '最低', low: '低', medium: '中', high: '高' },
-  'zh-Hant': { minimal: '最低', low: '低', medium: '中', high: '高' },
-  ja: { minimal: '最小', low: '低', medium: '中', high: '高' },
-  fr: { minimal: 'Minimal', low: 'Faible', medium: 'Moyen', high: 'Élevé' },
-  ru: { minimal: 'Минимальный', low: 'Низкий', medium: 'Средний', high: 'Высокий' },
+  en: { minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Maximum' },
+  'zh-Hans': { minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' },
+  'zh-Hant': { minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' },
+  ja: { minimal: '最小', low: '低', medium: '中', high: '高', xhigh: '非常に高い', max: '最大' },
+  fr: { minimal: 'Minimal', low: 'Faible', medium: 'Moyen', high: 'Élevé', xhigh: 'Très élevé', max: 'Maximum' },
+  ru: { minimal: 'Минимальный', low: 'Низкий', medium: 'Средний', high: 'Высокий', xhigh: 'Очень высокий', max: 'Максимальный' },
 };
 
 /** Display labels only; parameter values remain provider-compatible enum values. */

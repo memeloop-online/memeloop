@@ -1,4 +1,4 @@
-import type { AgentReasoningEffort } from '../agent/types.js';
+import { type AgentReasoningEffort, isReasoningEffort } from './reasoningEffort.js';
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
 import type { ILLMProvider } from '../types.js';
 import type { PortableLlmJsonValue } from './request.js';
@@ -586,7 +586,7 @@ function readOptionalTopP(value: unknown): number | undefined {
 
 function readOptionalReasoningEffort(value: unknown): AgentReasoningEffort | undefined {
   if (value === undefined) return undefined;
-  if (value !== 'minimal' && value !== 'low' && value !== 'medium' && value !== 'high') {
+  if (!isReasoningEffort(value)) {
     throw new TypeError('provider model requestDefaults.reasoningEffort is invalid');
   }
   return value;

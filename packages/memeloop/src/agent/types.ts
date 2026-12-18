@@ -1,4 +1,5 @@
 import { isProviderId } from '../llm/providerRegistry.js';
+import { type AgentReasoningEffort, isReasoningEffort } from '../llm/reasoningEffort.js';
 import type { LoopProfileScriptReference } from '../loopAPI/types.js';
 import type { AgentFrameworkConfig } from '../promptUtilities/types.js';
 
@@ -9,7 +10,7 @@ export interface AgentModelParameters {
   reasoningEffort?: AgentReasoningEffort;
 }
 
-export type AgentReasoningEffort = 'minimal' | 'low' | 'medium' | 'high';
+export { type AgentReasoningEffort, reasoningEfforts } from '../llm/reasoningEffort.js';
 
 /** The only model-selection shape accepted by definitions, instances, profiles, and hosts. */
 export interface AgentModelConfig {
@@ -189,11 +190,7 @@ function assertAgentModelParameters(value: unknown): void {
     (typeof parameters.topP !== 'number' || !Number.isFinite(parameters.topP) ||
       parameters.topP < 0 || parameters.topP > 1)
   ) throw new TypeError('invalid agent model topP');
-  if (
-    parameters.reasoningEffort !== undefined &&
-    (typeof parameters.reasoningEffort !== 'string' ||
-      !['minimal', 'low', 'medium', 'high'].includes(parameters.reasoningEffort))
-  ) throw new TypeError('invalid agent model reasoningEffort');
+  if (parameters.reasoningEffort !== undefined && !isReasoningEffort(parameters.reasoningEffort)) throw new TypeError('invalid agent model reasoningEffort');
 }
 
 function isModelIdentifier(value: unknown, allowSlash: boolean): value is string {
