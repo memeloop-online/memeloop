@@ -123,5 +123,7 @@ export async function resolvePeerModelRoute(
   if (models.length !== 1) throw new Error('peer_model_route_unavailable');
   const registry = new ProviderRegistry();
   registry.register({ kind: 'host', ownerId: ownerPeerId }, createDeviceModelProvider(network, ownerPeerId, providerId), { models });
-  return Object.freeze({ ...resolveAgentModelRoute(registry, selection), remote: true });
+  const catalog = matches[0].catalogProvider?.models;
+  const catalogModel = catalog?.find(item => item.id === modelId) ?? catalog?.find(item => item.id === models[0].wireModelId);
+  return Object.freeze({ ...resolveAgentModelRoute(registry, selection), remote: true, catalogModel });
 }

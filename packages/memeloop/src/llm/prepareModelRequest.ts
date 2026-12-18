@@ -1,5 +1,6 @@
 import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig, resolveAgentModelConfig, sameModelSelection } from '../agent/types.js';
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
+import type { ModelCatalogModel } from '../modelCatalog/types.js';
 import type { AgentFrameworkContext, ILLMProvider } from '../types.js';
 import {
   PROVIDER_OPTION_JSON_LIMITS,
@@ -21,6 +22,7 @@ export interface ResolvedAgentModelRoute {
   ownerPeerId?: string;
   /** The credential check belongs to the remote host, not this execution host. */
   remote?: boolean;
+  catalogModel?: ModelCatalogModel;
   provider: ILLMProvider;
   providerId: string;
   modelId: string;

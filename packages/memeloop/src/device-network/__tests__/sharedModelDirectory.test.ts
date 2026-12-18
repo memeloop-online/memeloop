@@ -130,12 +130,14 @@ describe('shared model directory', () => {
   it('resolves the exact peer route before local bindings and keeps ownership out of the portable request', async () => {
     const host = network();
     const provider = { name: account.providerId, chat: vi.fn() };
-    vi.mocked(listDeviceModelAccounts).mockResolvedValue([account]);
+    const model = { id: 'wire', name: 'Remote', reasoning: true, reasoningEfforts: ['xhigh', 'max'] as const, attachment: false, toolCall: true };
+    vi.mocked(listDeviceModelAccounts).mockResolvedValue([{ ...account, catalogProvider: { id: 'personal', name: 'Host', env: [], models: [model] } }]);
     vi.mocked(createDeviceModelProvider).mockReturnValue(provider);
     const resolveModelBindings = vi.fn().mockRejectedValue(new Error('no local credentials'));
     const context = { resolveModelBindings, resolvePeerModelRoute: resolvePeerModelRoute.bind(undefined, host) } as AgentFrameworkContext;
     const route = await resolveExecutionModelRoute(context, { modelConfig: { ...selection, parameters: { temperature: 0.4 } } });
     expect(route).toMatchObject({ ...selection, provider, remote: true, limit: { context: 8192 }, parameters: { topP: 0.8, temperature: 0.4 } });
+    expect(route.catalogModel).toEqual(model);
     expect(createDeviceModelProvider).toHaveBeenCalledWith(host, 'phone', 'personal');
     expect(resolveModelBindings).not.toHaveBeenCalled();
     const { request } = prepareModelRequest({ route, messages: [{ role: 'user', content: 'hello' }] });
