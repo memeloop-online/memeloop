@@ -36,6 +36,7 @@ export * from './llm/collectTextResponse.js';
 export * from './llm/prepareModelRequest.js';
 export * from './llm/providerAccount.js';
 export * from './llm/providerRegistry.js';
+export * from './llm/reasoningEffort.js';
 export * from './llm/request.js';
 export * from './llm/response.js';
 export { BOUNDED_MODEL_CONTEXT_LIMITS, BoundedModelContextError, loadBoundedModelContext } from './loopAPI/agent-tool-loop/boundedModelContext.js';
