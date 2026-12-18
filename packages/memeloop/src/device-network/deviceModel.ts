@@ -4,6 +4,7 @@ import { applyProviderModelRouteDefaults, type ResolvedAgentModelRoute } from '.
 import type { ProviderAccountConfig } from '../llm/providerAccount.js';
 import { assertPortableLlmStreamPart, PORTABLE_LLM_STREAM_LIMITS, type PortableLlmStreamPart } from '../llm/response.js';
 import { streamLlm } from '../loopAPI/agent-tool-loop/llmStream.js';
+import { AGENT_RUN_ERROR_MESSAGE_KEYS, AgentRunFailure, createAgentRunError, isAgentRunFailure } from '../runState.js';
 import type { ILLMProvider } from '../types.js';
 import { decodeModelRequest, encodeModelRequest, publicModelAccounts } from './deviceModelWire.js';
 import { bindFramedStreamLifecycle } from './framedStreamLifecycle.js';
@@ -127,6 +128,20 @@ export async function listDeviceModelAccounts(
   return result;
 }
 
+const modelFailures = ['MODEL_NOT_FOUND', 'PROVIDER_AUTH_MISSING', 'PROVIDER_UNAVAILABLE', 'RATE_LIMITED', 'INVALID_REQUEST'] as const;
+
+/** Only a public code crosses the device boundary. Settings and diagnostics belong to the owner. */
+async function* ownerFrames(parts: AsyncIterable<PortableLlmStreamPart>) {
+  try {
+    yield* modelParts(parts);
+  } catch (error) {
+    if (!isAgentRunFailure(error)) throw error;
+    const code = modelFailures.find(value => value === error.agentRunError.code);
+    if (!code) throw error;
+    yield { type: 'model-error', code };
+  }
+}
+
 /** Preserve part boundaries, including tool-input and usage events. A model
  * cannot execute tools on the owner's behalf or inject tool results. */
 async function* modelParts(source: AsyncIterable<unknown>): AsyncGenerator<PortableLlmStreamPart> {
@@ -136,6 +151,15 @@ async function* modelParts(source: AsyncIterable<unknown>): AsyncGenerator<Porta
   let usage = false;
   let finish: PortableLlmStreamPart | undefined;
   for await (const part of source) {
+    if (!finish && part && typeof part === 'object' && 'type' in part && part.type === 'model-error' && 'code' in part) {
+      const code = modelFailures.find(value => value === part.code);
+      if (!code) throw unavailable();
+      throw new AgentRunFailure(createAgentRunError({
+        code,
+        messageKey: AGENT_RUN_ERROR_MESSAGE_KEYS[code],
+        retryable: code === 'RATE_LIMITED' || code === 'PROVIDER_UNAVAILABLE',
+      }));
+    }
     try {
       assertPortableLlmStreamPart(part);
     } catch {
@@ -227,7 +251,7 @@ export function createDeviceModelStreamHandler(options: HandlerOptions): DeviceM
       await authorize();
       const local = applyProviderModelRouteDefaults(route, { ...request, signal: call.signal });
       const parts = streamLlm(route.provider, local);
-      await stream.sink(encodeJsonFrames(modelParts(parts), RESPONSE_BYTES));
+      await stream.sink(encodeJsonFrames(ownerFrames(parts), RESPONSE_BYTES));
     } catch {
       // Do not serialize upstream SDK errors, auth headers, endpoints or causes.
       if (!stream.signal?.aborted) await lifecycle.abort(unavailable()).catch(() => undefined);
