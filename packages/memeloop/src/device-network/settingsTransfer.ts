@@ -2,14 +2,15 @@ import { type AgentModelConfig, assertAgentModelConfig, type ModelAssignments } 
 import { defaultWorkflowCapabilities } from '../loopAPI/agent-tool-loop/defaultWorkflow.js';
 import type { WorkflowSettings } from '../loopAPI/types.js';
 import { resolveWorkflowSettings } from '../loopAPI/workflowCapabilities.js';
+import { modelChoiceKey, type ModelGroup, modelGroupSchema } from './settingsSelection.js';
 
 export const sharedWorkflowId = 'builtin:agent-tool-loop/default';
 export type SettingsOffer =
-  | { kind: 'models'; choices: Pick<ModelAssignments, 'default' | 'free'> }
+  | { kind: 'models'; choices: Pick<ModelAssignments, 'default' | 'free'>; catalog?: ModelGroup[] }
   | { kind: 'workflow'; choices: WorkflowSettings };
 
 /** Each receiver binds model references to the authenticated sender. */
-export function modelSettingsOffer(assignments: ModelAssignments, localPeerId: string): Extract<SettingsOffer, { kind: 'models' }> {
+export function modelSettingsOffer(assignments: ModelAssignments, localPeerId: string, catalog?: ModelGroup[]): Extract<SettingsOffer, { kind: 'models' }> {
   const choices: Pick<ModelAssignments, 'default' | 'free'> = {};
   for (const purpose of ['default', 'free'] as const) {
     const selection = assignments[purpose];
@@ -17,7 +18,7 @@ export function modelSettingsOffer(assignments: ModelAssignments, localPeerId: s
     const { providerId, modelId, parameters } = selection;
     choices[purpose] = { providerId, modelId, ...(parameters && { parameters }) };
   }
-  return { kind: 'models', choices };
+  return { kind: 'models', choices, ...(catalog?.length && { catalog }) };
 }
 
 export function workflowSettingsOffer(values?: WorkflowSettings): Extract<SettingsOffer, { kind: 'workflow' }> {
@@ -53,7 +54,8 @@ export function readSettingsOffer(value: unknown, peerId?: string): SettingsOffe
     const { providerId, modelId, parameters } = selection;
     choices[key] = { providerId, modelId, ...(parameters && { parameters }), ...(peerId && { ownerPeerId: peerId }) };
   }
-  return { kind: 'models', choices };
+  const catalog = 'catalog' in value ? modelGroupSchema.array().parse(value.catalog) : [];
+  return { kind: 'models', choices, ...(catalog.length && { catalog }) };
 }
 
 export const settingsOfferMethod = {
@@ -91,11 +93,16 @@ export class SettingsInbox {
   }
 }
 
-export function selectedSettings(offer: SettingsOffer, selected: readonly string[]): SettingsOffer {
-  const pick = <T>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([key]) => selected.includes(key)));
-  return offer.kind === 'models'
-    ? { kind: 'models', choices: pick(offer.choices) }
-    : { kind: 'workflow', choices: pick(offer.choices) };
+export function selectedSettings(offer: SettingsOffer, selected: Iterable<string>): SettingsOffer {
+  const ids = new Set(selected);
+  const pick = <T>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([key]) => ids.has(key)));
+  if (offer.kind === 'workflow') return { kind: 'workflow', choices: pick(offer.choices) };
+  const catalog = offer.catalog?.map(({ providerId, name, models }) => ({
+    providerId,
+    name,
+    models: models.filter(model => ids.has(modelChoiceKey(providerId, model.modelId))),
+  })).filter(group => group.models.length);
+  return { kind: 'models', choices: pick(offer.choices), ...(catalog?.length && { catalog }) };
 }
 
 /** Display the exact choices being applied, including model overrides. The host supplies localized option names. */

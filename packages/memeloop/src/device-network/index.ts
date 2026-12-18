@@ -26,6 +26,7 @@ export * from './rpcContractBinder.js';
 export * from './scheduledTaskCursor.js';
 export * from './scheduledTaskRpc.js';
 export * from './settingsTransfer.js';
+export * from './settingsSelection.js';
 export * from './sharedModelDirectory.js';
 export * from './standardDeviceCloudConnectionAdapter.js';
 export * from './syncCloudDevices.js';
