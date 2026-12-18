@@ -149,7 +149,7 @@ export type { AgentCreationControllerOptions, CreationStateListener } from './Ag
 export { PromptPreviewController } from './PromptPreviewController.js';
 export type { PreviewDialogListener, PromptPreviewAuditReadOptions, PromptPreviewControllerOptions } from './PromptPreviewController.js';
 
-export { previewScheduledTaskCron, ScheduledTaskExecutionCoordinator } from './ScheduledTaskExecutionCoordinator.js';
+export { previewScheduledTaskCron, ScheduledTaskExecutionCoordinator, withinActiveHours } from './ScheduledTaskExecutionCoordinator.js';
 export type {
   ScheduledTaskExecutionClock,
   ScheduledTaskExecutionCoordinatorOptions,
@@ -192,5 +192,11 @@ export * from './conversationInboxCoordinator.js';
 
 export type { ConversationMentionInput } from './conversationMention.js';
 
-export { conversationIdentityPrompt, createConversationTitleGenerator, generateTaskConversationTitle, initialConversationTitle, parseConversationIdentity } from './conversationTitle.js';
+export {
+  conversationIdentityPrompt,
+  createConversationTitleGenerator,
+  generateTaskConversationTitle,
+  initialConversationTitle,
+  parseConversationIdentity,
+} from './conversationTitle.js';
 export type { ConversationTitleGenerator, GeneratedConversationIdentity } from './conversationTitle.js';

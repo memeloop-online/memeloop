@@ -574,6 +574,7 @@ program
         & typeof nodeRuntime.storage
         & ScheduledTaskExecutionStore
         & {
+          onConversationInactive?: (id: string) => void;
           createScheduledTaskStore(): ScheduledAgentTaskStore;
         };
       const persistedScheduledTasks = daemonStorage.createScheduledTaskStore();
@@ -596,7 +597,7 @@ program
             message: input.message,
             requestId,
             requestPeerId: identity.peerId,
-            turnId: requestId,
+            turnId: `${input.occurrenceId}:turn`,
           });
           for (;;) {
             input.signal.throwIfAborted();
@@ -628,6 +629,12 @@ program
           console.warn('[memeloop-cli] scheduled task coordinator:', getErrorMessage(error));
         },
       });
+      daemonStorage.onConversationInactive = id => {
+        scheduledTaskCoordinator.cancelConversation(id);
+        void nodeRuntime.runtime.cancelAgent(id).catch((error: unknown) => {
+          console.warn('[memeloop-cli] stop conversation:', getErrorMessage(error));
+        });
+      };
       const managedScheduledTasks: ScheduledAgentTaskStore = {
         list: (request, context) => persistedScheduledTasks.list(request, context),
         get: (request, context) => persistedScheduledTasks.get(request, context),

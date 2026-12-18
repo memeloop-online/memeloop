@@ -1,4 +1,5 @@
 import type { ConversationEvent, ConversationMetadataPatchFields } from '../conversation/events.js';
+import { erasedConversationEvent } from '../conversation/lifecycle.js';
 import { projectChatMessageParts } from '../conversation/parts.js';
 import type { FullAgentStorage } from '../storage/ports.js';
 import type { ChatSyncStorage } from './chatSyncEngine.js';
@@ -9,6 +10,7 @@ export function mainConversationEvent(event: ConversationEvent): ConversationEve
   const base = { eventId, conversationId, originNodeId, originSequence, lamportClock, timestamp };
   if (event.kind === 'tombstone') return event;
   if (event.kind === 'metadataPatch') {
+    if (event.patch.lifecycle) return event;
     const patch: ConversationMetadataPatchFields = {};
     for (const key of ['title', 'shortName', 'executionPeerId', 'definitionId'] as const) {
       if (event.patch[key] !== undefined) patch[key] = event.patch[key];
@@ -38,7 +40,7 @@ async function mainIds(storage: FullAgentStorage, ids: string[], signal?: AbortS
   const main = new Set<string>();
   while (ids.length) {
     const page = await storage.listConversationsPage({
-      query: { conversationIds: ids, isUserInitiated: true },
+      query: { conversationIds: ids, isUserInitiated: true, scope: 'sync' },
       limit: Math.min(100, ids.length),
       maxBytes: 1024 * 1024,
     }, { signal });
@@ -79,10 +81,13 @@ export function mainConversationSyncStorage(storage: FullAgentStorage): ChatSync
     },
     async insertEventsIfAbsent(events) {
       if (events.some(event => event.kind === 'metadataPatch' && event.patch.isUserInitiated === false)) throw new Error('sync_main_conversation_required');
+      const erased = new Set<string>();
       for (const id of new Set(events.map(event => event.conversationId))) {
-        if ((await storage.getConversationMeta(id))?.isUserInitiated === false) throw new Error('sync_main_conversation_required');
+        const meta = await storage.getConversationMeta(id);
+        if (meta?.isUserInitiated === false) throw new Error('sync_main_conversation_required');
+        if (meta?.lifecycle?.state === 'purged') erased.add(id);
       }
-      await storage.insertEventsIfAbsent(events.map(mainConversationEvent));
+      await storage.insertEventsIfAbsent(events.map(event => erased.has(event.conversationId) ? erasedConversationEvent(event) : mainConversationEvent(event)));
     },
     getAttachment: async () => null,
     conversationReferencesAttachment: async () => false,

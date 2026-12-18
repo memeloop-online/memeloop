@@ -1,7 +1,7 @@
 import { type ModelAssignments, normalizeModelAssignments } from '../agent/types.js';
-import { isReasoningEffort, reasoningEfforts } from './reasoningEffort.js';
 import type { ModelCatalogModel, ModelCatalogProvider, ModelParameterCapabilities } from '../modelCatalog/types.js';
 import { assertProviderId, normalizeProviderBaseUrl, normalizeProviderModelRoutes, type ProviderModelRoute } from './providerRegistry.js';
+import { isReasoningEffort, reasoningEfforts } from './reasoningEffort.js';
 
 /**
  * Host-neutral configuration for one provider account.
@@ -144,6 +144,7 @@ export function normalizeProviderAccountSettings(
     normalizeModelAssignments(settings.modelAssignments),
   );
   for (const [purpose, selection] of Object.entries(modelAssignments)) {
+    if (selection.ownerPeerId) continue;
     const account = accounts.find(candidate => candidate.providerId === selection.providerId);
     if (account === undefined) {
       throw new TypeError(`modelAssignments.${purpose} references an unknown providerId`);

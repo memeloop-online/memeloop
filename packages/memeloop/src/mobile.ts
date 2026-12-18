@@ -23,6 +23,7 @@ export {
   normalizeCanonicalConversationEvent,
   normalizeCanonicalConversationEvents,
 } from './conversation/events.js';
+export * from './conversation/lifecycle.js';
 export type * from './conversation/types.js';
 export * from './device-network/agentDeviceRpc.js';
 export * from './device-network/agentDeviceRpcClient.js';
@@ -33,6 +34,7 @@ export * from './device-network/deviceModel.js';
 export * from './device-network/mutableDeviceAuthorizer.js';
 export * from './device-network/scheduledTaskCursor.js';
 export * from './device-network/scheduledTaskRpc.js';
+export * from './device-network/settingsTransfer.js';
 export * from './device-network/sharedModelDirectory.js';
 export type * from './device-network/types.js';
 export * from './encoding/canonicalJson.js';

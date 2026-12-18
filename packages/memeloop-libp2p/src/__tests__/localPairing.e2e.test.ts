@@ -27,7 +27,10 @@ import {
   encodeJsonFrame,
   LocalTrustDeviceAuthorizer,
   messageToConversationEvent,
+  modelSettingsOffer,
   REMOTE_ORCHESTRATION_PROTOCOL,
+  SettingsInbox,
+  settingsOfferMethod,
 } from 'memeloop';
 import type {
   AgentDefinition,
@@ -767,6 +770,7 @@ async function startMockPeerServer(
     syncStorage?: FullAgentStorage;
     syncScope?: 'main' | 'full';
     rpcHandler?: DeviceRpcHandler;
+    rpcMethods?: readonly import('memeloop').DeviceRpcMethodRegistration[];
     orchestrationHandler?: DeviceOrchestrationStreamHandler;
   } = {},
 ) {
@@ -785,6 +789,7 @@ async function startMockPeerServer(
     syncStorage: options.syncStorage,
     syncScope: options.syncScope,
     rpcHandler: options.rpcHandler,
+    rpcMethods: options.rpcMethods,
     orchestrationHandler: options.orchestrationHandler,
   });
   await service.start();
@@ -802,12 +807,17 @@ async function startMockPeerServer(
 
 describe('local pairing e2e', () => {
   it('pairs with a mock peer server and persists trust on both devices', async () => {
-    const mockPeer = await startMockPeerServer('mobile', 'Mock Mobile');
+    const inbox = new SettingsInbox();
+    const mockPeer = await startMockPeerServer('mobile', 'Mock Mobile', {
+      rpcMethods: [settingsOfferMethod],
+      rpcHandler: async request => inbox.receive(request.remotePeerId, request.parameters),
+    });
     const localIdentity = await createDeviceIdentity('desktop', 'Local Desktop');
     const localTrustStore = createMemoryTrustStore();
     const local = new Libp2pDeviceNetworkService({
       identity: localIdentity,
       trustStore: localTrustStore,
+      rpcMethods: [settingsOfferMethod],
       enableMdns: false,
       listen: { addresses: [] },
       enableCircuitRelay: false,
@@ -839,6 +849,9 @@ describe('local pairing e2e', () => {
 
       await mockPeer.service.acceptPairing(inbound!.sessionId);
       await local.acceptPairing(outbound.sessionId);
+      const model = { providerId: 'desktop-provider', modelId: 'test-model' };
+      await local.sendRpc(mockPeer.identity.peerId, settingsOfferMethod.method, modelSettingsOffer({ default: model }, localIdentity.peerId));
+      expect(inbox.snapshot()).toMatchObject([{ offer: { choices: { default: { ...model, ownerPeerId: localIdentity.peerId } } } }]);
 
       expect(localTrustStore.records.get(mockPeer.identity.peerId)).toMatchObject({
         peerId: mockPeer.identity.peerId,
@@ -1762,6 +1775,19 @@ it('forwards main chat text through a desktop after the source phone disconnects
         expect(store.attachmentData.size).toBe(0);
       }
       await expect(destination.sync()).resolves.toMatchObject({ complete: true, progress: { events: 0 } });
+      for (const state of ['trash', 'active', 'trash', 'purged'] as const) {
+        const at = destination.store.events.size + 1;
+        const eventId = `lifecycle:${at}`;
+        await destination.store.appendLocalEvent({
+          ...base,
+          originNodeId: destination.originNodeId,
+          kind: 'metadataPatch',
+          eventId,
+          patch: { lifecycle: { state, at } },
+        });
+        await expect(destination.sync()).resolves.toMatchObject({ complete: true });
+        expect(middle.events.get(eventId)).toMatchObject({ patch: { lifecycle: { state, at } } });
+      }
     } finally {
       await destination.node.stop();
     }

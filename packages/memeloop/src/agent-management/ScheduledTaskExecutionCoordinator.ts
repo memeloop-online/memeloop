@@ -79,6 +79,7 @@ export interface ScheduledTaskExecutionCoordinatorOptions {
 }
 
 interface ScheduledOperation {
+  conversationId: string;
   timer?: unknown;
   abortController: AbortController;
   generation: number;
@@ -220,6 +221,12 @@ export class ScheduledTaskExecutionCoordinator {
     this.cancelOperation(taskId);
   }
 
+  cancelConversation(conversationId: string): void {
+    for (const [taskId, operation] of this.operations) {
+      if (operation.conversationId === conversationId) this.cancelOperation(taskId);
+    }
+  }
+
   stopAll(): void {
     this.stopped = true;
     for (const taskId of [...this.operations.keys()]) this.cancelOperation(taskId);
@@ -229,6 +236,7 @@ export class ScheduledTaskExecutionCoordinator {
     if (this.stopped) return;
     const generation = ++this.generation;
     const operation: ScheduledOperation = {
+      conversationId: task.agentInstanceId,
       abortController: new AbortController(),
       generation,
     };
@@ -256,6 +264,16 @@ export class ScheduledTaskExecutionCoordinator {
   private async execute(task: ScheduledTask, operation: ScheduledOperation): Promise<void> {
     if (!this.isCurrent(task.id, operation)) return;
     const startedAt = this.options.clock.now();
+    if (!withinActiveHours(task, startedAt)) {
+      const [hour, minute] = task.activeHoursStart!.split(':').map(Number);
+      const next = new Cron(`${minute} ${hour} * * *`, {
+        paused: true,
+        ...(task.schedule.kind === 'cron' && { timezone: task.schedule.timezone }),
+      }).nextRun(startedAt);
+      if (!next) throw new Error('scheduled_task_active_hours_exhausted');
+      this.schedule(task, next);
+      return;
+    }
     let runFailure: unknown;
     try {
       await this.options.runAgent({
@@ -314,6 +332,7 @@ export class ScheduledTaskExecutionCoordinator {
     const nextRun = completed ? null : this.nextCronOccurrence(task, finishedAt);
     const updated = await this.options.store.updateExecution(identityOf(task), {
       state: completed ? 'completed' : 'active',
+      enabled: !completed,
       nextRunAt: nextRun?.toISOString() ?? null,
       lastRunAt: finishedAt.toISOString(),
       lastRunStatus: 'succeeded',
@@ -477,15 +496,16 @@ function parseOptionalDate(value: string | undefined): Date | undefined {
   return value === undefined ? undefined : parseRequiredDate(value);
 }
 
-function withinActiveHours(task: ScheduledTask, date: Date): boolean {
+export function withinActiveHours(task: Pick<ScheduledTask, 'activeHoursStart' | 'activeHoursEnd'> & Partial<Pick<ScheduledTask, 'schedule'>>, date: Date): boolean {
   if (task.activeHoursStart === undefined || task.activeHoursEnd === undefined) return true;
   const start = parseActiveHour(task.activeHoursStart);
   const end = parseActiveHour(task.activeHoursEnd);
+  if (start === end) return true;
   const formatter = new Intl.DateTimeFormat('en-GB', {
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23',
-    ...(task.schedule.kind === 'cron' && task.schedule.timezone !== undefined
+    ...(task.schedule?.kind === 'cron' && task.schedule.timezone !== undefined
       ? { timeZone: task.schedule.timezone }
       : {}),
   });

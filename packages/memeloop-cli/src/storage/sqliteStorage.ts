@@ -28,7 +28,10 @@ import {
   createConversationBranchPrefixEvent,
   createConversationBranchReplacement,
   digestAtomicAgentRetryPayload,
+  erasedConversationEvent,
+  eraseEventPayloadsSql,
   isContextCompactionSummary,
+  lifecycleConversationIds,
   MAX_CONVERSATION_EVENT_BYTES,
   MAX_CONVERSATION_MESSAGE_WINDOW_BYTES,
   MAX_MESSAGE_PAGE_SIZE,
@@ -124,6 +127,7 @@ interface ConversationRow {
   avatarJson?: string | null;
   shortNameJson?: string | null;
   executionPeerIdJson?: string | null;
+  lifecycleJson?: string | null;
   instanceDeltaBytes?: number | null;
   sourceChannelBytes?: number | null;
 }
@@ -475,6 +479,8 @@ const CONVERSATION_COLUMNS = `
    WHERE avatar.conversationId = conversations.conversationId AND avatar.field = 'avatar') AS avatarJson,
   (SELECT host.valueJson FROM conversation_metadata_fields AS host
    WHERE host.conversationId = conversations.conversationId AND host.field = 'executionPeerId') AS executionPeerIdJson,
+  (SELECT valueJson FROM conversation_metadata_fields
+   WHERE conversationId = conversations.conversationId AND field = 'lifecycle') AS lifecycleJson,
   (SELECT identity.valueJson FROM conversation_metadata_fields AS identity
    WHERE identity.conversationId = conversations.conversationId AND identity.field = 'shortName') AS shortNameJson,
   CASE WHEN length(CAST(instanceDeltaJson AS BLOB)) <= ${MAX_CONVERSATION_METADATA_JSON_BYTES}
@@ -656,6 +662,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   private readonly turnIsTombstoned: Database.Statement;
   private readonly tombstonedTurnCounts: Database.Statement;
   private readonly conversationById: Database.Statement;
+  private readonly isPurged: Database.Statement;
   private readonly ensureConversationForEvent: Database.Statement;
   private readonly refreshConversationAfterTombstone: Database.Statement;
   private readonly insertConversationAttachmentReference: Database.Statement;
@@ -902,6 +909,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       WHERE message.conversationId = ? AND message.turnId = ?
         AND (message.hidden IS NULL OR message.hidden = 0)
     `);
+    this.isPurged = this.db.prepare(`SELECT 1 FROM conversation_metadata_fields
+      WHERE conversationId = ? AND field = 'lifecycle' AND json_extract(valueJson, '$.state') = 'purged'`);
     this.conversationById = this.db.prepare(`
       SELECT definitionId FROM conversations WHERE conversationId = ?
     `);
@@ -1017,6 +1026,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       title: row.title,
       ...(row.shortNameJson ? { shortName: JSON.parse(row.shortNameJson) as string } : {}),
       ...(row.executionPeerIdJson ? { executionPeerId: JSON.parse(row.executionPeerIdJson) as string } : {}),
+      ...(row.lifecycleJson ? { lifecycle: JSON.parse(row.lifecycleJson) as ConversationMeta['lifecycle'] } : {}),
       ...(row.avatarJson ? { avatar: JSON.parse(row.avatarJson) as ConversationMeta['avatar'] } : {}),
       lastMessagePreview: row.lastMessagePreview,
       lastMessageTimestamp: row.lastMessageTimestamp,
@@ -1097,6 +1107,11 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
 
       const filters: string[] = [];
       const filterParameters: Array<string | number> = [];
+      if (query.scope !== 'sync') {
+        filters.push(`COALESCE((SELECT json_extract(valueJson, '$.state') FROM conversation_metadata_fields
+          WHERE conversationId = conversations.conversationId AND field = 'lifecycle'), 'active') = ?`);
+        filterParameters.push(query.scope ?? 'active');
+      }
       if (query.definitionId !== undefined) {
         filters.push('definitionId = ?');
         filterParameters.push(query.definitionId);
@@ -1641,8 +1656,10 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         lamportClock = excluded.lamportClock,
         originNodeId = excluded.originNodeId,
         eventId = excluded.eventId
-      WHERE (excluded.lamportClock, excluded.originNodeId, excluded.eventId) >
-            (conversation_metadata_fields.lamportClock,
+      WHERE (excluded.field = 'lifecycle' AND json_extract(excluded.valueJson, '$.state') IS 'purged',
+             excluded.lamportClock, excluded.originNodeId, excluded.eventId) >
+            (conversation_metadata_fields.field = 'lifecycle' AND json_extract(conversation_metadata_fields.valueJson, '$.state') IS 'purged',
+             conversation_metadata_fields.lamportClock,
              conversation_metadata_fields.originNodeId,
              conversation_metadata_fields.eventId)
     `);
@@ -3182,12 +3199,45 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     return null;
   }
 
+  private eraseConversation(id: string): void {
+    this.db.prepare(eraseEventPayloadsSql('turnId')).run(id);
+    if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'memeloop_conversation_inbox'").get()) {
+      this.db.prepare('DELETE FROM memeloop_conversation_inbox WHERE target_id = ? OR (source_id = ? AND batch_id IS NULL)').run(id, id);
+      this.db.prepare('DELETE FROM memeloop_conversation_inbox_batches WHERE conversation_id = ?').run(id);
+    }
+    for (const table of ['pending_agent_sends', 'memeloop_agent_run_execution_leases']) {
+      this.db.prepare(`DELETE FROM ${table} WHERE runId IN (SELECT runId FROM agent_runs WHERE conversationId = ?)`).run(id);
+    }
+    this.db.prepare('DELETE FROM scheduled_agent_tasks WHERE agentInstanceId = ? OR agentInstanceId IN (SELECT instanceId FROM agent_instances WHERE conversationId = ?)').run(
+      id,
+      id,
+    );
+    for (
+      const table of [
+        'messages',
+        'message_display_details',
+        'conversation_timeline_entries_v2',
+        'conversation_timeline_state_v2',
+        'conversation_attachment_references',
+        'conversation_turn_tombstones',
+        'agent_runs',
+        'agent_instances',
+        'conversation_edit_drafts',
+      ]
+    ) this.db.prepare(`DELETE FROM ${table} WHERE conversationId = ?`).run(id);
+    this.db.prepare('DELETE FROM conversation_edit_forks WHERE targetConversationId = ?').run(id);
+    this.db.prepare(`DELETE FROM conversation_metadata_fields WHERE conversationId = ? AND field NOT IN ('lifecycle', 'isUserInitiated')`).run(id);
+    this.db.prepare(`UPDATE conversations SET title = '', lastMessagePreview = '', messageCount = 0,
+      definitionId = 'memeloop:general-assistant', instanceDeltaJson = NULL, sourceChannelJson = NULL WHERE conversationId = ?`).run(id);
+  }
+
   private projectConversationEvent(event: ConversationEvent, projectTimeline: boolean): void {
+    if (event.kind === 'omitted') return;
     const existing = this.conversationById.get(event.conversationId) as {
       definitionId: string;
     } | undefined;
     const explicitDefinitionId = event.kind === 'metadataPatch'
-      ? event.patch.definitionId
+      ? event.patch.definitionId ?? (event.patch.lifecycle && 'memeloop:general-assistant')
       : undefined;
     if (
       !existing && (
@@ -3236,14 +3286,16 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       if (projectTimeline) this.projectTimelineCompactionV2(event);
     } else if (event.kind === 'metadataPatch') {
       this.projectMetadataPatch(event);
+      if (event.patch.lifecycle?.state === 'purged') this.eraseConversation(event.conversationId);
     }
   }
 
   /** Insert raw canonical event and all derived projections in the caller transaction. */
   private insertAndProjectConversationEvent(
-    event: ConversationEvent,
+    source: ConversationEvent,
     options: { projectTimeline?: boolean; updateSequence?: boolean } = {},
   ): boolean {
+    const event = this.isPurged.get(source.conversationId) ? erasedConversationEvent(source) : source;
     const occupied = this.conversationEventBySequence.get(
       event.conversationId,
       event.originNodeId,
@@ -3458,6 +3510,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     })();
   }
 
+  onConversationInactive?: (id: string) => void;
+
   async insertEventsIfAbsent(events: readonly ConversationEvent[]): Promise<void> {
     this.assertWriter();
     let normalizedEvents: ConversationEvent[];
@@ -3471,7 +3525,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         details: { cause: error instanceof Error ? error.message : String(error) },
       });
     }
-    this.db.transaction(() => {
+    const inactive = this.db.transaction(() => {
       const rebuildTimeline = normalizedEvents.length >= 256;
       // A sync page may be delivered in any order. Permit an explicit metadata
       // event in the same atomic page to establish the conversation identity,
@@ -3544,7 +3598,17 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         }
         this.bumpConversationListRevision();
       }
+      const stopped = lifecycleConversationIds(normalizedEvents).filter(id =>
+        changedConversations.has(id) && this.db.prepare(`SELECT 1 FROM conversation_metadata_fields
+          WHERE conversationId = ? AND field = 'lifecycle' AND json_extract(valueJson, '$.state') <> 'active'`).get(id)
+      );
+      for (const id of stopped) {
+        this.db.prepare(`UPDATE scheduled_agent_tasks SET state = 'cancelled', enabled = 0, executionRevision = executionRevision + 1
+          WHERE agentInstanceId = ? AND state = 'active'`).run(id);
+      }
+      return stopped;
     })();
+    for (const id of inactive) this.onConversationInactive?.(id);
   }
 
   async upsertConversationMetadata(meta: ConversationMeta): Promise<void> {

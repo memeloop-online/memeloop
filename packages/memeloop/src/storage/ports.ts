@@ -15,6 +15,8 @@ import type { ConversationMeta } from '../sync/protocol.js';
  */
 
 export interface ConversationListQuery {
+  /** Normal browsing defaults to active. Replication also needs deleted records. */
+  scope?: 'active' | 'trash' | 'sync';
   definitionId?: string;
   /**
    * Authorization-scoped collection predicate. Apply before ordering and
