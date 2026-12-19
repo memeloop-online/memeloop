@@ -38,6 +38,16 @@ export { AgentChatConfigError, AgentChatHeader, AgentChatShell, AgentChatToolbar
 export type { AgentChatConfigErrorProps, AgentChatErrorPresentation, AgentChatHeaderProps, AgentChatShellProps, AgentChatToolbarProps } from './AgentChatShell.js';
 export { AgentChatView } from './AgentChatView.js';
 export type { AgentChatActionLabels, AgentChatViewProps } from './AgentChatView.js';
+export { ComposerSelector } from './ComposerSelector.js';
+export type { ComposerSelectorProps } from './ComposerSelector.js';
+export { RingLayoutContext, SelectorRings } from './SelectorRings/SelectorRings.js';
+export type { SelectorRingsLabels, SelectorRingsProps } from './SelectorRings/SelectorRings.js';
+export { SelectorWheel } from './SelectorRings/SelectorWheel.js';
+export type { ComposerSelectorLabels, SelectorWheelProps, WheelOptions } from './SelectorRings/SelectorWheel.js';
+export { DataStream } from './SelectorRings/DataStream.js';
+export { arcGeometry, pickerGeometry } from './SelectorRings/geometry.js';
+export type { PickerGeometry } from './SelectorRings/geometry.js';
+export { useWheelInput, wrapIndex } from './SelectorRings/useWheelInput.js';
 export { ExecutionTargetSelector } from './ExecutionTargetSelector.js';
 export type { ExecutionTargetSelectorLabels, ExecutionTargetSelectorProps } from './ExecutionTargetSelector.js';
 export { WikiAttachmentSelector } from './WikiAttachmentSelector.js';

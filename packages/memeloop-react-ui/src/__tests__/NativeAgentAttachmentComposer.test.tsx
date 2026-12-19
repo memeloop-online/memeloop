@@ -87,7 +87,7 @@ vi.mock('react-native-gifted-chat', async () => {
       return ReactModule.createElement(
         'div',
         { 'data-testid': 'gifted-chat' },
-        props.renderInputToolbar?.({}),
+        ReactModule.createElement('div', { 'data-testid': 'input-toolbar' }, props.renderInputToolbar?.({})),
         props.renderActions?.(),
         props.renderAccessory?.(),
         props.renderSend?.({ text: props.text, onSend: message => props.onSend?.([{ text: message.text ?? '' }]) }),
@@ -125,6 +125,35 @@ beforeEach(() => {
 });
 
 describe('Native attachment composer', () => {
+  it('keeps selectors in the toolbar alongside attachments and blocks changes while busy', async () => {
+    const chat = adapter();
+    const pickAttachment = vi.fn().mockResolvedValue(file('draft.png'));
+    const view = () => (
+      <NativeAgentChatView
+        adapter={chat}
+        headerActions={<button>Actions</button>}
+        renderComposerSelectors={({ disabled }) => <button disabled={disabled}>Workflow</button>}
+        pickAttachment={pickAttachment}
+        resolveErrorPresentation={() => null}
+        genericErrorPresentation={genericErrorPresentation}
+      />
+    );
+    const { rerender } = render(view());
+    const toolbar = screen.getByTestId('input-toolbar');
+    const selector = screen.getByRole('button', { name: 'Workflow' });
+    expect(toolbar).toContainElement(selector);
+    expect(toolbar).not.toContainElement(screen.getByRole('button', { name: 'Actions' }));
+    expect(selector).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Add image' }));
+    expect(selector).toBeDisabled();
+    await screen.findByText('Selected image: draft.png');
+    expect(selector).toBeEnabled();
+    chat.isRunning = true;
+    rerender(view());
+    expect(selector).toBeDisabled();
+    expect(screen.getByText('Selected image: draft.png')).toBeInTheDocument();
+  });
+
   it('sends a running attachment from the sheet, retains failed drafts, then uses the default for keyboard and click', async () => {
     const attachment = file('running.png');
     const releaseAttachment = vi.fn();
