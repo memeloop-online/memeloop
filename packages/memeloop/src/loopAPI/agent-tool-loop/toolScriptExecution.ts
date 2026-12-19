@@ -6,9 +6,9 @@ import type { AgentDefinition } from '../../agent/types.js';
 import { type AttachmentReference, type ChatMessage, type ChatToolResultPart, conversationEventToMessage } from '../../conversation/index.js';
 import type { PortableLlmToolDefinition } from '../../llm/request.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
+import { runScript, type ScriptTools } from '../../scripts.js';
 import { createHooksWithPlugins, resolvePromptPluginMap, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
 import { canonicalizeToolResult } from '../../tools/structuredToolResult.js';
-import { evaluateToolScript } from '../../tools/toolScript/evaluateToolScript.js';
 import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import type { DefineToolAgentFrameworkContext, FrameworkPluginToolConfig } from '../../tools/types.js';
 import type { ToolInvocationContext } from '../../types.js';
@@ -38,13 +38,9 @@ export function createToolScriptExecutor(options: {
   definition: AgentDefinition;
   tools: readonly PortableLlmToolDefinition[];
   recentToolCalls: string[];
-  depth?: number;
-  callBudget?: { remaining: number };
   validators?: Map<string, ValidateFunction>;
 }): (call: PendingToolCall, invocation: ToolInvocationContext) => Promise<ToolRunRow> {
   const { context, definition, recentToolCalls } = options;
-  const depth = options.depth ?? 0;
-  const callBudget = options.callBudget ?? { remaining: 128 };
   const catalog = options.tools.filter(tool => tool.name === RUN_TOOL_SCRIPT_ID || context.tools.canCallFromScript?.(tool.name) === true);
   const active = new Map(catalog.map(tool => [tool.name, tool]));
   const validators = options.validators ?? new Map<string, ValidateFunction>();
@@ -54,7 +50,6 @@ export function createToolScriptExecutor(options: {
     }
     const scriptAttachments = new Map<string, AttachmentReference>();
     try {
-      if (depth >= 4) throw new Error('Tool script exceeded maximum nesting depth');
       if (!options.tools.some(tool => tool.name === RUN_TOOL_SCRIPT_ID)) throw new Error('runToolScript is not enabled for this turn');
       const { source } = runToolScriptSchema.parse(call.parameters);
       if (!call.toolCallId) throw new Error('Script requires a parent tool call identity');
@@ -63,12 +58,10 @@ export function createToolScriptExecutor(options: {
       const callIndex = parent.parts.findIndex(part => part.type === 'tool-call' && part.toolCallId === parentCallId);
       if (callIndex < 0) throw new Error('Script parent call is unavailable');
       let childSequence = 0;
-      const result = await evaluateToolScript(source, {
+      const tools: ScriptTools = {
         list: () => catalog.map(tool => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })),
-        call: async (name: string, arguments_: Record<string, unknown>, signal?: AbortSignal) => {
-          const childInvocation = { ...invocation, signal: signal ?? invocation.signal };
-          childInvocation.signal?.throwIfAborted();
-          if (--callBudget.remaining < 0) throw new Error('Tool script exceeded 128 child calls');
+        call: async (name, arguments_, signal) => {
+          const childInvocation = { ...invocation, signal };
           const sequence = ++childSequence;
           const childId = `${parentCallId}:child:${sequence}`;
           const childCall = normalizePendingToolCall({ found: true, toolId: name, toolCallId: childId, parameters: arguments_, originalText: '' });
@@ -186,7 +179,7 @@ export function createToolScriptExecutor(options: {
               }
               if (!findResult()) {
                 const row = allowed.toolId === RUN_TOOL_SCRIPT_ID
-                  ? await createToolScriptExecutor({ ...options, context: childContext, parentMessage: childMessage, depth: depth + 1, callBudget, validators })(
+                  ? await createToolScriptExecutor({ ...options, context: childContext, parentMessage: childMessage, validators })(
                     allowed,
                     childInvocation,
                   )
@@ -203,6 +196,9 @@ export function createToolScriptExecutor(options: {
               scriptAttachments.set(attachment.contentHash, attachment);
             }
             if (childResult.isError) throw new Error(childResult.result);
+            if (childResult.detailRef?.type === 'agent-run') {
+              return { summary: childResult.result, conversationRef: childResult.detailRef };
+            }
             return attachments.length === 0
               ? childResult.payload ?? childResult.result
               : { result: childResult.payload ?? childResult.result, attachments };
@@ -211,7 +207,8 @@ export function createToolScriptExecutor(options: {
             throw error;
           }
         },
-      }, invocation.signal);
+      };
+      const result = await runScript({ script: source, signal: invocation.signal, createWorker: context.createScriptWorker, tools });
       const canonical = canonicalizeToolResult({ result });
       const attachments = returnedAttachments(canonical.payload ?? canonical.summary, scriptAttachments);
       return {

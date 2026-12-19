@@ -3,6 +3,8 @@ import { ProviderRegistry } from '../llm/providerRegistry.js';
 import { HookRegistry } from '../loopAPI/hooks/registry.js';
 import type { AgentFrameworkContext, ILLMProvider } from '../types.js';
 
+export type ModelTestContext = AgentFrameworkContext & { llmProvider: ILLMProvider };
+
 /**
  * Make a direct loop unit fixture satisfy the same explicit runtime contracts
  * as a composed host: durable definition identity, provider routing and a
@@ -11,9 +13,10 @@ import type { AgentFrameworkContext, ILLMProvider } from '../types.js';
 export function configureLoopTestContext(
   context: AgentFrameworkContext,
   options: { definitionId?: string; textToolCallProtocolEnabled?: boolean } = {},
-): AgentFrameworkContext {
+): ModelTestContext {
   const definitionId = options.definitionId ?? 'test:agent';
   const provider = context.llmProvider;
+  if (!provider) throw new Error('A model test fixture requires a provider');
   const providerRegistry = new ProviderRegistry();
   providerRegistry.register(
     { ownerId: `test:${provider.name}`, kind: 'host' },
@@ -50,7 +53,7 @@ export function configureLoopTestContext(
     ...context.agentToolLoop,
     ...(options.textToolCallProtocolEnabled === false ? {} : { textToolCallProtocolEnabled: true }),
   };
-  return context;
+  return context as ModelTestContext;
 }
 
 export function textDelta(text: string, id = 'test-text') {

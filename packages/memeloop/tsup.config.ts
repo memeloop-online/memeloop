@@ -14,6 +14,7 @@ export default defineConfig({
     'llm-providers': 'src/llm-providers.ts',
     'model-catalog': 'src/model-catalog.ts',
     tools: 'src/tools-entry.ts',
+    scripts: 'src/scripts.ts',
     testing: 'src/testing.ts',
   },
   format: ['cjs', 'esm'],
@@ -27,7 +28,6 @@ export default defineConfig({
   sourcemap: true,
   // Keep optional provider SDKs external to the library build.
   external: [
-    '#tool-script-interpreter',
     '@ai-sdk/anthropic',
     '@ai-sdk/azure',
     '@ai-sdk/cohere',

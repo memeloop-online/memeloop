@@ -15,6 +15,7 @@ const GENERAL_TOOL_IDS = [
   'mcpForward',
   'spawnAgent',
   'ask-question',
+  'runToolScript',
 ] as const;
 
 function emptyHostTools(): IToolRegistry & { registerTool: ReturnType<typeof vi.fn> } {
@@ -134,6 +135,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       { toolName: 'mcpForward', input: { action: 'list' } },
       { toolName: 'spawnAgent', input: {} },
       { toolName: 'ask-question', input: {} },
+      { toolName: 'runToolScript', input: { source: 'export default ({tools}) => tools.list().map(tool => tool.name)' } },
     ];
     const requests: PortableLlmRequest[] = [];
     const provider: ILLMProvider = {

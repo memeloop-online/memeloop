@@ -215,7 +215,7 @@ export default async function* run(ctx) {
   if (optedIn && !disabled) {
     expect(requests).toHaveLength(2);
     for (const request of requests) {
-      expect(request.tools?.map(tool => tool.name)).toEqual(['conversation_send', 'conversation_readMessages']);
+      expect(request.tools?.map(tool => tool.name)).toEqual(['conversation_send', 'conversation_readMessages', 'runToolScript']);
       expect(request.tools?.find(tool => tool.name === 'conversation_readMessages')?.inputSchema).toMatchObject({ required: ['conversationId'] });
     }
     expect(JSON.stringify(requests[0].messages)).not.toContain('SOURCE_TAIL');

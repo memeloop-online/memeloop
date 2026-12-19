@@ -7,6 +7,7 @@ import type { ChatMessage, ContextCompactionProgress } from './conversation/inde
 import type { AgentOrchestrationClient, NodeTrustClass, ScriptDeploymentClientConfig, ToolOperationEffect } from './orchestration/index.js';
 import type { AgentFrameworkConfig } from './promptUtilities/types.js';
 import type { AgentRunError, AgentRunStateStore } from './runState.js';
+import type { ScriptWorkerFactory } from './scripts.js';
 import type { Sha256HexProvider } from './storage/atomicAgentRetry.js';
 import type { FullAgentStorage } from './storage/ports.js';
 import type { ConversationMeta } from './sync/protocol.js';
@@ -213,6 +214,8 @@ export interface AgentToolLoopOptions {
 }
 
 export interface AgentFrameworkContext {
+  /** Native hosts without Web Workers can supply their own disposable script execution thread. */
+  createScriptWorker?: ScriptWorkerFactory;
   /** Optional explicit title/free-model capability; never falls back to the execution model. */
   generateConversationTitle?: ConversationTitleGenerator;
   /** Optional host-backed image generation and per-conversation avatar storage. */
@@ -222,7 +225,7 @@ export interface AgentFrameworkContext {
   /** Host-persisted goal lifecycle, shared by local and remote conversation controls. */
   goals?: GoalToolHost;
   storage: FullAgentStorage;
-  llmProvider: ILLMProvider;
+  llmProvider?: ILLMProvider;
   /** Exact runtime-local provider/model registry used by execution, preview, and compaction. */
   modelProviderRegistry?: ProviderRegistryResolver;
   /** Host-declared fallback used only when the resolved agent has no modelConfig. */
@@ -250,8 +253,8 @@ export interface AgentFrameworkContext {
    * canonical runtime tools may safely shadow same-named host registrations.
    */
   tools: IToolRegistry;
-  syncAdapters: IChatSyncAdapter[];
-  network: INetworkService;
+  syncAdapters?: IChatSyncAdapter[];
+  network?: INetworkService;
   /** Runtime-local lifecycle hooks. Runtime factories always inject this port. */
   hooks?: HookExecutionRegistry;
   /** Runtime-local loop/profile/plugin registry. Runtime factories install builtins into this instance. */

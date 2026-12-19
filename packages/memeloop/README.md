@@ -44,10 +44,38 @@ const model = createLanguageModel({
 });
 ```
 
+## Run JavaScript directly
+
+Use `runScript` for a workflow that only needs input or host tools. It runs independently
+of the agent loop, storage, networking and model providers.
+
+```ts
+import { runScript } from "memeloop/scripts";
+
+const stop = new AbortController();
+const result = await runScript({
+  input: [2, 3, 5],
+  script: `export default ({ input }) => input.reduce((sum, n) => sum + n, 0)`,
+  signal: stop.signal,
+}); // 10
+```
+
+Pass `tools: { list, call }` to expose host operations. `list()` returns tool descriptors
+with a `name`, optional `description` and `parameters`. `call(name, args, signal)` receives
+the cancellation signal. Inside the script, use `await tools.call(name, args)`.
+
+Self-contained source modules run in a disposable worker. Connect the Stop action to
+`stop.abort()` to interrupt synchronous computation as well as outstanding tool calls.
+Node uses `process.getBuiltinModule` (Node 20.16+ or 22.3+); browsers use Web Workers.
+Other hosts can supply `createWorker`. Workers isolate scheduling, not security.
+For an already imported function, pass `script: myWorkflow` directly. This form runs
+in the caller and cooperates with cancellation through `({ input, tools, signal })`.
+
 ## Exports
 
 - `memeloop` – core runtime
 - `memeloop/loop-api` – loop primitives and script context types
+- `memeloop/scripts` – standalone JavaScript execution and worker types
 - `memeloop/llm-providers` – unified LLM provider factory
 
 ## Composer actions

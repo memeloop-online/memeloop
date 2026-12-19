@@ -486,6 +486,7 @@ export function createMemeLoopRuntime(
     context.toolSchemas,
   );
   context.tools = runtimeTools;
+  context.runChildAgent ??= runChildAgent;
   registerBuiltinLoops(localLoopRegistry);
   registerBuiltinToolPlugins(localLoopRegistry);
   registerBuiltinPromptPlugins(context.promptPlugins);
@@ -2009,8 +2010,6 @@ export function createMemeLoopRuntime(
     const runtime = createScriptRuntime(context, cancellation, new Map<string, unknown>(), input.conversationId);
     yield* runtime.runChildAgent!(input);
   }
-
-  context.runChildAgent ??= runChildAgent;
 
   async function createAgentImpl(options: CreateAgentOptions): Promise<{ conversationId: string }> {
     await recovery;

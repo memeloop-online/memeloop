@@ -40,26 +40,8 @@ export function isAgentToolLoopContext(value: unknown): value is AgentToolLoopCo
   try {
     if (!isObjectRecord(value)) return false;
     const storage = readContextProperty(value, 'storage');
-    const llmProvider = readContextProperty(value, 'llmProvider');
     const tools = readContextProperty(value, 'tools');
-    const syncAdapters = readContextProperty(value, 'syncAdapters');
-    const network = readContextProperty(value, 'network');
-    if (
-      !isObjectRecord(storage) ||
-      !isObjectRecord(llmProvider) ||
-      typeof readContextProperty(llmProvider, 'name') !== 'string' ||
-      !hasMethod(llmProvider, 'chat') ||
-      !isToolRegistryLike(tools) ||
-      !Array.isArray(syncAdapters) ||
-      !isObjectRecord(network) ||
-      !hasMethod(network, 'start') ||
-      !hasMethod(network, 'stop')
-    ) return false;
-    for (const adapter of syncAdapters) {
-      if (!isObjectRecord(adapter) || !hasMethod(adapter, 'start') || !hasMethod(adapter, 'stop')) {
-        return false;
-      }
-    }
+    if (!isObjectRecord(storage) || !isToolRegistryLike(tools)) return false;
 
     const profile = readContextProperty(value, 'profile');
     const runtime = readContextProperty(value, 'runtime');

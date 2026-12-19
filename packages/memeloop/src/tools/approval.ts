@@ -1,5 +1,6 @@
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
 import { sha256HexSync } from '../encoding/sha256.js';
+import { toolPayloadLimits } from './structuredToolArguments.js';
 import type { ApprovalDecision, ToolApprovalConfig, ToolApprovalRequest, ToolApprovalRequestInput } from './types.js';
 
 const MAX_APPROVAL_PARAMETER_BYTES = 64 * 1024;
@@ -72,7 +73,7 @@ export class ToolApprovalBroker {
   ): Promise<'allow' | 'deny'> {
     this.assertActive();
     validateRequest(request, this.runtimeId);
-    const parameterSnapshot = snapshotParameters(request.parameters);
+    const parameterSnapshot = snapshotParameters(request.toolName, request.parameters);
     const storedRequest: ToolApprovalRequest = Object.freeze({
       ...request,
       parameters: parameterSnapshot.parameters,
@@ -178,10 +179,10 @@ export function evaluateApproval(
 ): ApprovalDecision {
   let callContent: string;
   try {
-    const snapshot = snapshotParameters(parameters);
+    const snapshot = snapshotParameters(toolName, parameters);
     callContent = canonicalJsonString(
       { tool: toolName, parameters: snapshot.parameters },
-      approvalCanonicalLimits(),
+      toolPayloadLimits(toolName, approvalCanonicalLimits()),
     );
   } catch {
     return 'deny';
@@ -267,11 +268,11 @@ function approvalCanonicalLimits() {
   } as const;
 }
 
-function snapshotParameters(parameters: Record<string, unknown>): {
+function snapshotParameters(toolName: string, parameters: Record<string, unknown>): {
   parameters: Readonly<Record<string, unknown>>;
   digest: string;
 } {
-  const canonical = canonicalJsonString(parameters, approvalCanonicalLimits());
+  const canonical = canonicalJsonString(parameters, toolPayloadLimits(toolName, approvalCanonicalLimits()));
   const detached = JSON.parse(canonical) as Record<string, unknown>;
   return {
     parameters: deepFreeze(detached),

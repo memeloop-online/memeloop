@@ -5,6 +5,7 @@ import { configureLoopTestContext } from '../../__tests__/testLoopContext.js';
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ChatMessage, ChatToolCallPart } from '../../conversation/index.js';
+import { createMemeLoopRuntime } from '../../runtime.js';
 import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool } from '../../tools/defineTool.js';
 import type { PromptConcatTool } from '../../tools/types.js';
@@ -35,7 +36,7 @@ function setup(source: string, denied = false) {
   const definition: AgentDefinition = {
     id: 'test:agent',
     name: 'Test',
-    description: '',
+    description: 'Run tool scripts',
     systemPrompt: '',
     version: '1',
     tools: ['runToolScript', 'readNote', 'writeNote'],
@@ -46,8 +47,6 @@ function setup(source: string, denied = false) {
     storage,
     localNodeId: 'node',
     promptPlugins: plugins,
-    syncAdapters: [],
-    network: { start: async () => {}, stop: async () => {} },
     tools: {
       canCallFromScript: name => ['readNote', 'writeNote'].includes(name),
       registerTool: vi.fn(),
@@ -81,9 +80,8 @@ function setup(source: string, denied = false) {
       ...(denied ? { toolPermissions: { default: 'allow', rules: [{ pattern: 'readNote', action: 'deny' as const }] } } : {}),
     },
   };
-  configureLoopTestContext(context);
   context.resolveAgentDefinition = async () => definition;
-  return { context, definition, messages, read, pluginCalls, requests: () => requests };
+  return { context: configureLoopTestContext(context), definition, messages, read, pluginCalls, requests: () => requests };
 }
 
 async function run(context: AgentFrameworkContext, signal?: AbortSignal) {
@@ -156,6 +154,22 @@ describe('tool script dispatch', () => {
     expect(requests).toBe(2);
   });
 
+  it('keeps only the outer call and result in the next model request after a long nested batch', async () => {
+    let source = `export default async ({tools}) => {
+      for (let value = 0; value < 130; value++) await tools.call('readNote', {value});
+      return 'batch complete';
+    }`;
+    for (let level = 0; level < 4; level++) {
+      source = `export default ({tools}) => tools.call('runToolScript', {source: ${JSON.stringify(source)}})`;
+    }
+    const test = setup(`/*${'a'.repeat(66_000)}*/ return tools.call('runToolScript', {source: ${JSON.stringify(source)}});`);
+    await run(test.context);
+    expect(test.messages.filter(row => row.role === 'tool' && row.metadata?.isError).map(row => row.content.slice(0, 200))).toEqual([]);
+    expect(test.read).toHaveBeenCalledTimes(130);
+    expect(test.requests()).toBe(2);
+    expect(test.messages.some(row => row.role === 'tool' && row.content.includes('batch complete'))).toBe(true);
+  });
+
   it('uses the normal user approval broker for child calls', async () => {
     const test = setup("return await tools.call('readNote', {value: 7});");
     const broker = new ToolApprovalBroker({ runtimeId: 'script-test' });
@@ -171,6 +185,97 @@ describe('tool script dispatch', () => {
     expect(approvals).toHaveBeenCalledWith('readNote');
     expect(test.read).not.toHaveBeenCalled();
     expect(test.messages.some(message => message.parts.some(part => part.type === 'tool-result' && part.parentCallId && part.isError))).toBe(true);
+  });
+
+  it('joins parallel child agents in dispatch order with only their final replies', async () => {
+    const test = setup(`
+      const reports = await Promise.all(['first', 'second'].map(message =>
+        tools.call('spawnAgent', { definitionId: 'test:agent', message })));
+      return reports.map(report => report.summary).join(' / ');
+    `);
+    test.definition.tools = ['spawnAgent'];
+    const children = new Set<string>();
+    let release!: () => void;
+    const bothStarted = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    test.context.runChildAgent = async function*({ conversationId, prompt }) {
+      children.add(conversationId);
+      yield { type: 'message', data: 'progress' };
+      yield { type: 'tool', data: {} };
+      if (prompt === 'first') await bothStarted;
+      else release();
+      yield { type: 'message', data: `answer: ${prompt}` };
+    };
+    const runtime = createMemeLoopRuntime(test.context, { allowEphemeralRunState: true });
+    try {
+      const handle = await runtime.sendMessage({ conversationId: 'script-conversation', definitionId: test.definition.id, message: 'Delegate' });
+      await vi.waitFor(async () => {
+        expect((await runtime.getRunStatus(handle.runId))?.state).toBe('completed');
+      });
+      expect(children.size).toBe(2);
+      const report = test.messages.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
+      expect(report?.content).toBe('answer: first / answer: second');
+      expect(test.requests()).toBe(2);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('cancels every pending child when the user stops a script waiting for its reports', async () => {
+    const test = setup(`
+      return Promise.all(['a', 'b'].map(message =>
+        tools.call('spawnAgent', { definitionId: 'test:agent', message })));
+    `);
+    test.definition.tools = ['spawnAgent'];
+    const stopped: string[] = [];
+    const started: string[] = [];
+    test.context.runChildAgent = async function*({ prompt, signal }) {
+      started.push(prompt);
+      yield { type: 'thinking', data: 'working' };
+      await new Promise<void>(resolve => {
+        signal!.addEventListener('abort', () => {
+          stopped.push(prompt);
+          resolve();
+        }, { once: true });
+      });
+    };
+    const runtime = createMemeLoopRuntime(test.context, { allowEphemeralRunState: true });
+    try {
+      const handle = await runtime.sendMessage({ conversationId: 'script-conversation', definitionId: test.definition.id, message: 'Delegate' });
+      await vi.waitFor(() => {
+        expect(started).toHaveLength(2);
+      });
+      await runtime.cancelRun(handle.runId);
+      expect(stopped.sort()).toEqual(['a', 'b']);
+      expect(test.requests()).toBe(1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('stops a CPU-bound tool script through the conversation Stop action', async () => {
+    const test = setup("void tools.call('readNote', {value: 7}); while (true) {}");
+    let started!: () => void;
+    const running = new Promise<void>(resolve => {
+      started = resolve;
+    });
+    test.read.mockImplementation(async () => {
+      started();
+      return { result: 7 };
+    });
+    test.context.runAgentToolLoop = createAgentToolLoopRunner(test.context);
+    const runtime = createMemeLoopRuntime(test.context, { allowEphemeralRunState: true });
+    try {
+      const conversationId = 'script-conversation';
+      const handle = await runtime.sendMessage({ conversationId, definitionId: test.definition.id, message: 'Run' });
+      await running;
+      await runtime.cancelAgent(conversationId);
+      expect((await runtime.getRunStatus(handle.runId))?.state).toBe('cancelled');
+      expect(test.requests()).toBe(1);
+    } finally {
+      await runtime.dispose();
+    }
   });
 
   it('propagates turn cancellation into the running child invocation', async () => {

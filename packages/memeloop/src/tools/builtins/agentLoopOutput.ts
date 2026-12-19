@@ -1,4 +1,28 @@
 import type { AgentLoopStep } from '../../loopAPI/types.js';
+import { type AgentClient, waitForCondition } from '../../orchestration/agentClient.js';
+import type { BuiltinToolContext } from './types.js';
+
+/** Hosts can supply their own local runner; otherwise use the runtime's profile runner. */
+export function localAgentRunner(context: BuiltinToolContext, profileId: string): BuiltinToolContext['runLocalAgent'] {
+  if (context.runLocalAgent) return context.runLocalAgent.bind(context);
+  const run = context.runChildAgent;
+  if (!run) return undefined;
+  return ({ conversationId, message, signal }) => run({ profileId, conversationId, prompt: message, signal });
+}
+
+export async function waitForChildRun(agents: AgentClient, runName: string, signal?: AbortSignal) {
+  return waitForCondition(
+    async () => {
+      const run = await agents.getRun(runName);
+      const phase = run?.status?.phase;
+      if (phase === 'Failed' || phase === 'Cancelled') throw new Error(run?.status?.summary || `Sub-agent ${phase}`);
+      if (phase !== 'Completed') return run;
+      return { ...run, status: { conditions: [{ type: 'Completed', status: 'True' as const }] } };
+    },
+    { type: 'Completed', status: 'True' },
+    { timeout: Infinity, signal },
+  );
+}
 
 /** Drain a child-agent stream while retaining cancellation and iterator ownership. */
 export async function collectAgentLoopText(
@@ -22,6 +46,10 @@ export async function collectAgentLoopText(
       if (item.done) {
         completed = true;
         break;
+      }
+      const { type, data } = item.value;
+      if (type === 'tool' || (type === 'thinking' && data && typeof data === 'object' && 'status' in data && data.status === 'calling-llm')) {
+        chunks.length = 0;
       }
       const text = messageStepText(item.value);
       if (text !== undefined) chunks.push(text);

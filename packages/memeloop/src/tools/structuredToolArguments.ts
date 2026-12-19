@@ -1,5 +1,6 @@
 import { CanonicalJsonError, type CanonicalJsonLimits, canonicalJsonString } from '../encoding/canonicalJson.js';
 import { sha256HexSync } from '../encoding/sha256.js';
+import { RUN_TOOL_SCRIPT_ID } from './toolScript/schema.js';
 
 export const MAX_TOOL_ARGUMENT_CANONICAL_BYTES = 64 * 1_024;
 export const MAX_TOOL_ARGUMENT_DEPTH = 32;
@@ -18,6 +19,12 @@ const TOOL_CALL_CANONICAL_LIMITS: Readonly<CanonicalJsonLimits> = Object.freeze(
   ...TOOL_ARGUMENT_CANONICAL_LIMITS,
   maxBytes: MAX_TOOL_ARGUMENT_CANONICAL_BYTES + 1_024,
 });
+
+// Source is a single module. Keep structural checks and digest the entire program.
+export function toolPayloadLimits(toolId: string, limits: CanonicalJsonLimits): CanonicalJsonLimits {
+  if (toolId !== RUN_TOOL_SCRIPT_ID) return limits;
+  return { ...limits, maxStringCodeUnits: Number.MAX_SAFE_INTEGER, maxStringBytes: Number.MAX_SAFE_INTEGER, maxBytes: Number.MAX_SAFE_INTEGER };
+}
 
 const PRE_TOOL_USE_MODIFICATION_LIMITS: Readonly<CanonicalJsonLimits> = Object.freeze({
   ...TOOL_ARGUMENT_CANONICAL_LIMITS,
@@ -59,8 +66,8 @@ export interface CanonicalPreToolUseHookResult {
 }
 
 /** Descriptor-safe, bounded and locale-independent tool argument boundary. */
-export function canonicalizeToolArguments(value: unknown): CanonicalToolArguments {
-  const canonical = boundedCanonical(value, TOOL_ARGUMENT_CANONICAL_LIMITS);
+export function canonicalizeToolArguments(value: unknown, toolId = ''): CanonicalToolArguments {
+  const canonical = boundedCanonical(value, toolPayloadLimits(toolId, TOOL_ARGUMENT_CANONICAL_LIMITS));
   const parameters = JSON.parse(canonical) as unknown;
   if (!isPlainRecord(parameters)) throw new ToolArgumentNormalizationError('not_object');
   return {
@@ -76,13 +83,13 @@ export function canonicalizeToolCallIdentity(
   value: unknown,
 ): CanonicalToolCallIdentity {
   if (!isBoundedToolId(toolId)) throw new ToolArgumentNormalizationError('invalid_tool_id');
-  const normalized = canonicalizeToolArguments(value);
+  const normalized = canonicalizeToolArguments(value, toolId);
   const callCanonical = boundedCanonical(
     {
       parameters: normalized.parameters,
       toolId,
     },
-    TOOL_CALL_CANONICAL_LIMITS,
+    toolPayloadLimits(toolId, TOOL_CALL_CANONICAL_LIMITS),
   );
   return {
     ...normalized,

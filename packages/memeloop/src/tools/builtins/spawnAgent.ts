@@ -1,11 +1,10 @@
 import { generateTaskConversationTitle, initialConversationTitle } from '../../agent-management/conversationTitle.js';
-import { waitForCondition } from '../../orchestration/agentClient.js';
 import { createAgentClient } from '../../orchestration/index.js';
 import type { AgentOrchestrationClient } from '../../orchestration/index.js';
 import { loopRunConversationId } from '../../orchestration/loopRuntimeDriver.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY, truncateToolSummary } from '../structuredToolResult.js';
-import { collectAgentLoopText } from './agentLoopOutput.js';
+import { collectAgentLoopText, localAgentRunner, waitForChildRun } from './agentLoopOutput.js';
 import { type BuiltinToolContext, type BuiltinToolImpl, requireBuiltinLocalNodeId } from './types.js';
 
 const TOOL_ID = 'spawnAgent';
@@ -42,16 +41,7 @@ async function runSpawnAgentViaOrchestration(
   });
   signal?.throwIfAborted();
   // The existing workload controller owns its canonical run binding and creates this deterministic run.
-  const result = await waitForCondition(
-    async () => {
-      const run = await agents.getRun(runName);
-      const phase = run?.status?.phase;
-      if (phase === 'Failed' || phase === 'Cancelled') throw new Error(run?.status?.summary || 'Sub-agent ' + phase);
-      return run && { ...run, status: { ...run.status, conditions: phase === 'Completed' ? [{ type: 'Completed', status: 'True' as const }] : run.status?.conditions } };
-    },
-    { type: 'Completed', status: 'True' },
-    { timeout: 30_000, interval: 1000, signal },
-  );
+  const result = await waitForChildRun(agents, runName, signal);
   signal?.throwIfAborted();
   const finalRun = await agents.getRun(runName);
   signal?.throwIfAborted();
@@ -79,6 +69,7 @@ async function runSpawnAgentViaOrchestration(
 
 async function runSpawnAgentLocally(
   context: BuiltinToolContext,
+  run: NonNullable<BuiltinToolContext['runLocalAgent']>,
   definitionId: string,
   message: string,
   conversationId: string,
@@ -87,7 +78,7 @@ async function runSpawnAgentLocally(
 ): Promise<Record<string, unknown>> {
   await createSpawnMetadata(context, definitionId, message, conversationId);
   const fullSummary = await collectAgentLoopText(
-    context.runLocalAgent!({ conversationId, message, signal }),
+    run({ conversationId, message, signal }),
     signal,
   );
   const shortSummary = truncateToolSummary(fullSummary);
@@ -166,13 +157,15 @@ export const spawnAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
       );
     }
 
-    if (!context.runLocalAgent) {
+    const run = localAgentRunner(context, definitionId);
+    if (!run) {
       return {
         error: 'Local agent runner not configured (no runLocalAgent in context).',
       };
     }
     return await runSpawnAgentLocally(
       context,
+      run,
       definitionId,
       message,
       conversationId,
