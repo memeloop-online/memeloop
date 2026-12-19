@@ -55,6 +55,8 @@ export interface NativeAgentChatViewProps {
   adapter: NativeMemeLoopChatAdapter;
   title?: string;
   headerActions?: React.ReactNode;
+  /** Native controls above the input. Disable changes while the composer is busy or a run is active. */
+  renderComposerSelectors?: (state: { disabled: boolean }) => React.ReactNode;
   placeholder?: string;
   emptyMessage?: string;
   loadingMessage?: string;
@@ -166,6 +168,7 @@ export function NativeAgentChatView({
   adapter,
   title,
   headerActions,
+  renderComposerSelectors,
   placeholder = 'Type a message...',
   emptyMessage = 'Start a conversation',
   loadingMessage = 'Loading conversation',
@@ -1224,6 +1227,11 @@ export function NativeAgentChatView({
         )}
         renderInputToolbar={props => (
           <View>
+            {renderComposerSelectors && (
+              <View style={{ flexDirection: logicalRowDirection, flexWrap: 'wrap', gap: 6, paddingHorizontal: compactLayout ? 6 : 12 }}>
+                {renderComposerSelectors({ disabled: sendBlocked || adapter.isRunning })}
+              </View>
+            )}
             {mentions.selected.map(item => (
               <Pressable
                 key={item.conversationId}
