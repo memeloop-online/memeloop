@@ -29,7 +29,9 @@ export function createDaemonAgentRpcHandler(context: AgentFrameworkContext, auth
           const { sendModes } = capabilities;
           const { defaultSendMode } = resolveWorkflowSettings(capabilities);
           return {
-            goal: capabilities.goal === true,
+            // A script declaration alone cannot back the Wiki goal dialog.
+            // Require both the runtime's goal host and the five-operation RPC client.
+            goal: capabilities.goal === true && !!context.goals && !!ports.goals,
             ...(sendModes !== undefined && { sendModes }),
             ...(typeof defaultSendMode === 'string' && sendModes?.some(mode => mode.id === defaultSendMode) && { defaultSendMode }),
           };
