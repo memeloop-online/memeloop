@@ -67,7 +67,9 @@ describe('ComposerSelector', () => {
     fireEvent.wheel(wheel, { deltaY: 90 });
     fireEvent.wheel(wheel, { deltaY: 90 });
     expect(onChoose).not.toHaveBeenCalled();
-    await waitFor(() => expect(onChoose).toHaveBeenCalledWith('gamma'));
+    await waitFor(() => {
+      expect(onChoose).toHaveBeenCalledWith('gamma');
+    });
     expect(onChoose).toHaveBeenCalledTimes(1);
   });
 
