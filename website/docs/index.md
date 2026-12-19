@@ -9,6 +9,15 @@ title: MemeLoop 开发指南
 npm install memeloop
 ```
 
+要在应用中嵌入智能体，先跟着[完整示例](./embed.md)运行一次工具调用，再接上自己的模型和界面。开发 TiddlyWiki 插件时可从 [Wiki 界面扩展](./wiki.md)入手。
+
+| 调用者 | 入口 | 工具来源与结果 |
+| --- | --- | --- |
+| 应用代码 | `runScript({ script, input, tools, signal })` | 宿主传入工具，直接获得 JS 返回值 |
+| 对话中的模型 | `runToolScript({ source })` | 智能体运行时提供会话工具，按父子调用记录过程，将脚本返回值交给模型 |
+
+两者复用同一个脚本执行器。脚本本身可以只做计算，调用子代理、图像生成等工具时相应服务仍会计量。
+
 ## 独立执行脚本
 
 `runScript` 直接返回脚本的结果，模型请求数为零。把 `AbortController` 保存在调用方，用户点停止时调用 `stop.abort()`。
