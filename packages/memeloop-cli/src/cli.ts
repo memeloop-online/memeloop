@@ -15,8 +15,10 @@ import type { Server } from 'node:http';
 
 import {
   type ControlStore,
-  createAgentRuntimeDeviceRpcHandler,
+  CONVERSATION_TOOLS_RPC_REGISTRATIONS,
+  type createAgentRuntimeDeviceRpcHandler,
   createAuditRecordAuthorizer,
+  createPairedConversationToolsBridge,
   createPolicyDecisionAuthorizer,
   createScheduledTaskRpcHandler,
   DEVICE_PAIRING_INVITE_TTL_MS,
@@ -35,9 +37,9 @@ import {
 import { createDeviceModelStreamHandler, listExecutionModelAccounts, resolvePeerModelRoute } from 'memeloop/device-network';
 import { parseBoundedIntegerOption } from './cliOptionParsing.js';
 import { getDefaultConfigPath, loadConfig } from './config.js';
+import { createDaemonAgentRpcHandler } from './deviceNetwork/daemonAgentRpc.js';
 import { startDaemonPairing } from './deviceNetwork/daemonPairing.js';
 import {
-  authorizeAgentRuntimeRpcWithDeviceAuthorizer,
   CliCloudConnection,
   CloudDeviceAuthorizer,
   createCliDeviceNetworkService,
@@ -474,6 +476,12 @@ program
         authorizer.resetDelegate(signal);
         cloudGrantVerificationPublicKeyMultibase = undefined;
       };
+      const pairedConversationTools = workerMode.mode === 'ordinary'
+        ? createPairedConversationToolsBridge({
+          getTrustedDevice: peerId => trustStore.getTrustedDevice(peerId),
+          sendRpc: (peerId, method, parameters, options) => deviceNetwork.sendRpc(peerId, method, parameters, options),
+        })
+        : undefined;
       const nodeRuntime = await createNodeRuntime({
         config,
         dataDir: dataDirectory,
@@ -487,7 +495,10 @@ program
           projectRoot: process.cwd(),
           allowedPluginPaths: workerMode.allowedPluginPaths,
         },
-        resolvePeerModelRoute: selection => resolvePeerModelRoute(deviceNetwork, selection),
+        resolvePeerModelRoute: (selection, conversationId) => resolvePeerModelRoute(deviceNetwork, selection, conversationId),
+        // The run's authenticated requester is the only possible Wiki owner.
+        // Do not use the generic peer enumeration or Cloud grant resolver here.
+        pairedConversationTools,
         ...(configuredControlStore ? { controlStore: configuredControlStore } : {}),
         ...(options.workerGatewayPublicUrl
           ? {
@@ -713,14 +724,15 @@ program
         trustStore,
         authorizer,
         syncStorage: nodeRuntime.storage,
-        rpcHandler: createAgentRuntimeDeviceRpcHandler({
+        rpcMethods: pairedConversationTools ? CONVERSATION_TOOLS_RPC_REGISTRATIONS : undefined,
+        conversationToolChildRpc: pairedConversationTools?.childRpc,
+        rpcHandler: createDaemonAgentRpcHandler(nodeRuntime.context, authorizer, {
           runtime: nodeRuntime.runtime,
           storage: rpcStorage,
           scheduledTaskHandler,
           getAgentDefinitions: () => nodeRuntime.agentDefinitions,
           listExecutionModels: (remotePeerId, signal) => listExecutionModelAccounts(deviceNetwork, remotePeerId, localModelSharing, signal),
           localNodeId: identity.peerId,
-          authorize: authorizeAgentRuntimeRpcWithDeviceAuthorizer(authorizer),
           retryTurn: (request, requestPeerId) =>
             retryRuntime.retryTurn({
               ...request,

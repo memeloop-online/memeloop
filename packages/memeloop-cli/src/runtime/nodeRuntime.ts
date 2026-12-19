@@ -38,6 +38,7 @@ import {
   createMemeLoopRuntime,
   createModelEndpointRegistrar,
   createModelProviderDriverFromLLMProvider,
+  createPairedConversationToolsResolver,
   createPolicyDecisionAuthorizer,
   createScriptLoadGate,
   createWorkerEnrollmentManifest,
@@ -78,6 +79,7 @@ import {
   type ModelEndpointResource,
   type NetworkAttachmentNode,
   OrchestrationError,
+  type PairedConversationTools,
   PluginLoader,
   PluginRegistryManager,
   type PluginToolRegistry,
@@ -284,6 +286,8 @@ export interface NodeRuntimeOptions {
   resolveDefaultModelConfig?: () => AgentModelConfig | undefined | Promise<AgentModelConfig | undefined>;
   /** Resolve an explicitly selected remote owner without adding it to the local provider registry. */
   resolvePeerModelRoute?: AgentFrameworkContext['resolvePeerModelRoute'];
+  /** Ordinary daemon only; never expose Wiki tools through worker or Cloud credentials. */
+  pairedConversationTools?: PairedConversationTools;
   /**
    * Custom tool registry (e.g. simple Map-based). If omitted, a `ToolRegistry` is created with `config.tools` permissions.
    */
@@ -1129,7 +1133,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   agentToolLoopConfig.toolPermissions = {
     default: 'allow',
     rules: [],
-    perAgent,
+    ...agentToolLoopOverrides.toolPermissions,
+    perAgent: { ...perAgent, ...agentToolLoopOverrides.toolPermissions?.perAgent },
   };
 
   const syncNodeId = (options.localNodeId ?? 'memeloop-local').trim() || 'memeloop-local';
@@ -1220,6 +1225,18 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       kind: 'controller',
     })
     : undefined;
+  const runStateStore = options.runStateStore ?? (isAgentRunStateStore(storage) ? storage : undefined);
+  if (!runStateStore) {
+    throw new Error(
+      'createNodeRuntime: storage must implement AgentRunStateStore or runStateStore must be injected',
+    );
+  }
+  // Mark only this dedicated resolver. A wrapper merging local tools must not
+  // copy the route by spreading properties, or change the registry's policy.
+  const pairedResolver = options.pairedConversationTools && workerTrustClass === 'trusted'
+    ? createPairedConversationToolsResolver(runStateStore, syncNodeId, options.pairedConversationTools)
+    : undefined;
+  if (pairedResolver) Object.defineProperty(pairedResolver, 'executionRoute', { value: 'paired-rpc' });
   const context: AgentFrameworkContext = {
     storage,
     llmProvider,
@@ -1228,6 +1245,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     preflightAgentRun: createProviderPreflight(providerRegistry),
     localNodeId: syncNodeId,
     tools: toolRegistry,
+    resolveConversationTools: pairedResolver,
     syncAdapters: [],
     network,
     hooks: hookRegistry,
@@ -1423,13 +1441,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     );
   }
 
-  const runStateStore = options.runStateStore ?? (isAgentRunStateStore(storage) ? storage : undefined);
-  if (!runStateStore) {
-    throw new Error(
-      'createNodeRuntime: storage must implement AgentRunStateStore or runStateStore must be injected',
-    );
-  }
-
   // Plan 24.36: advertise this node's models as ModelClass/ModelEndpoint
   // resources and keep their health/heartbeat fresh so the scheduler can
   // place model calls. Trust and node identity stay host-bound.
@@ -1606,9 +1617,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   // request route; all execution uses the canonical request construction path.
   if (options.resolvePeerModelRoute) {
     const resolvePeer = options.resolvePeerModelRoute;
-    context.resolvePeerModelRoute = async selection => {
+    context.resolvePeerModelRoute = async (selection, conversationId) => {
       if (!selection.ownerPeerId || selection.ownerPeerId === syncNodeId) return undefined;
-      const route = await resolvePeer(selection);
+      const route = await resolvePeer(selection, conversationId);
       if (!route?.remote || route.ownerPeerId !== selection.ownerPeerId || route.providerId !== selection.providerId || route.modelId !== selection.modelId) {
         throw new Error('peer_model_selection_mismatch');
       }
