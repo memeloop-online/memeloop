@@ -239,15 +239,19 @@ describe('taskToolImpl', () => {
     );
   });
 
-  it('blocks excessive nesting depth', async () => {
+  it('keeps parallel delegates distinct and returns each final reply', async () => {
     const context = createMinimalContext({
-      activeToolConversationId: 'agent:sub:sub:deep', // 3 colons = depth 3
+      activeToolConversationId: 'agent:sub:sub:deep',
+      runChildAgent: async function*({ prompt }) {
+        yield { type: 'message', data: 'working' };
+        yield { type: 'tool', data: {} };
+        yield { type: 'message', data: prompt };
+      },
     });
-    const result = (await taskToolImpl(
-      { agent: 'memeloop:build', prompt: 'nested task' },
-      context,
-    )) as { error?: string };
-    expect(result.error).toContain('Maximum agent nesting depth exceeded');
+    const results = await Promise.all(['first', 'second'].map(async prompt => taskToolImpl({ agent: 'memeloop:build', prompt }, context)));
+    expect(results).toMatchObject([{ result: 'first' }, { result: 'second' }]);
+    const [first, second] = results as Array<{ conversationId: string }>;
+    expect(first.conversationId).not.toBe(second.conversationId);
   });
 
   it('uses correct conversation ID format for each agent type', async () => {

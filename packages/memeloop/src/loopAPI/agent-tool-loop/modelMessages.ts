@@ -16,6 +16,7 @@ import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
 import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../../types.js';
 import type { LoopProfile, LoopScriptCapabilities } from '../types.js';
+import { isModelMessage } from './boundedModelContext.js';
 import { compileConversationInboxModelContent } from './inboxModelContent.js';
 
 export type LlmRequestMessage = PortableLlmMessage;
@@ -99,7 +100,7 @@ async function buildLlmPromptProjection(
     ? { id: 'builtin:goal', caption: 'Goal', role: 'system', text: capabilities.goalPolicy?.systemPrompt ?? GOAL_SYSTEM_PROMPT }
     : undefined;
   const maxHistoryAgeMs = context.agentToolLoop?.maxHistoryAgeMs ?? 0;
-  const modelHistory = history.filter(message => !message.parts.some(part => (part.type === 'tool-call' || part.type === 'tool-result') && part.parentCallId !== undefined));
+  const modelHistory = history.filter(isModelMessage);
   const historyForPrompt = maxHistoryAgeMs > 0
     ? filterOldMessagesByDuration(modelHistory, maxHistoryAgeMs)
     : modelHistory;

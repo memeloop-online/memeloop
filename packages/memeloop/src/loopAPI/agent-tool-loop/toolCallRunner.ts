@@ -129,7 +129,7 @@ async function executeToolOperation(
   context: AgentFrameworkContext,
   conversationId: string,
   call: PendingToolCall,
-  occurrence: number,
+  recentToolCalls: string[],
   invocation: ToolInvocationContext,
 ): Promise<ToolRunRow | null> {
   const { signal } = invocation;
@@ -138,6 +138,9 @@ async function executeToolOperation(
     (context.orchestration ? 'orchestration-required' : 'local');
   if (route === 'local') return null;
 
+  // Assign the occurrence before the first await so parallel calls keep dispatch order.
+  recentToolCalls.push(call.callDigest);
+  const occurrence = recentToolCalls.filter(entry => entry === call.callDigest).length;
   const client = context.orchestration;
   if (!client) {
     return {
@@ -284,12 +287,7 @@ export async function executeWithGuards(
     return { text: parameterParseError, isError: true };
   }
 
-  const signature = call.callDigest;
-  recentToolCalls.push(signature);
-  // Occurrence of this exact call in the conversation; distinguishes a new
-  // logical call from a controller retry of a previous one.
-  const occurrence = recentToolCalls.filter((entry) => entry === signature).length;
-  const row = (await executeToolOperation(context, conversationId, call, occurrence, invocation)) ??
+  const row = (await executeToolOperation(context, conversationId, call, recentToolCalls, invocation)) ??
     (await executeRegistryTool(context, call.toolId, call.parameters, invocation));
 
   if (!invocation.signal?.aborted && context.hooks?.hasHooks('PostToolUse')) {

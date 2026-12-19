@@ -25,6 +25,8 @@ export interface Libp2pDeviceNetworkServiceOptions {
   enableMdns?: boolean;
   autoDialDiscoveredPeers?: boolean;
   syncStorage?: FullAgentStorage;
+  /** Paired clients share main chats. Full replication is for dedicated replicas. */
+  syncScope?: 'main' | 'full';
   rpcHandler?: DeviceRpcHandler;
   /** Explicit host contracts accepted for outbound validation and inbound dispatch. */
   rpcMethods?: readonly DeviceRpcMethodRegistration[];

@@ -9,7 +9,7 @@ export * from './agent-management/index.js';
 export type { ScheduledTaskPage, ScheduledTaskPageSource } from './agent-management/types.js';
 export type * from './agent/agentProfiles.js';
 export type * from './agent/types.js';
-export { assertAgentModelConfig, resolveAgentModelConfig, sameModelSelection } from './agent/types.js';
+export { assertAgentModelConfig, reasoningEfforts, resolveAgentModelConfig, sameModelSelection } from './agent/types.js';
 export { effectiveConversationHistory, getContextCompactionBoundary, isContextCompactionSummary } from './conversation/compactionBoundary.js';
 export type * from './conversation/events.js';
 export {
@@ -23,6 +23,7 @@ export {
   normalizeCanonicalConversationEvent,
   normalizeCanonicalConversationEvents,
 } from './conversation/events.js';
+export * from './conversation/lifecycle.js';
 export type * from './conversation/types.js';
 export * from './device-network/agentDeviceRpc.js';
 export * from './device-network/agentDeviceRpcClient.js';
@@ -33,6 +34,8 @@ export * from './device-network/deviceModel.js';
 export * from './device-network/mutableDeviceAuthorizer.js';
 export * from './device-network/scheduledTaskCursor.js';
 export * from './device-network/scheduledTaskRpc.js';
+export * from './device-network/settingsTransfer.js';
+export * from './device-network/settingsSelection.js';
 export * from './device-network/sharedModelDirectory.js';
 export type * from './device-network/types.js';
 export * from './encoding/canonicalJson.js';

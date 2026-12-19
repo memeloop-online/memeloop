@@ -142,29 +142,9 @@ function isBuiltinToolPluginContext(value: unknown): value is BuiltinToolPluginC
   try {
     if (!isObjectRecord(value)) return false;
     const storage = readPluginProperty(value, 'storage');
-    const llmProvider = readPluginProperty(value, 'llmProvider');
     const tools = readPluginProperty(value, 'tools');
-    const syncAdapters = readPluginProperty(value, 'syncAdapters');
-    const network = readPluginProperty(value, 'network');
     const toolRegistry = readPluginProperty(value, 'toolRegistry');
-    if (
-      !isObjectRecord(storage) ||
-      !isObjectRecord(llmProvider) ||
-      typeof readPluginProperty(llmProvider, 'name') !== 'string' ||
-      !hasMethod(llmProvider, 'chat') ||
-      !isBuiltinToolRegistry(tools) ||
-      !Array.isArray(syncAdapters) ||
-      !isObjectRecord(network) ||
-      !hasMethod(network, 'start') ||
-      !hasMethod(network, 'stop') ||
-      !isBuiltinToolRegistry(toolRegistry)
-    ) return false;
-    for (const adapter of syncAdapters) {
-      if (!isObjectRecord(adapter) || !hasMethod(adapter, 'start') || !hasMethod(adapter, 'stop')) {
-        return false;
-      }
-    }
-    return true;
+    return isObjectRecord(storage) && isBuiltinToolRegistry(tools) && isBuiltinToolRegistry(toolRegistry);
   } catch {
     return false;
   }
@@ -256,6 +236,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_CONVERSATION_SEND,
+    scriptCallable: true,
     toolId: CONVERSATION_SEND_TOOL_ID,
     effect: 'update',
     schema: conversationSendSchema,
@@ -267,6 +248,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_CONVERSATION_READ,
+    scriptCallable: true,
     toolId: CONVERSATION_READ_TOOL_ID,
     effect: 'read',
     schema: conversationReadSchema,
@@ -305,11 +287,12 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_SPAWN_AGENT,
+    scriptCallable: true,
     toolId: getSpawnAgentToolId(),
     schema: spawnAgentConfigSchema,
     metadata: {
       displayName: 'Spawn Agent',
-      description: 'Run a local agent-agent-loop with the given definition and message. Returns summary.',
+      description: 'Run a child agent with a definition and message. Waits for its final reply. Use Promise.all in runToolScript to run independent agents together.',
     },
     implementation: spawnAgentImpl,
   }),
@@ -364,6 +347,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_TASK,
+    scriptCallable: true,
     toolId: getTaskToolId(),
     schema: taskToolConfigSchema,
     metadata: {

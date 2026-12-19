@@ -1,6 +1,7 @@
 import { type ModelAssignments, normalizeModelAssignments } from '../agent/types.js';
 import type { ModelCatalogModel, ModelCatalogProvider, ModelParameterCapabilities } from '../modelCatalog/types.js';
 import { assertProviderId, normalizeProviderBaseUrl, normalizeProviderModelRoutes, type ProviderModelRoute } from './providerRegistry.js';
+import { isReasoningEffort, reasoningEfforts } from './reasoningEffort.js';
 
 /**
  * Host-neutral configuration for one provider account.
@@ -32,7 +33,6 @@ const MAX_PROVIDER_ACCOUNTS = 512;
 const MAX_CATALOG_MODELS_PER_PROVIDER = 10_000;
 const MAX_CATALOG_ENVIRONMENT_NAMES = 128;
 const MAX_CATALOG_MODALITIES = 8;
-const MAX_CATALOG_REASONING_EFFORTS = 4;
 const MAX_CATALOG_ID_UTF8_BYTES = 1_024;
 const MAX_CATALOG_NAME_UTF8_BYTES = 4_096;
 const MAX_CATALOG_METADATA_UTF8_BYTES = 8_192;
@@ -144,6 +144,7 @@ export function normalizeProviderAccountSettings(
     normalizeModelAssignments(settings.modelAssignments),
   );
   for (const [purpose, selection] of Object.entries(modelAssignments)) {
+    if (selection.ownerPeerId) continue;
     const account = accounts.find(candidate => candidate.providerId === selection.providerId);
     if (account === undefined) {
       throw new TypeError(`modelAssignments.${purpose} references an unknown providerId`);
@@ -295,15 +296,14 @@ function normalizeCatalogModel(value: unknown): Readonly<ModelCatalogModel> {
 function normalizeCatalogReasoningEfforts(
   value: unknown,
 ): NonNullable<ModelCatalogModel['reasoningEfforts']> {
-  if (!Array.isArray(value) || value.length > MAX_CATALOG_REASONING_EFFORTS) {
+  if (!Array.isArray(value) || value.length > reasoningEfforts.length) {
     throw new TypeError('catalogProvider model.reasoningEfforts must be a bounded array');
   }
-  const allowed = new Set(['minimal', 'low', 'medium', 'high']);
   const normalized = value.map(item => {
-    if (typeof item !== 'string' || !allowed.has(item)) {
+    if (!isReasoningEffort(item)) {
       throw new TypeError('catalogProvider model.reasoningEfforts contains invalid values');
     }
-    return item as NonNullable<ModelCatalogModel['reasoningEfforts']>[number];
+    return item;
   });
   if (new Set(normalized).size !== normalized.length) {
     throw new TypeError('catalogProvider model.reasoningEfforts contains duplicate values');

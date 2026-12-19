@@ -1,6 +1,6 @@
 {
   "name": "memeloop",
-  "version": "0.3.23",
+  "version": "0.3.29",
   "description": "MemeLoop core runtime: agent framework, storage, sync engine, tools, IM adapter.",
   "license": "MIT",
   "type": "module",
@@ -13,15 +13,9 @@
     "THIRD_PARTY_NOTICES.md"
   ],
   "sideEffects": false,
-  "imports": {
-    "#tool-script-interpreter": {
-      "types": "@jitl/quickjs-asmjs-mjs-release-sync",
-      "default": "./dist/tool-script-interpreter.mjs"
-    }
-  },
   "scripts": {
     "prepack": "node scripts/check-built-plugin-version.mjs",
-    "build": "node scripts/generate-loop-sources.mjs && node scripts/generate-profile-sources.mjs && tsup && tsup --config tsup.mobile.config.ts && tsup --config tsup.device-network-portable.config.ts && node scripts/build-tool-script-interpreter.mjs && tsc -p tsconfig.build.json && node scripts/generate-declaration-entry-shims.mjs",
+    "build": "node scripts/generate-loop-sources.mjs && node scripts/generate-profile-sources.mjs && tsup && tsup --config tsup.mobile.config.ts && tsup --config tsup.device-network-portable.config.ts && tsc -p tsconfig.build.json && node scripts/generate-declaration-entry-shims.mjs",
     "build:scripts": "node scripts/generate-loop-sources.mjs",
     "catalog:sync": "node scripts/sync-model-catalog.mjs",
     "lint": "eslint \"src/**/*.{ts,tsx}\"",
@@ -39,7 +33,6 @@
     "ajv": "^8.20.0",
     "croner": "9.1.0",
     "json5": "^2.2.3",
-    "quickjs-emscripten-core": "0.32.0",
     "semver": "^7.7.4",
     "unicode-segmenter": "0.17.3",
     "zod": "^4.4.3"
@@ -59,7 +52,6 @@
     "@ai-sdk/togetherai": "^3.0.0",
     "@ai-sdk/xai": "^4.0.0",
     "@inrupt/solid-client": "^2.0.0",
-    "@jitl/quickjs-asmjs-mjs-release-sync": "0.32.0",
     "@types/semver": "^7.7.1",
     "@vitest/coverage-v8": "^2.0.0",
     "ollama-ai-provider-v2": "^4.0.1",
@@ -164,6 +156,11 @@
       "types": "./dist/model-catalog.d.ts",
       "import": "./dist/model-catalog.js",
       "require": "./dist/model-catalog.cjs"
+    },
+    "./scripts": {
+      "types": "./dist/scripts.d.ts",
+      "import": "./dist/scripts.js",
+      "require": "./dist/scripts.cjs"
     },
     "./tools": {
       "types": "./dist/tools/index.d.ts",

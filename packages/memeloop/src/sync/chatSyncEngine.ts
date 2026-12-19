@@ -137,9 +137,23 @@ export interface ChatSyncPeer {
   ): Promise<void>;
 }
 
+export type ChatSyncStorage = Pick<
+  FullAgentStorage,
+  | 'getEventVersionFrontierPage'
+  | 'getEventVersionFrontiersForKeys'
+  | 'getConversationEventPage'
+  | 'insertEventsIfAbsent'
+  | 'getAttachment'
+  | 'conversationReferencesAttachment'
+  | 'verifyAttachment'
+  | 'stageAttachmentChunk'
+  | 'commitStagedAttachment'
+  | 'readAttachmentRange'
+>;
+
 export interface ChatSyncEngineOptions {
   nodeId: string;
-  storage: FullAgentStorage;
+  storage: ChatSyncStorage;
   peers: () => ChatSyncPeer[];
   /** Surface body-transfer failures to an interactive caller instead of relying on the next pass. */
   failOnMessageSyncError?: boolean;
@@ -153,7 +167,7 @@ export interface ChatSyncEngineOptions {
 /** Bidirectional, raw-event anti-entropy for conversation state. */
 export class ChatSyncEngine {
   private readonly nodeId: string;
-  private readonly storage: FullAgentStorage;
+  private readonly storage: ChatSyncStorage;
   private readonly getPeers: () => ChatSyncPeer[];
   private readonly failOnMessageSyncError: boolean;
   private readonly defaultSignal?: AbortSignal;
@@ -749,7 +763,7 @@ export class ChatSyncEngine {
     }
   }
 
-  public getStorage(): FullAgentStorage {
+  public getStorage(): ChatSyncStorage {
     return this.storage;
   }
 

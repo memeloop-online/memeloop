@@ -1,4 +1,5 @@
 import { normalizeCatalogParameterDefaults } from '../llm/providerAccount.js';
+import { isReasoningEffort, reasoningEfforts as effortOrder } from '../llm/reasoningEffort.js';
 import {
   type FetchModelCatalogOptions,
   MODEL_CATALOG_SCHEMA_VERSION,
@@ -12,14 +13,11 @@ const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_BYTES = 8 * 1024 * 1024;
 const ALLOWED_MODEL_STATUS = new Set(['alpha', 'beta', 'deprecated']);
 const ALLOWED_MODALITIES = new Set(['text', 'image', 'audio', 'video', 'pdf']);
-const ALLOWED_REASONING_EFFORTS = new Set(['minimal', 'low', 'medium', 'high']);
-const REASONING_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high'] as const;
 const MAX_PROVIDERS = 512;
 const MAX_MODELS_PER_PROVIDER = 10_000;
 const MAX_TOTAL_MODELS = 50_000;
 const MAX_ENV_PER_PROVIDER = 128;
 const MAX_MODALITIES = 8;
-const MAX_REASONING_EFFORTS = 4;
 const MAX_ID_BYTES = 1_024;
 const MAX_NAME_BYTES = 4_096;
 const MAX_METADATA_BYTES = 8_192;
@@ -219,13 +217,7 @@ function normalizeReasoningEfforts(
   value: unknown,
 ): ModelCatalogModel['reasoningEfforts'] {
   if (!Array.isArray(value) || value.length === 0) return undefined;
-  const normalized = [
-    ...new Set(
-      value.filter(
-        (item): item is NonNullable<ModelCatalogModel['reasoningEfforts']>[number] => typeof item === 'string' && ALLOWED_REASONING_EFFORTS.has(item),
-      ),
-    ),
-  ].sort(compareReasoningEfforts);
+  const normalized = effortOrder.filter(effort => value.includes(effort));
   return normalized.length === 0 ? undefined : Object.freeze(normalized);
 }
 
@@ -467,8 +459,8 @@ function parseStrictModel(value: unknown): ModelCatalogModel {
       strictStringArray(
         value.reasoningEfforts,
         'model.reasoningEfforts',
-        MAX_REASONING_EFFORTS,
-        item => ALLOWED_REASONING_EFFORTS.has(item),
+        effortOrder.length,
+        isReasoningEffort,
       )
         .map(item => item as NonNullable<ModelCatalogModel['reasoningEfforts']>[number])
         .sort(compareReasoningEfforts),
@@ -545,7 +537,7 @@ function compareReasoningEfforts(
   left: NonNullable<ModelCatalogModel['reasoningEfforts']>[number],
   right: NonNullable<ModelCatalogModel['reasoningEfforts']>[number],
 ): number {
-  return REASONING_EFFORT_ORDER.indexOf(left) - REASONING_EFFORT_ORDER.indexOf(right);
+  return effortOrder.indexOf(left) - effortOrder.indexOf(right);
 }
 
 function strictHttpUrl(value: unknown, field: string): string {

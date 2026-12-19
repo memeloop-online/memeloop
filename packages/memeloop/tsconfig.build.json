@@ -22,6 +22,7 @@
     "src/llm-providers.ts",
     "src/model-catalog.ts",
     "src/tools-entry.ts",
+    "src/scripts.ts",
     "src/testing.ts"
   ],
   "include": []

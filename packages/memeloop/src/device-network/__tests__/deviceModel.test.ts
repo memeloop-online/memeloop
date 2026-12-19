@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ProviderAccountConfig } from '../../llm/providerAccount.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import { streamLlm } from '../../loopAPI/agent-tool-loop/llmStream.js';
+import { AgentRunFailure, createAgentRunError } from '../../runState.js';
 import type { ILLMProvider } from '../../types.js';
 import { createDeviceModelProvider, createDeviceModelStreamHandler, DEVICE_MODEL_PROTOCOL, listDeviceModelAccounts } from '../deviceModel.js';
 import { decodeModelRequest, encodeModelRequest } from '../deviceModelWire.js';
@@ -164,6 +165,30 @@ describe('device model protocol', () => {
     const media = { ...request, messages: [{ role: 'user', content: [{ type: 'image', data: { type: 'url', url: 'https://example.invalid' } }] }] };
     expect(() => decodeModelRequest(media)).toThrow();
     expect(() => encodeModelRequest(media as PortableLlmRequest)).toThrow();
+  });
+
+  it('preserves a denied model selection without forwarding the owner’s settings or diagnostics', async () => {
+    const incoming = streamWith(operation);
+    const provider = {
+      name: 'host',
+      chat() {
+        throw new AgentRunFailure(createAgentRunError({
+          code: 'MODEL_NOT_FOUND',
+          messageKey: 'agent.run.error.modelNotFound',
+          retryable: false,
+          diagnosticId: 'owner-diagnostic',
+          providerId: 'host',
+          modelId: 'alias',
+          settingTarget: { kind: 'model', providerId: 'host', modelId: 'alias' },
+        }));
+      },
+    };
+    await owner(provider).handler({ remotePeerId: 'permitted', stream: incoming.stream });
+    expect(incoming.sent).toEqual([{ type: 'model-error', code: 'MODEL_NOT_FOUND' }]);
+    const client = createDeviceModelProvider({ openStream: async () => streamWith(...incoming.sent).stream }, 'owner', 'host');
+    await expect(collect(streamLlm(client, request))).rejects.toMatchObject({
+      agentRunError: { code: 'MODEL_NOT_FOUND', retryable: false },
+    });
   });
 
   it('does not re-forward an incoming inference, and does not expose provider diagnostics', async () => {

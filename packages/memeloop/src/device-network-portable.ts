@@ -39,5 +39,6 @@ export * from './device-network/workspaceImportRpc.js';
 export type { ConversationEventPage, FullAgentStorage, MessageVersionFrontier, MessageVersionFrontierCursor, MessageVersionFrontierPage } from './storage/ports.js';
 export { decodeAttachmentBlobRpc } from './sync/attachmentRpcCodec.js';
 export * from './sync/chatSyncEngine.js';
+export * from './sync/mainConversationSync.js';
 export * from './sync/peerNodeAdapter.js';
 export * from './sync/protocol.js';

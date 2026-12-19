@@ -1,5 +1,6 @@
 import { canonicalJsonBytes, CanonicalJsonError } from '../encoding/canonicalJson.js';
 import { type ContextCompactionBoundaryV2, isContextCompactionBoundaryV2 } from './compactionBoundary.js';
+import { type ConversationLifecycle, isConversationLifecycle } from './lifecycle.js';
 import type { AttachmentReference, ChatMessage, ChatMessagePart, ChatRole, DetailReference, ToolCall } from './types.js';
 
 /** 15 MiB leaves one MiB for sync/RPC framing under the 16 MiB frame ceiling. */
@@ -97,6 +98,7 @@ export type ConversationCompactionEvent =
   | ConversationCompactionCoverageEvent;
 
 export interface ConversationMetadataPatchFields {
+  lifecycle?: ConversationLifecycle;
   title?: string;
   /** Stable execution host, independent of the device authoring or forwarding this patch. */
   executionPeerId?: string;
@@ -135,6 +137,7 @@ export interface ConversationLoopCheckpointEvent extends ConversationEventBase {
 }
 
 export type ConversationEvent =
+  | (ConversationEventBase & { kind: 'omitted' })
   | ConversationMessageEvent
   | ConversationTombstoneEvent
   | ConversationCompactionEvent
@@ -237,6 +240,8 @@ export function isConversationEvent(value: unknown): value is ConversationEvent 
   if (!isEventBase(value)) return false;
   const event = value as ConversationEvent & Record<string, unknown>;
   switch (event.kind) {
+    case 'omitted':
+      return hasOnlyKeys(event, [...eventBaseKeys, 'kind']);
     case 'message':
       return hasOnlyKeys(event, [...eventBaseKeys, 'kind', 'message']) &&
         isMessagePayload(event.message) && event.eventId === event.message.messageId;
@@ -591,6 +596,7 @@ function isCompactionSummary(value: unknown): boolean {
 function isMetadataPatch(value: unknown): value is ConversationMetadataPatchFields {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const patch = value as Record<string, unknown>;
+  if (patch.lifecycle !== undefined) return Object.keys(patch).length === 1 && isConversationLifecycle(patch.lifecycle);
   const allowed = new Set(['title', 'executionPeerId', 'shortName', 'avatar', 'definitionId', 'instanceDelta', 'isUserInitiated', 'sourceChannel']);
   if (Object.keys(patch).length === 0 || Object.keys(patch).some(key => !allowed.has(key))) return false;
   if (

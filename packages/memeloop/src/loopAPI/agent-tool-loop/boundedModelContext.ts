@@ -205,18 +205,19 @@ export async function loadBoundedModelContext(
       throw new BoundedModelContextError('CONTEXT_COMPACTION_STALLED');
     }
 
+    const visible = page.messages.filter(isModelMessage);
     if (!options.summarize) {
-      if (page.messages.length > 0) {
+      if (visible.length > 0) {
         hasUncoveredPrefix = true;
         break;
       }
       // Non-message events can advance the scan, but preview must not checkpoint them.
       coverage = advancedCoverage;
-    } else if (page.messages.length > 0) {
+    } else if (visible.length > 0) {
       consumeProviderCallOrPend(options, work);
       const summaryInput = [
         ...semanticSummaries.map(compactionSummaryToMessage),
-        ...[...page.messages].sort((left, right) => compareMessageCursor(messageCursor(left), messageCursor(right))),
+        ...visible.sort((left, right) => compareMessageCursor(messageCursor(left), messageCursor(right))),
       ];
       const text = await summarizeOrFail(options, summaryInput);
       assertSummaryText(text);
@@ -609,9 +610,11 @@ async function loadRecentCompleteTurns(
     if (page.items.length === 0 && page.hasMoreBefore) {
       throw new BoundedModelContextError('CONTEXT_COMPACTION_STALLED');
     }
-    messages = [...page.items, ...messages];
+    // Trace rows remain in storage, but must never displace their parent from the model window.
+    const visible = page.items.filter(isModelMessage);
+    messages = [...visible, ...messages];
     if (!fitsCanonicalBudget(messages, maximumBytes)) {
-      return newestCompleteTurnSuffix(messages.slice(page.items.length), recentTurnsToKeep, keepToolBatches);
+      return newestCompleteTurnSuffix(messages.slice(visible.length), recentTurnsToKeep, keepToolBatches);
     }
     const roots = userRootIndices(messages);
     if (roots.length >= recentTurnsToKeep || !page.hasMoreBefore) {
@@ -645,6 +648,10 @@ function newestCompleteTurnSuffix(
     !message.parts.some(part => part.type === 'tool-call' && part.parentCallId !== undefined)
   );
   return batch < 0 ? [] : messages.slice(batch);
+}
+
+export function isModelMessage(message: ChatMessage) {
+  return !message.parts.some(part => (part.type === 'tool-call' || part.type === 'tool-result') && part.parentCallId !== undefined);
 }
 
 function userRootIndices(messages: readonly ChatMessage[]): number[] {

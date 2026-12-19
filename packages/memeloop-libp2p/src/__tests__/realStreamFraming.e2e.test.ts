@@ -289,6 +289,7 @@ describe('real libp2p v2 framing matrix', () => {
       listen: { addresses: ['/ip4/127.0.0.1/tcp/0'] },
       rpcHandler,
       syncStorage,
+      syncScope: 'full',
       orchestrationHandler: createDeviceOrchestrationStreamHandler({
         resolveHandler: async remotePeerId => ({
           async request(request) {

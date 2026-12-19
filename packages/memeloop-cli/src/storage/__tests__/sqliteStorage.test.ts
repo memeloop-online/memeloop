@@ -226,6 +226,48 @@ async function syncSqliteStores(
 }
 
 describe('SQLiteAgentStorage', () => {
+  it('relays trash, restore and erasure across three stores, including stale offline writes and a fresh replica', async () => {
+    const a = new SQLiteAgentStorage();
+    const relay = new SQLiteAgentStorage();
+    const b = new SQLiteAgentStorage();
+    const base = { conversationId: 'c1', timestamp: 1, originNodeId: 'a' };
+    await a.appendLocalEvent({ ...base, kind: 'metadataPatch', eventId: 'create', patch: { definitionId: 'memeloop:test', title: 'private title', isUserInitiated: true } });
+    const message = messageToConversationEvent(createMessage({ content: 'private text', originNodeId: 'a', originSequence: 2, lamportClock: 2 }));
+    await a.insertEventsIfAbsent([message]);
+    const transfer = async () => {
+      await syncSqliteStores('a', a, 'relay', relay);
+      await syncSqliteStores('relay', relay, 'b', b);
+    };
+    const change = (state: 'active' | 'trash' | 'purged', at: number) =>
+      a.appendLocalEvent({
+        ...base,
+        timestamp: at,
+        kind: 'metadataPatch',
+        eventId: `state:${at}`,
+        patch: { lifecycle: { state, at } },
+      });
+    await change('trash', 3);
+    await transfer();
+    const list = (scope: 'active' | 'trash') => b.listConversationsPage({ query: { scope }, limit: 10, maxBytes: 65536 });
+    expect(await list('active')).toMatchObject({ items: [] });
+    expect(await list('trash')).toMatchObject({ items: [{ title: 'private title' }] });
+    await change('active', 4);
+    await transfer();
+    expect(await list('active')).toMatchObject({ items: [{ messageCount: 1 }] });
+    await change('trash', 5);
+    await change('purged', 6);
+    await transfer();
+    await b.insertEventsIfAbsent([message, messageToConversationEvent(createMessage({ messageId: 'offline', originNodeId: 'b', lamportClock: 20, originSequence: 1 }))]);
+    await transfer();
+    const fresh = new SQLiteAgentStorage();
+    await syncSqliteStores('b', b, 'fresh', fresh);
+    for (const storage of [b, relay, fresh]) {
+      expect(await storage.getConversationMeta('c1')).toMatchObject({ title: '', messageCount: 0, lifecycle: { state: 'purged' } });
+      const page = await storage.getConversationEventPage('c1', { limit: 20, direction: 'forward' });
+      expect(page.items.filter(event => event.kind !== 'omitted')).toMatchObject([{ patch: { lifecycle: { state: 'purged' } } }]);
+    }
+  });
+
   it('resumes a multichunk attachment after interruption with durable staging', async () => {
     const local = new SQLiteAgentStorage();
     await local.upsertConversationMetadata(createConversationMeta({ definitionId: 'memeloop:test-explicit' }));
@@ -2346,8 +2388,15 @@ describe('SQLiteAgentStorage', () => {
   it('preserves the accepted outbox and clears it on cancellation', async () => {
     const storage = new SQLiteAgentStorage();
     const identity = {
-      runId: 'waiting-run', conversationId: 'conversation', definitionId: 'definition-1', turnId: 'waiting-turn',
-      requestPeerId: 'peer', requestId: 'send-request', payloadDigest: 'a'.repeat(64), acceptedAt: 10, updatedAt: 10,
+      runId: 'waiting-run',
+      conversationId: 'conversation',
+      definitionId: 'definition-1',
+      turnId: 'waiting-turn',
+      requestPeerId: 'peer',
+      requestId: 'send-request',
+      payloadDigest: 'a'.repeat(64),
+      acceptedAt: 10,
+      updatedAt: 10,
     };
     const pendingSend = { message: 'next', order: 4, sendMode: 'shorten', compactFirst: true };
     await storage.createOrGet({ ...identity, state: 'accepted', pendingSend });
@@ -2979,10 +3028,18 @@ it.each([24, 100])('preserves the 24th native call and reads its own input from 
   storage.close();
 });
 
-
 it('retains a bounded prefix of tool identities when verbose IDs exceed the activity byte budget', async () => {
   const storage = new SQLiteAgentStorage();
-  await persistMessages(storage, [createMessage({ role: 'assistant', content: '', parts: Array.from({ length: 16 }, (_, index) => ({ type: 'tool-call' as const, toolName: 'inspect', toolCallId: `${index}-${'c'.repeat(490)}`, parentCallId: 'p'.repeat(490), arguments: {} })) })]);
+  await persistMessages(storage, [
+    createMessage({
+      role: 'assistant',
+      content: '',
+      parts: Array.from(
+        { length: 16 },
+        (_, index) => ({ type: 'tool-call' as const, toolName: 'inspect', toolCallId: `${index}-${'c'.repeat(490)}`, parentCallId: 'p'.repeat(490), arguments: {} }),
+      ),
+    }),
+  ]);
   const page = await storage.getMessagePage('c1', { limit: 50, maxBytes: 256 * 1024 });
   if (page.reset) throw new Error('unexpected reset');
   const activity = page.items[0].metadata?.toolActivity as Array<{ name: string; callId: string }>;

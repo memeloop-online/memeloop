@@ -84,8 +84,7 @@ function createBase(
   });
   context.runtimeId = 'test-runtime';
   context.toolApprovals = approvalBroker;
-  configureLoopTestContext(context);
-  return { context, storage, storageMessages };
+  return { context: configureLoopTestContext(context), storage, storageMessages };
 }
 
 function makeDefinition(

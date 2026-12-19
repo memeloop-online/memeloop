@@ -3,7 +3,7 @@ import { createAgentClient } from '../../orchestration/index.js';
 import type { AgentOrchestrationClient } from '../../orchestration/index.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY, truncateToolSummary } from '../structuredToolResult.js';
-import { collectAgentLoopText } from './agentLoopOutput.js';
+import { collectAgentLoopText, localAgentRunner, waitForChildRun } from './agentLoopOutput.js';
 import { type BuiltinToolContext, type BuiltinToolImpl, requireBuiltinLocalNodeId } from './types.js';
 
 const TOOL_ID = 'task';
@@ -68,11 +68,7 @@ async function runTaskViaOrchestration(
     };
   }
 
-  const result = await agents.waitForRunCondition(
-    run.metadata.name,
-    { type: 'Completed', status: 'True' },
-    { timeout: 30_000, interval: 1000, signal },
-  );
+  const result = await waitForChildRun(agents, run.metadata.name, signal);
   signal?.throwIfAborted();
   const finalRun = await agents.getRun(run.metadata.name);
   signal?.throwIfAborted();
@@ -181,20 +177,6 @@ export const taskToolConfigSchema = {
 } as const;
 
 /**
- * Check if we're already nested too deep in agent-runs.
- * The conversationId format for agent-runs is `agentId:timestamp`.
- * We check the current conversation for nesting depth heuristics.
- */
-function isTooDeeplyNested(context: { activeToolConversationId?: string }): boolean {
-  const cid = context.activeToolConversationId;
-  if (!cid) return false;
-  // Count how many colons indicate nesting depth
-  const depth = cid.split(':').length - 1;
-  // Allow up to 2 levels of nesting (agent:sub:timestamp = 2 colons)
-  return depth > 2;
-}
-
-/**
  * Set up per-agent tool permissions on the framework context so that
  * the AgentToolLoop's resolveToolPermission picks up the agent's restrictions.
  */
@@ -225,12 +207,6 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
     return { error: "task requires 'agent' (string) and 'prompt' (non-empty string)" };
   }
 
-  if (isTooDeeplyNested(context)) {
-    return {
-      error: 'Maximum agent nesting depth exceeded. Cannot delegate further.',
-    };
-  }
-
   const registry = context.agentProfiles;
   if (!registry) return { error: 'task requires a runtime-scoped AgentProfileRegistry' };
   const agentProfile = registry.getAgentProfile(agentId);
@@ -249,8 +225,7 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
     rules: agentProfile.permissions.rules,
   };
 
-  const timestamp = Date.now().toString(36);
-  const conversationId = `${agentProfile.id}:${timestamp}`;
+  const conversationId = `${agentProfile.id}:${crypto.randomUUID()}`;
 
   try {
     if (context.orchestration && (await supportsAgentWorkload(context.orchestration))) {
@@ -267,7 +242,8 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
       );
     }
 
-    if (!context.runLocalAgent) {
+    const run = localAgentRunner(context, agentProfile.id);
+    if (!run) {
       return {
         error: 'Local agent runner not configured (no runLocalAgent in context).',
       };
@@ -281,7 +257,7 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
     );
 
     return await runTaskLocally(
-      (input) => context.runLocalAgent!(input),
+      run,
       context,
       agentProfile.id,
       prompt,

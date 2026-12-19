@@ -90,6 +90,25 @@ function store(initial: ScheduledTask[]) {
 }
 
 describe('ScheduledTaskExecutionCoordinator', () => {
+  it('defers a missed one-shot until local opening time and cancels it when the conversation leaves the active list', async () => {
+    const clock = new FakeClock(new Date(2026, 1, 1, 8, 59).getTime());
+    const persisted = store([task({ activeHoursStart: '09:00', activeHoursEnd: '17:00' })]);
+    const runAgent = vi.fn(async () => {});
+    const coordinator = new ScheduledTaskExecutionCoordinator({ localPeerId: 'peer-local', store: persisted.executionStore, clock, runAgent });
+    await coordinator.restore();
+    clock.advance(59_999);
+    expect(runAgent).not.toHaveBeenCalled();
+    coordinator.cancelConversation('conversation-1');
+    clock.advance(1);
+    expect(runAgent).not.toHaveBeenCalled();
+    await coordinator.restore();
+    clock.advance(0);
+    await vi.waitFor(() => {
+      expect(runAgent).toHaveBeenCalledTimes(1);
+    });
+    coordinator.stopAll();
+  });
+
   it('restores an overdue one-shot, runs once, and completes it durably', async () => {
     const clock = new FakeClock(Date.parse('2026-01-01T00:01:00.000Z'));
     const persisted = store([task()]);

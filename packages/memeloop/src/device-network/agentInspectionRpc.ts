@@ -16,6 +16,7 @@ import type {
   PromptPreviewPrepareRequest,
 } from '../agent-management/types.js';
 import { type AgentModelConfig, assertAgentModelConfig, sameModelSelection } from '../agent/types.js';
+import { isReasoningEffort } from '../llm/reasoningEffort.js';
 import { decodeBase64, encodeBase64 } from '../encoding/base64.js';
 import type { WorkflowSendMode } from '../loopAPI/types.js';
 import { isWorkflowSendModes } from '../loopAPI/workflowCapabilities.js';
@@ -243,7 +244,7 @@ function assertConversationModelParameters(value: unknown): void {
   for (const key of ['releaseDate', 'lastUpdated']) if (model[key] !== undefined && typeof model[key] !== 'string') invalid();
   if (model.status !== undefined && !['alpha', 'beta', 'deprecated'].includes(model.status as string)) invalid();
   if (model.reasoningEfforts !== undefined) {
-    if (!Array.isArray(model.reasoningEfforts) || model.reasoningEfforts.some(item => !['minimal', 'low', 'medium', 'high'].includes(item as string))) invalid();
+    if (!Array.isArray(model.reasoningEfforts) || !model.reasoningEfforts.every(isReasoningEffort)) invalid();
   }
   if (model.limit !== undefined) {
     const limit = record(model.limit);

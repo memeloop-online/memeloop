@@ -43,8 +43,7 @@
       "parameters": {
         "spawnAgentParam": {
           "toolListPosition": { "targetId": "builtin-system", "position": "after" },
-          "toolResultDuration": 2,
-          "defaultTimeoutMs": 120000
+          "toolResultDuration": 2
         }
       }
     },

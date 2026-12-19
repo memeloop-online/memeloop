@@ -8,7 +8,7 @@ import {
 } from '../../conversation/index.js';
 import { canonicalJsonBytes, canonicalJsonString } from '../../encoding/canonicalJson.js';
 import type { PortableLlmJsonValue } from '../../llm/request.js';
-import { BOUNDED_MODEL_CONTEXT_LIMITS } from './boundedModelContext.js';
+import { BOUNDED_MODEL_CONTEXT_LIMITS, isModelMessage } from './boundedModelContext.js';
 import { compactionInstruction } from './defaultWorkflow.js';
 
 /** Resource limits for the model-facing, structured compaction projection. */
@@ -123,7 +123,7 @@ export function projectSemanticModelContext(
     SEMANTIC_MODEL_CONTEXT_LIMITS.retainedSummaryBytes,
   );
 
-  const modelMessages = messages.filter(message => !message.parts.some(part => (part.type === 'tool-call' || part.type === 'tool-result') && part.parentCallId !== undefined));
+  const modelMessages = messages.filter(isModelMessage);
   const perMessageBytes = modelMessages.length === 0
     ? SEMANTIC_MODEL_CONTEXT_LIMITS.maximumProjectedMessageBytes
     : Math.min(

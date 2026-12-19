@@ -1,6 +1,6 @@
 /** Portable, SDK-independent model request contract. */
 
-import type { AgentReasoningEffort } from '../agent/types.js';
+import { type AgentReasoningEffort, isReasoningEffort } from './reasoningEffort.js';
 import type { CanonicalJsonValue } from '../encoding/canonicalJson.js';
 import { sha256HexSync } from '../encoding/sha256.js';
 import { isProviderApiMode, isProviderId } from './providerRegistry.js';
@@ -242,11 +242,7 @@ export function assertPortableLlmRequest(value: unknown): asserts value is Porta
     (typeof value.topP !== 'number' || !Number.isFinite(value.topP) ||
       value.topP < 0 || value.topP > 1)
   ) throw new TypeError('invalid portable LLM topP');
-  if (
-    value.reasoningEffort !== undefined &&
-    (value.reasoningEffort !== 'minimal' && value.reasoningEffort !== 'low' &&
-      value.reasoningEffort !== 'medium' && value.reasoningEffort !== 'high')
-  ) throw new TypeError('invalid portable LLM reasoningEffort');
+  if (value.reasoningEffort !== undefined && !isReasoningEffort(value.reasoningEffort)) throw new TypeError('invalid portable LLM reasoningEffort');
   if (value.providerOptions !== undefined && !isProviderOptions(value.providerOptions, state)) {
     throw new TypeError('invalid portable LLM providerOptions');
   }

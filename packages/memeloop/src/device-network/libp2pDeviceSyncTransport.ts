@@ -11,10 +11,12 @@ import {
   LIBP2P_SYNC_REQUEST_TYPE,
   type Libp2pSyncMethod,
   type Libp2pSyncRequest,
+  MAIN_SYNC_REQUEST_TYPE,
 } from './libp2pSyncProtocol.js';
 import type { AttachmentChunk, Device, DeviceConnectionGrant, DeviceNetworkService, DeviceSyncTransport, ExchangeVersionFrontierPageResult } from './types.js';
 
 export interface Libp2pDeviceSyncTransportOptions {
+  syncScope?: 'main' | 'full';
   nodeId: string;
   deviceNetwork: Pick<DeviceNetworkService, 'listDevices' | 'openStream'>;
   grantProvider?: (peerId: string, signal?: AbortSignal) => Promise<DeviceConnectionGrant | undefined>;
@@ -29,8 +31,10 @@ export class Libp2pDeviceSyncTransport implements DeviceSyncTransport {
     signal?: AbortSignal,
   ) => Promise<DeviceConnectionGrant | undefined>;
   private readonly signal?: AbortSignal;
+  private readonly requestType: Libp2pSyncRequest['type'];
 
   constructor(options: Libp2pDeviceSyncTransportOptions) {
+    this.requestType = options.syncScope === 'main' ? MAIN_SYNC_REQUEST_TYPE : LIBP2P_SYNC_REQUEST_TYPE;
     this.nodeId = options.nodeId;
     this.deviceNetwork = options.deviceNetwork;
     this.grantProvider = options.grantProvider;
@@ -120,7 +124,7 @@ export class Libp2pDeviceSyncTransport implements DeviceSyncTransport {
     });
     const lifecycle = bindFramedStreamLifecycle(stream, signal, new Error('sync transport aborted'));
     const request: Libp2pSyncRequest = {
-      type: LIBP2P_SYNC_REQUEST_TYPE,
+      type: this.requestType,
       id: crypto.randomUUID(),
       method,
       params: parameters,

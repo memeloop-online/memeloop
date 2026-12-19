@@ -20,7 +20,14 @@ import type {
   SyncResult,
   TrustedDeviceRecord,
 } from 'memeloop/device-network/portable';
-import { ChatSyncEngine, Libp2pDeviceSyncTransport, LocalTrustDeviceAuthorizer, PeerNodeSyncAdapter } from 'memeloop/device-network/portable';
+import {
+  ChatSyncEngine,
+  type ChatSyncStorage,
+  Libp2pDeviceSyncTransport,
+  LocalTrustDeviceAuthorizer,
+  mainConversationSyncStorage,
+  PeerNodeSyncAdapter,
+} from 'memeloop/device-network/portable';
 import { assertDeviceRpcRequest, DEVICE_MODEL_PROTOCOL } from 'memeloop/device-network/portable';
 import { defaultListen, emptyCapabilities } from './network/deviceDefaults.js';
 import { privateKeyFromIdentity } from './network/deviceIdentity.js';
@@ -108,8 +115,12 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   private readonly listeners = new Set<(devices: Device[]) => void>();
 
   private readonly cloudDirectoryAddresses = new Map<string, string[]>();
+  private readonly syncStorage?: ChatSyncStorage;
+  private readonly syncScope: 'main' | 'full';
 
   constructor(private readonly options: Libp2pDeviceNetworkServiceOptions) {
+    this.syncScope = options.syncScope ?? 'main';
+    this.syncStorage = options.syncStorage && (this.syncScope === 'main' ? mainConversationSyncStorage(options.syncStorage) : options.syncStorage);
     validateRelayReservationVerificationOptions(options.relayReservationVerification);
     this.capabilities = options.capabilities ?? emptyCapabilities;
     for (const record of options.trustedDevices ?? []) {
@@ -415,8 +426,9 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     presentedGrant: DeviceConnectionGrant | undefined,
     conversationIds: string[] | undefined,
   ): ChatSyncEngine {
-    if (!this.options.syncStorage) throw new Error('sync_storage_not_configured');
+    if (!this.syncStorage) throw new Error('sync_storage_not_configured');
     const transport = new Libp2pDeviceSyncTransport({
+      syncScope: this.syncScope,
       nodeId: this.options.identity.peerId,
       deviceNetwork: this,
       grantProvider: async (remotePeerId) => remotePeerId === peerId ? presentedGrant : undefined,
@@ -424,7 +436,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     const peer = new PeerNodeSyncAdapter(peerId, transport);
     return new ChatSyncEngine({
       nodeId: this.options.identity.peerId,
-      storage: this.options.syncStorage,
+      storage: this.syncStorage,
       peers: () => [peer],
       failOnMessageSyncError: true,
       conversationIds,
@@ -762,7 +774,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
           return;
         }
         if (stream.protocol === SYNC_PROTOCOL) {
-          await handleSyncStream({ authorizer: this.authorizer, storage: this.options.syncStorage }, stream, remotePeerId);
+          await handleSyncStream({ authorizer: this.authorizer, storage: this.syncStorage, syncScope: this.syncScope }, stream, remotePeerId);
           return;
         }
         if (stream.protocol === RPC_PROTOCOL) {

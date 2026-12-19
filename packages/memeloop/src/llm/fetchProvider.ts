@@ -43,35 +43,45 @@ import { translateSdkFullStream } from './sdkStreamTranslator.js';
 export type FetchLLMChatRequest = PortableLlmRequest;
 export type * from './request.js';
 
-function conversationOptions(body: FetchLLMChatRequest, provider?: string, compatibleChat = false) {
+function openAIOptions(body: FetchLLMChatRequest, raw: boolean) {
   const options = body.providerOptions;
   // The compatible SDK passes raw wire fields through the account namespace.
   // The OpenAI SDK translates its own camelCase options for both APIs.
-  const raw = compatibleChat && /^gpt-/i.test(body.wireModelId);
-  if (!raw && provider !== 'openai.chat' && provider !== 'openai.responses') return options;
   const namespace = raw ? body.providerId.split('.')[0] : 'openai';
   const field = raw ? 'prompt_cache_key' : 'promptCacheKey';
   const existing = options?.[namespace];
-  if (existing?.[field] !== undefined) return options;
-  const key = resolveConversationCacheKey(body);
-  if (key === undefined) return options;
-  return { ...options, [namespace]: { ...existing, [field]: key } };
+  const key = existing?.[field] ?? resolveConversationCacheKey(body);
+  const effort = body.reasoningEffort;
+  if (key === undefined && !effort) return options;
+  // The SDK infers reasoning from unprefixed OpenAI model IDs only.
+  return {
+    ...options,
+    [namespace]: {
+      ...existing,
+      ...(key !== undefined && { [field]: key }),
+      ...(effort && (raw ? { reasoning_effort: effort } : { reasoningEffort: effort, forceReasoning: true })),
+    },
+  };
 }
 
 export function resolveFetchLLMCallSettings(body: FetchLLMChatRequest, provider?: string, compatibleChat?: boolean): {
   maxOutputTokens: number | undefined;
   temperature: number | undefined;
   topP: number | undefined;
-  reasoningEffort: AgentReasoningEffort | undefined;
+  reasoningEffort: Exclude<AgentReasoningEffort, 'max'> | undefined;
   providerOptions: Record<string, Record<string, JSONValue>> | undefined;
   signal: AbortSignal | undefined;
 } {
+  const raw = !!compatibleChat && /(?:^|\/)gpt-/i.test(body.wireModelId);
+  const openai = raw || provider === 'openai.responses' || provider === 'openai.chat';
+  const reasoningEffort = openai ? undefined : body.reasoningEffort;
+  if (reasoningEffort === 'max') throw new TypeError('max reasoning requires an OpenAI model route');
   return {
     maxOutputTokens: body.maxOutputTokens,
     temperature: body.temperature,
     topP: body.topP,
-    reasoningEffort: body.reasoningEffort,
-    providerOptions: conversationOptions(body, provider, compatibleChat),
+    reasoningEffort,
+    providerOptions: openai ? openAIOptions(body, raw) : body.providerOptions,
     signal: body.signal,
   };
 }

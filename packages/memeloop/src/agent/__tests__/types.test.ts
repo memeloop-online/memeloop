@@ -35,7 +35,7 @@ describe('assertAgentModelConfig', () => {
     expect(assignments.embedding?.modelId).toBe('embedding-model');
   });
 
-  it.each(['minimal', 'low', 'medium', 'high'] as const)('accepts canonical reasoning effort %s', reasoningEffort => {
+  it.each(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)('accepts canonical reasoning effort %s', reasoningEffort => {
     expect(() => {
       assertAgentModelConfig({
         providerId: 'provider',

@@ -1268,6 +1268,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       if (!definition || !resolution?.conversationId) return definition ?? null;
       const conversation = await storage.getConversationMeta(resolution.conversationId);
       resolution.signal?.throwIfAborted();
+      if (conversation?.lifecycle && conversation.lifecycle.state !== 'active') return null;
       // Creation resolves the definition before its first metadata event exists.
       // Once persisted, the conversation must retain its explicit identity.
       if (conversation && conversation.definitionId !== definitionId) throw new Error('conversation_definition_changed');

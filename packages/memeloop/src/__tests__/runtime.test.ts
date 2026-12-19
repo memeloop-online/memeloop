@@ -9,11 +9,11 @@ import {
 } from '../loopAPI/profileRunner.js';
 import type { AgentOrchestrationClient } from '../orchestration/index.js';
 import { createAgentLoopRunner, createAgentLoopScriptRunner, createAgentProfileRunner, createMemeLoopRuntime } from '../runtime.js';
-import type { AgentFrameworkContext, IChatSyncAdapter, ILLMProvider, INetworkService, IToolRegistry } from '../types.js';
+import type { ILLMProvider, IToolRegistry } from '../types.js';
 import { configureLoopTestContext } from './testLoopContext.js';
 import { createTestStorage } from './testStorage.js';
 
-function createMocks(): AgentFrameworkContext {
+function createMocks() {
   const storage = createTestStorage();
 
   const llmProvider: ILLMProvider = {
@@ -29,19 +29,10 @@ function createMocks(): AgentFrameworkContext {
     listTools: vi.fn().mockReturnValue([]),
   };
 
-  const syncAdapters: IChatSyncAdapter[] = [];
-
-  const network: INetworkService = {
-    start: vi.fn(),
-    stop: vi.fn(),
-  };
-
   return configureLoopTestContext({
     storage,
     llmProvider,
     tools,
-    syncAdapters,
-    network,
     localNodeId: 'runtime-test-node',
   }, { definitionId: 'memeloop:general-assistant', textToolCallProtocolEnabled: false });
 }

@@ -1,5 +1,6 @@
-import type { ConversationEvent, ConversationEventCursor } from '../conversation/index.js';
 import { isExecutionPeerId } from '../conversation/events.js';
+import type { ConversationEvent, ConversationEventCursor } from '../conversation/index.js';
+import { type ConversationLifecycle, isConversationLifecycle } from '../conversation/lifecycle.js';
 import type { AttachmentReference } from '../conversation/types.js';
 
 /** Highest contiguous originSequence for each conversation+origin pair. */
@@ -35,6 +36,7 @@ export function parseVersionVectorKey(
 }
 
 export interface ConversationMeta {
+  lifecycle?: ConversationLifecycle;
   conversationId: string;
   /** Selected host's durable device identity. Never inferred from a sync sender. */
   executionPeerId?: string;
@@ -62,6 +64,7 @@ export function isConversationMeta(value: unknown): value is ConversationMeta {
   const o = value as Record<string, unknown>;
   return (
     typeof o.conversationId === 'string' &&
+    (o.lifecycle === undefined || isConversationLifecycle(o.lifecycle)) &&
     (o.executionPeerId === undefined || isExecutionPeerId(o.executionPeerId)) &&
     typeof o.title === 'string' &&
     (o.shortName === undefined || (typeof o.shortName === 'string' && o.shortName.length <= 256)) &&

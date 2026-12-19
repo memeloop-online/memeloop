@@ -1,0 +1,18 @@
+{
+  "name": "memeloop-docs",
+  "private": true,
+  "scripts": {
+    "api": "node api.mjs",
+    "build": "npm run api && docusaurus build",
+    "start": "npm run api && docusaurus start"
+  },
+  "dependencies": {
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
+    "@mdx-js/react": "^3.1.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "typedoc": "^0.28.14",
+    "typescript": "~5.9.3"
+  }
+}
