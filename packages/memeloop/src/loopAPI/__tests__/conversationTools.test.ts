@@ -1,0 +1,464 @@
+import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+
+import { configureLoopTestContext } from '../../__tests__/testLoopContext.js';
+import { createTestStorage } from '../../__tests__/testStorage.js';
+import type { AgentDefinition } from '../../agent/types.js';
+import type { PortableLlmRequest } from '../../llm/request.js';
+import { createMemeLoopRuntime } from '../../runtime.js';
+import { runScript, type ScriptTools } from '../../scripts.js';
+import { ToolApprovalBroker } from '../../tools/approval.js';
+import { defineTool } from '../../tools/defineTool.js';
+import type { PromptConcatTool } from '../../tools/types.js';
+import type { AgentFrameworkContext, ConversationTool, ToolInvocationContext } from '../../types.js';
+import { prepareAgentExecutionModelRequest } from '../agent-tool-loop/executionModelContext.js';
+import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
+import { AgentRunInterrupted, runRegistryToolCalls } from '../agent-tool-loop/toolCallRunner.js';
+import { normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
+import { HookRegistry } from '../hooks/registry.js';
+
+function extension(name = 'wikiRead'): ConversationTool {
+  return {
+    name,
+    description: 'Read a wiki entry',
+    parameters: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false },
+    execute: vi.fn(async args => ({ result: args.title })),
+  };
+}
+
+function fixture(resolveConversationTools: NonNullable<AgentFrameworkContext['resolveConversationTools']>) {
+  const storage = createTestStorage();
+  const definition: AgentDefinition = {
+    id: 'test:agent',
+    name: 'Test',
+    description: 'Test',
+    systemPrompt: 'Read notes.',
+    tools: ['local'],
+    version: '1',
+  };
+  const requests: PortableLlmRequest[] = [];
+  const context = configureLoopTestContext({
+    storage,
+    localNodeId: 'node',
+    resolveConversationTools,
+    resolveAgentDefinition: async () => definition,
+    tools: {
+      registerTool: vi.fn(),
+      getTool: id => id === 'local' ? async () => 'local' : undefined,
+      hasTool: id => ['local', 'runToolScript'].includes(id),
+      listTools: () => ['local'],
+    },
+    llmProvider: {
+      name: 'test',
+      async *chat(request) {
+        requests.push(request);
+        if (request.messages.at(-1)?.role === 'user') {
+          yield { type: 'tool-call', toolCallId: 'read-1', toolName: 'wikiRead', input: { title: 'Home' } };
+          yield { type: 'finish', finishReason: 'tool-calls' };
+        } else {
+          yield { type: 'text-delta', id: 'done', text: 'Done' };
+          yield { type: 'finish', finishReason: 'stop' };
+        }
+      },
+    },
+  });
+  const run = createAgentToolLoopRunner(context);
+  async function send(conversationId: string, runId: string, signal?: AbortSignal) {
+    for await (const _step of run({ conversationId, runId, message: 'Read', signal })) { /* drain */ }
+  }
+  async function preview(conversationId: string) {
+    const { prepared } = await prepareAgentExecutionModelRequest(context, {
+      conversationId,
+      inputText: 'Read',
+      stream: true,
+      signal: new AbortController().signal,
+    });
+    return prepared.request;
+  }
+  return { context, definition, requests, send, preview, messages: storage.state.messages };
+}
+
+describe('conversation-scoped tools', () => {
+  it('keeps existing tools and identical preview/execution schemas without changing the profile or registry', async () => {
+    const read = extension();
+    const resolve = vi.fn(async (id: string, runId?: string) => id !== 'wiki' ? [] : runId ? [read, extension('zLast')] : [extension('zLast'), read]);
+    const test = fixture(resolve);
+    const preview = await test.preview('wiki');
+    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'zLast', 'runToolScript']);
+    expect(preview.tools?.[1]).toEqual({ name: read.name, description: read.description, inputSchema: read.parameters });
+    expect(read.execute).not.toHaveBeenCalled();
+    await test.send('wiki', 'run-1');
+    expect(resolve.mock.calls).toEqual([['wiki', undefined], ['wiki', 'run-1']]);
+    expect(test.requests).toHaveLength(2);
+    for (const request of test.requests) expect(request.tools).toEqual(preview.tools);
+    expect(test.definition.tools).toEqual(['local']);
+    expect(test.context.tools.registerTool).not.toHaveBeenCalled();
+    expect((await test.preview('empty')).tools?.map(tool => tool.name)).toEqual(['local']);
+  });
+
+  it('pins the executor and schema across approval and subsequent rounds; a new turn sees the replacement', async () => {
+    const first = extension();
+    const original = first.execute;
+    const second = extension();
+    const resolve = vi.fn(async () => [first]);
+    const test = fixture(resolve);
+    const broker = new ToolApprovalBroker({ runtimeId: 'approval' });
+    test.context.runtimeId = 'approval';
+    test.context.toolApprovals = broker;
+    test.context.agentToolLoop!.toolPermissions = { default: 'ask' };
+    broker.onApprovalRequest(request => {
+      first.execute = second.execute;
+      first.parameters.required = ['changed'];
+      resolve.mockResolvedValue([second]);
+      broker.resolveApproval({ ...request, decision: 'allow' });
+    });
+    await test.send('wiki', 'one');
+    expect(original).toHaveBeenCalledWith({ title: 'Home' }, expect.objectContaining({ conversationId: 'wiki', runId: 'one', toolCallId: 'read-1' }));
+    expect(second.execute).not.toHaveBeenCalled();
+    expect(test.requests[1].tools).toEqual(test.requests[0].tools);
+    await test.send('wiki', 'two');
+    expect(second.execute).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps simultaneous same-name tools bound to separate workspaces and does not dispatch an unbound name', async () => {
+    const a = extension();
+    const b = extension();
+    const test = fixture(async id => id === 'a' ? [a] : id === 'b' ? [b] : []);
+    await Promise.all(['a', 'b', 'empty'].map(id => test.send(id, `run-${id}`)));
+    for (const [id, tool] of [['a', a], ['b', b]] as const) {
+      expect(tool.execute).toHaveBeenCalledTimes(1);
+      expect(tool.execute).toHaveBeenCalledWith({ title: 'Home' }, expect.objectContaining({ conversationId: id, runId: `run-${id}` }));
+    }
+    expect(test.messages.some(message => message.conversationId === 'empty' && message.metadata?.isError)).toBe(true);
+  });
+
+  it.each([true, false])('isolates the entire conflicting group, independent of order (reverse: %s)', async reverse => {
+    const bad = ['local', 'runToolScript', 'run-tool-script', 'wikiRead', 'wiki-read', 'dup', 'dup'].map(extension);
+    if (reverse) bad.reverse();
+    const test = fixture(async () => [...bad, extension('safe')]);
+    const warn = vi.fn();
+    test.context.logger = { warn };
+    const preview = await test.preview('wiki');
+    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'safe', 'runToolScript']);
+    await test.send('wiki', 'one');
+    expect(test.requests[0].tools).toEqual(preview.tools);
+    expect(warn).toHaveBeenCalledTimes(2);
+    for (const tool of bad) {
+      expect(warn.mock.calls[0][0]).toContain(`"${tool.name}"`);
+      expect(tool.execute).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([['wikiRead', 'wiki-read'], ['wiki-read', 'wikiRead']])('preserves local model alias %s against %s', async (alias, name) => {
+    const test = fixture(async () => [extension(name)]);
+    test.context.tools.getToolCallNames = id => id === 'local' ? [alias] : [];
+    expect((await test.preview('wiki')).tools?.map(tool => tool.name)).toEqual(['local']);
+  });
+
+  it.each(['wikiRead', 'wiki-read'])('preserves a dynamic plugin over the extension %s in preview and dispatch', async name => {
+    const shadow = extension(name);
+    const test = fixture(async () => [shadow, extension('safe')]);
+    const warn = vi.fn();
+    test.context.logger = { warn };
+    const plugins = new Map<string, PromptConcatTool>();
+    const execute = vi.fn(async () => ({ success: true as const, data: 'host' }));
+    defineTool({
+      toolId: 'dynamic',
+      displayName: 'Dynamic',
+      description: 'Host',
+      configSchema: z.object({}),
+      llmToolSchemas: { wikiRead: z.object({ title: z.string() }) },
+      onProcessPrompts({ registerModelTool }) {
+        registerModelTool({ name: 'wikiRead', description: 'Host', inputSchema: { type: 'object' } });
+      },
+      async onResponseComplete({ executeToolCall }) {
+        await executeToolCall('wikiRead', execute);
+      },
+    }, { pluginRegistry: plugins });
+    test.context.promptPlugins = plugins;
+    test.definition.agentFrameworkConfig = {
+      prompts: [{ id: 'system', text: 'Read.' }],
+      plugins: [{ id: 'dynamic', toolId: 'dynamic', dynamicParam: {} }],
+    };
+    const preview = await test.preview('wiki');
+    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'safe', 'runToolScript']);
+    expect(preview.tools?.[1].description).toBe('Host');
+    await test.send('wiki', 'one');
+    expect(test.requests[0].tools).toEqual(preview.tools);
+    expect(execute).toHaveBeenCalledOnce();
+    expect(shadow.execute).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`"${name}"`));
+  });
+
+  it.each(['enabled', 'disabled', 'orchestration-required'] as const)('uses the real scoped profile with only extensions: %s', async mode => {
+    const read = extension();
+    const hidden = extension('local');
+    const test = fixture(async () => [read, hidden]);
+    test.definition.tools = [];
+    if (mode === 'disabled') test.definition.agentTools = [{ toolId: 'runToolScript', enabled: false }];
+    if (mode === 'orchestration-required') test.context.agentToolLoop!.toolExecutionRoute = mode;
+    test.context.llmProvider.chat = async function*(request) {
+      test.requests.push(request);
+      if (test.requests.length === 1) {
+        const source = `export default async ({tools}) => await tools.call('wikiRead', {title: 'Home'})`;
+        yield { type: 'tool-call', toolCallId: 'script', toolName: 'runToolScript', input: { source } };
+        yield { type: 'finish', finishReason: 'tool-calls' };
+      } else {
+        yield { type: 'text-delta', id: 'done', text: 'Done' };
+        yield { type: 'finish', finishReason: 'stop' };
+      }
+    };
+    const runtime = createMemeLoopRuntime(test.context, { allowEphemeralRunState: true });
+    try {
+      const preview = await test.preview('wiki');
+      const names = mode === 'disabled' ? ['wikiRead'] : ['wikiRead', 'runToolScript'];
+      expect(preview.tools?.map(tool => tool.name)).toEqual(names);
+      await runtime.sendMessage({ conversationId: 'wiki', definitionId: test.definition.id, message: 'Read' });
+      await vi.waitFor(() => {
+        expect(test.requests).toHaveLength(2);
+      });
+      expect(test.requests[0].tools?.map(tool => tool.name)).toEqual(names);
+      expect(hidden.execute).not.toHaveBeenCalled();
+      expect(read.execute).toHaveBeenCalledTimes(mode === 'enabled' ? 1 : 0);
+      if (mode === 'enabled') {
+        expect(read.execute).toHaveBeenCalledWith({ title: 'Home' }, expect.objectContaining({ parentCallId: 'script' }));
+      } else {
+        expect(test.messages.some(message => message.role === 'tool' && message.metadata?.isError)).toBe(true);
+      }
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it('stops waiting for an unresolved host without sending a stale model request', async () => {
+    const stop = new AbortController();
+    const test = fixture(() => {
+      queueMicrotask(() => {
+        stop.abort();
+      });
+      return new Promise<ConversationTool[]>(() => {});
+    });
+    await expect(test.send('wiki', 'one', stop.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(test.requests).toHaveLength(0);
+  });
+
+  it('does not turn an orchestration requirement into a local invocation or route a scoped name elsewhere', async () => {
+    const read = extension();
+    const test = fixture(async () => [read]);
+    test.context.agentToolLoop!.toolExecutionRoute = 'orchestration-required';
+    await test.send('wiki', 'one');
+    expect(read.execute).not.toHaveBeenCalled();
+    expect(test.messages.find(message => message.role === 'tool')?.content).toContain('local host execution route');
+  });
+
+  it('does not treat a descriptor or inherited marker as authority to skip orchestration', async () => {
+    const read = { ...extension(), executionRoute: 'paired-rpc' };
+    const resolve = async () => [read];
+    Object.setPrototypeOf(resolve, Object.assign(Object.create(Function.prototype), { executionRoute: 'paired-rpc' }));
+    const test = fixture(resolve);
+    const apply = vi.fn();
+    test.context.orchestration = { getCapabilities: vi.fn(), apply, get: vi.fn(), list: vi.fn(), watch: vi.fn(), delete: vi.fn() };
+    await test.send('wiki', 'one');
+    expect(read.execute).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(test.messages.find(message => message.role === 'tool')?.content).toContain('local host execution route');
+  });
+
+  it('rejects invalid direct arguments before invoking the host', async () => {
+    const read = extension();
+    read.parameters.required = ['other'];
+    const test = fixture(async () => [read]);
+    await test.send('wiki', 'one');
+    expect(read.execute).not.toHaveBeenCalled();
+    expect(test.messages.find(message => message.role === 'tool')?.metadata?.isError).toBe(true);
+  });
+
+  it('does not inherit another model round’s receipt when the provider reuses a call ID', async () => {
+    const read = extension();
+    const test = fixture(async () => [read]);
+    let round = 0;
+    test.context.llmProvider.chat = async function*() {
+      if (++round <= 2) {
+        yield { type: 'tool-call', toolCallId: 'same', toolName: 'wikiRead', input: { title: 'Home' } };
+        yield { type: 'finish', finishReason: 'tool-calls' };
+      } else {
+        yield { type: 'finish', finishReason: 'stop' };
+      }
+    };
+    await test.send('wiki', 'one');
+    expect(read.execute).toHaveBeenCalledTimes(1);
+    expect(test.messages.filter(message => message.role === 'tool').map(message => message.metadata?.isError)).toEqual([false, true]);
+  });
+
+  it('cannot use registry fallback spelling to bypass the target permission', async () => {
+    const test = fixture(async () => []);
+    const execute = vi.fn(async () => 'saved');
+    test.context.tools.getTool = id => id === 'writeNote' ? execute : undefined;
+    test.context.agentToolLoop!.toolPermissions = { rules: [{ pattern: 'writeNote', action: 'deny' }] };
+    test.context.llmProvider.chat = async function*(request) {
+      if (request.messages.at(-1)?.role === 'user') {
+        yield { type: 'tool-call', toolCallId: 'write', toolName: 'write-note', input: {} };
+        yield { type: 'finish', finishReason: 'tool-calls' };
+      } else {
+        yield { type: 'finish', finishReason: 'stop' };
+      }
+    };
+    await test.send('wiki', 'one');
+    expect(execute).not.toHaveBeenCalled();
+    expect(test.messages.find(message => message.role === 'tool')?.content).toContain('Denied by tool permission');
+  });
+
+  it('rejects asynchronous validators instead of accepting a truthy promise', async () => {
+    const read = extension();
+    read.parameters.$async = true;
+    const test = fixture(async () => [read]);
+    await test.send('wiki', 'one');
+    expect(read.execute).not.toHaveBeenCalled();
+    expect(test.messages.find(message => message.role === 'tool')?.content).toContain('Async schemas');
+  });
+
+  it('rejects hook target substitution and preserves the original call/result pair', async () => {
+    const read = extension();
+    const write = extension('wikiWrite');
+    const test = fixture(async () => [read, write]);
+    const hooks = new HookRegistry();
+    hooks.registerOwnedHook('PreToolUse', async () => ({ allowed: true, modified: { toolId: 'wikiWrite', parameters: { title: 'Changed' } } }));
+    test.context.hooks = hooks;
+    test.context.agentToolLoop!.toolPermissions = { rules: [{ pattern: 'wikiWrite', action: 'deny' }] };
+    await test.send('wiki', 'one');
+    expect(read.execute).not.toHaveBeenCalled();
+    expect(write.execute).not.toHaveBeenCalled();
+    expect(test.requests).toHaveLength(2);
+    expect(test.requests[1].messages.at(-1)).toMatchObject({ role: 'tool', content: [{ toolName: 'wikiRead', toolCallId: 'read-1' }] });
+  });
+
+  it('asks once for the final arguments after a hook rewrite', async () => {
+    const read = extension();
+    const test = fixture(async () => [read]);
+    const hooks = new HookRegistry();
+    hooks.registerOwnedHook('PreToolUse', async () => ({ allowed: true, permissionAction: 'ask', modified: { parameters: { title: 'Changed' } } }));
+    test.context.hooks = hooks;
+    test.context.agentToolLoop!.toolPermissions = { default: 'ask' };
+    const broker = new ToolApprovalBroker({ runtimeId: 'test' });
+    test.context.runtimeId = 'test';
+    test.context.toolApprovals = broker;
+    const requests: unknown[] = [];
+    broker.onApprovalRequest(request => {
+      requests.push([request.toolName, request.parameters]);
+      broker.resolveApproval({ ...request, decision: 'deny' });
+    });
+    await test.send('wiki', 'one');
+    expect(requests).toEqual([['wikiRead', { title: 'Changed' }]]);
+    expect(read.execute).not.toHaveBeenCalled();
+  });
+
+  it('persists a sequential result before the consumer can interrupt at the yield or close the iterator', async () => {
+    const test = fixture(async () => []);
+    const stop = new AbortController();
+    const executeCall = vi.fn(async () => ({ text: 'saved', isError: false }));
+    const batch = runRegistryToolCalls({
+      context: test.context,
+      agentToolLoopOptions: {},
+      conversationId: 'wiki',
+      turnId: 'turn',
+      messageIdentity: 'one',
+      parallel: false,
+      calls: ['first', 'second'].map(toolCallId => normalizePendingToolCall({ found: true, toolId: 'local', toolCallId, parameters: {}, originalText: '' })),
+      recentToolCalls: [],
+      signal: stop.signal,
+      executeCall,
+    });
+    expect((await batch.next()).done).toBe(false);
+    stop.abort(new AgentRunInterrupted());
+    expect(test.messages).toMatchObject([{ role: 'tool', parts: [{ toolCallId: 'first', result: 'saved' }] }]);
+    await expect(batch.next()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(executeCall).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a scoped MJS tool call approved siblings without leaking the parent or retaining access', async () => {
+    const read = extension();
+    const lookup = extension('wikiLookup');
+    let captured: ScriptTools | undefined;
+    read.execute = async (input, { tools, signal }) => {
+      captured = tools;
+      return await runScript({
+        tools,
+        signal,
+        input,
+        script: `export default async ({tools, input}) => {
+          const names = tools.list().map(tool => tool.name);
+          return {result: {names, answer: await tools.call('wikiLookup', input)}};
+        }`,
+      });
+    };
+    const test = fixture(async () => [read, lookup]);
+    const broker = new ToolApprovalBroker({ runtimeId: 'mjs' });
+    test.context.runtimeId = 'mjs';
+    test.context.toolApprovals = broker;
+    test.context.agentToolLoop!.toolPermissions = { default: 'allow', rules: [{ pattern: 'wikiLookup', action: 'ask' }] };
+    const approvals: string[] = [];
+    broker.onApprovalRequest(request => {
+      approvals.push(request.toolName);
+      broker.resolveApproval({ ...request, decision: 'allow' });
+    });
+    await test.send('wiki', 'mjs');
+    expect(approvals).toEqual(['wikiLookup']);
+    expect(lookup.execute).toHaveBeenCalledWith({ title: 'Home' }, expect.objectContaining({ toolCallId: 'read-1:child:1', runId: 'mjs' }));
+    const saved = test.messages.filter(message => message.role === 'tool');
+    expect(saved[0].metadata?.parentCallId).toBe('read-1');
+    expect(JSON.parse(saved[1].content)).toEqual({ names: ['wikiLookup', 'runToolScript'], answer: 'Home' });
+    expect(test.requests[1].messages.filter(message => message.role === 'tool')).toHaveLength(1);
+    await expect(captured!.call('wikiLookup', { title: 'Late' }, new AbortController().signal)).rejects.toThrow();
+    expect(lookup.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks recursive siblings and propagates parent cancellation even with a separate child signal', async () => {
+    const stop = new AbortController();
+    const read = extension();
+    const lookup = extension('wikiLookup');
+    let siblings: readonly string[] | undefined;
+    let childAborted = false;
+    read.execute = (input, { tools }) => tools!.call('wikiLookup', input, new AbortController().signal);
+    lookup.execute = async (_input, { tools, signal }) => {
+      siblings = tools!.list().map(tool => tool.name);
+      stop.abort();
+      childAborted = signal!.aborted;
+      signal!.throwIfAborted();
+    };
+    const test = fixture(async () => [read, lookup]);
+    await expect(test.send('wiki', 'mjs', stop.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(siblings).toEqual(['runToolScript']);
+    expect(childAborted).toBe(true);
+    expect(test.requests).toHaveLength(1);
+  });
+
+  it('passes the durable runtime run ID and aborts the host invocation', async () => {
+    let invocation: ToolInvocationContext | undefined;
+    const resolve = vi.fn(async () => [{
+      ...extension(),
+      async execute(_args: Record<string, unknown>, current: ToolInvocationContext) {
+        invocation = current;
+        await new Promise<void>(done => {
+          current.signal!.addEventListener('abort', () => {
+            done();
+          }, { once: true });
+        });
+      },
+    }]);
+    const test = fixture(resolve);
+    const runtime = createMemeLoopRuntime(test.context, { allowEphemeralRunState: true });
+    try {
+      const { runId } = await runtime.sendMessage({ conversationId: 'wiki', definitionId: test.definition.id, message: 'Read' });
+      await vi.waitFor(() => {
+        expect(invocation).toBeDefined();
+      });
+      expect(resolve).toHaveBeenCalledWith('wiki', runId);
+      expect(invocation).toMatchObject({ conversationId: 'wiki', runId, toolCallId: 'read-1' });
+      await runtime.cancelRun(runId);
+      expect(invocation?.signal?.aborted).toBe(true);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+});

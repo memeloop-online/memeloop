@@ -2,6 +2,11 @@ import { decodeBase64, encodeBase64 } from '../encoding/base64.js';
 import { normalizeProviderAccountConfig, type ProviderAccountConfig } from '../llm/providerAccount.js';
 import { assertPortableLlmRequest, PORTABLE_LLM_REQUEST_LIMITS, type PortableLlmRequest, resolveConversationCacheKey } from '../llm/request.js';
 
+/** Reserved private routes are never advertised, even by an incorrectly configured host. */
+export function isConversationModelProviderId(id: unknown): id is string {
+  return typeof id === 'string' && /^wiki-local-[a-f0-9]{64}$/u.test(id);
+}
+
 /** Project on both ends. A model account is not a transport DTO: even catalog
  * metadata can include endpoint URLs, environment names and package names. */
 export function publicModelAccounts(input: readonly unknown[]): readonly ProviderAccountConfig[] {
@@ -9,9 +14,9 @@ export function publicModelAccounts(input: readonly unknown[]): readonly Provide
   const accounts: ProviderAccountConfig[] = [];
   const seen = new Set<string>();
   for (const item of input) {
-    if (item && typeof item === 'object' && 'ownerPeerId' in item) continue;
+    if (item && typeof item === 'object' && ('ownerPeerId' in item || ('providerId' in item && isConversationModelProviderId(item.providerId)))) continue;
     const { providerId, providerType, enabled, models, catalogProvider } = normalizeProviderAccountConfig(item);
-    if (!models.length || enabled === false) continue;
+    if (!models.length || enabled === false || isConversationModelProviderId(providerId)) continue;
     if (seen.has(providerId)) throw new Error('duplicate_model_provider');
     seen.add(providerId);
     const ids = new Set(models.flatMap(model => [model.modelId, model.wireModelId]));

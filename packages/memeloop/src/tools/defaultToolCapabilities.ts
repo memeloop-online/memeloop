@@ -3,6 +3,15 @@ import type { LoopProfile, LoopScriptCapabilities } from '../loopAPI/types.js';
 import { CONVERSATION_READ_TOOL_ID, CONVERSATION_SEND_TOOL_ID } from './builtins/conversationInbox.js';
 import { GENERATE_IMAGE_TOOL_ID, UPDATE_AVATAR_TOOL_ID } from './builtins/imageTools.js';
 
+/** Name reservations survive profile filtering without exposing hidden implementations. */
+export const conversationToolPolicy = Symbol('conversationToolPolicy');
+export interface ConversationToolPolicy {
+  [conversationToolPolicy]?: {
+    reservedNames: readonly string[];
+    scriptRegistered: boolean;
+  };
+}
+
 type ToolSelection = Pick<LoopProfile, 'agentTools' | 'plugins'> & Pick<AgentDefinition, 'agentFrameworkConfig'>;
 const inboxTools = [CONVERSATION_SEND_TOOL_ID, CONVERSATION_READ_TOOL_ID];
 const imageTools = [GENERATE_IMAGE_TOOL_ID, UPDATE_AVATAR_TOOL_ID];

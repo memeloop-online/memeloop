@@ -10,6 +10,7 @@ import { canonicalizeToolResult, truncateToolSummary } from '../../tools/structu
 import type { AgentFrameworkContext, ToolInvocationContext } from '../../types.js';
 
 import type { AgentLoopStep } from '../types.js';
+import { registryFallbackName, scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
 import type { PendingToolCall } from './toolUseGate.js';
 
@@ -134,9 +135,21 @@ async function executeToolOperation(
 ): Promise<ToolRunRow | null> {
   const { signal } = invocation;
   signal?.throwIfAborted();
-  const route = context.agentToolLoop?.toolExecutionRoute ??
-    (context.orchestration ? 'orchestration-required' : 'local');
-  if (route === 'local') return null;
+  const route = context.agentToolLoop?.toolExecutionRoute;
+  const bound = scopedTools(context, conversationId)?.get(call.toolId);
+  if (bound?.pairedRunId !== undefined) {
+    if (bound.pairedRunId !== invocation.runId || conversationId !== invocation.conversationId) {
+      return { text: 'Paired conversation tool run mismatch.', isError: true };
+    }
+    // The bound executor authenticates the paired owner again at dispatch.
+    // Each sibling must independently qualify; registry tools never do.
+    if (route === undefined) return null;
+  }
+  if (route === 'local' || (route === undefined && !context.orchestration)) return null;
+  // A name-only ToolOperation cannot carry a host-bound workspace/revision.
+  if (bound) {
+    return { text: 'Conversation tools require a local host execution route.', isError: true };
+  }
 
   // Assign the occurrence before the first await so parallel calls keep dispatch order.
   recentToolCalls.push(call.callDigest);
@@ -232,12 +245,12 @@ async function executeRegistryTool(
   invocation: ToolInvocationContext,
 ): Promise<ToolRunRow> {
   invocation.signal?.throwIfAborted();
-  const normalizedId = toolId.includes('-')
-    ? toolId.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase())
-    : toolId;
-  const impl = (context.tools.getTool(toolId) ?? context.tools.getTool(normalizedId)) as
-    | ((arguments_: Record<string, unknown>, invocation?: ToolInvocationContext) => unknown)
-    | undefined;
+  const normalizedId = registryFallbackName(toolId);
+  const bound = scopedTools(context, invocation.conversationId)?.get(toolId);
+  const impl = (bound?.execute ?? context.tools.getTool(toolId) ??
+    (normalizedId !== toolId && !context.tools.hasTool?.(toolId) ? context.tools.getTool(normalizedId) : undefined)) as
+      | ((arguments_: Record<string, unknown>, invocation?: ToolInvocationContext) => unknown)
+      | undefined;
 
   if (typeof impl !== 'function') {
     return {
@@ -441,10 +454,14 @@ export async function* runRegistryToolCalls(options: {
     signal,
     runId,
   } = options;
-  const invocation: ToolInvocationContext = {
-    conversationId,
-    ...(runId === undefined ? {} : { runId }),
-    ...(signal === undefined ? {} : { signal }),
+  const execute = (call: PendingToolCall) => {
+    const invocation: ToolInvocationContext = {
+      conversationId,
+      ...(runId === undefined ? {} : { runId }),
+      ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
+      ...(signal === undefined ? {} : { signal }),
+    };
+    return options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation);
   };
   signal?.throwIfAborted();
 
@@ -452,7 +469,7 @@ export async function* runRegistryToolCalls(options: {
     // Fail-fast rejection would release the conversation while sibling tools
     // could still be mutating it. Preserve their actual outcomes in call order.
     const settled = await Promise.allSettled(
-      calls.map(async call => options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation)),
+      calls.map(async call => execute(call)),
     );
     // A yield is also a cancellation boundary. Pair every persisted assistant
     // call with its result before yielding or propagating the interruption.
@@ -492,11 +509,15 @@ export async function* runRegistryToolCalls(options: {
 
   for (const [callIndex, call] of calls.entries()) {
     signal?.throwIfAborted();
-    const row = await (options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation));
+    const row = await execute(call);
+    // The consumer can interrupt or close the generator at the yield. Record
+    // a finished write first, respecting the same lease fence as parallel calls.
+    assertBatchWritable(signal);
+    await persistToolResult(context, conversationId, turnId, messageIdentity, callIndex, call, row);
     signal?.throwIfAborted();
     const completed = { call, callIndex, ...row };
     yield toolStep(completed, false);
-    await persistToolResult(context, conversationId, turnId, messageIdentity, callIndex, call, row);
+    signal?.throwIfAborted();
     await persistTerminalAwaitCompletion(
       context,
       agentToolLoopOptions,

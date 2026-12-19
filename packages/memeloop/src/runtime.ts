@@ -9,6 +9,7 @@ import {
   projectChatMessageParts,
 } from './conversation/index.js';
 import { ConversationRunQueue } from './conversationRunQueue.js';
+import { isConversationModelProviderId } from './device-network/deviceModelWire.js';
 import { canonicalJsonString, domainSeparatedCanonicalJsonBytes } from './encoding/canonicalJson.js';
 import { type ResolvedAgentModelRoute, resolveExecutionModelRoute } from './llm/prepareModelRequest.js';
 
@@ -531,6 +532,7 @@ export function createMemeLoopRuntime(
           const userRoot = persisted ? assertRetryUserRoot(persisted, record.conversationId, record.turnId) : undefined;
           const { resolvedProfile, resolvedModelRoute } = await resolveRunExecution(
             record.conversationId,
+            record.requestPeerId,
             record.definitionId,
             record.requestId,
             record.pendingSend?.modelConfig,
@@ -1467,6 +1469,7 @@ export function createMemeLoopRuntime(
           return;
         }
       }
+      const route = runModelRoutes.get(handle.runId);
       const drain = runAgentLoop(
         {
           conversationId: options.conversationId,
@@ -1474,7 +1477,9 @@ export function createMemeLoopRuntime(
           persistedUserMessage,
           runId: handle.runId,
           signal,
-          modelRoute: runModelRoutes.get(handle.runId),
+          modelRoute: route?.bindRun
+            ? Object.freeze({ ...route, provider: route.bindRun({ conversationId: handle.conversationId, runId: handle.runId, requestPeerId: current.requestPeerId }) })
+            : route,
           sendMode: current.pendingSend?.sendMode,
           compactFirst: current.pendingSend?.compactFirst,
           workflowSettings,
@@ -1543,6 +1548,7 @@ export function createMemeLoopRuntime(
 
   async function resolveRunExecution(
     conversationId: string,
+    requestPeerId: string,
     explicitDefinitionId?: string,
     requestId?: string,
     modelConfig?: AgentModelConfig,
@@ -1577,7 +1583,16 @@ export function createMemeLoopRuntime(
     let resolvedModelRoute: ResolvedAgentModelRoute | undefined;
     if (modelConfig && resolvedProfile) resolvedProfile = { ...resolvedProfile, modelConfig };
     if (resolvedProfile || modelConfig) {
-      resolvedModelRoute = await resolveExecutionModelRoute(context, resolvedProfile ?? { modelConfig });
+      // A remote caller cannot borrow another controller's Wiki route, even via a saved profile.
+      const selection = modelConfig ?? resolvedProfile?.modelConfig;
+      if (
+        selection && isConversationModelProviderId(selection.providerId) &&
+        (selection.ownerPeerId !== requestPeerId || (!modelConfig && requestPeerId !== context.localNodeId))
+      ) {
+        throw new Error('conversation_model_requester_mismatch');
+      }
+      resolvedModelRoute = await resolveExecutionModelRoute(context, resolvedProfile ?? { modelConfig }, conversationId);
+      if (!selection && isConversationModelProviderId(resolvedModelRoute.providerId)) throw new Error('conversation_model_selection_required');
       // A peer route was resolved against its owner's live directory, not this host's accounts.
       const preflightError = resolvedModelRoute.remote ? undefined : await context.preflightAgentRun?.({
         conversationId,
@@ -1659,6 +1674,7 @@ export function createMemeLoopRuntime(
     }
     const { definitionId, resolvedProfile, resolvedModelRoute, goalRound } = await resolveRunExecution(
       options.conversationId,
+      requestPeerId,
       options.definitionId,
       options.requestId,
       options.modelConfig,
@@ -1855,7 +1871,7 @@ export function createMemeLoopRuntime(
     const existingRequest = await runStateStore.getByRequest(requestPeerId, requestId);
     const { definitionId, resolvedProfile, resolvedModelRoute } = existingRequest
       ? { definitionId: options.definitionId ?? existingRequest.definitionId, resolvedProfile: undefined, resolvedModelRoute: undefined }
-      : await resolveRunExecution(conversationId, options.definitionId, undefined, options.modelConfig);
+      : await resolveRunExecution(conversationId, requestPeerId, options.definitionId, undefined, options.modelConfig);
     if (
       existingRequest && (
         existingRequest.conversationId !== conversationId ||

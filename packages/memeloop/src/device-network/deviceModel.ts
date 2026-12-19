@@ -2,11 +2,13 @@ import { linkAbortSignals } from '../agent-management/abortSignals.js';
 import type { AgentModelConfig } from '../agent/types.js';
 import { applyProviderModelRouteDefaults, type ResolvedAgentModelRoute } from '../llm/prepareModelRequest.js';
 import type { ProviderAccountConfig } from '../llm/providerAccount.js';
+import { isProviderApiMode, normalizeProviderModelRoutes, type ProviderModelRoute } from '../llm/providerRegistry.js';
+import { resolveConversationCacheKey } from '../llm/request.js';
 import { assertPortableLlmStreamPart, PORTABLE_LLM_STREAM_LIMITS, type PortableLlmStreamPart } from '../llm/response.js';
 import { streamLlm } from '../loopAPI/agent-tool-loop/llmStream.js';
 import { AGENT_RUN_ERROR_MESSAGE_KEYS, AgentRunFailure, createAgentRunError, isAgentRunFailure } from '../runState.js';
 import type { ILLMProvider } from '../types.js';
-import { decodeModelRequest, encodeModelRequest, publicModelAccounts } from './deviceModelWire.js';
+import { decodeModelRequest, encodeModelRequest, isConversationModelProviderId, publicModelAccounts } from './deviceModelWire.js';
 import { bindFramedStreamLifecycle } from './framedStreamLifecycle.js';
 import { createJsonFrameReader, encodeJsonFrames } from './jsonFrame.js';
 import type { DeviceNetworkService, MemeLoopDuplexStream } from './types.js';
@@ -14,8 +16,25 @@ import type { DeviceNetworkService, MemeLoopDuplexStream } from './types.js';
 export const DEVICE_MODEL_PROTOCOL = '/memeloop/model/1.0.0' as const;
 
 type Network = Pick<DeviceNetworkService, 'openStream'>;
-type Operation = { operation: 'list' } | { operation: 'chat'; request: unknown };
+interface ConversationModelSelection {
+  conversationId: string;
+  providerId: string;
+  modelId: string;
+}
+type Operation =
+  | { operation: 'list' }
+  | { operation: 'chat'; request: unknown }
+  | ({ operation: 'resolve-conversation' } & ConversationModelSelection)
+  | { operation: 'chat-conversation'; conversationId: string; runId: string; request: unknown };
+
+export interface ConversationModelHost {
+  isPaired(peerId: string): boolean | Promise<boolean>;
+  /** Authenticate the executor and persisted selection on both calls; require a live owned run for chat. */
+  resolve(input: ConversationModelSelection & { remotePeerId: string; runId?: string; signal: AbortSignal }): Promise<ResolvedAgentModelRoute>;
+}
+
 interface HandlerOptions {
+  conversation?: ConversationModelHost;
   isSharedWith(peerId: string): boolean | Promise<boolean>;
   listAccounts(): Promise<readonly ProviderAccountConfig[]>;
   resolveLocal(selection: AgentModelConfig): Promise<ResolvedAgentModelRoute>;
@@ -72,7 +91,7 @@ function deadline(ms: number, signal?: AbortSignal) {
 }
 
 async function* exchange(network: Network, peerId: string, operation: Operation, signal?: AbortSignal): AsyncGenerator {
-  const ms = operation.operation === 'list' ? DIRECTORY_MS : INFERENCE_MS;
+  const ms = operation.operation === 'list' || operation.operation === 'resolve-conversation' ? DIRECTORY_MS : INFERENCE_MS;
   const call = deadline(ms, signal);
   try {
     call.signal.throwIfAborted();
@@ -179,12 +198,46 @@ async function* modelParts(source: AsyncIterable<unknown>): AsyncGenerator<Porta
   yield finish;
 }
 
-export function createDeviceModelProvider(network: Network, peerId: string, providerId: string): ILLMProvider {
+function identifier(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512 && value.trim() === value && !/\p{Cc}/u.test(value);
+}
+
+/** Fetch only one explicitly selected public route. No catalog, account, URL or provider defaults. */
+export async function requestConversationModel(
+  network: Network,
+  peerId: string,
+  selection: ConversationModelSelection,
+): Promise<ProviderModelRoute> {
+  const { conversationId, providerId, modelId } = selection;
+  if (!identifier(conversationId) || !isConversationModelProviderId(providerId) || !identifier(modelId)) throw unavailable();
+  let result: ProviderModelRoute | undefined;
+  for await (const frame of exchange(network, peerId, { operation: 'resolve-conversation', conversationId, providerId, modelId })) {
+    if (
+      result || !frame || typeof frame !== 'object' || Object.keys(frame).length !== 5 ||
+      !('conversationId' in frame) || frame.conversationId !== conversationId ||
+      !('providerId' in frame) || frame.providerId !== providerId || !('modelId' in frame) || frame.modelId !== modelId ||
+      !('wireModelId' in frame) || !identifier(frame.wireModelId) || !('apiMode' in frame) || !isProviderApiMode(frame.apiMode)
+    ) throw unavailable();
+    result = normalizeProviderModelRoutes([{ modelId, wireModelId: frame.wireModelId, apiMode: frame.apiMode }])[0];
+  }
+  if (!result) throw unavailable();
+  return result;
+}
+
+export function createDeviceModelProvider(
+  network: Network,
+  peerId: string,
+  providerId: string,
+  scope?: { conversationId: string; runId: string },
+): ILLMProvider {
   const provider: ILLMProvider = {
     name: providerId,
     async *chat(request) {
-      if (request.providerId !== providerId) throw unavailable();
-      const operation = { operation: 'chat', request: encodeModelRequest(request) } as const;
+      if (request.providerId !== providerId || !!scope !== isConversationModelProviderId(providerId)) throw unavailable();
+      if (scope && (request.conversationId !== scope.conversationId || !identifier(scope.runId))) throw unavailable();
+      const operation: Operation = scope
+        ? { operation: 'chat-conversation', conversationId: scope.conversationId, runId: scope.runId, request: encodeModelRequest(request) }
+        : { operation: 'chat', request: encodeModelRequest(request) };
       yield* modelParts(exchange(network, peerId, operation, request.signal));
     },
   };
@@ -206,7 +259,18 @@ async function readOperation(stream: MemeLoopDuplexStream, signal: AbortSignal):
     const length = Object.keys(frame).length;
     if (frame.operation === 'list' && length === 1) operation = { operation: 'list' };
     else if (frame.operation === 'chat' && length === 2 && 'request' in frame) operation = { operation: 'chat', request: frame.request };
-    else throw unavailable();
+    else if (
+      frame.operation === 'resolve-conversation' && length === 4 &&
+      'conversationId' in frame && identifier(frame.conversationId) && 'providerId' in frame && isConversationModelProviderId(frame.providerId) &&
+      'modelId' in frame && identifier(frame.modelId)
+    ) {
+      operation = { operation: 'resolve-conversation', conversationId: frame.conversationId, providerId: frame.providerId, modelId: frame.modelId };
+    } else if (
+      frame.operation === 'chat-conversation' && length === 4 && 'request' in frame &&
+      'conversationId' in frame && identifier(frame.conversationId) && 'runId' in frame && identifier(frame.runId)
+    ) {
+      operation = { operation: 'chat-conversation', conversationId: frame.conversationId, runId: frame.runId, request: frame.request };
+    } else throw unavailable();
   }
   if (!operation) throw unavailable();
   return operation;
@@ -224,15 +288,50 @@ export function createDeviceModelStreamHandler(options: HandlerOptions): DeviceM
     const pending = active.get(remotePeerId) ?? new Set<AbortController>();
     pending.add(call.controller);
     active.set(remotePeerId, pending);
-    const authorize = async () => {
+    const authorize = async (scoped = false) => {
       call.signal.throwIfAborted();
-      if (!await call.wait(options.isSharedWith(remotePeerId))) throw unavailable();
+      const allowed = scoped ? options.conversation?.isPaired(remotePeerId) : options.isSharedWith(remotePeerId);
+      if (await call.wait(allowed) !== true) throw unavailable();
       call.signal.throwIfAborted();
     };
     try {
-      await authorize();
+      await authorize(!!options.conversation);
       const operation = await readOperation(stream, call.signal);
       call.signal.throwIfAborted();
+      if (operation.operation === 'resolve-conversation' || operation.operation === 'chat-conversation') {
+        if (!options.conversation) throw unavailable();
+        const { conversationId } = operation;
+        const request = operation.operation === 'chat-conversation' ? decodeModelRequest(operation.request) : undefined;
+        const providerId = operation.operation === 'resolve-conversation' ? operation.providerId : request?.providerId;
+        const modelId = operation.operation === 'resolve-conversation' ? operation.modelId : request?.logicalModelId;
+        if (!isConversationModelProviderId(providerId) || !identifier(modelId) || (request && request.conversationCacheKey !== resolveConversationCacheKey({ conversationId }))) {
+          throw unavailable();
+        }
+        const route = await call.wait(options.conversation.resolve({
+          remotePeerId,
+          conversationId,
+          providerId,
+          modelId,
+          signal: call.signal,
+          ...(operation.operation === 'chat-conversation' && { runId: operation.runId }),
+        }));
+        if (
+          route.remote || route.ownerPeerId !== undefined || remoteProviders.has(route.provider) ||
+          route.providerId !== providerId || route.modelId !== modelId
+        ) throw unavailable();
+        await authorize(true);
+        const { wireModelId, apiMode } = route;
+        if (!request) {
+          await stream.sink(encodeJsonFrames([{ conversationId, providerId, modelId, wireModelId, apiMode }], RESPONSE_BYTES));
+          return;
+        }
+        if (request.wireModelId !== wireModelId || request.apiMode !== apiMode) throw unavailable();
+        const { conversationCacheKey: _cache, ...fields } = request;
+        const parts = streamLlm(route.provider, { ...fields, conversationId, signal: call.signal });
+        await stream.sink(encodeJsonFrames(ownerFrames(parts), RESPONSE_BYTES));
+        return;
+      }
+      if (options.conversation) await authorize();
       const accounts = publicModelAccounts(await call.wait(options.listAccounts()));
       await authorize();
       if (operation.operation === 'list') {

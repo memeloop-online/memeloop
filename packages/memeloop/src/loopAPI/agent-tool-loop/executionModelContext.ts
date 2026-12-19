@@ -77,7 +77,7 @@ export async function loadAgentExecutionModelContext(
   if (!definition || definition.id !== durableDefinitionId) {
     throw new Error(`agent definition '${durableDefinitionId}' was not found`);
   }
-  const route = options.route ?? await resolveExecutionModelRoute(context, definition);
+  const route = options.route ?? await resolveExecutionModelRoute(context, definition, conversationId);
   const snapshot = await loadBoundedModelContext({
     storage: context.storage,
     conversationId,

@@ -17,6 +17,7 @@ import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/
 import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../../types.js';
 import type { LoopProfile, LoopScriptCapabilities } from '../types.js';
 import { isModelMessage } from './boundedModelContext.js';
+import { bindConversationTools, conversationScriptRegistered, reserveModelToolNames, scopedTools } from './conversationTools.js';
 import { compileConversationInboxModelContent } from './inboxModelContent.js';
 
 export type LlmRequestMessage = PortableLlmMessage;
@@ -259,6 +260,9 @@ export async function prepareAgentModelRequest(
   },
 ): Promise<PreparedModelRequest & { provenance: PromptPreviewEntryProvenance[] }> {
   options.signal?.throwIfAborted();
+  if (context.resolveConversationTools && !scopedTools(context, options.conversationId)) {
+    context = await bindConversationTools(context, options.conversationId, undefined, options.signal);
+  }
   const capabilities = await resolveRequestCapabilities(context, definition);
   const projection = await buildLlmPromptProjection(context, definition, history, capabilities, options.signal, options.inputText);
   const messages = projection.messages;
@@ -281,8 +285,26 @@ export async function prepareAgentModelRequest(
     buildModelToolDefinitions(context, toolNames),
     projection.modelTools.filter(tool => available(tool.name)),
   );
+  const extensions = scopedTools(context, options.conversationId);
+  let offersExtension = false;
+  if (extensions?.size) {
+    reserveModelToolNames(context, options.conversationId, [
+      ...selected,
+      ...disabledTools,
+      ...toolNames,
+      ...projection.modelTools.map(tool => tool.name),
+      ...(definition.agentTools ?? []).map(tool => tool.toolId),
+      ...(definition.agentFrameworkConfig?.plugins ?? []).flatMap(plugin => 'toolId' in plugin && typeof plugin.toolId === 'string' ? [plugin.toolId] : []),
+    ]);
+    for (const name of [...extensions.keys()].sort()) {
+      if (!available(name)) continue;
+      tools.push(structuredClone(extensions.get(name)!.definition));
+      offersExtension = true;
+    }
+  }
   if (
-    tools.some(tool => context.tools.canCallFromScript?.(tool.name) === true) && context.tools.hasTool?.(RUN_TOOL_SCRIPT_ID) &&
+    (offersExtension || tools.some(tool => context.tools.canCallFromScript?.(tool.name) === true)) &&
+    (context.tools.hasTool?.(RUN_TOOL_SCRIPT_ID) || (offersExtension && conversationScriptRegistered(context))) &&
     !disabledTools.has(RUN_TOOL_SCRIPT_ID) && !tools.some(tool => tool.name === RUN_TOOL_SCRIPT_ID)
   ) {
     tools.push(...buildModelToolDefinitions(context, [RUN_TOOL_SCRIPT_ID]));

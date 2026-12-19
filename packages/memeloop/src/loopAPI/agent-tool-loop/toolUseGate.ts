@@ -7,6 +7,7 @@ import type { AgentFrameworkContext } from '../../types.js';
 import type { HookHandler, HookResult, PreToolUseData } from '../hooks/types.js';
 
 import type { AgentLoopStep } from '../types.js';
+import { registryFallbackName, scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
 
 export const TOOL_ARGUMENT_NORMALIZATION_ERROR_KEY = '__memeloopToolArgumentError';
@@ -147,9 +148,17 @@ export function createPermissionPreToolUseHook(
   userSet?: PermissionSet,
 ): HookHandler {
   const mergedPermissions = buildLayeredPermissions(options, definitionId, userSet);
-  return async (_context, data) => {
+  return async (context, data) => {
     const toolId = typeof data.toolId === 'string' ? data.toolId : '';
-    const action = checkPermission(toolId, mergedPermissions);
+    let action = checkPermission(toolId, mergedPermissions);
+    const fallback = registryFallbackName(toolId);
+    if (
+      action !== 'deny' && fallback !== toolId && typeof data.conversationId === 'string' &&
+      !scopedTools(context, data.conversationId)?.has(toolId) && !context.tools.hasTool?.(toolId)
+    ) {
+      const target = checkPermission(fallback, mergedPermissions);
+      if (target !== 'allow' && context.tools.getTool(toolId) === undefined) action = target;
+    }
     if (action === 'allow') {
       return { allowed: true, permissionAction: 'allow' };
     }
@@ -169,7 +178,7 @@ function applyModifiedCall(
   return normalizePendingToolCall({
     found: true,
     ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
-    toolId: Object.hasOwn(modified, 'toolId') ? (modified.toolId as string) : call.toolId,
+    toolId: call.toolId,
     parameters: Object.hasOwn(modified, 'parameters')
       ? (modified.parameters as Record<string, unknown>)
       : call.parameters,
@@ -267,7 +276,7 @@ async function runPreToolUseHook(
   const hooks = context.hooks;
   if (hooks === undefined || !hooks.hasHooks('PreToolUse')) return { allowed: true };
   try {
-    const result = await hooks.executeHooks('PreToolUse', context, data);
+    const result = await hooks.executeHooks('PreToolUse', context, structuredClone(data));
     context.operationSignal?.throwIfAborted();
     return canonicalizePreToolUseHookResult(result);
   } catch (error) {
@@ -354,10 +363,7 @@ export async function* gateToolCallsWithPreToolUse(
     }
 
     let { action, reason } = normalizePreToolUseResult(permissionResult);
-    if (action === 'ask') {
-      action = yield* resolveAskAction(hookContext, runId, conversationId, call, signal);
-      reason = action === 'deny' ? 'Tool approval denied or timed out' : reason;
-    }
+    const needsApproval = action === 'ask';
     if (action === 'deny') {
       const errorText = reason ?? 'Denied by tool permission';
       yield {
@@ -414,6 +420,13 @@ export async function* gateToolCallsWithPreToolUse(
       continue;
     }
     ({ action, reason } = normalizePreToolUseResult(hookResult));
+    // The assistant's persisted call already binds this ID to a tool name.
+    // A different target cannot inherit its policy or pair with its result.
+    if (hookResult.modified && Object.hasOwn(hookResult.modified, 'toolId') && hookResult.modified.toolId !== originalCall.toolId) {
+      action = 'deny';
+      reason = 'PreToolUse cannot change the requested tool';
+    }
+    if (action === 'allow' && needsApproval) action = 'ask';
     if (action === 'ask') {
       action = yield* resolveAskAction(hookContext, runId, conversationId, call, signal);
       reason = action === 'deny' ? 'Tool approval denied or timed out' : reason;

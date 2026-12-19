@@ -5,6 +5,8 @@ import { configureLoopTestContext } from '../../__tests__/testLoopContext.js';
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ChatMessage, ChatToolCallPart } from '../../conversation/index.js';
+import { type ConversationToolsRpcHost, createConversationToolsRpcHandler } from '../../device-network/conversationToolsRpc.js';
+import { createPairedConversationToolsResolver } from '../../device-network/pairedConversationTools.js';
 import { createMemeLoopRuntime } from '../../runtime.js';
 import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool } from '../../tools/defineTool.js';
@@ -89,6 +91,133 @@ async function run(context: AgentFrameworkContext, signal?: AbortSignal) {
 }
 
 describe('tool script dispatch', () => {
+  it('lists scoped and local tools together and gives each approved child its persisted call ID', async () => {
+    const test = setup(`
+      const names = tools.list().map(tool => tool.name);
+      const first = await tools.call('wikiRead', {value: 1});
+      const second = await tools.call('wikiRead', {value: 2});
+      return {names, first, second};
+    `);
+    const execute = vi.fn(async (args: Record<string, unknown>, _invocation: ToolInvocationContext) => ({ result: args.value }));
+    const resolve = vi.fn(async () => [{
+      name: 'wikiRead',
+      description: 'Read the selected wiki',
+      parameters: { type: 'object', properties: { value: { type: 'integer' } }, required: ['value'] },
+      execute,
+    }]);
+    test.context.resolveConversationTools = resolve;
+    const broker = new ToolApprovalBroker({ runtimeId: 'wiki-test' });
+    const approvals: string[] = [];
+    broker.onApprovalRequest(request => {
+      approvals.push(request.toolName);
+      broker.resolveApproval({ ...request, decision: 'allow' });
+    });
+    test.context.runtimeId = 'wiki-test';
+    test.context.toolApprovals = broker;
+    test.context.agentToolLoop!.toolPermissions = { default: 'allow', rules: [{ pattern: 'wikiRead', action: 'ask' }] };
+    await run(test.context);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(approvals).toEqual(['wikiRead', 'wikiRead']);
+    expect(execute.mock.calls.map(([, invocation]) => invocation.toolCallId)).toEqual(['script-parent:child:1', 'script-parent:child:2']);
+    for (const [, invocation] of execute.mock.calls) {
+      expect(invocation).toMatchObject({ conversationId: 'script-conversation', runId: 'script-run', parentCallId: 'script-parent', signal: expect.any(AbortSignal) });
+      expect(
+        test.messages.some(message =>
+          message.parts.some(part => part.type === 'tool-result' && part.toolCallId === invocation.toolCallId && part.parentCallId === 'script-parent')
+        ),
+      ).toBe(true);
+    }
+    const parent = test.messages.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
+    expect(JSON.parse(parent!.content)).toEqual({ names: ['runToolScript', 'readNote', 'writeNote', 'wikiRead'], first: 1, second: 2 });
+  });
+
+  it('carries immediate parent IDs from script through a scoped sibling to parallel paired RPC calls', async () => {
+    const test = setup("return tools.call('localWiki', {});");
+    const execute = vi.fn<ConversationToolsRpcHost['execute']>(async ({ args }) => ({ result: args.value }));
+    const handler = createConversationToolsRpcHandler({
+      authorize: ({ remotePeerId }) => remotePeerId === 'cli',
+      list: async () => [{ name: 'remoteWiki', description: 'Read', parameters: { type: 'object' }, revision: 'v1' }],
+      execute,
+    });
+    const resolve = createPairedConversationToolsResolver(
+      {
+        get: async runId => ({
+          runId,
+          conversationId: 'script-conversation',
+          state: 'running',
+          requestPeerId: 'desktop',
+          definitionId: test.definition.id,
+          turnId: 'turn',
+          requestId: 'request',
+          payloadDigest: 'digest',
+          acceptedAt: 1,
+          updatedAt: 2,
+        }),
+      },
+      'cli',
+      {
+        getTrustedDevice: peerId => ({ peerId, trustMode: 'local-pairing', platform: 'desktop', deviceName: 'Owner', createdAt: 1, publicKeyMultibase: 'test' }),
+        sendRpc: async (peerId, method, parameters, options) => {
+          expect(peerId).toBe('desktop');
+          return handler({ remotePeerId: 'cli', method, parameters, signal: options?.signal });
+        },
+      },
+    );
+    test.context.resolveConversationTools = async (...scope) => [...await resolve(...scope), {
+      name: 'localWiki',
+      description: 'Read both',
+      parameters: { type: 'object' },
+      execute: async (_args, { tools, signal }) => ({ result: await Promise.all([1, 2].map(value => tools!.call('remoteWiki', { value }, signal!))) }),
+    }];
+    await run(test.context, new AbortController().signal);
+    const parentCallId = 'script-parent:child:1';
+    expect(execute).toHaveBeenCalledTimes(2);
+    for (const value of [1, 2]) {
+      const callId = `${parentCallId}:child:${value}`;
+      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ callId, parentCallId, args: { value }, runId: 'script-run', expectedRevision: 'v1' }));
+      const traces = test.messages.filter(message => message.metadata?.parentCallId === parentCallId);
+      const parts = traces.flatMap(message => message.parts).filter(part =>
+        (part.type === 'tool-call' || part.type === 'tool-result') && part.toolCallId === callId && part.parentCallId === parentCallId
+      );
+      expect(parts.map(part => part.type)).toEqual(['tool-call', 'tool-result']);
+    }
+    expect(test.messages.find(message => message.role === 'tool' && !message.metadata?.parentCallId)?.content).toBe('[1,2]');
+  });
+
+  it('gates direct plugin calls before response hooks execute them', async () => {
+    const test = setup('');
+    test.context.agentToolLoop!.toolPermissions = { rules: [{ pattern: 'writeNote', action: 'deny' }] };
+    test.context.llmProvider.chat = async function*(request) {
+      if (request.messages.at(-1)?.role === 'user') {
+        yield { type: 'tool-call', toolCallId: 'write', toolName: 'writeNote', input: { value: 1 } };
+        yield { type: 'finish', finishReason: 'tool-calls' };
+      } else {
+        yield { type: 'finish', finishReason: 'stop' };
+      }
+    };
+    await run(test.context);
+    expect(test.pluginCalls).not.toHaveBeenCalled();
+    expect(test.messages.find(message => message.role === 'tool')?.content).toContain('Denied by tool permission');
+  });
+
+  it('keeps script approval denials and schema errors from reaching a scoped host tool', async () => {
+    const test = setup(`
+      await Promise.allSettled([tools.call('wikiRead', {}), tools.call('wikiRead', {value: 1})]);
+      return 'done';
+    `);
+    const execute = vi.fn();
+    test.context.resolveConversationTools = async () => [{
+      name: 'wikiRead',
+      description: 'Read',
+      parameters: { type: 'object', required: ['value'] },
+      execute,
+    }];
+    test.context.agentToolLoop!.toolPermissions = { default: 'allow', rules: [{ pattern: 'wikiRead', action: 'deny' }] };
+    await run(test.context);
+    expect(execute).not.toHaveBeenCalled();
+    expect(test.messages.filter(message => message.metadata?.parentCallId && message.metadata.isError)).toHaveLength(2);
+  });
+
   it('executes registry and plugin children with two model requests and durable nested traces', async () => {
     const test = setup(`const value = await tools.call('readNote', {value: 7}); return await tools.call('writeNote', value);`);
     await run(test.context);
@@ -119,6 +248,7 @@ describe('tool script dispatch', () => {
     await run(test.context);
     expect(test.requests()).toBe(2);
     expect(test.read).toHaveBeenCalledTimes(2);
+    expect(test.read.mock.calls.map(([, invocation]) => invocation?.parentCallId)).toEqual(['script-parent:child:1', 'script-parent:child:1']);
     const children = test.messages.flatMap(message => message.parts).filter((part): part is ChatToolCallPart => part.type === 'tool-call' && part.parentCallId !== undefined);
     expect(children.map(part => part.parentCallId)).toEqual(['script-parent', 'script-parent:child:1', 'script-parent:child:1']);
     expect(new Set(children.map(part => part.toolCallId)).size).toBe(3);

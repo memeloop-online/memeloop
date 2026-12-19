@@ -4,6 +4,7 @@ import { createScriptStepEmitter, messageStep, yieldScriptResult } from '../scri
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep } from '../types.js';
 import { resolveWorkflowSettings } from '../workflowCapabilities.js';
 import type { AgentToolLoopContext, AgentToolLoopScript, AgentToolLoopScriptContext } from './contracts.js';
+import { bindConversationTools } from './conversationTools.js';
 import { defaultWorkflowScript, legacyWorkflowCapabilities } from './defaultWorkflow.js';
 import { freezeConversationInbox } from './inboxProjection.js';
 import { createAgentToolLoopState, refreshAgentToolLoopDefinition, runAgentToolLoopIteration, startAgentToolLoopTurn, stopAgentToolLoopTurn } from './turnPrimitives.js';
@@ -27,6 +28,9 @@ export async function* runWorkflow(
   input: AgentLoopInput,
   context: AgentToolLoopContext,
 ): AgentLoopGenerator {
+  if (context.resolveConversationTools) {
+    context = await bindConversationTools(context, input.conversationId, input.runId, input.signal);
+  }
   const capabilities = context.workflowCapabilities;
   if (capabilities?.settings || capabilities?.sendModes?.length) {
     const preferences = input.workflowSettings ?? (context.profile ? await context.getWorkflowSettings?.(context.profile) : undefined);
