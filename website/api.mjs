@@ -14,7 +14,7 @@ const app = await Application.bootstrap({
   readme: 'none',
   excludePrivate: true,
   excludeInternal: true,
-  navigationLinks: { '开发指南': '/memeloop/' },
+  navigationLinks: { '开发指南': '/memeloop/', 'Developer guide': '/memeloop/en/' },
 });
 const project = await app.convert();
 if (!project?.children?.length || app.logger.hasErrors()) throw new Error('TypeDoc could not load the MemeLoop TypeScript project');
