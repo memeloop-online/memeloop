@@ -14,6 +14,7 @@ import { configureLoopTestContext, typedTextChat } from '../../__tests__/testLoo
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ChatMessage } from '../../conversation/index.js';
+import { buildConversationFullContentMessagePage } from '../../storage/conversationPaging.js';
 import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool as defineToolForRegistry } from '../../tools/defineTool.js';
 import type { ToolDefinition } from '../../tools/defineToolTypes.js';
@@ -181,11 +182,17 @@ describe('agentToolLoop branch coverage', () => {
   it('runs beyond previous host and internal round limits until the provider finishes', async () => {
     const stops: Array<Record<string, unknown>> = [];
     let round = 0;
-    const { context, storageMessages } = createBase([], async function*() {
+    const { context, storage, storageMessages } = createBase([], async function*() {
       round += 1;
       yield round <= 300 ? '<tool_use name="echo">{"x":' + String(round) + '}</tool_use>' : 'finished';
     });
-    context.tools.getTool = vi.fn().mockReturnValue(async ({ x }: { x: number }) => ({ result: String(x) }));
+    // Exercise loop termination, not repeated canonical validation of a growing
+    // history. Keep every write, but feed the model only the root and latest pair.
+    storage.getFullContentMessagePage = async (conversationId, options) => {
+      const recent = storageMessages.length > 3 ? [storageMessages[0], ...storageMessages.slice(-2)] : storageMessages;
+      return buildConversationFullContentMessagePage(recent, conversationId, options, `long-loop:${storageMessages.length}`);
+    };
+    context.tools.getTool = id => id === 'echo' ? async ({ x }: { x: number }) => ({ result: String(x) }) : undefined;
     context.agentToolLoop = { textToolCallProtocolEnabled: true };
     registerHook('AgentStart', async () => ({ allowed: true }));
     registerHook('AgentStop', async (_ctx, data) => {
@@ -196,7 +203,8 @@ describe('agentToolLoop branch coverage', () => {
       // The deterministic provider finishes after 300 distinct tool calls.
     }
     expect(round).toBe(301);
-    expect(storageMessages.filter(message => message.role === 'tool')).toHaveLength(300);
+    expect(storageMessages.filter(message => message.role === 'tool').map(message => message.content))
+      .toEqual(Array.from({ length: 300 }, (_, index) => String(index + 1)));
     expect(stops).toEqual([{ conversationId: 'long-conversation', reason: 'completed' }]);
   }, 30_000);
 
