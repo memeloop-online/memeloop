@@ -12,9 +12,54 @@ import { canonicalizeToolResult } from '../../tools/structuredToolResult.js';
 import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import type { DefineToolAgentFrameworkContext, FrameworkPluginToolConfig } from '../../tools/types.js';
 import type { ToolInvocationContext } from '../../types.js';
+import { scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
 import { executeWithGuards, type ToolRunRow } from './toolCallRunner.js';
 import { gateToolCallsWithPreToolUse, normalizePendingToolCall, type PendingToolCall } from './toolUseGate.js';
+
+/** The host may pass its own signal, but it cannot extend the parent tool's lifetime. */
+async function withSiblingTools(
+  tools: ScriptTools,
+  signal: AbortSignal | undefined,
+  execute: (siblings: ScriptTools) => Promise<ToolRunRow>,
+): Promise<ToolRunRow> {
+  const lifetime = new AbortController();
+  const stop = () => {
+    lifetime.abort(signal?.reason);
+  };
+  signal?.throwIfAborted();
+  signal?.addEventListener('abort', stop, { once: true });
+  const pending = new Set<Promise<unknown>>();
+  try {
+    return await execute({
+      list: () => structuredClone(tools.list()),
+      async call(name, parameters, childSignal) {
+        lifetime.signal.throwIfAborted();
+        childSignal.throwIfAborted();
+        // Native hosts may not implement AbortSignal.any.
+        const child = new AbortController();
+        const cancel = () => {
+          child.abort(lifetime.signal.aborted ? lifetime.signal.reason : childSignal.reason);
+        };
+        lifetime.signal.addEventListener('abort', cancel, { once: true });
+        childSignal.addEventListener('abort', cancel, { once: true });
+        const task = tools.call(name, parameters, child.signal);
+        pending.add(task);
+        try {
+          return await task;
+        } finally {
+          pending.delete(task);
+          lifetime.signal.removeEventListener('abort', cancel);
+          childSignal.removeEventListener('abort', cancel);
+        }
+      },
+    });
+  } finally {
+    signal?.removeEventListener('abort', stop);
+    stop();
+    await Promise.allSettled(pending);
+  }
+}
 
 /** Only images the script returns should be projected into the next model request. */
 function returnedAttachments(value: unknown, available: ReadonlyMap<string, AttachmentReference>): AttachmentReference[] {
@@ -39,19 +84,47 @@ export function createToolScriptExecutor(options: {
   tools: readonly PortableLlmToolDefinition[];
   recentToolCalls: string[];
   validators?: Map<string, ValidateFunction>;
+  ancestors?: readonly string[];
+  rootStorage?: DefineToolAgentFrameworkContext['storage'];
 }): (call: PendingToolCall, invocation: ToolInvocationContext) => Promise<ToolRunRow> {
   const { context, definition, recentToolCalls } = options;
-  const catalog = options.tools.filter(tool => tool.name === RUN_TOOL_SCRIPT_ID || context.tools.canCallFromScript?.(tool.name) === true);
+  const rootStorage = options.rootStorage ?? context.storage;
+  const extensions = scopedTools(context, options.parentMessage.conversationId);
+  const canCall = (name: string, parameters?: Record<string, unknown>) =>
+    name === RUN_TOOL_SCRIPT_ID || extensions?.has(name) || context.tools.canCallFromScript?.(name, parameters) === true;
+  const catalog = options.tools.filter(tool => (tool.name === RUN_TOOL_SCRIPT_ID || !options.ancestors?.includes(tool.name)) && canCall(tool.name));
   const active = new Map(catalog.map(tool => [tool.name, tool]));
   const validators = options.validators ?? new Map<string, ValidateFunction>();
+  const validate = (candidate: PendingToolCall) => {
+    if (!canCall(candidate.toolId, candidate.parameters)) {
+      throw new Error(`Tool arguments are not approved for script use: ${candidate.toolId}`);
+    }
+    const tool = active.get(candidate.toolId);
+    if (!tool) throw new Error(`Tool is not available for this turn: ${candidate.toolId}`);
+    const bound = extensions?.get(tool.name);
+    let accepts = bound?.validate ?? validators.get(tool.name);
+    if (!accepts) {
+      const schema = bound?.definition.inputSchema ?? tool.inputSchema;
+      if (schema.$async) throw new Error(`Async schemas are not supported for ${tool.name}`);
+      const draft = schema.$schema;
+      const Compiler = draft === 'https://json-schema.org/draft/2020-12/schema' ? Ajv2020 : draft === 'https://json-schema.org/draft/2019-09/schema' ? Ajv2019 : Ajv;
+      accepts = new Compiler({ strict: false, validateFormats: false, ownProperties: true }).compile(schema);
+      if (bound) bound.validate = accepts;
+      else validators.set(tool.name, accepts);
+    }
+    if (candidate.argumentError || !accepts(candidate.parameters)) throw new Error(`Invalid arguments for ${candidate.toolId}`);
+  };
   return async (call, invocation) => {
-    if (call.toolId !== RUN_TOOL_SCRIPT_ID) {
+    const scoped = extensions?.has(call.toolId);
+    if (!scoped && call.toolId !== RUN_TOOL_SCRIPT_ID) {
       return executeWithGuards(context, invocation.conversationId, recentToolCalls, call, invocation);
     }
     const scriptAttachments = new Map<string, AttachmentReference>();
     try {
-      if (!options.tools.some(tool => tool.name === RUN_TOOL_SCRIPT_ID)) throw new Error('runToolScript is not enabled for this turn');
-      const { source } = runToolScriptSchema.parse(call.parameters);
+      if (scoped) validate(call);
+      else if (!active.has(RUN_TOOL_SCRIPT_ID)) throw new Error('runToolScript is not enabled for this turn');
+      const ancestors = [...options.ancestors ?? [], call.toolId];
+      if (ancestors.length > 8) throw new Error('Tool nesting limit exceeded');
       if (!call.toolCallId) throw new Error('Script requires a parent tool call identity');
       const parentCallId = call.toolCallId;
       const parent = options.parentMessage;
@@ -59,16 +132,19 @@ export function createToolScriptExecutor(options: {
       if (callIndex < 0) throw new Error('Script parent call is unavailable');
       let childSequence = 0;
       const tools: ScriptTools = {
-        list: () => catalog.map(tool => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })),
+        list: () => catalog.filter(tool => !scoped || tool.name !== call.toolId).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })),
         call: async (name, arguments_, signal) => {
-          const childInvocation = { ...invocation, signal };
+          signal.throwIfAborted();
+          if (!active.has(name) || (scoped && name === call.toolId)) throw new Error(`Tool is not available to this script: ${name}`);
           const sequence = ++childSequence;
           const childId = `${parentCallId}:child:${sequence}`;
+          const childInvocation = { ...invocation, toolCallId: childId, parentCallId, signal };
           const childCall = normalizePendingToolCall({ found: true, toolId: name, toolCallId: childId, parameters: arguments_, originalText: '' });
           const childMessages: ChatMessage[] = [];
           // Tag writes at the shared durable event boundary, including permission
           // denials and plugin-produced results. Never synthesize model history.
-          const storage = Object.create(context.storage) as typeof context.storage;
+          // Do not re-tag and project each grandchild through every ancestor.
+          const storage = Object.create(rootStorage) as typeof context.storage;
           storage.appendLocalEvent = async draft => {
             const tagged = draft.kind === 'message'
               ? {
@@ -82,7 +158,7 @@ export function createToolScriptExecutor(options: {
                 },
               }
               : draft;
-            const event = await context.storage.appendLocalEvent(tagged);
+            const event = await rootStorage.appendLocalEvent(tagged);
             if (event.kind === 'message') childMessages.push(conversationEventToMessage(event));
             return event;
           };
@@ -130,21 +206,6 @@ export function createToolScriptExecutor(options: {
           const findResult = (): ChatToolResultPart | undefined =>
             childMessages.flatMap(message => message.parts)
               .find((part): part is ChatToolResultPart => part.type === 'tool-result' && part.toolCallId === childId);
-          const validate = (candidate: PendingToolCall) => {
-            if (candidate.toolId !== RUN_TOOL_SCRIPT_ID && context.tools.canCallFromScript?.(candidate.toolId, candidate.parameters) !== true) {
-              throw new Error(`Tool arguments are not approved for script use: ${candidate.toolId}`);
-            }
-            const tool = active.get(candidate.toolId);
-            if (!tool) throw new Error(`Tool is not available to this script: ${candidate.toolId}`);
-            let accepts = validators.get(tool.name);
-            if (!accepts) {
-              const draft = tool.inputSchema.$schema;
-              const Compiler = draft === 'https://json-schema.org/draft/2020-12/schema' ? Ajv2020 : draft === 'https://json-schema.org/draft/2019-09/schema' ? Ajv2019 : Ajv;
-              accepts = new Compiler({ strict: false, validateFormats: false }).compile(tool.inputSchema);
-              validators.set(tool.name, accepts);
-            }
-            if (candidate.argumentError || !accepts(candidate.parameters)) throw new Error(`Invalid arguments for ${candidate.toolId}`);
-          };
           try {
             validate(childCall);
             const gate = gateToolCallsWithPreToolUse(
@@ -164,7 +225,7 @@ export function createToolScriptExecutor(options: {
             if (allowed) {
               validate(allowed);
               const framework = definition.agentFrameworkConfig as { plugins?: FrameworkPluginToolConfig[] } | undefined;
-              if (allowed.toolId !== RUN_TOOL_SCRIPT_ID && framework?.plugins?.length) {
+              if (allowed.toolId !== RUN_TOOL_SCRIPT_ID && !extensions?.has(allowed.toolId) && framework?.plugins?.length) {
                 const { hooks } = await createHooksWithPlugins(framework, { pluginRegistry: resolvePromptPluginMap(childContext) });
                 await runResponseCompleteHooks(hooks, {
                   agentFrameworkContext: childContext,
@@ -178,8 +239,8 @@ export function createToolScriptExecutor(options: {
                 });
               }
               if (!findResult()) {
-                const row = allowed.toolId === RUN_TOOL_SCRIPT_ID
-                  ? await createToolScriptExecutor({ ...options, context: childContext, parentMessage: childMessage, validators })(
+                const row = allowed.toolId === RUN_TOOL_SCRIPT_ID || extensions?.has(allowed.toolId)
+                  ? await createToolScriptExecutor({ ...options, context: childContext, parentMessage: childMessage, validators, ancestors, rootStorage })(
                     allowed,
                     childInvocation,
                   )
@@ -208,6 +269,14 @@ export function createToolScriptExecutor(options: {
           }
         },
       };
+      if (scoped) {
+        return await withSiblingTools(
+          tools,
+          invocation.signal,
+          siblings => executeWithGuards(context, invocation.conversationId, recentToolCalls, call, { ...invocation, tools: siblings }),
+        );
+      }
+      const { source } = runToolScriptSchema.parse(call.parameters);
       const result = await runScript({ script: source, signal: invocation.signal, createWorker: context.createScriptWorker, tools });
       const canonical = canonicalizeToolResult({ result });
       const attachments = returnedAttachments(canonical.payload ?? canonical.summary, scriptAttachments);

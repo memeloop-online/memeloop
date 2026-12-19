@@ -6,7 +6,7 @@
  */
 
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
-import { disabledBuiltinToolIds, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
+import { conversationToolPolicy, disabledBuiltinToolIds, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
 import { RUN_TOOL_SCRIPT_ID } from '../tools/toolScript/schema.js';
 import type {
   AgentLoopDefinition,
@@ -662,7 +662,26 @@ export class LoopRegistryImpl implements LoopRegistry {
           if (Array.isArray(names)) for (const name of names) if (typeof name === 'string' && !disabled.has(name)) allowed.add(name);
         }
         if (!disabled.has(RUN_TOOL_SCRIPT_ID) && [...allowed].some(id => canCallFromScript?.call(candidate, id) === true)) allowed.add(RUN_TOOL_SCRIPT_ID);
+        // Do not widen `allowed`: the loop can offer the script wrapper only
+        // after an eligible conversation tool actually survives projection.
+        const listed = typeof context.resolveConversationTools === 'function' ? listTools.call(candidate) : undefined;
+        const reservations = new Set<string>();
+        if (Array.isArray(listed)) {
+          for (const id of listed) {
+            if (typeof id !== 'string') continue;
+            reservations.add(id);
+            const names = getToolCallNames?.call(candidate, id);
+            if (Array.isArray(names)) for (const name of names) if (typeof name === 'string') reservations.add(name);
+          }
+        }
         scoped = Object.freeze({
+          ...(Array.isArray(listed) && {
+            [conversationToolPolicy]: {
+              reservedNames: [...reservations],
+              scriptRegistered: !disabled.has(RUN_TOOL_SCRIPT_ID) &&
+                (hasTool ? hasTool.call(candidate, RUN_TOOL_SCRIPT_ID) === true : getTool.call(candidate, RUN_TOOL_SCRIPT_ID) !== undefined),
+            },
+          }),
           getTool: (id: string): unknown => allowed.has(id) ? getTool.call(candidate, id) : undefined,
           listTools: (): string[] => {
             const listed = listTools.call(candidate);

@@ -5,7 +5,7 @@ import { createFetchLLMProvider, resolveFetchLLMCallSettings } from '../fetchPro
 import type { PortableLlmRequest } from '../request.js';
 
 const request: PortableLlmRequest = {
-  providerId: 'custom',
+  providerId: 'wiki-local-notes',
   apiMode: 'chat-completions',
   logicalModelId: 'chat',
   wireModelId: 'gpt-6-luna',
@@ -67,4 +67,22 @@ it('keeps a shared conversation key across mobile, desktop and Responses wire re
   expect(() => settings({ ...remote, conversationCacheKey: 'invalid' })).toThrow('invalid portable LLM conversationCacheKey');
   expect(resolveFetchLLMCallSettings(remote, 'anthropic.messages').providerOptions).toBeUndefined();
   expect(resolveFetchLLMCallSettings(request, 'anthropic.messages').providerOptions).toBeUndefined();
+
+  const accountOptions = {
+    'wiki-local-notes': { prompt_cache_key: 'explicit', store: false },
+    wikiLocalNotes: { store: true },
+    other: { keep: true },
+  };
+  const configured = { ...request, reasoningEffort: 'high' as const, providerOptions: accountOptions };
+  expect(resolveFetchLLMCallSettings(configured, 'wiki-local-notes.chat', true).providerOptions).toEqual({
+    wikiLocalNotes: { prompt_cache_key: 'explicit', reasoningEffort: 'high', store: true },
+    other: { keep: true },
+  });
+  await createFetchLLMProvider({
+    name: request.providerId,
+    apiMode: request.apiMode,
+    compatibleChat: true,
+    createModel: () => compatible(request.wireModelId),
+  }).chat(configured);
+  expect(bodies.at(-1)).toMatchObject({ prompt_cache_key: 'explicit', reasoning_effort: 'high', store: true });
 });

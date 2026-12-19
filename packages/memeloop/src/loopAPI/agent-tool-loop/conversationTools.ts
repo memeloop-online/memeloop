@@ -1,0 +1,122 @@
+import type { ValidateFunction } from 'ajv';
+
+import { assertPortableLlmJsonValue, type PortableLlmToolDefinition } from '../../llm/request.js';
+import { type ConversationToolPolicy, conversationToolPolicy } from '../../tools/defaultToolCapabilities.js';
+import { RUN_TOOL_SCRIPT_ID } from '../../tools/toolScript/schema.js';
+import type { AgentFrameworkContext, ConversationTool } from '../../types.js';
+import { waitForAbortable } from './llmStream.js';
+
+interface BoundTool {
+  definition: PortableLlmToolDefinition;
+  execute: ConversationTool['execute'];
+  readonly pairedRunId: string | undefined;
+  /** Lazily compiled against this exact turn's schema, not a tool name across turns. */
+  validate?: ValidateFunction;
+}
+
+// Context spreads (including compaction and plugin contexts) keep the snapshot.
+// Nothing is stored on the host registry, the profile, or the resumable state.
+const scope = Symbol('conversationTools');
+type ScopedContext = AgentFrameworkContext & {
+  [scope]?: { conversationId: string; tools: Map<string, BoundTool> };
+};
+
+export function scopedTools(context: ScopedContext, conversationId: string): ReadonlyMap<string, BoundTool> | undefined {
+  const snapshot = context[scope];
+  return snapshot?.conversationId === conversationId ? snapshot.tools : undefined;
+}
+
+/** Keep collision checks and permission checks in sync with registry dispatch. */
+export function registryFallbackName(name: string): string {
+  return name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+}
+
+function reportConflicts(context: ScopedContext, names: Set<string>) {
+  if (names.size) context.logger?.warn?.(`[agentToolLoop] Ignoring conflicting conversation tools: ${JSON.stringify([...names].sort())}`);
+}
+
+// Prompt plugins can publish names only when the request is built. Remove
+// collisions from the same snapshot used by direct, plugin and script dispatch.
+export function reserveModelToolNames(context: ScopedContext, conversationId: string, names: Iterable<string>): void {
+  const snapshot = context[scope];
+  if (!snapshot?.tools.size || snapshot.conversationId !== conversationId) return;
+  const reserved = new Set(Array.from(names, registryFallbackName));
+  const conflicts = new Set<string>();
+  for (const name of snapshot.tools.keys()) {
+    if (!reserved.has(registryFallbackName(name))) continue;
+    conflicts.add(name);
+    snapshot.tools.delete(name);
+  }
+  reportConflicts(context, conflicts);
+}
+
+export function conversationScriptRegistered(context: ScopedContext): boolean {
+  return (context.tools as ConversationToolPolicy)[conversationToolPolicy]?.scriptRegistered ?? false;
+}
+
+/** Called at turn entry, or once for a standalone preview. */
+export async function bindConversationTools<T extends ScopedContext>(
+  context: T,
+  conversationId: string,
+  runId?: string,
+  signal?: AbortSignal,
+): Promise<T> {
+  const resolve = context.resolveConversationTools;
+  if (!resolve) return context;
+  signal?.throwIfAborted();
+  // Only the host's exact resolver can opt in, not a remote descriptor, a
+  // requested name, or a property inherited from a different resolver.
+  const paired = Object.hasOwn(resolve, 'executionRoute') && resolve.executionRoute === 'paired-rpc';
+  const resolved = await waitForAbortable(resolve.call(context, conversationId, runId), signal);
+  signal?.throwIfAborted();
+  if (paired && resolved.length && !runId) throw new Error('Paired conversation tools require an active run');
+  const tools = new Map<string, BoundTool>();
+  const policy = (context.tools as ConversationToolPolicy)[conversationToolPolicy];
+  const local = new Set([RUN_TOOL_SCRIPT_ID]);
+  if (resolved.length) {
+    const reserved = policy?.reservedNames ?? context.tools.listTools().flatMap(id => [id, ...context.tools.getToolCallNames?.(id) ?? []]);
+    for (const id of reserved) local.add(registryFallbackName(id));
+  }
+  const taken = (id: string) => local.has(id) || context.tools.hasTool?.(id) || context.tools.getTool(id) !== undefined;
+  const groups = new Map<string, ConversationTool[]>();
+  for (const tool of resolved) {
+    const { name } = tool;
+    if (typeof name !== 'string' || !name || name.trim() !== name) throw new TypeError('Invalid conversation tool');
+    const normalized = registryFallbackName(name);
+    const group = groups.get(normalized);
+    if (group) group.push(tool);
+    else groups.set(normalized, [tool]);
+  }
+  const conflicts = new Set<string>();
+  const dispatched = new Set<string>();
+  for (const [normalized, group] of groups) {
+    const tool = group[0];
+    if (group.length > 1 || taken(normalized) || (normalized !== tool.name && taken(tool.name))) {
+      for (const member of group) conflicts.add(member.name);
+      continue;
+    }
+    const { name, description, parameters } = tool;
+    if (
+      typeof description !== 'string' ||
+      typeof tool.execute !== 'function' || !parameters || typeof parameters !== 'object' || Array.isArray(parameters)
+    ) {
+      throw new TypeError('Invalid conversation tool');
+    }
+    assertPortableLlmJsonValue(parameters);
+    const execute = tool.execute.bind(tool);
+    tools.set(name, {
+      definition: { name, description, inputSchema: structuredClone(parameters) as PortableLlmToolDefinition['inputSchema'] },
+      pairedRunId: paired ? runId : undefined,
+      async execute(input, invocation) {
+        // A provider may reuse an ID in a later model round. It is not a
+        // transport retry: never replay a previous receipt or repeat a write.
+        const id = invocation.toolCallId;
+        if (!id || dispatched.has(id)) throw new Error('Missing or reused conversation tool call ID');
+        dispatched.add(id);
+        return execute(input, invocation);
+      },
+    });
+  }
+  reportConflicts(context, conflicts);
+  return { ...context, [scope]: { conversationId, tools } };
+}

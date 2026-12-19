@@ -100,7 +100,7 @@ export async function* streamLlm(
   yield resolved;
 }
 
-function waitForAbortable<T>(operation: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
+export function waitForAbortable<T>(operation: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return Promise.resolve(operation);
   signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {

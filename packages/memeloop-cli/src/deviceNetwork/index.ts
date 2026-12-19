@@ -1,5 +1,14 @@
 import { Libp2pDeviceNetworkService } from '@memeloop/libp2p';
-import type { DeviceAuthorizer, DeviceCapabilities, DeviceOrchestrationStreamHandler, DeviceRpcHandler, DeviceTrustStore, FullAgentStorage } from 'memeloop';
+import { CONVERSATION_TOOLS_RPC_METHODS } from 'memeloop';
+import type {
+  DeviceAuthorizer,
+  DeviceCapabilities,
+  DeviceOrchestrationStreamHandler,
+  DeviceRpcHandler,
+  DeviceRpcMethodRegistration,
+  DeviceTrustStore,
+  FullAgentStorage,
+} from 'memeloop';
 import type { CliDeviceIdentity } from './identity.js';
 import { deviceTrustStorePath, FileDeviceTrustStore } from './trustStore.js';
 
@@ -38,6 +47,8 @@ export function createCliDeviceNetworkService(input: {
   authorizer?: DeviceAuthorizer;
   syncStorage?: FullAgentStorage;
   rpcHandler?: DeviceRpcHandler;
+  conversationToolChildRpc?: DeviceRpcHandler;
+  rpcMethods?: readonly DeviceRpcMethodRegistration[];
   modelHandler?: ConstructorParameters<typeof Libp2pDeviceNetworkService>[0]['modelHandler'];
   resolveRunGrantResources?: (
     runId: string,
@@ -60,7 +71,14 @@ export function createCliDeviceNetworkService(input: {
     authorizer: input.authorizer,
     enableMdns: true,
     syncStorage: input.syncStorage,
-    rpcHandler: input.rpcHandler,
+    rpcHandler: input.conversationToolChildRpc
+      ? request => {
+        if (request.method === CONVERSATION_TOOLS_RPC_METHODS.child) return input.conversationToolChildRpc!(request);
+        if (!input.rpcHandler) throw new Error('rpc_method_not_found');
+        return input.rpcHandler(request);
+      }
+      : input.rpcHandler,
+    rpcMethods: input.rpcMethods,
     modelHandler: input.modelHandler,
     resolveRunGrantResources: input.resolveRunGrantResources,
     orchestrationHandler: input.orchestrationHandler,

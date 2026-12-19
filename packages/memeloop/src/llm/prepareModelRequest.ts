@@ -22,6 +22,8 @@ export interface ResolvedAgentModelRoute {
   ownerPeerId?: string;
   /** The credential check belongs to the remote host, not this execution host. */
   remote?: boolean;
+  /** Private conversation routes are unusable until admission supplies a durable run identity. */
+  bindRun?: (run: { conversationId: string; runId: string; requestPeerId: string }) => ILLMProvider;
   catalogModel?: ModelCatalogModel;
   provider: ILLMProvider;
   providerId: string;
@@ -54,12 +56,13 @@ export interface PreparedModelRequest {
 export async function resolveExecutionModelRoute(
   context: AgentFrameworkContext,
   definition: Pick<AgentDefinition, 'modelConfig'>,
+  conversationId?: string,
 ): Promise<ResolvedAgentModelRoute> {
   // Explicit peer selections must work even when the executor has no local accounts.
-  const bindings = !definition.modelConfig && context.resolveModelBindings ? await context.resolveModelBindings() : undefined;
+  const bindings = !definition.modelConfig && context.resolveModelBindings ? await context.resolveModelBindings(conversationId) : undefined;
   const modelConfig = resolveAgentModelConfig({ definition, hostDefault: (bindings ?? context).defaultModelConfig });
   if (modelConfig.ownerPeerId !== undefined) {
-    const peerRoute = await context.resolvePeerModelRoute?.(modelConfig);
+    const peerRoute = await context.resolvePeerModelRoute?.(modelConfig, conversationId);
     if (peerRoute) {
       if (!sameModelSelection(modelConfig, peerRoute) || !peerRoute.remote) throw new Error('peer_model_route_mismatch');
       return peerRoute;
@@ -68,7 +71,7 @@ export async function resolveExecutionModelRoute(
       throw new Error('peer_model_route_unavailable');
     }
   }
-  const { modelProviderRegistry } = bindings ?? (context.resolveModelBindings ? await context.resolveModelBindings() : context);
+  const { modelProviderRegistry } = bindings ?? (context.resolveModelBindings ? await context.resolveModelBindings(conversationId, modelConfig) : context);
   if (!modelProviderRegistry) throw new Error('model provider registry is not configured');
   return resolveAgentModelRoute(modelProviderRegistry, modelConfig);
 }

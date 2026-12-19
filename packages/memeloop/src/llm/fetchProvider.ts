@@ -44,10 +44,14 @@ export type FetchLLMChatRequest = PortableLlmRequest;
 export type * from './request.js';
 
 function openAIOptions(body: FetchLLMChatRequest, raw: boolean) {
-  const options = body.providerOptions;
-  // The compatible SDK passes raw wire fields through the account namespace.
-  // The OpenAI SDK translates its own camelCase options for both APIs.
-  const namespace = raw ? body.providerId.split('.')[0] : 'openai';
+  let options = body.providerOptions;
+  // The compatible SDK maps reasoningEffort itself and forwards prompt_cache_key verbatim.
+  const account = raw ? body.providerId.split('.')[0].trim() : 'openai';
+  const namespace = account.replace(/[_-]([a-z])/g, match => match[1].toUpperCase());
+  if (account !== namespace && options?.[account]) {
+    const { [account]: legacy, ...other } = options;
+    options = { ...other, [namespace]: { ...legacy, ...other[namespace] } };
+  }
   const field = raw ? 'prompt_cache_key' : 'promptCacheKey';
   const existing = options?.[namespace];
   const key = existing?.[field] ?? resolveConversationCacheKey(body);
@@ -59,7 +63,7 @@ function openAIOptions(body: FetchLLMChatRequest, raw: boolean) {
     [namespace]: {
       ...existing,
       ...(key !== undefined && { [field]: key }),
-      ...(effort && (raw ? { reasoning_effort: effort } : { reasoningEffort: effort, forceReasoning: true })),
+      ...(effort && { reasoningEffort: effort, ...(!raw && { forceReasoning: true }) }),
     },
   };
 }

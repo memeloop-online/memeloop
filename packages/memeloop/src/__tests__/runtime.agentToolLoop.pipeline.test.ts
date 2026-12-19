@@ -159,7 +159,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     });
     expect(toolCalls.value).toBe(1);
     expect(requests).toMatchObject([{ temperature: 0.3 }, { temperature: 0.3 }]);
-    expect(resolvePeer).toHaveBeenCalledWith(original);
+    expect(resolvePeer).toHaveBeenCalledWith(original, conversationId);
     expect(await runtime.sendMessage({ ...request, modelConfig: original })).toEqual(first);
     await expect(runtime.sendMessage(request)).rejects.toThrow();
     expect(resolvePeer).toHaveBeenCalledTimes(1);
@@ -167,7 +167,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     await vi.waitFor(async () => {
       expect((await runtime.getRunStatus(next.runId))?.state).toBe('completed');
     });
-    expect(resolvePeer).toHaveBeenLastCalledWith(selection);
+    expect(resolvePeer).toHaveBeenLastCalledWith(selection, conversationId);
     expect(requests[2]).toMatchObject({ temperature: 0.9 });
     await runtime.dispose();
   });

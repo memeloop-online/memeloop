@@ -4,7 +4,7 @@ import type { PortableLlmRequest } from '../../llm/request.js';
 import { streamLlm } from '../../loopAPI/agent-tool-loop/llmStream.js';
 import { AgentRunFailure, createAgentRunError } from '../../runState.js';
 import type { ILLMProvider } from '../../types.js';
-import { createDeviceModelProvider, createDeviceModelStreamHandler, DEVICE_MODEL_PROTOCOL, listDeviceModelAccounts } from '../deviceModel.js';
+import { createDeviceModelProvider, createDeviceModelStreamHandler, DEVICE_MODEL_PROTOCOL, listDeviceModelAccounts, requestConversationModel } from '../deviceModel.js';
 import { decodeModelRequest, encodeModelRequest } from '../deviceModelWire.js';
 import { createJsonFrameReader, encodeJsonFrames } from '../jsonFrame.js';
 import type { MemeLoopDuplexStream } from '../types.js';
@@ -79,6 +79,67 @@ function owner(provider: ILLMProvider) {
 }
 
 describe('device model protocol', () => {
+  const privateId = `wiki-local-${'a'.repeat(64)}`;
+  const selection = { conversationId: 'wiki', providerId: privateId, modelId: model.modelId };
+
+  it('never advertises or serves scoped providers through ordinary account sharing', async () => {
+    const resolveLocal = vi.fn();
+    const handler = createDeviceModelStreamHandler({
+      isSharedWith: () => true,
+      listAccounts: async () => [{ ...account, providerId: privateId }],
+      resolveLocal,
+    });
+    const directory = streamWith({ operation: 'list' });
+    await handler({ remotePeerId: 'peer', stream: directory.stream });
+    expect(directory.sent).toEqual([[]]);
+    const generic = streamWith({ operation: 'chat', request: { ...request, providerId: privateId } });
+    await expect(handler({ remotePeerId: 'peer', stream: generic.stream })).rejects.toThrow('device_model_unavailable');
+    expect(resolveLocal).not.toHaveBeenCalled();
+  });
+
+  it('preflights just one route, never accepts private fields or substitutes another conversation', async () => {
+    const response = { ...selection, ...model };
+    const stream = streamWith(response);
+    expect(await requestConversationModel({ openStream: async () => stream.stream }, 'owner', selection)).toEqual(model);
+    expect(stream.sent).toEqual([{ operation: 'resolve-conversation', ...selection }]);
+    for (const fields of [{ conversationId: 'other' }, { modelId: 'other' }, { baseUrl: 'private' }, { secretRef: 'private' }]) {
+      const openStream = async () => streamWith({ ...response, ...fields }).stream;
+      await expect(requestConversationModel({ openStream }, 'owner', selection)).rejects.toThrow('device_model_unavailable');
+    }
+  });
+
+  it('requires a pairing, matching conversation cache, run and local route before scoped inference', async () => {
+    const chat = vi.fn(async function*(_input: PortableLlmRequest) {
+      yield finish;
+    });
+    const route = { ...model, providerId: privateId, provider: { name: privateId, chat }, parameters: {} };
+    const resolve = vi.fn(async () => ({ ...route, remote: false }));
+    const listAccounts = vi.fn(async () => []);
+    const handler = createDeviceModelStreamHandler({
+      isSharedWith: () => false,
+      conversation: { isPaired: id => id === 'executor', resolve },
+      listAccounts,
+      resolveLocal: vi.fn(),
+    });
+    const scoped = { ...request, providerId: privateId, conversationId: 'wiki' };
+    const frame = { operation: 'chat-conversation', conversationId: 'wiki', runId: 'run', request: encodeModelRequest(scoped) };
+    const handle = (value: unknown, remotePeerId = 'executor') => handler({ remotePeerId, stream: streamWith(value).stream });
+    await expect(handle(frame, 'unknown')).rejects.toThrow();
+    await expect(handle({ ...frame, runId: '' })).rejects.toThrow();
+    await expect(handle({ ...frame, conversationId: 'other' })).rejects.toThrow();
+    await expect(handle({ ...frame, requestPeerId: 'owner' })).rejects.toThrow();
+    await expect(handle({ ...frame, request: encodeModelRequest({ ...scoped, providerId: 'normal' }) })).rejects.toThrow();
+    expect(resolve).not.toHaveBeenCalled();
+    resolve.mockResolvedValueOnce({ ...route, remote: true });
+    await expect(handle(frame)).rejects.toThrow();
+    await expect(handle({ ...frame, request: encodeModelRequest({ ...scoped, wireModelId: 'wrong' }) })).rejects.toThrow();
+    expect(chat).not.toHaveBeenCalled();
+    await handle(frame);
+    expect(resolve).toHaveBeenLastCalledWith(expect.objectContaining({ ...selection, remotePeerId: 'executor', runId: 'run' }));
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'wiki' }));
+    expect(listAccounts).not.toHaveBeenCalled();
+  });
+
   it('discloses only enabled local route metadata and capabilities, on both sides', async () => {
     const { stream, sent } = streamWith({ operation: 'list' });
     const { handler, resolveLocal } = owner({ name: 'host', chat: vi.fn() });

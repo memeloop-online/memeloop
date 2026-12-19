@@ -39,6 +39,20 @@ afterEach(() => {
 });
 
 describe('shared model directory', () => {
+  it('isolates concurrent conversation bindings for the same public provider and model IDs', async () => {
+    const modelConfig = { providerId: account.providerId, modelId: selection.modelId };
+    const resolveModelBindings = vi.fn(async (conversationId?: string) => {
+      const modelProviderRegistry = new ProviderRegistry();
+      const models = account.models.map(route => ({ ...route, wireModelId: `route-${conversationId}` }));
+      modelProviderRegistry.register({ kind: 'plugin', ownerId: `wiki-${conversationId}` }, { name: account.providerId, chat: vi.fn() }, { models });
+      return { modelProviderRegistry };
+    });
+    const context = { resolveModelBindings } as unknown as AgentFrameworkContext;
+    const routes = await Promise.all(['a', 'b'].map(id => resolveExecutionModelRoute(context, { modelConfig }, id)));
+    expect(resolveModelBindings.mock.calls).toEqual([['a', modelConfig], ['b', modelConfig]]);
+    expect(routes.map(route => route.wireModelId)).toEqual(['route-a', 'route-b']);
+  });
+
   it('shows owners that share with the executor and only explicitly shared local routes to its controller', async () => {
     const host = network([device('mac'), device('win')]);
     const listAccounts = vi.fn(async () => [{ ...account, secretRef: 'private', baseUrl: 'https://private.invalid' }]);
