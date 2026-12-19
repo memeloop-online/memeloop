@@ -19,7 +19,7 @@ it('executes the Wiki owner’s turn over a real pairing without sharing any acc
   const model = { modelId: 'alias', wireModelId: 'gpt-test', apiMode: 'chat-completions' as const };
   const definitionId = 'memeloop:general-assistant';
   const conversationId = 'wiki-conversation';
-  const modelConfig = { ownerPeerId: ownerId.peerId, providerId, modelId: model.modelId };
+  const modelConfig = { ownerPeerId: ownerId.peerId, providerId, modelId: model.modelId, parameters: { reasoningEffort: 'high' as const } };
   const listAccounts = vi.fn(async () => []);
   const resolveLocal = vi.fn();
   const checked: string[] = [];
@@ -105,7 +105,12 @@ it('executes the Wiki owner’s turn over a real pairing without sharing any acc
     expect(status.state, JSON.stringify(status.error)).toBe('completed');
     expect(checked).toEqual([runId]);
     expect(mock.requestBodies).toHaveLength(1);
-    expect(JSON.parse(mock.requestBodies[0])).toMatchObject({ model: 'gpt-test', max_tokens: 321 });
+    expect(JSON.parse(mock.requestBodies[0])).toMatchObject({
+      model: 'gpt-test',
+      max_tokens: 321,
+      reasoning_effort: 'high',
+      prompt_cache_key: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
     const messages = await storage.getFullContentMessagePage(conversationId, { limit: 10, maxBytes: 65536 });
     if (messages.reset) throw new Error('unexpected message reset');
     expect(messages.items.at(-1)?.content).toContain('only from the Wiki');
