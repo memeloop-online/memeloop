@@ -35,7 +35,7 @@ describe('selected MJS workflow capabilities', () => {
     expect(capabilities).toMatchObject({
       inbox: true,
       goal: true,
-      composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal' }],
+      composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal', translations: { 'zh-Hans': { description: expect.stringContaining('暂停') } } }],
       sendModes: [
         { id: 'supplement', delivery: 'supplement' },
         { id: 'queue', delivery: 'queue' },
@@ -137,7 +137,7 @@ describe('selected MJS workflow capabilities', () => {
 
   it('does not execute the workflow to inspect its capabilities and detaches the declaration', async () => {
     const run = vi.fn();
-    const action = { id: 'brief', kind: 'text', label: 'Brief' };
+    const action = { id: 'brief', kind: 'text', label: 'Brief', translations: { fr: { description: 'Consigne' } } };
     const capabilities = { goal: true, composerActions: [action] };
     const script = await loadAgentLoopScript({ kind: 'source', source: 'export default () => 123;' }, {
       ...policy,
@@ -145,9 +145,10 @@ describe('selected MJS workflow capabilities', () => {
     });
     capabilities.goal = false;
     action.label = 'Changed';
+    action.translations.fr.description = 'Changed';
     expect(getLoadedScriptMetadata(script)?.capabilities).toEqual({
       goal: true,
-      composerActions: [{ id: 'brief', kind: 'text', label: 'Brief' }],
+      composerActions: [{ id: 'brief', kind: 'text', label: 'Brief', translations: { fr: { description: 'Consigne' } } }],
     });
     expect(run).not.toHaveBeenCalled();
   });

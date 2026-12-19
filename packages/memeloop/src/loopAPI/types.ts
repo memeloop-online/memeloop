@@ -116,6 +116,8 @@ export interface WorkflowComposerAction {
   readonly fieldLabel?: string;
   readonly description?: string;
   readonly handler?: 'goal';
+  /** BCP 47 locale overrides; omitted fields inherit the base action text. */
+  readonly translations?: Readonly<Record<string, { readonly label?: string; readonly fieldLabel?: string; readonly description?: string }>>;
 }
 
 /** Describes a registered loop type. */
