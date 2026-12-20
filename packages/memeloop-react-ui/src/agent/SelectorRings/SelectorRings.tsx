@@ -3,7 +3,7 @@ import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
 import { Box, ButtonBase, IconButton, Popover } from '@mui/material';
 import React, { Children, createContext, type ReactNode, useEffect, useId, useState } from 'react';
 import { DataStream } from './DataStream.js';
-import { type PickerGeometry, pickerGeometry } from './geometry.js';
+import { compactPickerWidth, type PickerGeometry, pickerGeometry } from './geometry.js';
 
 export const RingLayoutContext = createContext<'summary' | { layout: PickerGeometry; column: number } | null>(null);
 
@@ -46,7 +46,10 @@ function PickerPanel({ stages, onClose, closeLabel }: { stages: ReactNode[]; onC
         size='small'
         data-testid='agent-selector-done'
         aria-label={closeLabel}
-        sx={{ position: 'absolute', right: 1, top: 13 }}
+        sx={{
+          position: 'absolute',
+          ...(layout.compact ? { right: '2px', top: 6, width: 44, height: 44 } : { right: 1, top: 13 }),
+        }}
         onClick={onClose}
       >
         <CloseRoundedIcon fontSize='small' />
@@ -98,6 +101,11 @@ export function SelectorRings({ children, disabled, labels }: SelectorRingsProps
           '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' },
           '&.Mui-disabled': { opacity: 0.6 },
           '& > span + span': { borderLeft: 1, borderColor: 'divider' },
+          [`@media (max-width: ${compactPickerWidth}px)`]: {
+            height: 44,
+            // Keep the leading (model) label readable without letting long IDs crowd out the other stages.
+            '& > span:first-of-type:not(:only-of-type)': { flexShrink: 0, maxWidth: '42%' },
+          },
         }}
       >
         <RingLayoutContext.Provider value='summary'>{stages}</RingLayoutContext.Provider>

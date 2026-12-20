@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ComposerSelector, type ComposerSelectorProps } from './ComposerSelector.js';
 import { arcGeometry, pickerGeometry } from './SelectorRings/geometry.js';
 import { SelectorRings } from './SelectorRings/SelectorRings.js';
@@ -25,6 +25,46 @@ function selector(overrides: Partial<ComposerSelectorProps<string>>) {
 }
 
 describe('ComposerSelector', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['object', 'callback'])('widens compact ring suggestions without losing %s slot props', async kind => {
+    vi.stubGlobal('innerWidth', 392);
+    const popper = { className: 'custom-popper', style: { borderRadius: 3 }, sx: { paddingTop: '2px' } };
+    const slotProps: ComposerSelectorProps<string>['slotProps'] = {
+      popper: kind === 'object' ? popper : state => ({ ...popper, title: state.size, sx: [popper.sx, { paddingLeft: '4px' }] }),
+      listbox: { className: 'custom-list' },
+    };
+    render(<SelectorRings>{selector({ slotProps, options: ['alpha', 'long-name'.repeat(20)] })}</SelectorRings>);
+    fireEvent.click(screen.getByTestId('agent-selector-trigger'));
+    const close = getComputedStyle(screen.getByTestId('agent-selector-done'));
+    expect([close.width, close.height]).toEqual(['44px', '44px']);
+    fireEvent.focus(screen.getByRole('combobox'));
+    const option = await screen.findByText('long-name'.repeat(20), { selector: '.custom-list li' });
+    const popup = option.closest<HTMLElement>('.custom-popper')!;
+    const style = getComputedStyle(popup);
+    expect(style.minWidth).toBe('min(15rem, 94vw)');
+    expect(style.maxWidth).toBe('94vw');
+    expect(style.borderRadius).toBe('3px');
+    expect(style.paddingTop).toBe('2px');
+    expect(getComputedStyle(option).overflowWrap).toBe('anywhere');
+    if (kind === 'callback') {
+      expect(popup.title).toBe('small');
+      expect(style.paddingLeft).toBe('4px');
+    }
+  });
+
+  it('keeps the desktop ring popup sized to its field', async () => {
+    vi.stubGlobal('innerWidth', 1184);
+    render(<SelectorRings>{selector({ slotProps: { popper: { className: 'desktop-popper' } } })}</SelectorRings>);
+    fireEvent.click(screen.getByTestId('agent-selector-trigger'));
+    expect(getComputedStyle(screen.getByTestId('agent-selector-done')).width).not.toBe('44px');
+    fireEvent.focus(screen.getByRole('combobox'));
+    const popup = (await screen.findByText('alpha', { selector: '.desktop-popper li' })).closest('.desktop-popper')!;
+    expect(getComputedStyle(popup).minWidth).not.toBe('min(15rem, 94vw)');
+  });
+
   it('localizes the standalone autocomplete controls and status messages', () => {
     const onChoose = vi.fn();
     const view = render(selector({ onChoose }));
@@ -40,9 +80,7 @@ describe('ComposerSelector', () => {
   });
 
   it('renders the summary, dialog and wheel statuses with injected labels', () => {
-    const rings = (loading: boolean) => (
-      <SelectorRings labels={labels}>{selector({ value: null, options: [], loading, emptyLabel: 'Unbound' })}</SelectorRings>
-    );
+    const rings = (loading: boolean) => <SelectorRings labels={labels}>{selector({ value: null, options: [], loading, emptyLabel: 'Unbound' })}</SelectorRings>;
     const view = render(rings(true));
     fireEvent.click(screen.getByRole('button', { name: 'Unbound' }));
     const dialog = within(screen.getByRole('dialog', { name: labels.selectorRings }));
@@ -73,11 +111,14 @@ describe('ComposerSelector', () => {
     expect(onChoose).toHaveBeenCalledTimes(1);
   });
 
-  it.each([[3, 1184, 703], [4, 320, 550], [5, 960, 720]])('keeps %i arcs independent at %ix%i', (count, width, height) => {
+  it.each([[3, 1184, 703], [4, 320, 550], [4, 392, 507], [5, 320, 550], [5, 960, 720]])('keeps %i arcs independent at %ix%i', (count, width, height) => {
     const layout = pickerGeometry(count, width, height);
     expect(layout.width).toBeLessThanOrEqual(width - 32);
     expect(layout.height).toBeLessThanOrEqual(height - 140);
     const arcs = Array.from({ length: count }, (_, index) => arcGeometry(layout, index));
+    const last = arcs[count - 1];
+    if (width <= 600) expect(layout.width - last.fieldLeft - last.fieldWidth).toBeCloseTo(48);
+    else expect(last.fieldLeft + last.fieldWidth / 2).toBeCloseTo(layout.lastX);
     arcs.forEach((arc, index) => {
       for (let slot = -arc.slots; slot <= arc.slots; slot++) {
         const { x, y } = arc.point(slot * arc.stride);
