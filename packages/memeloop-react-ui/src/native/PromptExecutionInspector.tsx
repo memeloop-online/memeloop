@@ -5,6 +5,7 @@ import {
   buildPromptInspectionFlat,
   buildPromptInspectionTree,
   defaultPromptExecutionInspectorLabels,
+  promptEntryLabel,
   type PromptExecutionInspectorLabels,
   type PromptExecutionInspectorProps,
   type PromptInspectionNode,
@@ -30,23 +31,27 @@ function TreeBranch({ node, labels, onEntry, onFieldSelect }: {
         }}
         style={{ padding: 12, marginVertical: 4, borderWidth: 1, borderRadius: 8, borderColor: colors.outline }}
       >
-        <Text style={{ color: colors.onSurface }}>{labels.role(node.entry.role)} · {labels.source(node.entry.source)}</Text>
+        <Text style={{ color: colors.onSurface }}>{promptEntryLabel(node.entry, labels)}</Text>
         <Text style={{ color: colors.onSurface }}>{node.entry.preview || labels.empty}</Text>
       </Pressable>
     );
   }
   return (
     <View style={{ paddingLeft: 12, borderLeftWidth: 1, borderColor: colors.outline }}>
-      <Pressable
-        accessibilityRole='button'
-        accessibilityState={{ expanded }}
-        onPress={() => {
-          setExpanded(!expanded);
-        }}
-        style={{ paddingVertical: 10 }}
-      >
-        <Text style={{ color: colors.onSurface }}>{expanded ? '▾ ' : '▸ '}{node.source ? labels.source(node.source) : node.caption}</Text>
-      </Pressable>
+      {node.children.length
+        ? (
+          <Pressable
+            accessibilityRole='button'
+            accessibilityState={{ expanded }}
+            onPress={() => {
+              setExpanded(!expanded);
+            }}
+            style={{ paddingVertical: 10 }}
+          >
+            <Text style={{ color: colors.onSurface }}>{expanded ? '▾ ' : '▸ '}{node.source ? labels.source(node.source) : node.caption}</Text>
+          </Pressable>
+        )
+        : <Text style={{ color: colors.onSurface }}>{node.caption}</Text>}
       {node.fieldPaths?.length && onFieldSelect
         ? (
           <Pressable

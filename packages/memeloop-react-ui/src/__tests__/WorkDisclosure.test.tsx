@@ -53,6 +53,14 @@ beforeAll(() => {
 afterAll(() => vi.unstubAllGlobals());
 
 describe('work disclosure', () => {
+  it('keeps a workflow reminder and the preliminary reply inside the work for that turn', () => {
+    const review = message('review', 'agent', 'Check the sources.', { metadata: { workflowInput: 'research.verify@1' } });
+    const result = tree([user, process, review, final]);
+    expect(result.map(node => node.kind)).toEqual(['message', 'work', 'message']);
+    expect(result[1]).toMatchObject({ steps: 2, children: [{ row: { message: process } }, { row: { message: review } }] });
+    expect(result[2]).toMatchObject({ row: { message: final } });
+  });
+
   it('folds process through the last tool, keeping all trailing summaries visible', () => {
     const result = tree([...messages, message('final2', 'assistant', 'More conclusions')]);
     expect(result.map(node => node.kind)).toEqual(['message', 'work', 'message', 'message']);

@@ -17,6 +17,7 @@ const DISPLAY_METADATA_KEYS = [
   'agentId',
   'agentRunError',
   'conversationInbox',
+  'workflowInput',
   'askQuestionAnswered',
   'file',
   'displayTruncation',

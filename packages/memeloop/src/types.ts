@@ -1,6 +1,7 @@
 import type { ConversationInbox } from './agent-management/conversationInbox.js';
 import type { ConversationTitleGenerator } from './agent-management/conversationTitle.js';
 import type { GoalToolHost } from './agent-management/goal.js';
+import type { SentModelRequest } from './agent-management/PromptPreviewAuditSessionStore.js';
 import type { AgentProfileRegistry } from './agent/agentProfileRegistry.js';
 import type { AgentDefinition, AgentModelConfig } from './agent/types.js';
 import type { ChatMessage, ContextCompactionProgress } from './conversation/index.js';
@@ -20,7 +21,7 @@ import type { PortableLlmStreamPart } from './llm/response.js';
 import type { HookExecutionRegistry } from './loopAPI/hooks/types.js';
 import type { LoopRegistry } from './loopAPI/registry.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, LoopCheckpointScope } from './loopAPI/types.js';
-import type { LoopProfile, LoopScriptCapabilities, LoopScriptCheckpointStore, WorkflowSettings } from './loopAPI/types.js';
+import type { LoopProfile, LoopScriptCapabilities, LoopScriptCheckpointStore, WorkflowHookHandler, WorkflowSettings } from './loopAPI/types.js';
 import type { ControlStore } from './orchestration/controlStore.js';
 import type { CheckpointStore } from './storage/sessionStorage.js';
 import type { ToolApprovalBroker } from './tools/approval.js';
@@ -80,6 +81,8 @@ export interface ToolInvocationContext {
 export interface ConversationTool {
   name: string;
   description: string;
+  /** Optional workspace reference material. The host controls its role and placement. */
+  guide?: string;
   /** Portable JSON Schema for the arguments object. */
   parameters: Record<string, unknown>;
   execute(parameters: Record<string, unknown>, invocation: ToolInvocationContext): Promise<unknown>;
@@ -288,6 +291,13 @@ export interface AgentFrameworkContext {
   loopRegistry?: LoopRegistry;
   /** Capabilities of the admitted workflow executing this invocation; shared by inbox projection and model tools. */
   workflowCapabilities?: LoopScriptCapabilities;
+  /** Bind live contributions from this conversation's host once per turn. */
+  resolveWorkflowHookHandlers?: (scope: {
+    conversationId: string;
+    runId?: string;
+    points: readonly string[];
+    signal?: AbortSignal;
+  }) => Promise<readonly WorkflowHookHandler[]>;
   getWorkflowSettings?: (profile: LoopProfile) => WorkflowSettings | Promise<WorkflowSettings>;
   resolveSmallModelRoute?: () => Promise<ResolvedAgentModelRoute>;
   workflowKnowledge?: {
@@ -334,6 +344,8 @@ export interface AgentFrameworkContext {
 
   /** AgentToolLoop ReAct behavior, migrated from the TidGi-Desktop agentToolLoop integration. */
   agentToolLoop?: AgentToolLoopOptions;
+  /** Trusted executor audit sink. Called only for a model dispatch, never when rendering a preview. */
+  onModelRequest?: (input: SentModelRequest) => void;
   /**
    * Host-injected runner used by `createMemeLoopRuntime` after a user sends a message.
    */

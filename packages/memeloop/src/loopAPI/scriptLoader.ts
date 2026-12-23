@@ -28,6 +28,7 @@ import type {
   ScriptLoadGate,
 } from './types.js';
 import { isLoopScriptCapabilities, snapshotWorkflowCapabilities } from './workflowCapabilities.js';
+import type { WorkflowContributionPoints } from './workflowHooks.js';
 
 export type AgentLoopScriptReference = string | LoopProfileScriptReference;
 
@@ -183,6 +184,11 @@ function readExportedCapabilities(moduleExports: unknown): LoopScriptCapabilitie
 // Host-resolved specifiers have no admitted source digest. Keep their UI/runner
 // declarations separate from the trust and checkpoint metadata on source scripts.
 const specifierCapabilities = new WeakMap<LoadedScriptFunction, LoopScriptCapabilities>();
+const workflowPoints = new WeakMap<LoadedScriptFunction, WorkflowContributionPoints>();
+
+export function getWorkflowContributionPoints(script: LoadedScriptFunction): WorkflowContributionPoints | undefined {
+  return workflowPoints.get(script);
+}
 
 export function getLoadedScriptCapabilities(script: unknown): LoopScriptCapabilities | undefined {
   if (!isLoadedScriptFunction(script)) return undefined;
@@ -500,8 +506,12 @@ export async function loadAgentLoopScript<TScript>(
 
   const checkpoint = readExportedCheckpointDeclaration(moduleExports);
   const capabilities = readExportedCapabilities(moduleExports);
+  const points = isModuleExports(moduleExports) ? Reflect.get(moduleExports, 'contributionPoints') as WorkflowContributionPoints | undefined : undefined;
+  // A re-exported function can belong to multiple modules with distinct declarations.
+  const workflow = points === undefined ? exportedScript : exportedScript.bind(undefined);
+  if (points !== undefined) workflowPoints.set(workflow, structuredClone(points));
   if (metadata) {
-    attachLoadedScriptMetadata(exportedScript, {
+    attachLoadedScriptMetadata(workflow, {
       ...metadata,
       ...(checkpoint ? { checkpoint } : {}),
       ...(capabilities ? { capabilities } : {}),
@@ -509,10 +519,10 @@ export async function loadAgentLoopScript<TScript>(
   } else if (capabilities || getLoadedScriptMetadata(exportedScript)) {
     // Different specifiers can re-export the same function with unrelated
     // declarations. Never annotate that shared implementation or reuse its trust.
-    const boundScript = exportedScript.bind(undefined);
+    const boundScript = workflow === exportedScript ? exportedScript.bind(undefined) : workflow;
     if (capabilities) specifierCapabilities.set(boundScript, capabilities);
     return boundScript as TScript;
   }
 
-  return exportedScript as TScript;
+  return workflow as TScript;
 }

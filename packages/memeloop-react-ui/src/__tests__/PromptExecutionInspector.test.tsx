@@ -4,7 +4,7 @@ import type { PortableLlmMessage, PromptPreviewAuditDetailChunk, PromptPreviewAu
 import { PromptPreviewAuditSessionStore } from 'memeloop';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { buildPromptInspectionTree, type PromptInspectionNode } from '../agent/promptInspection.js';
+import { buildPromptInspectionTree, defaultPromptExecutionInspectorLabels, promptEntryLabel, type PromptInspectionNode } from '../agent/promptInspection.js';
 import { PromptExecutionInspector } from '../agent/prompts/PromptExecutionInspector.js';
 
 const roles = ['system', 'user', 'assistant', 'tool', 'assistant', 'user'] as const;
@@ -33,6 +33,45 @@ const chunk = (): PromptPreviewAuditDetailChunk => ({
 });
 
 describe('single-request prompt inspection', () => {
+  it('shows inline siblings under the emitting node and keeps just one ordered copy of each message', () => {
+    const first: PromptPreviewAuditEntrySummary = {
+      ...entries[0],
+      promptPath: [{ id: 'root', fieldPaths: [] }],
+      inlineSources: [
+        { id: 'one', depth: 1, caption: 'First source', fieldPaths: ['plugins', 'one'] },
+        { id: 'nested', depth: 2, caption: 'Nested source' },
+        { id: 'two', depth: 1, caption: 'Second source', fieldPaths: [] },
+      ],
+      omittedInlineSources: 3,
+    };
+    const items = [first, ...entries.slice(1)];
+    const children = buildPromptInspectionTree(items)[0].children[0].children;
+    expect(children.map(node => node.caption ?? node.entry?.entryId)).toEqual(['entry-0', 'First source', 'Second source', '… +3']);
+    expect(children[1].children.map(node => node.caption)).toEqual(['Nested source']);
+    const select = vi.fn();
+    render(
+      <PromptExecutionInspector
+        audit={{ ...audit, initialPage: { ...audit.initialPage, items } }}
+        controller={{ getAuditPage: vi.fn(), getAuditDetail: vi.fn() }}
+        onFieldSelect={select}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Edit source' }));
+    expect(select).toHaveBeenCalledWith(['plugins', 'one']);
+    expect(screen.getByText('… +3')).toBeVisible();
+    const order = () => screen.getAllByTestId('prompt-preview-entry').map(button => button.textContent);
+    expect(order()).toEqual(entries.map(entry => entry.preview));
+    fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+    expect(order()).toEqual(entries.map(entry => entry.preview));
+    expect(screen.queryByText('Second source')).not.toBeInTheDocument();
+  });
+
+  it('identifies a quoted guide by source instead of attributing it to the viewer', () => {
+    const reference = { ...entries[0], role: 'user' as const, promptPath: [{ id: 'guide', caption: 'Wiki' }] };
+    expect(promptEntryLabel(reference, defaultPromptExecutionInspectorLabels)).toBe('Instructions · Wiki');
+    expect(promptEntryLabel(entries[1], defaultPromptExecutionInspectorLabels)).toBe('user · Conversation');
+  });
+
   it('keeps both views and request details bounded for a tool-heavy context', async () => {
     const store = new PromptPreviewAuditSessionStore({ createSessionId: () => 'sampled', createRevision: () => 'revision' });
     const toolOutput = ' search'.repeat(500);

@@ -387,6 +387,8 @@ export interface AgentConversationClient {
 
 /** Exact host request for preparing one retained prompt-preview audit session. */
 export interface PromptPreviewPrepareRequest {
+  /** Omit for a live preview. A historical request never includes a draft. */
+  source?: 'last-request';
   /** Caller-generated cancellation/idempotency scope for the in-flight preparation. */
   requestId: string;
   conversationId: string;
@@ -428,6 +430,9 @@ export const MAX_PROMPT_PREVIEW_AUDIT_DETAIL_CHUNK_BYTES = 256 * 1_024;
 export const MAX_PROMPT_PREVIEW_GENERATED_RESULT_BYTES = 256 * 1_024;
 /** Maximum UTF-16 code units retained in one untrusted audit summary preview. */
 export const MAX_PROMPT_PREVIEW_AUDIT_ENTRY_PREVIEW_CODE_UNITS = 512;
+/** Inline provenance is a bounded prefix, not one copy of each full ancestry. */
+export const MAX_PROMPT_PREVIEW_INLINE_SOURCES = 32;
+export const MAX_PROMPT_PREVIEW_INLINE_BYTES = 2 * 1_024;
 
 export type PromptPreviewAuditEntrySource =
   | 'system'
@@ -448,6 +453,9 @@ export interface PromptPreviewPromptPathNode {
 export interface PromptPreviewEntryProvenance {
   source: PromptPreviewAuditEntrySource;
   promptPath?: PromptPreviewPromptPathNode[];
+  /** Inline contributors in template order. Depth 1 is a child of the emitting node. */
+  inlineSources?: (PromptPreviewPromptPathNode & { depth: number })[];
+  omittedInlineSources?: number;
   messageId?: string;
 }
 
@@ -755,6 +763,8 @@ export interface PromptPreviewDialogState {
   loading: boolean;
   progress: number;
   currentStep: PromptPreviewStepCode;
+  /** True only when the executor confirmed that its in-memory snapshot has expired or is missing. */
+  lastRequestUnavailable?: boolean;
   /** Optional bounded untrusted detail associated with currentStep. */
   currentStepDisplay: string | null;
   currentPlugin: string | null;

@@ -37,7 +37,7 @@ import {
 import { createDeviceModelStreamHandler, listExecutionModelAccounts, resolvePeerModelRoute } from 'memeloop/device-network';
 import { parseBoundedIntegerOption } from './cliOptionParsing.js';
 import { getDefaultConfigPath, loadConfig } from './config.js';
-import { createDaemonAgentRpcHandler } from './deviceNetwork/daemonAgentRpc.js';
+import { createDaemonAgentRpcHandler, createDaemonPromptInspection } from './deviceNetwork/daemonAgentRpc.js';
 import { startDaemonPairing } from './deviceNetwork/daemonPairing.js';
 import {
   CliCloudConnection,
@@ -482,6 +482,7 @@ program
           sendRpc: (peerId, method, parameters, options) => deviceNetwork.sendRpc(peerId, method, parameters, options),
         })
         : undefined;
+      const inspection = createDaemonPromptInspection(workerMode.mode, () => nodeRuntime.context);
       const nodeRuntime = await createNodeRuntime({
         config,
         dataDir: dataDirectory,
@@ -490,6 +491,7 @@ program
         wikiBasePath,
         localNodeId: identity.peerId,
         trustClass,
+        onModelRequest: inspection?.capture,
         plugins: {
           enabled: workerMode.enableOrdinaryPlugins,
           projectRoot: process.cwd(),
@@ -641,6 +643,7 @@ program
         },
       });
       daemonStorage.onConversationInactive = id => {
+        inspection?.forget(id);
         scheduledTaskCoordinator.cancelConversation(id);
         void nodeRuntime.runtime.cancelAgent(id).catch((error: unknown) => {
           console.warn('[memeloop-cli] stop conversation:', getErrorMessage(error));
@@ -729,6 +732,7 @@ program
         rpcHandler: createDaemonAgentRpcHandler(nodeRuntime.context, authorizer, {
           runtime: nodeRuntime.runtime,
           storage: rpcStorage,
+          promptPreview: inspection?.promptPreview,
           scheduledTaskHandler,
           getAgentDefinitions: () => nodeRuntime.agentDefinitions,
           listExecutionModels: (remotePeerId, signal) => listExecutionModelAccounts(deviceNetwork, remotePeerId, localModelSharing, signal),
@@ -832,7 +836,11 @@ program
             })
           );
         }
-        await nodeRuntime.stop();
+        try {
+          await nodeRuntime.stop();
+        } finally {
+          inspection?.dispose();
+        }
         await deviceNetwork.stop();
         await configuredControlStore?.close();
         process.exit(0);

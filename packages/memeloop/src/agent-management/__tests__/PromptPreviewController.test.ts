@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { PromptPreviewAuditError } from '../PromptPreviewAudit.js';
-import { PromptPreviewController } from '../PromptPreviewController.js';
+import { createDevicePromptPreviewEndpoint, PromptPreviewController } from '../PromptPreviewController.js';
 import type {
   PromptPreviewAuditDetailChunk,
   PromptPreviewAuditDetailRequest,
@@ -84,6 +84,47 @@ function prepare(execution = preparedExecution()) {
 }
 
 describe('PromptPreviewController', () => {
+  it('pins inspection to the executor that prepared it, even after a target change', async () => {
+    const rpc = {
+      preparePromptPreviewExecutionModelRequest: prepare(preparedExecution('remote.session')),
+      getPromptPreviewAuditPage: vi.fn(async (input: PromptPreviewAuditPageRequest) => pageFor(input)),
+      getPromptPreviewAuditDetail: vi.fn(async (input: PromptPreviewAuditDetailRequest) => detailFor(input)),
+      releasePromptPreviewAuditSession: vi.fn(async () => ({ released: true as const })),
+    };
+    const endpoint = createDevicePromptPreviewEndpoint(rpc, 'chat', () => 'request-remote');
+    const local = client();
+    let useRemote = true;
+    const controller = new PromptPreviewController({
+      previewClient: local,
+      prepareExecutionModelRequest: prepare(),
+      resolveExecutor: async () => useRemote ? endpoint : undefined,
+    });
+    const config = { prompts: [], plugins: [] };
+    await controller.generate(config, 'chat', 'unsent', 'last-request');
+    expect(rpc.preparePromptPreviewExecutionModelRequest).toHaveBeenCalledWith({
+      conversationId: 'chat',
+      requestId: 'request-remote',
+      source: 'last-request',
+    }, { signal: expect.any(AbortSignal) });
+    useRemote = false;
+    const handle = { sessionId: 'remote.session', expectedRevision: 'revision.1' };
+    const detail = { ...handle, target: { kind: 'request' as const }, maxBytes: 1024 };
+    await controller.getAuditDetail(detail);
+    expect(rpc.getPromptPreviewAuditDetail).toHaveBeenCalledWith({ ...detail, conversationId: 'chat' }, expect.anything());
+    expect(local.getAuditDetail).not.toHaveBeenCalled();
+    await controller.generate(config, 'chat');
+    expect(rpc.releasePromptPreviewAuditSession).toHaveBeenCalledWith({ ...handle, conversationId: 'chat' });
+    controller.close();
+    expect(local.releaseAuditSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an unsent draft out of the last dispatched request', async () => {
+    const prepareExecutionModelRequest = prepare();
+    const controller = new PromptPreviewController({ previewClient: client(), prepareExecutionModelRequest });
+    await controller.generate({ prompts: [], plugins: [] }, 'chat', 'draft', 'last-request');
+    expect(prepareExecutionModelRequest).toHaveBeenCalledWith('chat', expect.anything(), { source: 'last-request', signal: expect.any(AbortSignal) });
+  });
+
   it('transfers only an opaque bounded audit descriptor, never exact messages or model request', async () => {
     const execution = preparedExecution();
     const previewClient = client();

@@ -125,6 +125,25 @@ beforeEach(() => {
 });
 
 describe('Native attachment composer', () => {
+  it('lets a header action inspect unsent text only for the active conversation', () => {
+    const inspect = vi.fn<(text: string) => void>();
+    const view = (conversationId: string) => (
+      <NativeAgentChatView
+        adapter={adapter(conversationId)}
+        headerActions={({ draftText }) => <button onClick={() => inspect(draftText)}>Preview</button>}
+        resolveErrorPresentation={() => null}
+        genericErrorPresentation={genericErrorPresentation}
+      />
+    );
+    const { rerender } = render(view('first'));
+    act(() => capture.gifted?.onInputTextChanged?.('  unsent  '));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(inspect).toHaveBeenLastCalledWith('  unsent  ');
+    rerender(view('second'));
+    fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    expect(inspect).toHaveBeenLastCalledWith('');
+  });
+
   it('keeps selectors in the toolbar alongside attachments and blocks changes while busy', async () => {
     const chat = adapter();
     const pickAttachment = vi.fn().mockResolvedValue(file('draft.png'));
@@ -191,7 +210,9 @@ describe('Native attachment composer', () => {
     expect(capture.gifted?.text).toBe('');
     act(() => capture.gifted?.onInputTextChanged?.('again'));
     fireEvent.click(screen.getByRole('button', { name: 'Later' }));
-    await waitFor(() => { expect(capture.gifted?.text).toBe(''); });
+    await waitFor(() => {
+      expect(capture.gifted?.text).toBe('');
+    });
     expect(chat.sendMessage).toHaveBeenLastCalledWith({ text: 'again', sendMode: 'next' });
     expect(chat.cancel).toHaveBeenCalledTimes(1);
   });
@@ -201,7 +222,15 @@ describe('Native attachment composer', () => {
     const releaseAttachment = vi.fn().mockResolvedValue(undefined);
     const continueConversation = vi.fn().mockResolvedValue(undefined);
     const chat = { ...adapter(), canContinue: true, continueConversation };
-    render(<NativeAgentChatView adapter={chat} pickAttachment={vi.fn().mockResolvedValue(attachment)} releaseAttachment={releaseAttachment} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />);
+    render(
+      <NativeAgentChatView
+        adapter={chat}
+        pickAttachment={vi.fn().mockResolvedValue(attachment)}
+        releaseAttachment={releaseAttachment}
+        resolveErrorPresentation={() => null}
+        genericErrorPresentation={genericErrorPresentation}
+      />,
+    );
     const action = screen.getByRole('button', { name: 'Continue generating' });
     fireEvent.click(screen.getByRole('button', { name: 'Add image' }));
     await waitFor(() => {

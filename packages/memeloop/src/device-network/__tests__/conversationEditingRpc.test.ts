@@ -318,6 +318,12 @@ describe('portable conversation editing over serialized transport', () => {
     expect(JSON.parse(new TextDecoder().decode(chunk.canonicalUtf8))).toEqual({ role: 'user', content: '历史问题 🚀' });
     await expect(caller.getPromptPreviewAuditPage({ ...pageRequest, conversationId: 'other' })).rejects.toThrow('resource_not_found');
     expect(prepare).toHaveBeenCalledTimes(1);
+    const previous = { conversationId: 'main', requestId: 'previous-request', source: 'last-request' as const };
+    const captured = await caller.preparePromptPreviewExecutionModelRequest(previous);
+    expect(prepare).toHaveBeenLastCalledWith(previous);
+    await expect(caller.preparePromptPreviewExecutionModelRequest({ ...previous, inputText: 'pending draft' })).rejects.toThrow();
+    expect(prepare).toHaveBeenCalledTimes(2);
+    await caller.releasePromptPreviewAuditSession({ conversationId: 'main', sessionId: captured.sessionId, expectedRevision: captured.revision });
     await caller.cancelPromptPreview({ conversationId: 'main', requestId: 'cancel-preview-request' });
     expect(cancel).toHaveBeenCalledWith({ conversationId: 'main', requestId: 'cancel-preview-request' });
     await caller.releasePromptPreviewAuditSession({

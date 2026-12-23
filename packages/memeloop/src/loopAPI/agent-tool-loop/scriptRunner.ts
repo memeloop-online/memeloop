@@ -1,6 +1,7 @@
-import { getLoadedScriptCapabilities, getLoadedScriptCheckpointBinding } from '../scriptLoader.js';
+import { getLoadedScriptCapabilities, getLoadedScriptCheckpointBinding, getWorkflowContributionPoints } from '../scriptLoader.js';
 import type { AgentLoopGenerator, AgentLoopInput } from '../types.js';
 import type { AgentToolLoopContext, AgentToolLoopScript } from './contracts.js';
+import { defaultContributionPoints, defaultWorkflowScript } from './defaultWorkflow.js';
 import { runWorkflow } from './directRunner.js';
 import { loadAgentToolLoopScript } from './scriptLoader.js';
 
@@ -86,5 +87,6 @@ export async function* runAgentToolLoopScript(
     input.runId,
   );
   if (checkpointBinding) context.runtime?.bindScriptCheckpoint?.(checkpointBinding);
-  yield* runWorkflow(script, input, context);
+  const points = script === defaultWorkflowScript ? defaultContributionPoints : getWorkflowContributionPoints(script);
+  yield* runWorkflow(script, input, context, points);
 }

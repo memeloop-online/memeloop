@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { getAuthPath, setInputSecret } from '../auth/authStore.js';
-import { getCloudAccessTokenSecretId, getDefaultConfigPath, loadConfig, normalizeAgentDefinition, saveConfig } from '../config.js';
+import { getCloudAccessTokenSecretId, getDefaultConfigPath, loadConfig, type NodeConfig, normalizeAgentDefinition, resolveAgentPrompts, saveConfig } from '../config.js';
 
 describe('config', () => {
   const tmpDirs: string[] = [];
@@ -31,9 +31,10 @@ describe('config', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-config-'));
     tmpDirs.push(dir);
     const p = path.join(dir, 'memeloop-cli.yaml');
-    const data = {
+    const data: NodeConfig = {
       name: 'node-a',
       cloudUrl: 'https://cloud.example.com',
+      agents: [{ id: 'empty', systemPrompt: 'Old instructions', agentFrameworkConfig: { prompts: [] } }],
       providers: [{
         providerId: 'x',
         providerType: 'openai',
@@ -45,6 +46,10 @@ describe('config', () => {
     const loaded = loadConfig(p);
     expect(loaded.name).toBe('node-a');
     expect(loaded.cloudUrl).toBe('https://cloud.example.com');
+    expect(normalizeAgentDefinition(loaded.agents![0])).toMatchObject({
+      systemPrompt: '',
+      agentFrameworkConfig: { prompts: [], plugins: [] },
+    });
     if (process.platform !== 'win32') {
       expect(fs.statSync(p).mode & 0o777).toBe(0o600);
     }
@@ -71,6 +76,36 @@ describe('config', () => {
       agentFrameworkConfig: undefined,
       version: '1',
     });
+  });
+
+  it('imports legacy instructions only when the YAML template is missing', () => {
+    const legacy = { id: 'custom', systemPrompt: 'Legacy instructions' };
+    const plugins = [{ id: 'replacement', toolId: 'fullReplacement' }];
+    expect(normalizeAgentDefinition({ ...legacy, agentFrameworkConfig: { plugins } }).agentFrameworkConfig).toEqual({
+      plugins,
+      prompts: [{ id: 'system', role: 'system', text: legacy.systemPrompt }],
+    });
+    const prompts = [
+      { id: 'active', role: 'system' as const, text: 'Edited', children: [{ id: 'inline', text: ' instructions' }] },
+      { id: 'disabled', role: 'system' as const, text: 'Not active', enabled: false },
+      { id: 'reference', role: 'user' as const, text: 'Not a system message' },
+    ];
+    expect(normalizeAgentDefinition({ ...legacy, agentFrameworkConfig: { prompts } })).toMatchObject({
+      systemPrompt: 'Edited instructions',
+      agentFrameworkConfig: { prompts, plugins: [] },
+    });
+  });
+
+  it('does not duplicate seeded memory or re-enable a disabled project memory node', () => {
+    const systemPrompt = 'Instructions\n\n--- Project Memory ---\nNote';
+    expect(resolveAgentPrompts({ systemPrompt }, 'Note').agentFrameworkConfig?.prompts).toEqual([
+      { id: 'system', role: 'system', text: systemPrompt },
+    ]);
+    const prompts = [
+      { id: 'system', role: 'system' as const, text: 'Instructions' },
+      { id: 'cli:project-memory', role: 'system' as const, text: 'Saved note', enabled: false },
+    ];
+    expect(resolveAgentPrompts({ agentFrameworkConfig: { prompts } }, 'Note').agentFrameworkConfig?.prompts).toEqual(prompts);
   });
 
   it('rejects inline provider apiKey instead of silently migrating secrets', () => {

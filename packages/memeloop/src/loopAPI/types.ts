@@ -11,6 +11,9 @@ import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import type { AgentOrchestrationClient, ScriptDeploymentClientConfig } from '../orchestration/index.js';
 import type { ScriptTrustClass } from '../orchestration/scripts/scriptAdmission.js';
 import type { AgentFrameworkConfig } from '../promptUtilities/types.js';
+
+export type { WorkflowContributionPoints, WorkflowHookDiagnostic, WorkflowHookHandler, WorkflowHooks } from './workflowHooks.js';
+
 // ─── Loop Input ────────────────────────────────────────────────────────
 
 /** User-root payload waiting for the local event store to allocate causal identity. */

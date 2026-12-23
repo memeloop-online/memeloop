@@ -5,6 +5,7 @@ import type { AgentFrameworkContext } from '../../types.js';
 import type { AgentStopData } from '../hooks/types.js';
 import type { AgentLoopScriptReference } from '../scriptLoader.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, LoopProfile, WorkflowSettings } from '../types.js';
+import type { WorkflowHooks } from '../workflowHooks.js';
 import type { ToolProgressGuardState } from './toolProgressGuard.js';
 import type { WorkflowCompactionPolicy } from './workflowCompaction.js';
 
@@ -46,11 +47,18 @@ export interface AgentToolLoopTurnStartResult {
 export interface AgentToolLoopIterationResult {
   action: 'continue' | 'stop';
   reason?: AgentStopData['reason'];
+  /** Only a model's concluding response is eligible for a workflow review. */
+  finalMessageId?: string;
 }
 
 export type AgentToolLoopIterationGenerator = AsyncGenerator<AgentLoopStep, AgentToolLoopIterationResult, void>;
 
 export interface AgentToolLoopScriptContext {
+  hooks: WorkflowHooks;
+  /** Tool outcomes only, including nested calls; no arguments or result bodies. */
+  toolActivity: () => readonly { name: string; succeeded: number; failed: number }[];
+  /** Check the root turn's receipt before asking a hook to produce another input. */
+  appendWorkflowInput: (state: AgentToolLoopState, point: string, produce: () => Promise<string | undefined>) => Promise<boolean>;
   /** Explicit lifecycle decisions for this run's persistent goal. */
   goal?: GoalScriptClient;
   /** The host turn input. `input.message` is the user prompt for this turn. */

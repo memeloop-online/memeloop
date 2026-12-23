@@ -44,6 +44,7 @@ function setup(source: string, denied = false) {
     tools: ['runToolScript', 'readNote', 'writeNote'],
     agentFrameworkConfig: { prompts: [], plugins: [{ id: 'writeNote', toolId: 'writeNote' }] },
   };
+  const tails: unknown[] = [];
   let requests = 0;
   const context: AgentFrameworkContext = {
     storage,
@@ -59,6 +60,7 @@ function setup(source: string, denied = false) {
     llmProvider: {
       name: 'test',
       chat: async function*(request) {
+        tails.push(request.messages.at(-1));
         requests++;
         if (requests === 1) {
           yield { type: 'tool-call', toolCallId: 'script-parent', toolName: 'runToolScript', input: { source: `export default async function({tools}) { ${source} }` } };
@@ -83,7 +85,7 @@ function setup(source: string, denied = false) {
     },
   };
   context.resolveAgentDefinition = async () => definition;
-  return { context: configureLoopTestContext(context), definition, messages, read, pluginCalls, requests: () => requests };
+  return { context: configureLoopTestContext(context), definition, messages, read, pluginCalls, requests: () => requests, tails };
 }
 
 async function run(context: AgentFrameworkContext, signal?: AbortSignal) {
@@ -91,6 +93,36 @@ async function run(context: AgentFrameworkContext, signal?: AbortSignal) {
 }
 
 describe('tool script dispatch', () => {
+  it('reviews nested outcomes once and persists a single continuation under the original turn', async () => {
+    const test = setup("return tools.call('readNote', { value: 42 });");
+    const invoke = vi.fn((_input: unknown) => ({ action: 'continue', prompt: 'Check whether anything needs recording.' }));
+    test.context.resolveWorkflowHookHandlers = async () => [{ point: 'agent.beforeTurnEnd@1', id: 'review', invoke }];
+    await run(test.context);
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(invoke.mock.calls[0]?.[0]).toMatchObject({
+      tools: expect.arrayContaining([
+        { name: 'readNote', succeeded: 1, failed: 0 },
+        { name: 'runToolScript', succeeded: 1, failed: 0 },
+      ]),
+    });
+    expect(test.requests()).toBe(3);
+    expect(test.tails[2]).toEqual({ role: 'user', content: 'Check whether anything needs recording.' });
+    expect(test.messages.filter(message => message.role === 'user')).toHaveLength(1);
+    expect(test.messages.filter(message => message.metadata?.workflowInput)).toMatchObject([
+      { turnId: test.messages[0].turnId, role: 'agent', content: 'Check whether anything needs recording.' },
+    ]);
+    const resumed = createAgentToolLoopRunner(test.context)({
+      conversationId: 'script-conversation',
+      runId: 'new-run',
+      message: 'Run the script',
+      persistedUserMessage: test.messages[0],
+    });
+    for await (const _step of resumed) { /* drain */ }
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(test.requests()).toBe(4);
+    expect(test.messages.filter(message => message.metadata?.workflowInput)).toHaveLength(1);
+  });
+
   it('lists scoped and local tools together and gives each approved child its persisted call ID', async () => {
     const test = setup(`
       const names = tools.list().map(tool => tool.name);
@@ -134,9 +166,12 @@ describe('tool script dispatch', () => {
   it('carries immediate parent IDs from script through a scoped sibling to parallel paired RPC calls', async () => {
     const test = setup("return tools.call('localWiki', {});");
     const execute = vi.fn<ConversationToolsRpcHost['execute']>(async ({ args }) => ({ result: args.value }));
+    const invokeHook = vi.fn(async () => ({ kind: 'value', value: { action: 'continue', prompt: 'Review the two results.' } }));
     const handler = createConversationToolsRpcHandler({
       authorize: ({ remotePeerId }) => remotePeerId === 'cli',
-      list: async () => [{ name: 'remoteWiki', description: 'Read', parameters: { type: 'object' }, revision: 'v1' }],
+      list: async () => [{ name: 'remoteWiki', description: 'Read', guide: 'Workspace notes', parameters: { type: 'object' }, revision: 'v1' }],
+      listHooks: async () => [{ point: 'agent.beforeTurnEnd@1', title: 'Remote review', revision: 'v2' }],
+      invokeHook,
       execute,
     });
     const resolve = createPairedConversationToolsResolver(
@@ -163,13 +198,25 @@ describe('tool script dispatch', () => {
         },
       },
     );
-    test.context.resolveConversationTools = async (...scope) => [...await resolve(...scope), {
+    const remote = await resolve('script-conversation', 'script-run');
+    test.context.resolveWorkflowHookHandlers = resolve.resolveHooks;
+    expect(remote[0]?.guide).toBe('Workspace notes');
+    test.context.resolveConversationTools = async () => [...remote, {
       name: 'localWiki',
       description: 'Read both',
       parameters: { type: 'object' },
       execute: async (_args, { tools, signal }) => ({ result: await Promise.all([1, 2].map(value => tools!.call('remoteWiki', { value }, signal!))) }),
     }];
     await run(test.context, new AbortController().signal);
+    expect(invokeHook).toHaveBeenCalledOnce();
+    expect(invokeHook).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Remote review',
+      expectedRevision: 'v2',
+      remotePeerId: 'cli',
+      runId: 'script-run',
+      args: { point: 'agent.beforeTurnEnd@1', input: { tools: expect.arrayContaining([{ name: 'remoteWiki', succeeded: 2, failed: 0 }]) } },
+    }));
+    expect(test.tails[2]).toEqual({ role: 'user', content: 'Review the two results.' });
     const parentCallId = 'script-parent:child:1';
     expect(execute).toHaveBeenCalledTimes(2);
     for (const value of [1, 2]) {

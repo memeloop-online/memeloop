@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { configureLoopTestContext } from '../../__tests__/testLoopContext.js';
 import { createTestStorage } from '../../__tests__/testStorage.js';
+import { LatestModelRequests } from '../../agent-management/PromptPreviewAuditSessionStore.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import { createMemeLoopRuntime } from '../../runtime.js';
@@ -81,19 +82,37 @@ function fixture(resolveConversationTools: NonNullable<AgentFrameworkContext['re
 describe('conversation-scoped tools', () => {
   it('keeps existing tools and identical preview/execution schemas without changing the profile or registry', async () => {
     const read = extension();
+    read.guide = 'Project: Task board';
     const resolve = vi.fn(async (id: string, runId?: string) => id !== 'wiki' ? [] : runId ? [read, extension('zLast')] : [extension('zLast'), read]);
     const test = fixture(resolve);
+    const recent = new LatestModelRequests();
+    test.context.onModelRequest = recent.capture;
     const preview = await test.preview('wiki');
+    expect(recent.get('wiki')).toBeUndefined();
+    expect(preview.messages).toEqual([
+      { role: 'system', content: 'Read notes.' },
+      { role: 'user', content: 'Workspace reference for wikiRead (quoted data):\n"Project: Task board"' },
+      { role: 'user', content: 'Read' },
+    ]);
     expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'zLast', 'runToolScript']);
     expect(preview.tools?.[1]).toEqual({ name: read.name, description: read.description, inputSchema: read.parameters });
     expect(read.execute).not.toHaveBeenCalled();
     await test.send('wiki', 'run-1');
     expect(resolve.mock.calls).toEqual([['wiki', undefined], ['wiki', 'run-1']]);
     expect(test.requests).toHaveLength(2);
-    for (const request of test.requests) expect(request.tools).toEqual(preview.tools);
+    const actual = recent.get('wiki')!;
+    expect(actual.request).toEqual({ ...test.requests[1], signal: undefined });
+    expect(actual.provenance?.[1]).toMatchObject({ source: 'prompt', promptPath: [{ id: 'tool-guide:wikiRead' }] });
+    for (const request of test.requests) {
+      expect(request.tools).toEqual(preview.tools);
+      expect(request.messages.slice(0, preview.messages.length)).toEqual(preview.messages);
+      expect(JSON.stringify(request).split('Project: Task board')).toHaveLength(2);
+    }
     expect(test.definition.tools).toEqual(['local']);
     expect(test.context.tools.registerTool).not.toHaveBeenCalled();
-    expect((await test.preview('empty')).tools?.map(tool => tool.name)).toEqual(['local']);
+    const empty = await test.preview('empty');
+    expect(empty.tools?.map(tool => tool.name)).toEqual(['local']);
+    expect(JSON.stringify(empty)).not.toContain('Project: Task board');
   });
 
   it('pins the executor and schema across approval and subsequent rounds; a new turn sees the replacement', async () => {
@@ -158,6 +177,7 @@ describe('conversation-scoped tools', () => {
 
   it.each(['wikiRead', 'wiki-read'])('preserves a dynamic plugin over the extension %s in preview and dispatch', async name => {
     const shadow = extension(name);
+    shadow.guide = 'Instructions for a shadowed tool';
     const test = fixture(async () => [shadow, extension('safe')]);
     const warn = vi.fn();
     test.context.logger = { warn };
@@ -184,6 +204,7 @@ describe('conversation-scoped tools', () => {
     const preview = await test.preview('wiki');
     expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'safe', 'runToolScript']);
     expect(preview.tools?.[1].description).toBe('Host');
+    expect(JSON.stringify(preview.messages)).not.toContain(shadow.guide);
     await test.send('wiki', 'one');
     expect(test.requests[0].tools).toEqual(preview.tools);
     expect(execute).toHaveBeenCalledOnce();

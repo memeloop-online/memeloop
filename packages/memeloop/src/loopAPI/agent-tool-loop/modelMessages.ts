@@ -4,9 +4,9 @@ import { type AttachmentReference, type ChatMessage, getChatMessageParts, isCont
 import { type PreparedModelRequest, prepareModelRequest, type ResolvedAgentModelRoute } from '../../llm/prepareModelRequest.js';
 import type { PortableLlmFilePart, PortableLlmJsonValue, PortableLlmMessage, PortableLlmToolDefinition } from '../../llm/request.js';
 import { PORTABLE_LLM_REQUEST_LIMITS } from '../../llm/request.js';
-import { promptConcatStream } from '../../promptUtilities/promptConcat.js';
+import { compilePromptTemplate } from '../../promptUtilities/promptConcat.js';
 import { matchAllToolCallings } from '../../promptUtilities/responsePatternUtility.js';
-import type { PromptNode, PromptPluginConfig } from '../../promptUtilities/types.js';
+import type { PromptNode } from '../../promptUtilities/types.js';
 import { filterOldMessagesByDuration } from '../../promptUtilities/utilities.js';
 import { CONVERSATION_READ_TOOL_ID, CONVERSATION_SEND_TOOL_ID } from '../../tools/builtins/conversationInbox.js';
 import { GOAL_SYSTEM_PROMPT, GOAL_TOOL_ID, goalConfigSchema } from '../../tools/builtins/goal.js';
@@ -17,7 +17,7 @@ import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/
 import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../../types.js';
 import type { LoopProfile, LoopScriptCapabilities } from '../types.js';
 import { isModelMessage } from './boundedModelContext.js';
-import { bindConversationTools, conversationScriptRegistered, reserveModelToolNames, scopedTools } from './conversationTools.js';
+import { bindConversationTools, conversationScriptRegistered, conversationToolPrompts, scopedTools } from './conversationTools.js';
 import { compileConversationInboxModelContent } from './inboxModelContent.js';
 
 export type LlmRequestMessage = PortableLlmMessage;
@@ -82,11 +82,10 @@ async function buildLlmPromptProjection(
   capabilities: LoopScriptCapabilities,
   signal?: AbortSignal,
   inputText?: string,
+  contributions?: (modelTools: readonly PortableLlmToolDefinition[]) => PromptNode[],
 ): Promise<LlmPromptProjection> {
   signal?.throwIfAborted();
-  const fw = definition.agentFrameworkConfig as
-    | { prompts?: unknown[]; plugins?: unknown[] }
-    | undefined;
+  const fw = definition.agentFrameworkConfig;
   // Inbox deliveries are quoted conversation data, not a new user turn.
   const latestUser = [...history].reverse().find(message => message.role === 'user' && message.metadata?.conversationInbox === undefined);
   const goal = inputText === undefined && latestUser && context.goals && capabilities.goal !== false && !disabledBuiltinToolIds(definition).has(GOAL_TOOL_ID)
@@ -98,7 +97,7 @@ async function buildLlmPromptProjection(
       round.turnId === latestUser?.turnId ||
       (round.runId !== undefined && round.runId === latestUser?.metadata?.supplementToRunId)
     )
-    ? { id: 'builtin:goal', caption: 'Goal', role: 'system', text: capabilities.goalPolicy?.systemPrompt ?? GOAL_SYSTEM_PROMPT }
+    ? { id: 'builtin:goal', caption: 'Goal', source: [], role: 'system', text: capabilities.goalPolicy?.systemPrompt ?? GOAL_SYSTEM_PROMPT }
     : undefined;
   const maxHistoryAgeMs = context.agentToolLoop?.maxHistoryAgeMs ?? 0;
   const modelHistory = history.filter(isModelMessage);
@@ -118,76 +117,42 @@ async function buildLlmPromptProjection(
         signal,
       ),
     );
-    historyProvenance.push({
-      source: isContextCompactionSummary(message)
-        ? 'context-compaction-summary'
-        : message.role === 'tool'
-        ? 'tool'
-        : 'conversation-message',
-      messageId: message.messageId,
-    });
+    const point = message.role === 'agent' && message.metadata?.workflowInput;
+    historyProvenance.push(
+      typeof point === 'string'
+        ? {
+          source: 'prompt',
+          promptPath: [{ id: point, caption: point }],
+          messageId: message.messageId,
+        }
+        : {
+          source: isContextCompactionSummary(message)
+            ? 'context-compaction-summary'
+            : message.role === 'tool'
+            ? 'tool'
+            : 'conversation-message',
+          messageId: message.messageId,
+        },
+    );
   }
 
   reconcileNativeToolHistory(historyMessages, historyProvenance);
 
-  const frameworkPrompts = fw?.prompts && Array.isArray(fw.prompts) && fw.prompts.length > 0 ? fw.prompts as PromptNode[] : undefined;
-  if (frameworkPrompts || goalPrompt) {
-    const readAttachmentFile = context.agentToolLoop?.readAttachmentFile;
-    // Registered profiles are bounded, deeply frozen snapshots. Prompt plugins
-    // intentionally inject/reorder nodes, so give that pipeline a detached,
-    // mutable working set without cloning unrelated framework state.
-    const mutableFrameworkConfig = structuredClone({
-      prompts: [
-        ...(frameworkPrompts ?? (definition.systemPrompt.trim() ? [{ id: 'system', role: 'system' as const, text: definition.systemPrompt }] : [])),
-        ...(goalPrompt ? [goalPrompt] : []),
-      ],
-      plugins: Array.isArray(fw?.plugins) ? fw.plugins as PromptPluginConfig[] : [],
-    });
-    const generator = promptConcatStream(
-      {
-        agentFrameworkConfig: {
-          prompts: mutableFrameworkConfig.prompts,
-          plugins: mutableFrameworkConfig.plugins,
-          response: [],
-        },
-      },
-      historyForPrompt,
-      context,
-      readAttachmentFile ? { readAttachmentFile } : undefined,
-    );
-    let lastFlat: PortableLlmMessage[] = [];
-    let modelTools: PortableLlmToolDefinition[] = [];
-    let provenance: PromptPreviewEntryProvenance[] = [];
-    for await (const state of generator) {
-      signal?.throwIfAborted();
-      lastFlat = parsePromptMessages(state.flatPrompts);
-      modelTools = state.modelTools;
-      provenance = state.provenance ?? lastFlat.map(() => ({ source: 'prompt' }));
-    }
-    const trailingHistory = historyForPrompt.at(-1);
-    const trailingSource = provenance.at(-1);
-    const hasAppendedUser = trailingHistory?.role === 'user' &&
-      trailingSource?.source === 'conversation-message' &&
-      trailingSource.messageId === trailingHistory.messageId;
-    const withoutTrailingUser = hasAppendedUser
-      ? lastFlat.slice(0, -1)
-      : lastFlat;
-    return {
-      messages: [...withoutTrailingUser, ...historyMessages],
-      modelTools,
-      goalScoped: goalPrompt !== undefined,
-      provenance: [...(hasAppendedUser ? provenance.slice(0, -1) : provenance), ...historyProvenance],
-    };
-  }
-
-  const systemText = definition.systemPrompt.trim();
+  // A saved empty template is intentional. Only legacy definitions without a
+  // template import their text as a node, through the same compiler as MJS.
+  const prompts: PromptNode[] = fw?.prompts ?? (definition.systemPrompt.trim()
+    ? [{ id: 'system', role: 'system', text: definition.systemPrompt }]
+    : []);
+  // Plugins can edit their working copy, never the frozen profile.
+  const template = structuredClone({ prompts, plugins: fw?.plugins ?? [] });
+  if (goalPrompt) template.prompts.push(goalPrompt);
+  const compiled = await compilePromptTemplate({ agentFrameworkConfig: template }, historyForPrompt, context, contributions);
+  signal?.throwIfAborted();
   return {
-    messages: systemText.length > 0
-      ? [{ role: 'system', content: systemText }, ...historyMessages]
-      : historyMessages,
-    modelTools: [],
-    goalScoped: false,
-    provenance: systemText.length > 0 ? [{ source: 'system' }, ...historyProvenance] : historyProvenance,
+    messages: [...parsePromptMessages(compiled.flatPrompts), ...historyMessages],
+    modelTools: compiled.modelTools,
+    goalScoped: goalPrompt !== undefined,
+    provenance: [...compiled.provenance, ...historyProvenance],
   };
 }
 
@@ -264,13 +229,23 @@ export async function prepareAgentModelRequest(
     context = await bindConversationTools(context, options.conversationId, undefined, options.signal);
   }
   const capabilities = await resolveRequestCapabilities(context, definition);
-  const projection = await buildLlmPromptProjection(context, definition, history, capabilities, options.signal, options.inputText);
+  const disabledTools = disabledBuiltinToolIds(definition);
+  const selected = new Set([...definition.tools, ...defaultHostToolIds(capabilities)]);
+  const extensions = scopedTools(context, options.conversationId);
+  const contributionNodes = (modelTools: readonly PortableLlmToolDefinition[]) =>
+    conversationToolPrompts(context, options.conversationId, [
+      ...selected,
+      ...disabledTools,
+      GOAL_TOOL_ID,
+      ...modelTools.map(tool => tool.name),
+      ...(definition.agentTools ?? []).map(tool => tool.toolId),
+      ...(definition.agentFrameworkConfig?.plugins ?? []).flatMap(plugin => typeof plugin.toolId === 'string' ? [plugin.toolId] : []),
+    ]);
+  const projection = await buildLlmPromptProjection(context, definition, history, capabilities, options.signal, options.inputText, contributionNodes);
   const messages = projection.messages;
   const messagesWithInput = options.inputText === undefined
     ? messages
     : [...messages, { role: 'user' as const, content: options.inputText }];
-  const disabledTools = disabledBuiltinToolIds(definition);
-  const selected = new Set([...definition.tools, ...defaultHostToolIds(capabilities)]);
   const imageGenerationAvailable = context.imageTools !== undefined && !disabledTools.has(GENERATE_IMAGE_TOOL_ID) &&
     (selected.has(GENERATE_IMAGE_TOOL_ID) || projection.modelTools.some(tool => tool.name === GENERATE_IMAGE_TOOL_ID)) &&
     (await context.imageTools.canGenerateImage?.() ?? true);
@@ -285,20 +260,11 @@ export async function prepareAgentModelRequest(
     buildModelToolDefinitions(context, toolNames),
     projection.modelTools.filter(tool => available(tool.name)),
   );
-  const extensions = scopedTools(context, options.conversationId);
   let offersExtension = false;
   if (extensions?.size) {
-    reserveModelToolNames(context, options.conversationId, [
-      ...selected,
-      ...disabledTools,
-      ...toolNames,
-      ...projection.modelTools.map(tool => tool.name),
-      ...(definition.agentTools ?? []).map(tool => tool.toolId),
-      ...(definition.agentFrameworkConfig?.plugins ?? []).flatMap(plugin => 'toolId' in plugin && typeof plugin.toolId === 'string' ? [plugin.toolId] : []),
-    ]);
-    for (const name of [...extensions.keys()].sort()) {
+    for (const [name, tool] of extensions) {
       if (!available(name)) continue;
-      tools.push(structuredClone(extensions.get(name)!.definition));
+      tools.push(structuredClone(tool.definition));
       offersExtension = true;
     }
   }
@@ -381,6 +347,9 @@ async function chatMessageToModelMessage(
 ): Promise<PortableLlmMessage> {
   if (message.parts === undefined) {
     throw new Error('ChatMessage.parts is required for model messages');
+  }
+  if (message.role === 'agent' && typeof message.metadata?.workflowInput === 'string') {
+    return { role: 'user', content: message.content };
   }
   if (isContextCompactionSummary(message)) {
     return {

@@ -54,7 +54,8 @@ import { NativeToolCard, NativeWorkToggle, visibleWorkNodes, workNodeTimestamp }
 export interface NativeAgentChatViewProps {
   adapter: NativeMemeLoopChatAdapter;
   title?: string;
-  headerActions?: React.ReactNode;
+  /** A header action can snapshot the current text when opened, without lifting composer state. */
+  headerActions?: React.ReactNode | ((state: { draftText: string }) => React.ReactNode);
   /** Native controls above the input. Disable changes while the composer is busy or a run is active. */
   renderComposerSelectors?: (state: { disabled: boolean }) => React.ReactNode;
   placeholder?: string;
@@ -414,7 +415,10 @@ export function NativeAgentChatView({
     historyGesture.current = false;
     const controller = new AbortController();
     historyBeforeRequest.current = controller;
-    void Promise.resolve().then(() => { controller.signal.throwIfAborted(); return load(controller.signal); }).catch((error: unknown) => {
+    void Promise.resolve().then(() => {
+      controller.signal.throwIfAborted();
+      return load(controller.signal);
+    }).catch((error: unknown) => {
       if (!controller.signal.aborted) reportOperationError(error, direction === 'before' ? 'load-more-before' : 'load-more-after');
     }).finally(() => {
       if (historyBeforeRequest.current === controller) historyBeforeRequest.current = undefined;
@@ -566,11 +570,13 @@ export function NativeAgentChatView({
     const cursor = direction === 'before' ? timelineEntries[0]?.cursor : timelineEntries.at(-1)?.cursor;
     const load = direction === 'before' ? adapter.loadTimelineBefore : adapter.loadTimelineAfter;
     const hasMore = direction === 'before' ? timeline?.hasMoreBefore : timeline?.hasMoreAfter;
-    if (!timelineGesture.current || activeTimelineOperationReference.current || adapter.isLoadingTimelineBefore || adapter.isLoadingTimelineAfter || !timeline || !hasMore || !cursor || !load) return;
+    if (
+      !timelineGesture.current || activeTimelineOperationReference.current || adapter.isLoadingTimelineBefore || adapter.isLoadingTimelineAfter || !timeline || !hasMore ||
+      !cursor || !load
+    ) return;
     timelineGesture.current = false;
     runTimelineOperation(direction === 'before' ? 'load-timeline-before' : 'load-timeline-after', signal => load(cursor, timeline.revision, signal));
   };
-
 
   const abortActiveMessageExport = useCallback(() => {
     const active = activeMessageExportReference.current;
@@ -1182,7 +1188,7 @@ export function NativeAgentChatView({
             }}
           />
         )}
-        {headerActions}
+        {typeof headerActions === 'function' ? headerActions({ draftText: composerText }) : headerActions}
       </View>
       {adapter.isLoading
         ? <Text style={{ color: colors.onSurface, textAlign: 'center', padding: 12 }}>{loadingMessage}</Text>
@@ -1211,7 +1217,9 @@ export function NativeAgentChatView({
         messages={messages}
         text={composerText}
         onInputTextChanged={setComposerText}
-        onSend={items => { sendDraft(items[0]?.text ?? ''); }}
+        onSend={items => {
+          sendDraft(items[0]?.text ?? '');
+        }}
         alwaysShowSend
         renderSend={props => (
           <View style={{ flexDirection: logicalRowDirection, alignItems: 'center' }}>
@@ -1222,7 +1230,16 @@ export function NativeAgentChatView({
               disabled={!stopOnly && (sendBlocked || (!props.text?.trim() && !selectedAttachment && !canContinue))}
               onPress={stopOnly ? stopRun : canContinue ? submit : () => props.onSend?.({ text: props.text ?? '' }, false)}
             />
-            {showMenu && <IconButton icon='chevron-up' accessibilityLabel={labels.sendMode} disabled={sendBlocked} onPress={() => { setSendMenuOpen(true); }} />}
+            {showMenu && (
+              <IconButton
+                icon='chevron-up'
+                accessibilityLabel={labels.sendMode}
+                disabled={sendBlocked}
+                onPress={() => {
+                  setSendMenuOpen(true);
+                }}
+              />
+            )}
           </View>
         )}
         renderInputToolbar={props => (
@@ -1335,17 +1352,23 @@ export function NativeAgentChatView({
           )
           : undefined}
         handleOnScroll={event => {
-            const { contentOffset, contentSize, layoutMeasurement } = event;
-            const previous = historyScrollOffset.current;
-            historyScrollOffset.current = contentOffset.y;
-            if (contentOffset.y > previous && contentSize.height - layoutMeasurement.height - contentOffset.y < 160) loadHistory('before');
-            else if (contentOffset.y < previous && contentOffset.y < 160) loadHistory('after');
+          const { contentOffset, contentSize, layoutMeasurement } = event;
+          const previous = historyScrollOffset.current;
+          historyScrollOffset.current = contentOffset.y;
+          if (contentOffset.y > previous && contentSize.height - layoutMeasurement.height - contentOffset.y < 160) loadHistory('before');
+          else if (contentOffset.y < previous && contentOffset.y < 160) loadHistory('after');
         }}
         listViewProps={{
           // The list is inverted: its end is the oldest resident message.
-          onScrollBeginDrag: () => { historyGesture.current = true; },
-          onEndReached: () => { loadHistory('before'); },
-          onStartReached: () => { loadHistory('after'); },
+          onScrollBeginDrag: () => {
+            historyGesture.current = true;
+          },
+          onEndReached: () => {
+            loadHistory('before');
+          },
+          onStartReached: () => {
+            loadHistory('after');
+          },
           onStartReachedThreshold: 0.25,
           onEndReachedThreshold: 0.25,
           maintainVisibleContentPosition: { minIndexForVisible: 0 },
@@ -1362,12 +1385,28 @@ export function NativeAgentChatView({
         loadEarlier={adapter.hasMoreBefore}
         isLoadingEarlier={adapter.isLoadingMoreBefore}
         renderLoadEarlier={() => adapter.isLoadingMoreBefore ? <Text accessibilityRole='progressbar'>{loadingMessage}</Text> : null}
-        onLoadEarlier={() => { loadHistory('before'); }}
+        onLoadEarlier={() => {
+          loadHistory('before');
+        }}
       />
       {showMenu && sendMenuOpen && (
-        <Modal animationType='fade' transparent visible onRequestClose={() => { setSendMenuOpen(false); }}>
+        <Modal
+          animationType='fade'
+          transparent
+          visible
+          onRequestClose={() => {
+            setSendMenuOpen(false);
+          }}
+        >
           <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: colors.backdrop }}>
-            <Pressable accessibilityRole='button' accessibilityLabel={labels.close} onPress={() => { setSendMenuOpen(false); }} style={{ flex: 1 }} />
+            <Pressable
+              accessibilityRole='button'
+              accessibilityLabel={labels.close}
+              onPress={() => {
+                setSendMenuOpen(false);
+              }}
+              style={{ flex: 1 }}
+            />
             <View style={{ maxHeight: '80%', backgroundColor: colors.surface, borderTopStartRadius: 16, borderTopEndRadius: 16, padding: 12 }}>
               <Text accessibilityRole='header' style={{ color: colors.onSurfaceVariant, padding: 8 }}>{labels.sendMode}</Text>
               <ScrollView keyboardShouldPersistTaps='handled'>
@@ -1491,9 +1530,15 @@ export function NativeAgentChatView({
                   data={timelineMarkers}
                   keyExtractor={entry => entry.cursor}
                   maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
-                  onScrollBeginDrag={() => { timelineGesture.current = true; }}
-                  onStartReached={() => { loadTimelineEdge('before'); }}
-                  onEndReached={() => { loadTimelineEdge('after'); }}
+                  onScrollBeginDrag={() => {
+                    timelineGesture.current = true;
+                  }}
+                  onStartReached={() => {
+                    loadTimelineEdge('before');
+                  }}
+                  onEndReached={() => {
+                    loadTimelineEdge('after');
+                  }}
                   onScroll={event => {
                     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
                     const previous = timelineScrollOffset.current;

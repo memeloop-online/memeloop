@@ -6,6 +6,7 @@
  * No React, DOM, Electron, MUI, Zustand, or RxJS dependency.
  */
 
+import type { AgentDeviceRpcClient } from '../device-network/agentDeviceRpcClient.js';
 import type { AgentFrameworkConfig } from '../promptUtilities/types.js';
 import {
   assertPromptPreviewAuditDetailChunk,
@@ -29,8 +30,8 @@ import type {
 /** Listener for preview dialog state changes. */
 export type PreviewDialogListener = (state: PromptPreviewDialogState) => void;
 
-/** Options for creating a PromptPreviewController. */
-export interface PromptPreviewControllerOptions {
+/** The preparation and its page reader must belong to the same executor. */
+export interface PromptPreviewEndpoint {
   previewClient: PromptPreviewClient;
   /**
    * Atomically load persistent bounded context and prepare its exact model
@@ -40,14 +41,45 @@ export interface PromptPreviewControllerOptions {
   prepareExecutionModelRequest(
     conversationId: string,
     agentFrameworkConfig: AgentFrameworkConfig,
-    options: { inputText?: string; signal: AbortSignal },
+    options: { inputText?: string; signal: AbortSignal; source?: 'last-request' },
   ): Promise<PromptPreviewPreparedExecution>;
+}
+
+/** Options for creating a PromptPreviewController. */
+export interface PromptPreviewControllerOptions extends PromptPreviewEndpoint {
+  /** Resolve once per preparation. Only an explicitly local conversation uses the default endpoint. */
+  resolveExecutor?: (conversationId: string, signal: AbortSignal) => Promise<PromptPreviewEndpoint | undefined>;
   /** Receives bounded diagnostics for listener and audit-session failures. */
   onError?: (error: unknown, phase: 'listener' | 'release') => void;
 }
 
 export interface PromptPreviewAuditReadOptions {
   signal?: AbortSignal;
+}
+
+/** Scope every read, including a late release, to the original conversation and peer. */
+export function createDevicePromptPreviewEndpoint(
+  rpc: Pick<AgentDeviceRpcClient, 'preparePromptPreviewExecutionModelRequest' | 'getPromptPreviewAuditPage' | 'getPromptPreviewAuditDetail' | 'releasePromptPreviewAuditSession'>,
+  conversationId: string,
+  createId: () => string,
+): PromptPreviewEndpoint {
+  return {
+    prepareExecutionModelRequest(id, _config, { inputText, signal, source }) {
+      if (id !== conversationId) throw new Error('prompt_preview_conversation_mismatch');
+      return rpc.preparePromptPreviewExecutionModelRequest({
+        requestId: createId(),
+        conversationId,
+        ...(source ? { source } : inputText === undefined ? {} : { inputText }),
+      }, { signal });
+    },
+    previewClient: {
+      getAuditPage: (request, options) => rpc.getPromptPreviewAuditPage({ ...request, conversationId }, options),
+      getAuditDetail: (request, options) => rpc.getPromptPreviewAuditDetail({ ...request, conversationId }, options),
+      async releaseAuditSession(request) {
+        await rpc.releasePromptPreviewAuditSession({ ...request, conversationId });
+      },
+    },
+  };
 }
 
 /**
@@ -61,7 +93,7 @@ export class PromptPreviewController {
   private readonly listeners = new Set<PreviewDialogListener>();
   private generation = 0;
   private activeAbortController?: AbortController;
-  private activeExecution?: PromptPreviewPreparedExecution;
+  private activeExecution?: { descriptor: PromptPreviewPreparedExecution; client: PromptPreviewClient };
   private state: PromptPreviewDialogState = {
     open: false,
     baseMode: 'preview',
@@ -90,6 +122,7 @@ export class PromptPreviewController {
       loading: false,
       progress: 0,
       currentStep: 'starting',
+      lastRequestUnavailable: false,
       currentStepDisplay: null,
       currentPlugin: null,
       result: null,
@@ -136,6 +169,7 @@ export class PromptPreviewController {
     agentFrameworkConfig: AgentFrameworkConfig,
     conversationId: string,
     inputText?: string,
+    source?: 'last-request',
   ): Promise<PromptPreviewResult | null> {
     const generation = ++this.generation;
     this.activeAbortController?.abort(new Error('prompt preview superseded'));
@@ -147,25 +181,32 @@ export class PromptPreviewController {
       loading: true,
       progress: 0,
       currentStep: 'preparing',
+      lastRequestUnavailable: false,
       currentStepDisplay: null,
+      result: null,
+      lastUpdated: null,
     };
     this.emit();
 
     try {
-      const execution = await this.options.prepareExecutionModelRequest(
+      const endpoint = this.options.resolveExecutor
+        ? await this.options.resolveExecutor(conversationId, abortController.signal) ?? this.options
+        : this.options;
+      abortController.signal.throwIfAborted();
+      const execution = await endpoint.prepareExecutionModelRequest(
         conversationId,
         agentFrameworkConfig,
         {
-          ...(inputText === undefined ? {} : { inputText }),
+          ...(source ? { source } : inputText === undefined ? {} : { inputText }),
           signal: abortController.signal,
         },
       );
       assertPromptPreviewPreparedExecution(execution);
       if (generation !== this.generation || abortController.signal.aborted) {
-        this.releaseAuditSession(execution);
+        this.releaseAuditSession(execution, endpoint.previewClient);
         return null;
       }
-      this.activeExecution = execution;
+      this.activeExecution = { descriptor: execution, client: endpoint.previewClient };
       // Both views navigate the exact retained request. Running prompt plugins
       // again here would create a different tree and omit appended history.
       const resultWithAudit: PromptPreviewResult = { flatPrompts: [], processedPrompts: [], audit: execution };
@@ -182,7 +223,7 @@ export class PromptPreviewController {
       };
       this.emit();
       return resultWithAudit;
-    } catch {
+    } catch (error) {
       if (generation !== this.generation || abortController.signal.aborted) return null;
       this.releaseActiveAuditSession();
       this.state = {
@@ -190,6 +231,8 @@ export class PromptPreviewController {
         loading: false,
         progress: 0,
         currentStep: 'error',
+        lastRequestUnavailable: source === 'last-request' && error instanceof Error &&
+          /(?:^|\s)prompt_preview_last_request_unavailable$/u.test(error.message),
         currentStepDisplay: null,
         currentPlugin: null,
         result: null,
@@ -205,10 +248,10 @@ export class PromptPreviewController {
     options: PromptPreviewAuditReadOptions = {},
   ): Promise<PromptPreviewAuditPage> {
     assertPromptPreviewAuditPageRequest(request);
-    const generation = this.assertActiveRequest(request.sessionId, request.expectedRevision);
+    const { generation, client } = this.assertActiveRequest(request.sessionId, request.expectedRevision);
     const linked = this.createReadSignal(options.signal);
     try {
-      const page = await this.options.previewClient.getAuditPage(request, { signal: linked.signal });
+      const page = await client.getAuditPage(request, { signal: linked.signal });
       this.assertStillActive(generation, request.sessionId, request.expectedRevision);
       assertPromptPreviewAuditPage(page, {
         expectedSessionId: request.sessionId,
@@ -233,10 +276,10 @@ export class PromptPreviewController {
     options: PromptPreviewAuditReadOptions = {},
   ): Promise<PromptPreviewAuditDetailChunk> {
     assertPromptPreviewAuditDetailRequest(request);
-    const generation = this.assertActiveRequest(request.sessionId, request.expectedRevision);
+    const { generation, client } = this.assertActiveRequest(request.sessionId, request.expectedRevision);
     const linked = this.createReadSignal(options.signal);
     try {
-      const chunk = await this.options.previewClient.getAuditDetail(request, { signal: linked.signal });
+      const chunk = await client.getAuditDetail(request, { signal: linked.signal });
       this.assertStillActive(generation, request.sessionId, request.expectedRevision);
       assertPromptPreviewAuditDetailChunk(chunk, request);
       return chunk;
@@ -276,13 +319,13 @@ export class PromptPreviewController {
     }
   }
 
-  private assertActiveRequest(sessionId: string, revision: string): number {
+  private assertActiveRequest(sessionId: string, revision: string) {
     const active = this.activeExecution;
     if (
-      active === undefined || active.sessionId !== sessionId || active.revision !== revision ||
+      active === undefined || active.descriptor.sessionId !== sessionId || active.descriptor.revision !== revision ||
       this.activeAbortController?.signal.aborted !== false
     ) throw new PromptPreviewAuditError('stale_revision');
-    return this.generation;
+    return { generation: this.generation, client: active.client };
   }
 
   private assertStillActive(generation: number, sessionId: string, revision: string): void {
@@ -292,7 +335,7 @@ export class PromptPreviewController {
   }
 
   private isStillActive(generation: number, sessionId: string, revision: string): boolean {
-    const active = this.activeExecution;
+    const active = this.activeExecution?.descriptor;
     return generation === this.generation && active?.sessionId === sessionId &&
       active.revision === revision && this.activeAbortController?.signal.aborted === false;
   }
@@ -338,12 +381,12 @@ export class PromptPreviewController {
   private releaseActiveAuditSession(): void {
     const execution = this.activeExecution;
     this.activeExecution = undefined;
-    if (execution !== undefined) this.releaseAuditSession(execution);
+    if (execution !== undefined) this.releaseAuditSession(execution.descriptor, execution.client);
   }
 
-  private releaseAuditSession(execution: PromptPreviewPreparedExecution): void {
+  private releaseAuditSession(execution: PromptPreviewPreparedExecution, client: PromptPreviewClient): void {
     try {
-      const release = this.options.previewClient.releaseAuditSession({
+      const release = client.releaseAuditSession({
         sessionId: execution.sessionId,
         expectedRevision: execution.revision,
       });

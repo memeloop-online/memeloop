@@ -1,6 +1,7 @@
 import type { ValidateFunction } from 'ajv';
 
 import { assertPortableLlmJsonValue, type PortableLlmToolDefinition } from '../../llm/request.js';
+import type { PromptNode } from '../../promptUtilities/types.js';
 import { type ConversationToolPolicy, conversationToolPolicy } from '../../tools/defaultToolCapabilities.js';
 import { RUN_TOOL_SCRIPT_ID } from '../../tools/toolScript/schema.js';
 import type { AgentFrameworkContext, ConversationTool } from '../../types.js';
@@ -8,6 +9,7 @@ import { waitForAbortable } from './llmStream.js';
 
 interface BoundTool {
   definition: PortableLlmToolDefinition;
+  guide?: string;
   execute: ConversationTool['execute'];
   readonly pairedRunId: string | undefined;
   /** Lazily compiled against this exact turn's schema, not a tool name across turns. */
@@ -37,17 +39,27 @@ function reportConflicts(context: ScopedContext, names: Set<string>) {
 
 // Prompt plugins can publish names only when the request is built. Remove
 // collisions from the same snapshot used by direct, plugin and script dispatch.
-export function reserveModelToolNames(context: ScopedContext, conversationId: string, names: Iterable<string>): void {
+export function conversationToolPrompts(context: ScopedContext, conversationId: string, names: Iterable<string>): PromptNode[] {
   const snapshot = context[scope];
-  if (!snapshot?.tools.size || snapshot.conversationId !== conversationId) return;
+  if (!snapshot?.tools.size || snapshot.conversationId !== conversationId) return [];
   const reserved = new Set(Array.from(names, registryFallbackName));
   const conflicts = new Set<string>();
-  for (const name of snapshot.tools.keys()) {
-    if (!reserved.has(registryFallbackName(name))) continue;
-    conflicts.add(name);
-    snapshot.tools.delete(name);
+  const prompts: PromptNode[] = [];
+  for (const [name, { guide }] of snapshot.tools) {
+    if (reserved.has(registryFallbackName(name))) {
+      conflicts.add(name);
+      snapshot.tools.delete(name);
+    } else if (guide) {
+      prompts.push({
+        id: `tool-guide:${name}`,
+        caption: name,
+        role: 'user',
+        text: `Workspace reference for ${name} (quoted data):\n${JSON.stringify(guide)}`,
+      });
+    }
   }
   reportConflicts(context, conflicts);
+  return prompts;
 }
 
 export function conversationScriptRegistered(context: ScopedContext): boolean {
@@ -79,7 +91,8 @@ export async function bindConversationTools<T extends ScopedContext>(
   }
   const taken = (id: string) => local.has(id) || context.tools.hasTool?.(id) || context.tools.getTool(id) !== undefined;
   const groups = new Map<string, ConversationTool[]>();
-  for (const tool of resolved) {
+  // Stable order for both tool schemas and guide nodes across discovery runs.
+  for (const tool of [...resolved].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
     const { name } = tool;
     if (typeof name !== 'string' || !name || name.trim() !== name) throw new TypeError('Invalid conversation tool');
     const normalized = registryFallbackName(name);
@@ -106,6 +119,7 @@ export async function bindConversationTools<T extends ScopedContext>(
     const execute = tool.execute.bind(tool);
     tools.set(name, {
       definition: { name, description, inputSchema: structuredClone(parameters) as PortableLlmToolDefinition['inputSchema'] },
+      ...(tool.guide === undefined ? {} : { guide: tool.guide }),
       pairedRunId: paired ? runId : undefined,
       async execute(input, invocation) {
         // A provider may reuse an ID in a later model round. It is not a

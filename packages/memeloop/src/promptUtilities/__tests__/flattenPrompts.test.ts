@@ -11,19 +11,17 @@ describe('flattenPrompts', () => {
         role: 'system',
         text: 'You are an assistant.',
         children: [
-          { id: 'child1', text: 'Please help the user.' },
+          { id: 'child1', text: ' Please help the user.' },
+          { id: 'disabled', enabled: false, text: 'disabled text', children: [{ id: 'nested', role: 'user', text: 'also disabled' }] },
           { id: 'child2', role: 'user', text: 'Hello' },
         ],
       },
     ];
 
     const result = flattenPrompts(prompts);
-    expect(result).toHaveLength(3);
-    expect(result[0].role).toBe('system');
-    expect(result[0].content).toContain('You are an assistant.');
-    expect(result[1].role).toBe('system');
-    expect(result[1].content).toBe('Please help the user.');
-    expect(result[2].role).toBe('user');
-    expect(result[2].content).toBe('Hello');
+    expect(result).toEqual([
+      { role: 'system', content: 'You are an assistant. Please help the user.' },
+      { role: 'user', content: 'Hello' },
+    ]);
   });
 });

@@ -3,7 +3,6 @@
   "name": "代码助手",
   "description": "专注于代码编写、重构和调试的助手。",
   "loopId": "agent-tool-loop",
-  "systemPrompt": "You are a senior software engineer helping the user write and refactor code.",
   "tools": [
     "workspacesList",
     "mcpClient",

@@ -181,10 +181,14 @@ export function buildWorkDisclosure(
     const turn = rows.slice(start, end);
     const complete = turn[0].message.role === 'user' &&
       (end < rows.length || (!options.hasMoreAfter && !options.isRunning));
-    let lastTool = turn.length - 1;
-    while (lastTool >= 0 && !isToolMessage(turn[lastTool].message)) lastTool -= 1;
-    const process = turn.slice(1, lastTool + 1);
-    if (complete && lastTool > 0 && !process.some(({ message }) => message.role === 'error' || needsReply(message))) {
+    let lastStep = turn.length - 1;
+    while (lastStep >= 0) {
+      const { message } = turn[lastStep];
+      if (isToolMessage(message) || (message.role === 'agent' && typeof message.metadata?.workflowInput === 'string')) break;
+      lastStep -= 1;
+    }
+    const process = turn.slice(1, lastStep + 1);
+    if (complete && lastStep > 0 && !process.some(({ message }) => message.role === 'error' || needsReply(message))) {
       const children = groupTools(process, false);
       nodes.push(messageNode(turn[0]));
       if (children.length === 1 && children[0].kind === 'tool') nodes.push(children[0]);
@@ -198,7 +202,7 @@ export function buildWorkDisclosure(
           children,
         });
       }
-      nodes.push(...groupTools(turn.slice(lastTool + 1)));
+      nodes.push(...groupTools(turn.slice(lastStep + 1)));
     } else nodes.push(...groupTools(turn));
     start = end;
   }

@@ -9,6 +9,8 @@ export const CONVERSATION_TOOLS_RPC_METHODS = {
   listScoped: 'memeloop.conversationTools.listScoped',
   execute: 'memeloop.conversationTools.execute',
   child: 'memeloop.conversationTools.child',
+  listHooks: 'memeloop.workflowHooks.list',
+  invokeHook: 'memeloop.workflowHooks.invoke',
 } as const;
 
 type Method = typeof CONVERSATION_TOOLS_RPC_METHODS[keyof typeof CONVERSATION_TOOLS_RPC_METHODS];
@@ -21,7 +23,14 @@ export function isConversationToolsRpcMethod(method: string): method is Method {
 export interface ConversationToolDescriptor {
   name: string;
   description: string;
+  guide?: string;
   parameters: Record<string, unknown>;
+  revision: string;
+}
+
+export interface ConversationHookDescriptor {
+  title: string;
+  point: string;
   revision: string;
 }
 
@@ -62,6 +71,8 @@ export interface ConversationToolsRpcHost {
   /** Check active local pairing and the caller's right to this conversation on every request. */
   authorize(context: ConversationToolsRpcContext): boolean | Promise<boolean>;
   list(context: ConversationToolsRpcContext): Promise<readonly ConversationToolDescriptor[]>;
+  listHooks?(context: ConversationToolsRpcContext): Promise<readonly ConversationHookDescriptor[]>;
+  invokeHook?(call: ConversationToolsRpcContext & ConversationToolRpcCall): Promise<unknown>;
   /**
    * Deduplicate by peer, conversation, run and call ID after authorization.
    * Reserve rpc_permission_denied and rpc_resource_not_found for definite rejections before effects.
@@ -144,11 +155,16 @@ function parseRequest(method: string, value: unknown): Scope | (ConversationTool
     throw new Error('invalid_rpc_params');
   }
   const scope = { conversationId: value.conversationId, runId: value.runId };
-  if (method !== CONVERSATION_TOOLS_RPC_METHODS.execute) {
+  const hook = method === CONVERSATION_TOOLS_RPC_METHODS.invokeHook;
+  if (!hook && method !== CONVERSATION_TOOLS_RPC_METHODS.execute) {
     if (!hasOnlyKeys(value, ['version', 'conversationId', 'runId'])) throw new Error('invalid_rpc_params');
     return scope;
   }
   const { name, expectedRevision, callId, parentCallId, args } = value;
+  if (
+    hook && (parentCallId !== undefined || value.children !== undefined || !record(args) ||
+      !identifier(args.point) || !Object.hasOwn(args, 'input') || !hasOnlyKeys(args, ['point', 'input']))
+  ) throw new Error('invalid_rpc_params');
   if (
     !identifier(name) || !identifier(expectedRevision) || !identifier(callId) || !record(args) ||
     (parentCallId !== undefined && !identifier(parentCallId)) ||
@@ -173,10 +189,30 @@ function descriptors(value: unknown): ConversationToolDescriptor[] {
     if (
       !record(item) || !identifier(item.name) || !identifier(item.revision) ||
       typeof item.description !== 'string' || !record(item.parameters) ||
-      !hasOnlyKeys(item, ['name', 'description', 'parameters', 'revision']) || names.has(item.name)
+      (item.guide !== undefined && typeof item.guide !== 'string') ||
+      !hasOnlyKeys(item, ['name', 'description', 'parameters', 'revision', 'guide']) || names.has(item.name)
     ) throw new Error('invalid_conversation_tool_catalog');
     names.add(item.name);
-    return { name: item.name, description: item.description, parameters: item.parameters, revision: item.revision };
+    return {
+      name: item.name,
+      description: item.description,
+      parameters: item.parameters,
+      revision: item.revision,
+      ...(item.guide === undefined ? {} : { guide: item.guide }),
+    };
+  });
+}
+
+function hookDescriptors(value: unknown): ConversationHookDescriptor[] {
+  if (!Array.isArray(value)) throw new Error('invalid_workflow_hook_catalog');
+  const titles = new Set<string>();
+  return value.map((item: unknown) => {
+    if (
+      !record(item) || !identifier(item.title) || !identifier(item.point) || !identifier(item.revision) ||
+      !hasOnlyKeys(item, ['title', 'point', 'revision']) || titles.has(item.title)
+    ) throw new Error('invalid_workflow_hook_catalog');
+    titles.add(item.title);
+    return { title: item.title, point: item.point, revision: item.revision };
   });
 }
 
@@ -192,15 +228,28 @@ export function createConversationToolsRpcHandler(host: ConversationToolsRpcHost
     const allowed: unknown = await host.authorize(context);
     if (allowed !== true) throw new Error('rpc_permission_denied');
     signal?.throwIfAborted();
+    if (method === CONVERSATION_TOOLS_RPC_METHODS.listHooks) {
+      const response = { version: 1, ...scope, hooks: hookDescriptors(await host.listHooks?.(context) ?? []) };
+      signal?.throwIfAborted();
+      assertAgentDeviceRpcRequestEnvelope(response);
+      return response;
+    }
     if ('callId' in request) {
       const { children, ...call } = request;
+      let result: unknown;
+      if (method === CONVERSATION_TOOLS_RPC_METHODS.invokeHook) {
+        if (!host.invokeHook) throw new Error('rpc_method_not_found');
+        result = await host.invokeHook({ ...context, ...call });
+      } else {
+        result = await executeOnOwner(host, { ...context, ...call }, children);
+      }
       const response = {
         version: 1,
         ...scope,
         name: request.name,
         expectedRevision: request.expectedRevision,
         callId: request.callId,
-        result: await executeOnOwner(host, { ...context, ...call }, children),
+        result,
       };
       signal?.throwIfAborted();
       assertAgentDeviceRpcRequestEnvelope(response);
@@ -333,7 +382,7 @@ export function createConversationToolChildBridge() {
 
 /** Bound to one host-selected owner. Execution is never retried, including on a lost acknowledgement. */
 export function createConversationToolsRpcClient({ peerId, sendRpc }: { peerId: string; sendRpc: AgentDeviceRpcSend }) {
-  const { list, listScoped, execute } = CONVERSATION_TOOLS_RPC_METHODS;
+  const { list, listScoped, execute, listHooks, invokeHook } = CONVERSATION_TOOLS_RPC_METHODS;
   async function discover(scope: Scope, scoped: boolean, signal?: AbortSignal): Promise<{ tools: readonly ConversationToolDescriptor[]; childCalls: boolean }> {
     signal?.throwIfAborted();
     const method = scoped ? listScoped : list;
@@ -357,32 +406,56 @@ export function createConversationToolsRpcClient({ peerId, sendRpc }: { peerId: 
     if (!hasOnlyKeys(response, keys) || (scoped && typeof response.childCalls !== 'boolean')) throw new Error('invalid_conversation_tool_response');
     return { tools: descriptors(response.tools), childCalls: scoped && response.childCalls === true };
   }
+  const invoke = async (method: typeof execute | typeof invokeHook, call: ConversationToolRpcCall, signal?: AbortSignal, children?: ChildGrant): Promise<unknown> => {
+    signal?.throwIfAborted();
+    const request = { ...call, version: 1, ...(children ? { children } : {}) };
+    assertAgentDeviceRpcRequestEnvelope(request);
+    parseRequest(method, request);
+    try {
+      const response = await sendRpc(peerId, method, request, { signal });
+      signal?.throwIfAborted();
+      assertResponse(response, call);
+      if (
+        response.callId !== call.callId || response.name !== call.name ||
+        response.expectedRevision !== call.expectedRevision || !Object.hasOwn(response, 'result') ||
+        !hasOnlyKeys(response, ['version', 'conversationId', 'runId', 'name', 'expectedRevision', 'callId', 'result'])
+      ) throw new Error('invalid_conversation_tool_response');
+      return response.result;
+    } catch (error) {
+      signal?.throwIfAborted();
+      const code = error instanceof Error ? error.message : '';
+      const rejected = isOwnerRejection(code) || code === 'device_not_trusted' || code === 'rpc_method_not_found';
+      throw new ConversationToolExecutionError(call.callId, rejected ? code : 'conversation_tool_outcome_unknown', error);
+    }
+  };
   return {
     discover,
     async list(scope: Scope, signal?: AbortSignal): Promise<readonly ConversationToolDescriptor[]> {
       return (await discover(scope, false, signal)).tools;
     },
-    async execute(call: ConversationToolRpcCall, signal?: AbortSignal, children?: ChildGrant): Promise<unknown> {
+    execute: (call: ConversationToolRpcCall, signal?: AbortSignal, children?: ChildGrant) => invoke(execute, call, signal, children),
+    async listHooks(scope: Scope, signal?: AbortSignal) {
       signal?.throwIfAborted();
-      const request = { ...call, version: 1, ...(children ? { children } : {}) };
-      assertAgentDeviceRpcRequestEnvelope(request);
-      parseRequest(execute, request);
+      const request = { ...scope, version: 1 };
+      parseRequest(listHooks, request);
+      let response: unknown;
       try {
-        const response = await sendRpc(peerId, execute, request, { signal });
-        signal?.throwIfAborted();
-        assertResponse(response, call);
-        if (
-          response.callId !== call.callId || response.name !== call.name ||
-          response.expectedRevision !== call.expectedRevision || !Object.hasOwn(response, 'result') ||
-          !hasOnlyKeys(response, ['version', 'conversationId', 'runId', 'name', 'expectedRevision', 'callId', 'result'])
-        ) throw new Error('invalid_conversation_tool_response');
-        return response.result;
+        response = await sendRpc(peerId, listHooks, request, { signal });
       } catch (error) {
         signal?.throwIfAborted();
-        const code = error instanceof Error ? error.message : '';
-        const rejected = isOwnerRejection(code) || code === 'device_not_trusted' || code === 'rpc_method_not_found';
-        throw new ConversationToolExecutionError(call.callId, rejected ? code : 'conversation_tool_outcome_unknown', error);
+        if (error instanceof Error && (error.message === 'rpc_method_not_found' || error.message === `rpc_method_not_found:${listHooks}`)) return [];
+        throw error;
       }
+      signal?.throwIfAborted();
+      assertResponse(response, scope);
+      if (!hasOnlyKeys(response, ['version', 'conversationId', 'runId', 'hooks'])) throw new Error('invalid_workflow_hook_catalog');
+      return hookDescriptors(response.hooks);
+    },
+    async invokeHook(call: ConversationToolRpcCall, signal?: AbortSignal) {
+      const result = await invoke(invokeHook, call, signal);
+      if (record(result) && result.kind === 'pass' && hasOnlyKeys(result, ['kind'])) return undefined;
+      if (record(result) && result.kind === 'value' && Object.hasOwn(result, 'value') && hasOnlyKeys(result, ['kind', 'value'])) return result.value;
+      throw new Error('invalid_workflow_hook_response');
     },
   };
 }

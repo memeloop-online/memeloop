@@ -47,6 +47,16 @@ export interface PromptExecutionInspectorProps {
   onFieldSelect?: (paths: string[]) => void;
 }
 
+/** A user-role template node is reference data, not a message written by the viewer. */
+export function promptEntryLabel(entry: PromptPreviewAuditEntrySummary, labels: PromptExecutionInspectorLabels): string {
+  const source = labels.source(entry.source);
+  if (entry.source === 'prompt' && entry.role === 'user') {
+    const caption = entry.promptPath?.at(-1)?.caption;
+    return caption ? `${source} · ${caption}` : source;
+  }
+  return `${labels.role(entry.role)} · ${source}`;
+}
+
 export interface PromptInspectionNode {
   key: string;
   caption?: string;
@@ -82,6 +92,24 @@ export function buildPromptInspectionTree(entries: readonly PromptPreviewAuditEn
       children = branch.children;
     }
     children.push({ key: entry.entryId, entry, children: [] });
+    // Inline text belongs to this one message. Only the emitting path is
+    // shared with later entries; siblings never become each other's parents.
+    if (entry.inlineSources) {
+      const levels = [children];
+      for (const [index, part] of entry.inlineSources.entries()) {
+        const branch: PromptInspectionNode = {
+          key: `inline-${entry.entryIndex}-${index}`,
+          caption: part.caption || part.id,
+          fieldPaths: part.fieldPaths,
+          children: [],
+        };
+        levels[part.depth - 1].push(branch);
+        levels[part.depth] = branch.children;
+      }
+    }
+    if (entry.omittedInlineSources) {
+      children.push({ key: `omitted-${entry.entryIndex}`, caption: `… +${entry.omittedInlineSources}`, children: [] });
+    }
   }
   return roots;
 }

@@ -403,6 +403,7 @@ const LIST_METADATA_KEYS = [
   'agentId',
   'toolActivity',
   'conversationInbox',
+  'workflowInput',
   'isError',
 ] as const;
 
@@ -461,6 +462,7 @@ function projectListMetadata(
           }
           break;
         case 'diagnosticId':
+        case 'workflowInput':
         case 'agentId':
           if (boundedListMetadataText(value)) selected[key] = value;
           break;

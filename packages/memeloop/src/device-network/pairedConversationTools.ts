@@ -26,7 +26,7 @@ export function createPairedConversationToolsResolver(
   runs: Pick<AgentRunStateStore, 'get'>,
   localPeerId: string,
   peers: PairedConversationTools,
-): NonNullable<AgentFrameworkContext['resolveConversationTools']> {
+) {
   async function runningOwner(conversationId: string, runId: string) {
     const run = await runs.get(runId);
     if (
@@ -42,16 +42,39 @@ export function createPairedConversationToolsResolver(
     return run.requestPeerId;
   }
 
-  return async (conversationId, runId) => {
+  const resolveHooks: NonNullable<AgentFrameworkContext['resolveWorkflowHookHandlers']> = async ({ conversationId, runId, points, signal }) => {
+    if (!runId || !points.length) return [];
+    const peerId = await runningOwner(conversationId, runId);
+    if (!peerId) return [];
+    const client = createConversationToolsRpcClient({ peerId, sendRpc: (...input) => peers.sendRpc(...input) });
+    const catalog = await client.listHooks({ conversationId, runId }, signal);
+    return catalog.filter(entry => points.includes(entry.point)).map(({ title, point, revision }) => ({
+      id: title,
+      point,
+      async invoke(input, signal) {
+        if (await runningOwner(conversationId, runId) !== peerId) throw new Error('conversation_tool_owner_unavailable');
+        return client.invokeHook({
+          conversationId,
+          runId,
+          name: title,
+          callId: createAgentDeviceRpcRequestId(),
+          expectedRevision: revision,
+          args: { point, input },
+        }, signal);
+      },
+    }));
+  };
+  const resolve: NonNullable<AgentFrameworkContext['resolveConversationTools']> = async (conversationId, runId) => {
     if (!runId) return [];
     const peerId = await runningOwner(conversationId, runId);
     if (!peerId) return [];
     const client = createConversationToolsRpcClient({ peerId, sendRpc: (...input) => peers.sendRpc(...input) });
     const { tools, childCalls } = await client.discover({ conversationId, runId }, !!peers.withChildScope);
     if (!tools.length || await runningOwner(conversationId, runId) !== peerId) return [];
-    return tools.map(({ name, description, parameters, revision }) => ({
+    return tools.map(({ name, description, guide, parameters, revision }) => ({
       name,
       description,
+      ...(guide === undefined ? {} : { guide }),
       parameters,
       async execute(arguments_, invocation) {
         invocation.signal?.throwIfAborted();
@@ -79,4 +102,5 @@ export function createPairedConversationToolsResolver(
       },
     }));
   };
+  return Object.assign(resolve, { resolveHooks });
 }

@@ -109,7 +109,7 @@ import {
 } from 'memeloop';
 import { getApiKey } from '../auth/authStore.js';
 import type { NodeConfig } from '../config.js';
-import { normalizeAgentDefinition } from '../config.js';
+import { normalizeAgentDefinition, resolveAgentPrompts } from '../config.js';
 import { type IWikiManager, TiddlyWikiWikiManager } from '../knowledge/wikiManager.js';
 import {
   createAdmittedExternalDriverRegistry,
@@ -288,6 +288,8 @@ export interface NodeRuntimeOptions {
   resolvePeerModelRoute?: AgentFrameworkContext['resolvePeerModelRoute'];
   /** Ordinary daemon only; never expose Wiki tools through worker or Cloud credentials. */
   pairedConversationTools?: PairedConversationTools;
+  /** Optional executor-local request capture. Restricted and quarantine workers never opt in. */
+  onModelRequest?: AgentFrameworkContext['onModelRequest'];
   /**
    * Custom tool registry (e.g. simple Map-based). If omitted, a `ToolRegistry` is created with `config.tools` permissions.
    */
@@ -310,9 +312,9 @@ export interface NodeRuntimeOptions {
   /** Base directory for file.* tools (default cwd) */
   fileBaseDir?: string;
   /**
-   * Project memory content (e.g. from memeloop.md). Appended to all agent system prompts.
-   * If omitted, CLI auto-loads from `process.cwd()/memeloop.md` (Node-only).
-   * Electron embedders should inject this directly.
+   * Local context for active system templates. Set to '' to opt out.
+   * CLI defaults to `process.cwd()/memeloop.md`; hosts with their own
+   * definition resolver must supply their project context explicitly.
    */
   projectMemory?: string;
   /** Wiki base path; creates `FileWikiManager`. Ignored if `wikiManager` is set. */
@@ -965,9 +967,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     }),
   };
 
-  // Load project memory: prefer injected value, fallback to file (Node-only)
-  let projectMemory = options.projectMemory ?? '';
-  if (!projectMemory) {
+  let projectMemory = options.projectMemory?.trim();
+  if (projectMemory === undefined && !options.getAgentDefinition) {
     const memoryPath = path.join(process.cwd(), 'memeloop.md');
     try {
       projectMemory = fs.readFileSync(memoryPath, 'utf-8').trim();
@@ -989,7 +990,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   for (const d of builtinDefs) {
     definitionById.set(d.id, {
       ...d,
-      systemPrompt: d.systemPrompt ?? '',
+      ...resolveAgentPrompts(d),
       tools: d.tools ?? [],
       version: d.version ?? '1',
     });
@@ -998,17 +999,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     definitionById.set(d.id, d);
   }
 
-  // Append project memory to all agent system prompts
-  if (projectMemory) {
-    for (const [id, definition] of definitionById) {
-      if (definition.systemPrompt) {
-        definitionById.set(id, {
-          ...definition,
-          systemPrompt: `${definition.systemPrompt}\n\n--- Project Memory ---\n${projectMemory}`,
-        });
-      }
-    }
-  }
   const agentDefinitions: AgentDefinition[] = [];
   const rebuildAgentDefinitionsList = (): void => {
     agentDefinitions.length = 0;
@@ -1246,6 +1236,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     localNodeId: syncNodeId,
     tools: toolRegistry,
     resolveConversationTools: pairedResolver,
+    resolveWorkflowHookHandlers: pairedResolver?.resolveHooks,
+    onModelRequest: workerTrustClass === 'trusted' ? options.onModelRequest : undefined,
     syncAdapters: [],
     network,
     hooks: hookRegistry,
@@ -1283,9 +1275,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       const definition = options.getAgentDefinition
         ? await options.getAgentDefinition(definitionId)
         : definitionById.get(definitionId) ?? await storage.getAgentDefinition(definitionId);
-      if (!definition || !resolution?.conversationId) return definition ?? null;
-      const conversation = await storage.getConversationMeta(resolution.conversationId);
-      resolution.signal?.throwIfAborted();
+      if (!definition) return null;
+      const conversation = resolution?.conversationId ? await storage.getConversationMeta(resolution.conversationId) : null;
+      resolution?.signal?.throwIfAborted();
       if (conversation?.lifecycle && conversation.lifecycle.state !== 'active') return null;
       // Creation resolves the definition before its first metadata event exists.
       // Once persisted, the conversation must retain its explicit identity.
@@ -1295,12 +1287,15 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       // resolver can observe host changes after the runtime was constructed.
       const modelConfig = delta?.modelConfig ?? definition.modelConfig;
       if (modelConfig !== undefined) assertAgentModelConfig(modelConfig);
+      // Only the resolved conversation sees project context. Never seed it in
+      // SQLite, the RPC definition list, or the next conversation's template.
+      const effective = delta?.agentFrameworkConfig
+        ? { ...definition, agentFrameworkConfig: { ...definition.agentFrameworkConfig, ...delta.agentFrameworkConfig } }
+        : definition;
       return {
         ...definition,
+        ...resolveAgentPrompts(effective, resolution?.conversationId ? projectMemory : undefined),
         ...(modelConfig ? { modelConfig } : {}),
-        ...(delta?.agentFrameworkConfig
-          ? { agentFrameworkConfig: { prompts: [], plugins: [], ...definition.agentFrameworkConfig, ...delta.agentFrameworkConfig } }
-          : {}),
       };
     },
   };

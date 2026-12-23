@@ -1,5 +1,26 @@
 // @ts-check
 
+const beforeTurnEnd = 'agent.beforeTurnEnd@1';
+
+/** @satisfies {import('../../loopAPI/types.js').WorkflowContributionPoints} */
+export const contributionPoints = {
+  [beforeTurnEnd]: {
+    mode: 'bail',
+    onError: 'report',
+    input: {
+      type: 'object', required: ['tools'],
+      properties: { tools: { type: 'array', items: {
+        type: 'object', required: ['name', 'succeeded', 'failed'],
+        properties: { name: { type: 'string' }, succeeded: { type: 'integer' }, failed: { type: 'integer' } },
+      } } },
+    },
+    output: {
+      type: 'object', required: ['action', 'prompt'],
+      properties: { action: { const: 'continue' }, prompt: { type: 'string', pattern: '\\S' } },
+    },
+  },
+};
+
 /** @type {readonly import('../../loopAPI/types.js').WorkflowSendMode[]} */
 const sendModes = [
   { id: 'supplement', label: 'Supplement this turn', delivery: 'supplement' },
@@ -125,10 +146,18 @@ export default async function* run(ctx) {
     while (true) {
       await ctx.freezeInbox(state);
       const result = yield* ctx.runIteration(state);
-      if (result.action === 'stop') return;
+      if (result.action !== 'stop') continue;
+      if (!result.finalMessageId || ctx.isCancelled()) return;
+      const continued = await ctx.appendWorkflowInput(state, beforeTurnEnd, async () => {
+        const review = /** @type {{ action: 'continue', prompt: string } | undefined} */ (
+          await ctx.hooks.call(beforeTurnEnd, { tools: ctx.toolActivity() })
+        );
+        return ctx.isCancelled() ? undefined : review?.prompt;
+      });
+      if (!continued) return;
     }
   } catch (error) {
-    await ctx.stopTurn(state, 'error');
+    await ctx.stopTurn(state, ctx.isCancelled() ? 'cancelled' : 'error');
     throw error;
   } finally {
     await ctx.stopTurn(state);

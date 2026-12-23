@@ -93,6 +93,7 @@ describe('ordinary paired conversation tools', () => {
     });
     try {
       if (trustClass === 'trusted') {
+        expect(runtime.context.resolveWorkflowHookHandlers).toBeTypeOf('function');
         await runtime.runtime.createAgent({ conversationId: 'chat', definitionId: 'agent' });
         const { runId } = await runtime.runtime.sendMessage({ conversationId: 'chat', requestPeerId: owner, message: 'Read Demo' });
         await vi.waitFor(async () => {
@@ -103,9 +104,11 @@ describe('ordinary paired conversation tools', () => {
         expect(chat).toHaveBeenCalledTimes(2);
         expect(chat.mock.calls[0][0].tools).toContainEqual(expect.objectContaining({ name: descriptor.name, inputSchema: descriptor.parameters }));
         expect(await runtime.context.resolveConversationTools!('chat', runId)).toEqual([]);
+        expect(await runtime.context.resolveWorkflowHookHandlers!({ conversationId: 'chat', runId, points: ['test.before@1'] })).toEqual([]);
         expect(runtime.toolRegistry.getTool(descriptor.name)).toBeUndefined();
       } else {
         expect(runtime.context.resolveConversationTools).toBeUndefined();
+        expect(runtime.context.resolveWorkflowHookHandlers).toBeUndefined();
         expect(f.sendRpc).not.toHaveBeenCalled();
       }
     } finally {

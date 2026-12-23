@@ -661,6 +661,7 @@ export async function* runAgentToolLoopIteration(
   let assistantMessage: ChatMessage;
   let durableAssistantPersisted = false;
   try {
+    context.onModelRequest?.({ conversationId: input.conversationId, request: prepared.request, provenance: prepared.provenance });
     for await (const chunk of streamLlm(prepared.route.provider, prepared.request)) {
       input.signal?.throwIfAborted();
       if (input.runId ? context.runCancellation?.has(input.runId) === true : false) {
@@ -905,7 +906,7 @@ export async function* runAgentToolLoopIteration(
 
   if (calls.length === 0) {
     markAgentToolLoopStop(state, 'completed');
-    return { action: 'stop', reason: 'completed' };
+    return { action: 'stop', reason: 'completed', finalMessageId: assistantMessageId };
   }
 
   const pending = allowedCalls.filter(
@@ -1023,7 +1024,8 @@ export async function stopAgentToolLoopTurn(
   state: AgentToolLoopState,
   reason?: AgentStopData['reason'],
 ): Promise<void> {
-  if (reason) markAgentToolLoopStop(state, reason);
+  // A workflow review can still be stopped after the model finished its reply.
+  if (reason && !state.agentStopped) state.stopReason = reason;
   const hooks = context.hooks;
   if (
     state.agentStarted &&

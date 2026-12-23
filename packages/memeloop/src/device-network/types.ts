@@ -23,6 +23,7 @@ export interface DeviceCloudCommitFence {
 }
 
 export type MemeLoopProtocol =
+  | '/memeloop/wiki-git/1.0.0'
   | '/memeloop/model/1.0.0'
   | '/memeloop/rpc/2.0.0'
   | '/memeloop/sync/2.0.0'
