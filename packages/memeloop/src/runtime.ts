@@ -15,6 +15,7 @@ import { type ResolvedAgentModelRoute, resolveExecutionModelRoute } from './llm/
 
 import { AgentProfileRegistry } from './agent/agentProfileRegistry.js';
 import { type AgentModelConfig, resolveAgentModelConfig } from './agent/types.js';
+import { prepareAgentExecutionModelRequest, type PreparedAgentExecutionModelRequest } from './loopAPI/agent-tool-loop/executionModelContext.js';
 import { appendLocalMessageEvent, requireLocalNodeId } from './loopAPI/agent-tool-loop/localMessageEvent.js';
 import { AgentRunInterrupted } from './loopAPI/agent-tool-loop/toolCallRunner.js';
 import { HookRegistry } from './loopAPI/hooks/registry.js';
@@ -175,6 +176,8 @@ export class MemeLoopRuntimeShutdownError extends Error {
 }
 
 export interface MemeLoopRuntime {
+  /** Compile with this runtime's installed tools and workflow, without sending or starting a turn. */
+  preparePromptPreview(options: { conversationId: string; signal: AbortSignal; inputText?: string }): Promise<PreparedAgentExecutionModelRequest>;
   createAgent(options: CreateAgentOptions): Promise<{ conversationId: string }>;
   sendMessage(options: SendMessageOptions): Promise<MemeLoopRunHandle>;
   /** Continue the latest persisted turn without appending a synthetic user message. */
@@ -2104,6 +2107,9 @@ export function createMemeLoopRuntime(
   }
 
   return {
+    preparePromptPreview({ conversationId, signal, inputText }) {
+      return withActiveOperation(() => prepareAgentExecutionModelRequest(context, { conversationId, signal, inputText, stream: true }));
+    },
     createAgent(options) {
       return withActiveOperation(() => createAgentImpl(options));
     },

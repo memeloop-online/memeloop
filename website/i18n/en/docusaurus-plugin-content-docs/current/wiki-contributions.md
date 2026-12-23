@@ -71,6 +71,14 @@ Open **+ → Preview prompts** in a conversation and choose a request:
 
 Use the tree to find a source and the message view to see model order. For instance, a `user` role can also carry a workspace reference or a workflow reminder. Raw details load in chunks. An open inspection stays on the original executor even if the conversation moves; opening it again resolves the new target. Each executor keeps only the latest snapshot per conversation in memory: three recent conversations by default on Desktop and CLI, one on mobile. After a restart, capture begins with the next dispatch.
 
+For an embedded application, ask the `runtime` executing this conversation for a preview. It uses installed tool schemas, plugins and workflow capabilities, and reads history without submitting the draft. `prepared.request` is the model adapter input. `prepared.provenance` describes each message in the same order.
+
+```ts
+const { prepared } = await runtime.preparePromptPreview({
+  conversationId, inputText: draft, signal: controller.signal,
+});
+```
+
 ## Core dispatch rules
 
 Custom workflows can declare other versioned points, but the host must supply matching handlers. Each declaration specifies `mode`, `input` and `output` JSON Schemas, and `onError`. Calling an undeclared point throws. With no handlers, only `waterfall` returns the input. The other modes return `undefined`.

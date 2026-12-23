@@ -1,7 +1,6 @@
 import { isContextCompactionSummary } from '../conversation/index.js';
 import type { AgentPromptInspectionHost } from '../device-network/agentInspectionRpc.js';
-import { prepareAgentExecutionModelRequest } from '../loopAPI/agent-tool-loop/executionModelContext.js';
-import type { AgentFrameworkContext } from '../types.js';
+import type { MemeLoopRuntime } from '../runtime.js';
 import { type CreatePromptPreviewAuditSessionInput, PromptPreviewAuditSessionStore } from './PromptPreviewAuditSessionStore.js';
 import type { PromptPreviewAuditDetailRequest, PromptPreviewAuditPageRequest, PromptPreviewAuditReleaseRequest, PromptPreviewPrepareRequest } from './types.js';
 
@@ -9,20 +8,18 @@ const sessionTtlMs = 10 * 60 * 1000;
 const requestIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/u;
 
 export interface PromptInspectionOptions {
-  context(conversationId: string, signal: AbortSignal): AgentFrameworkContext | Promise<AgentFrameworkContext>;
+  prepareExecutionModelRequest: MemeLoopRuntime['preparePromptPreview'];
   /** The host applies its conversation access policy before returning a snapshot. */
   recent: {
     get(conversationId: string): CreatePromptPreviewAuditSessionInput | undefined | Promise<CreatePromptPreviewAuditSessionInput | undefined>;
   };
   createId: () => string;
-  prepareExecutionModelRequest?: typeof prepareAgentExecutionModelRequest;
   now?: () => number;
 }
 
 /** Execution-side owner of bounded preview handles, shared by IPC and device RPC. */
 export function createPromptInspectionHost(options: PromptInspectionOptions) {
   const now = options.now ?? Date.now;
-  const compile = options.prepareExecutionModelRequest ?? prepareAgentExecutionModelRequest;
   const store = new PromptPreviewAuditSessionStore({ createSessionId: options.createId, createRevision: options.createId, maxSessions: 4 });
   const pending = new Map<string, { conversationId: string; controller: AbortController }>();
   const retained = new Map<string, { conversationId: string; revision: string; accessed: number }>();
@@ -64,12 +61,9 @@ export function createPromptInspectionHost(options: PromptInspectionOptions) {
         if (!captured) throw new Error('prompt_preview_last_request_unavailable');
         data = captured;
       } else {
-        const context = await options.context(conversationId, signal);
-        signal.throwIfAborted();
-        const { prepared, messages } = await compile(context, {
+        const { prepared, messages } = await options.prepareExecutionModelRequest({
           conversationId,
           signal,
-          stream: true,
           ...(inputText === undefined ? {} : { inputText }),
         });
         signal.throwIfAborted();

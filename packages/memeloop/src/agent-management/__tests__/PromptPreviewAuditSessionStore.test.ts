@@ -90,7 +90,7 @@ describe('PromptPreviewAuditSessionStore', () => {
     const host = createPromptInspectionHost({
       createId: ids().createSessionId,
       recent,
-      context() {
+      prepareExecutionModelRequest() {
         throw new Error('unexpected recompile');
       },
     });

@@ -1,4 +1,5 @@
 import {
+  type AgentDefinition,
   createAgentDeviceRpcClient,
   createConversationToolsRpcHandler,
   decodePromptPreviewAuditRequest,
@@ -22,7 +23,10 @@ const pairedOwner: TrustedDeviceRecord = {
   createdAt: 1,
 };
 
-async function setup(mode: WorkerMode = 'ordinary', pairedConversationTools?: NodeRuntimeOptions['pairedConversationTools']) {
+async function setup(
+  mode: WorkerMode = 'ordinary',
+  options: Pick<NodeRuntimeOptions, 'pairedConversationTools' | 'imageTools'> & Pick<AgentDefinition, 'scriptReference'> = {},
+) {
   const storage = new SQLiteAgentStorage({ filename: ':memory:' });
   const chat = vi.fn<ILLMProvider['chat']>(async function*() {
     yield { type: 'text-delta', id: 'reply', text: 'Finished' };
@@ -33,13 +37,14 @@ async function setup(mode: WorkerMode = 'ordinary', pairedConversationTools?: No
   registry.register({ ownerId: 'test', kind: 'host' }, provider, {
     models: [{ modelId: 'model', wireModelId: 'test-wire', apiMode: 'chat-completions' }],
   });
-  const inspection = createDaemonPromptInspection(mode, () => node.context);
+  const inspection = createDaemonPromptInspection(mode, () => node);
   const node = await createNodeRuntime({
     storage,
     localNodeId: 'cli',
     trustClass: trustClassForWorkerMode(mode),
     onModelRequest: inspection?.capture,
-    pairedConversationTools,
+    pairedConversationTools: options.pairedConversationTools,
+    imageTools: options.imageTools,
     llmProvider: provider,
     providerRegistry: registry,
     includeVscodeCli: false,
@@ -48,7 +53,7 @@ async function setup(mode: WorkerMode = 'ordinary', pairedConversationTools?: No
     projectMemory: 'Private project context',
     config: {
       defaultModelConfig: { providerId: 'test', modelId: 'model' },
-      agents: [{ id: 'assistant', description: 'Test assistant', systemPrompt: 'Original policy' }],
+      agents: [{ id: 'assistant', description: 'Test assistant', systemPrompt: 'Original policy', scriptReference: options.scriptReference }],
     },
   });
   onTestFinished(async () => {
@@ -79,6 +84,37 @@ async function setup(mode: WorkerMode = 'ordinary', pairedConversationTools?: No
   };
   return { node, storage, inspection, client, owner: client('owner'), conversationId, last, chat, send };
 }
+
+it('previews the workflow tools before any capability query or first turn', async () => {
+  const { owner, conversationId, chat, send } = await setup('ordinary', {
+    scriptReference: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+    imageTools: { canGenerateImage: () => false, generateImage: vi.fn(), updateAvatar: vi.fn() },
+  });
+  const inputText = 'First draft';
+  const preview = await owner.preparePromptPreviewExecutionModelRequest({ conversationId, requestId: 'cold-preview', inputText });
+  const chunk = await owner.getPromptPreviewAuditDetail({
+    conversationId,
+    sessionId: preview.sessionId,
+    expectedRevision: preview.revision,
+    target: { kind: 'request' },
+    maxBytes: 128 * 1024,
+  });
+  expect(chunk.complete).toBe(true);
+  expect(chat).not.toHaveBeenCalled();
+  await send(inputText);
+  const { signal: _signal, ...sent } = chat.mock.calls[0][0];
+  expect(sent.tools?.map(tool => tool.name)).toContain('updateAvatar');
+  expect(decodePromptPreviewAuditRequest(chunk.canonicalUtf8)).toEqual(sent);
+});
+
+it('rejects an invalid custom MJS template on cold preview just as on send', async () => {
+  const source = `export const capabilities = { promptTemplate: ['toolGuides'] }; export default async function* run() {}`;
+  const { owner, conversationId, chat, node } = await setup('ordinary', { scriptReference: { kind: 'source', source } });
+  const preview = owner.preparePromptPreviewExecutionModelRequest({ conversationId, requestId: 'invalid-template', inputText: 'Hello' });
+  await expect(preview).rejects.toThrow('Invalid agent workflow capabilities');
+  await expect(node.runtime.sendMessage({ conversationId, message: 'Hello' })).rejects.toThrow('Invalid agent workflow capabilities');
+  expect(chat).not.toHaveBeenCalled();
+});
 
 it('inspects the exact last sent request, not a later live draft, through the authorized CLI RPC', async () => {
   const { node, client, owner, conversationId, last, chat, send } = await setup();
@@ -118,8 +154,10 @@ it('captures the paired hook continuation as sent to the provider and forgets bo
     invokeHook,
   });
   const { storage, owner, inspection, conversationId, last, chat, send } = await setup('ordinary', {
-    getTrustedDevice: id => id === pairedOwner.peerId ? pairedOwner : undefined,
-    sendRpc: (_peer, method, parameters, options) => handle({ remotePeerId: 'cli', method, parameters, signal: options?.signal }),
+    pairedConversationTools: {
+      getTrustedDevice: id => id === pairedOwner.peerId ? pairedOwner : undefined,
+      sendRpc: (_peer, method, parameters, options) => handle({ remotePeerId: 'cli', method, parameters, signal: options?.signal }),
+    },
   });
   await send('Review the outcome');
   expect(invokeHook).toHaveBeenCalledOnce();

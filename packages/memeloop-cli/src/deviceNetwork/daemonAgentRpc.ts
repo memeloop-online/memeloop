@@ -9,19 +9,20 @@ import {
   resolveWorkflowSettings,
 } from 'memeloop';
 import { randomUUID } from 'node:crypto';
+import type { NodeRuntimeResult } from '../runtime/nodeRuntime.js';
 import type { WorkerMode } from '../runtime/workerMode.js';
 import { authorizeAgentRuntimeRpcWithDeviceAuthorizer } from './authorizer.js';
 
 type DaemonPorts = Omit<AgentRuntimeDeviceRpcHandlerOptions, 'authorize' | 'conversationWorkflowCapabilities'>;
 
 /** Only an ordinary daemon owns a recent-request cache. Never return the raw cache over RPC. */
-export function createDaemonPromptInspection(mode: WorkerMode, context: () => AgentFrameworkContext) {
+export function createDaemonPromptInspection(mode: WorkerMode, executor: () => Pick<NodeRuntimeResult, 'context' | 'runtime'>) {
   if (mode !== 'ordinary') return;
   const recent = new LatestModelRequests();
   let disposed = false;
-  const activeContext = async (conversationId: string) => {
+  const activeRuntime = async (conversationId: string) => {
     if (disposed) throw new Error('rpc_resource_not_found');
-    const current = context();
+    const { context: current, runtime } = executor();
     const meta = await current.storage.getConversationMeta(conversationId);
     if (
       disposed || !meta?.definitionId || meta.conversationId !== conversationId ||
@@ -31,13 +32,16 @@ export function createDaemonPromptInspection(mode: WorkerMode, context: () => Ag
       forget(conversationId);
       throw new Error('rpc_resource_not_found');
     }
-    return current;
+    return runtime;
   };
   const host = createPromptInspectionHost({
-    context: activeContext,
+    async prepareExecutionModelRequest(input) {
+      const runtime = await activeRuntime(input.conversationId);
+      return runtime.preparePromptPreview(input);
+    },
     recent: {
       async get(conversationId) {
-        await activeContext(conversationId);
+        await activeRuntime(conversationId);
         return recent.get(conversationId);
       },
     },
@@ -52,7 +56,7 @@ export function createDaemonPromptInspection(mode: WorkerMode, context: () => Ag
     // Core checks this scope on every page/detail read, even for an already issued handle.
     async getSessionConversationId(sessionId, expectedRevision) {
       const conversationId = host.getSessionConversationId(sessionId, expectedRevision);
-      await activeContext(conversationId);
+      await activeRuntime(conversationId);
       return conversationId;
     },
   };

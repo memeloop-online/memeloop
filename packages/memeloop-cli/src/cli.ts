@@ -482,7 +482,7 @@ program
           sendRpc: (peerId, method, parameters, options) => deviceNetwork.sendRpc(peerId, method, parameters, options),
         })
         : undefined;
-      const inspection = createDaemonPromptInspection(workerMode.mode, () => nodeRuntime.context);
+      const inspection = createDaemonPromptInspection(workerMode.mode, () => nodeRuntime);
       const nodeRuntime = await createNodeRuntime({
         config,
         dataDir: dataDirectory,

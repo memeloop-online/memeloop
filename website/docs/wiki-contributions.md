@@ -71,6 +71,14 @@ MJS 的 `capabilities.promptTemplate` 声明模板片段顺序。默认值是 `[
 
 树形视图按来源定位，消息视图按模型收到的顺序阅读。比如 `user` 角色也可能是工作区引用或工作流提醒。原始请求按需分块读取；打开后，切换执行设备仍从原节点读取这一份，重新打开才解析新位置。快照只留在执行设备内存里，每个会话只保留最新一份。桌面和 CLI 默认保留最近三个会话，手机保留一个；进程重启后从下一次发送重新记录。
 
+嵌入应用时，直接向当前执行会话的 `runtime` 请求预览。它使用已安装的工具参数、插件和工作流，读取历史但不提交草稿。`prepared.request` 是模型适配器的输入，`prepared.provenance` 按相同顺序说明每条消息的来源。
+
+```ts
+const { prepared } = await runtime.preparePromptPreview({
+  conversationId, inputText: draft, signal: controller.signal,
+});
+```
+
 ## Core 的调用约定
 
 自定义工作流可以声明其他带版本的贡献点，但还需宿主提供匹配的处理函数。声明包含 `mode`、`input` 和 `output` JSON Schema、`onError`。调用未声明的名称会报错。没有处理函数时，仅 `waterfall` 返回输入，另两种模式返回 `undefined`。
