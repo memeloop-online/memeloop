@@ -469,7 +469,7 @@ describe('prepareModelRequest', () => {
           id: 'root',
           caption: 'Policy',
           children: [{ id: 'policy', caption: 'Instructions', role: 'system', text: 'policy' }],
-        }],
+        }, { id: 'example', role: 'user', text: 'example input' }],
         plugins: [{ id: 'dynamic-config', toolId: 'dynamic' }],
       },
     };
@@ -533,6 +533,7 @@ describe('prepareModelRequest', () => {
       'prompt',
       'prompt',
       'context-compaction-summary',
+      'prompt',
       'conversation-message',
       'conversation-message',
       'tool',
@@ -544,7 +545,9 @@ describe('prepareModelRequest', () => {
       { id: 'policy', caption: 'Instructions', fieldPaths: ['prompts', 'root', 'policy'] },
     ]);
     expect(exact!.provenance[1].promptPath?.at(-1)?.fieldPaths).toEqual(['plugins', 'dynamic-config']);
-    expect(exact!.provenance.slice(2, 7).map(item => item.messageId)).toEqual(history.map(item => item.messageId));
+    expect(exact!.request.messages[3]).toEqual({ role: 'user', content: 'example input' });
+    expect(exact!.provenance[3].promptPath?.at(-1)?.id).toBe('example');
+    expect(exact!.provenance.flatMap(item => item.messageId ?? [])).toEqual(history.map(item => item.messageId));
 
     const reconstructed: unknown[] = [];
     let page = await controller.getAuditPage({

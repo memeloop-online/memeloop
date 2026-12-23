@@ -31,6 +31,7 @@ const sendModes = [
 
 /** @satisfies {import('../../loopAPI/types.js').LoopScriptCapabilities} */
 export const capabilities = {
+  promptTemplate: ['profile', 'toolGuides'],
   inbox: true,
   goal: true,
   defaultTools: ['conversation_send', 'conversation_readMessages', 'generateImage', 'updateAvatar'],

@@ -60,6 +60,8 @@ The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('
 
 **Prompts.** Edit the assistant's `agentFrameworkConfig.prompts`. Preview and execution share template compilation. Only definitions without `prompts` import the legacy `systemPrompt`; an explicit `[]` stays empty. Workspace guides are quoted reference data, CLI project memory is a runtime template node, and a reminder is workflow input in history. Do not copy the same text into the legacy field or prepend it to every model request. Preview does not run the end-of-turn hook.
 
+The MJS `capabilities.promptTemplate` declares the segment order. The default `['profile', 'toolGuides']` places the assistant template and examples before the guides authorized for this turn, followed by conversation history. Use `['toolGuides', 'profile']` to put the guides before examples, or `['profile']` to omit guides while retaining tool permissions. Include `profile` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position. Without an authorized catalog the guide segment is empty.
+
 ### Inspect a model request in the prompt editor
 
 Open **+ → Preview prompts** in a conversation and choose a request:

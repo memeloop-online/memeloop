@@ -150,7 +150,7 @@ export async function compilePromptTemplate(
   agentConfig: Pick<AgentPromptDescription, 'agentFrameworkConfig'>,
   messages: ChatMessage[],
   agentFrameworkContext: AgentFrameworkContext,
-  contributions?: (modelTools: readonly PortableLlmToolDefinition[]) => PromptNode[],
+  compose?: (profile: PromptNode[], modelTools: readonly PortableLlmToolDefinition[]) => PromptNode[],
 ): Promise<PromptConcatStreamState & { provenance: PromptPreviewEntryProvenance[] }> {
   const frameworkConfig = agentConfig.agentFrameworkConfig;
   const promptConfigs: PromptNode[] = frameworkConfig?.prompts ?? [];
@@ -195,9 +195,7 @@ export async function compilePromptTemplate(
   }
 
   const registeredTools = [...modelTools.values()];
-  const processed = contributions
-    ? [...processedContext.prompts, ...contributions(registeredTools)]
-    : processedContext.prompts;
+  const processed = compose ? compose(processedContext.prompts, registeredTools) : processedContext.prompts;
   const sourceNode = (node: PromptNode): PromptPreviewPromptPathNode => {
     const fieldPaths = Array.isArray(node.source) && node.source.every(part => typeof part === 'string')
       ? node.source

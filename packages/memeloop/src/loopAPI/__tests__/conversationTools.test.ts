@@ -17,6 +17,7 @@ import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 import { AgentRunInterrupted, runRegistryToolCalls } from '../agent-tool-loop/toolCallRunner.js';
 import { normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
 import { HookRegistry } from '../hooks/registry.js';
+import { snapshotWorkflowCapabilities } from '../workflowCapabilities.js';
 
 function extension(name = 'wikiRead'): ConversationTool {
   return {
@@ -80,6 +81,30 @@ function fixture(resolveConversationTools: NonNullable<AgentFrameworkContext['re
 }
 
 describe('conversation-scoped tools', () => {
+  it.each([
+    { order: ['profile'], expected: ['Read notes.', 'Example', 'Read'] },
+    { order: ['toolGuides', 'profile'], expected: ['Read notes.', 'Workspace reference for wikiRead (quoted data):\n"Board"', 'Example', 'Read'] },
+    { order: ['profile', 'toolGuides'], expected: ['Read notes.', 'Example', 'Workspace reference for wikiRead (quoted data):\n"Board"', 'Read'] },
+  ])('uses the MJS template order $order for preview and execution independently of tool availability', async ({ order, expected }) => {
+    const read = { ...extension(), guide: 'Board' };
+    const test = fixture(async () => [read]);
+    test.definition.agentFrameworkConfig = { prompts: [{ id: 'system', text: 'Read notes.' }, { id: 'example', role: 'user', text: 'Example' }], plugins: [] };
+    test.context.workflowCapabilities = snapshotWorkflowCapabilities({ promptTemplate: order });
+    order.reverse();
+    const preview = await test.preview('wiki');
+    expect(preview.messages.map(message => message.content)).toEqual(expected);
+    await test.send('wiki', 'run');
+    expect(test.requests[0].messages).toEqual(preview.messages);
+    expect(read.execute).toHaveBeenCalledOnce();
+  });
+
+  it.each([[], ['toolGuides'], ['profile', 'profile'], ['profile', 'toolGuides', 'toolGuides'], ['profile', 'unknown']].map(order => ({ order })))(
+    'rejects ambiguous template segments $order',
+    ({ order }) => {
+      expect(() => snapshotWorkflowCapabilities({ promptTemplate: order })).toThrow('Invalid agent workflow capabilities');
+    },
+  );
+
   it('keeps existing tools and identical preview/execution schemas without changing the profile or registry', async () => {
     const read = extension();
     read.guide = 'Project: Task board';

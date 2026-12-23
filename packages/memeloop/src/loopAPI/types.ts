@@ -81,6 +81,8 @@ export type AgentLoopGenerator = AsyncIterable<AgentLoopStep>;
 
 /** Features explicitly supported by a loaded MJS workflow. */
 export interface LoopScriptCapabilities {
+  /** Ordered template segments, before conversation history. The editable profile occurs exactly once. */
+  readonly promptTemplate?: readonly ('profile' | 'toolGuides')[];
   readonly inbox?: boolean;
   readonly goal?: boolean;
   readonly goalPolicy?: WorkflowGoalPolicy;

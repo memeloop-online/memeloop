@@ -18,6 +18,7 @@ import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../..
 import type { LoopProfile, LoopScriptCapabilities } from '../types.js';
 import { isModelMessage } from './boundedModelContext.js';
 import { bindConversationTools, conversationScriptRegistered, conversationToolPrompts, scopedTools } from './conversationTools.js';
+import { defaultWorkflowCapabilities } from './defaultWorkflow.js';
 import { compileConversationInboxModelContent } from './inboxModelContent.js';
 
 export type LlmRequestMessage = PortableLlmMessage;
@@ -146,13 +147,27 @@ async function buildLlmPromptProjection(
   // Plugins can edit their working copy, never the frozen profile.
   const template = structuredClone({ prompts, plugins: fw?.plugins ?? [] });
   if (goalPrompt) template.prompts.push(goalPrompt);
-  const compiled = await compilePromptTemplate({ agentFrameworkConfig: template }, historyForPrompt, context, contributions);
+  const compiled = await compilePromptTemplate({ agentFrameworkConfig: template }, historyForPrompt, context, (profile, tools) => {
+    // Resolve tool-name collisions even if the workflow omits the guide segment.
+    const toolGuides = contributions?.(tools) ?? [];
+    const segments = { profile, toolGuides };
+    const order = capabilities.promptTemplate ?? defaultWorkflowCapabilities.promptTemplate!;
+    return order.flatMap(part => segments[part]);
+  });
   signal?.throwIfAborted();
+  // Guides and examples are conversation data. System instructions (including
+  // a retained compaction summary) must precede them, with their sources intact.
+  const messages = [...parsePromptMessages(compiled.flatPrompts), ...historyMessages];
+  const provenance = [...compiled.provenance, ...historyProvenance];
+  const prefix: number[] = [];
+  const body: number[] = [];
+  messages.forEach((message, index) => (message.role === 'system' ? prefix : body).push(index));
+  const order = [...prefix, ...body];
   return {
-    messages: [...parsePromptMessages(compiled.flatPrompts), ...historyMessages],
+    messages: order.map(index => messages[index]),
     modelTools: compiled.modelTools,
     goalScoped: goalPrompt !== undefined,
-    provenance: [...compiled.provenance, ...historyProvenance],
+    provenance: order.map(index => provenance[index]),
   };
 }
 

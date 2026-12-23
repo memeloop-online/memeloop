@@ -21,8 +21,11 @@ import { createAgentToolLoopState, refreshAgentToolLoopDefinition, runAgentToolL
 export function createAgentToolLoopRunner(
   context: AgentFrameworkContext,
 ): (input: AgentLoopInput) => AgentLoopGenerator {
-  const workflowCapabilities = { ...context.workflowCapabilities, ...legacyWorkflowCapabilities };
-  return input => runWorkflow(defaultWorkflowScript, input, { ...context, workflowCapabilities }, defaultContributionPoints);
+  return input =>
+    runWorkflow(defaultWorkflowScript, input, {
+      ...context,
+      workflowCapabilities: { ...context.workflowCapabilities, ...legacyWorkflowCapabilities },
+    }, defaultContributionPoints);
 }
 
 /** Common execution path for statically imported and host-loaded scripts. */

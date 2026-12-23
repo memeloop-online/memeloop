@@ -130,7 +130,15 @@ describe('Native attachment composer', () => {
     const view = (conversationId: string) => (
       <NativeAgentChatView
         adapter={adapter(conversationId)}
-        headerActions={({ draftText }) => <button onClick={() => inspect(draftText)}>Preview</button>}
+        headerActions={({ draftText }) => (
+          <button
+            onClick={() => {
+              inspect(draftText);
+            }}
+          >
+            Preview
+          </button>
+        )}
         resolveErrorPresentation={() => null}
         genericErrorPresentation={genericErrorPresentation}
       />
