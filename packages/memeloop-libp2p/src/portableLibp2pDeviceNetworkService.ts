@@ -46,6 +46,7 @@ import { validateRelayReservationVerificationOptions } from './network/relayVali
 import { handleRpcStream } from './network/rpcStreamHandler.js';
 import { abortLibp2pStreamOnce, abortSignalError, wrapStream } from './network/streamIO.js';
 import { handleSyncStream } from './network/syncStreamHandler.js';
+import { createWikiGitHandler, WIKI_GIT_PROTOCOL } from './network/wikiGit.js';
 
 export {
   buildDeviceBindingMessage,
@@ -111,6 +112,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   private readonly bootstrapMultiaddrs = new Set<string>();
 
   private readonly authorizer: DeviceAuthorizer;
+  private readonly wikiGitHandler?: ReturnType<typeof createWikiGitHandler>;
 
   private readonly listeners = new Set<(devices: Device[]) => void>();
 
@@ -119,6 +121,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   private readonly syncScope: 'main' | 'full';
 
   constructor(private readonly options: Libp2pDeviceNetworkServiceOptions) {
+    if (options.wikiGit) this.wikiGitHandler = createWikiGitHandler(options.wikiGit);
     this.syncScope = options.syncScope ?? 'main';
     this.syncStorage = options.syncStorage && (this.syncScope === 'main' ? mainConversationSyncStorage(options.syncStorage) : options.syncStorage);
     validateRelayReservationVerificationOptions(options.relayReservationVerification);
@@ -211,8 +214,9 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     this.introductions = undefined;
     this.lanDialAddresses.clear();
     this.lanDialAttempts.clear();
-    if (this.options.modelHandler) {
-      for (const peerId of this.trustedDevices.keys()) this.options.modelHandler.revoke(peerId);
+    for (const peerId of this.trustedDevices.keys()) {
+      this.options.modelHandler?.revoke(peerId);
+      this.wikiGitHandler?.revoke(peerId);
     }
     try {
       if (node) await node.stop();
@@ -319,6 +323,11 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     return this.pairing.rejectPairing(sessionId);
   }
 
+  /** After removing the host grant, interrupt matching in-flight Git reads. */
+  public revokeWikiGit(peerId: string, workspaceId?: string): void {
+    this.wikiGitHandler?.revoke(peerId, workspaceId);
+  }
+
   public async removeTrustedDevice(peerId: string): Promise<void> {
     const record = this.trustedDevices.get(peerId);
     if (record?.trustMode === 'local-pairing') {
@@ -329,6 +338,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       await this.options.trustStore?.saveTrustedDevice(revoked);
       this.trustedDevices.set(peerId, revoked);
       this.options.modelHandler?.revoke(peerId);
+      this.wikiGitHandler?.revoke(peerId);
       if (this.libp2p) await revokePairedRelay(this.libp2p, peerIdFromString(peerId));
     } else {
       await this.options.trustStore?.removeTrustedDevice(peerId);
@@ -357,7 +367,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     const node = this.requireNode();
     const targetPeer = peerIdFromString(peerId);
     const record = this.trustedDevices.get(peerId);
-    if (protocol === DEVICE_MODEL_PROTOCOL && (record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined)) {
+    if ((protocol === DEVICE_MODEL_PROTOCOL || protocol === WIKI_GIT_PROTOCOL) && (record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined)) {
       throw new Error('device_not_trusted');
     }
     const pairedRoutes = record?.trustMode === 'local-pairing' && record.revokedAt === undefined
@@ -455,6 +465,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       (record.trustMode !== 'local-pairing' || record.revokedAt !== undefined || record.publicKeyMultibase !== previous.publicKeyMultibase)
     ) {
       this.options.modelHandler?.revoke(record.peerId);
+      this.wikiGitHandler?.revoke(record.peerId);
     }
     this.updateDeviceTrust(record.peerId, record.trustMode, record.revokedAt === undefined);
     this.emitDevices();
@@ -724,15 +735,19 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   }
 
   private async registerProtocolHandlers(node: Libp2p): Promise<void> {
-    const handler = this.options.modelHandler;
-    if (handler) {
-      await node.handle(DEVICE_MODEL_PROTOCOL, async (stream, connection) => {
+    const pairedHandlers = [
+      [DEVICE_MODEL_PROTOCOL, this.options.modelHandler, 'model_stream_failed'],
+      [WIKI_GIT_PROTOCOL, this.wikiGitHandler, 'wiki_git_failed'],
+    ] as const;
+    for (const [protocol, handler, failure] of pairedHandlers) {
+      if (!handler) continue;
+      await node.handle(protocol, async (stream, connection) => {
         const remotePeerId = connection.remotePeer.toString();
         const record = this.trustedDevices.get(remotePeerId);
         try {
           if (
             record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined ||
-            !await this.authorizer.canOpenProtocol({ remotePeerId, protocol: DEVICE_MODEL_PROTOCOL, direction: 'inbound' }) ||
+            !await this.authorizer.canOpenProtocol({ remotePeerId, protocol, direction: 'inbound' }) ||
             this.trustedDevices.get(remotePeerId) !== record || this.libp2p !== node || stream.status !== 'open'
           ) {
             abortLibp2pStreamOnce(stream, new Error('device_not_trusted'));
@@ -740,9 +755,9 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
           }
           await handler({ remotePeerId, stream: wrapStream(stream) });
         } catch {
-          abortLibp2pStreamOnce(stream, new Error('model_stream_failed'));
+          abortLibp2pStreamOnce(stream, new Error(failure));
         }
-      }, { runOnLimitedConnection: true });
+      }, { runOnLimitedConnection: true, ...(protocol === WIKI_GIT_PROTOCOL ? { maxInboundStreams: 4 } : {}) });
     }
     const protocols: MemeLoopProtocol[] = [
       PAIRING_PROTOCOL,

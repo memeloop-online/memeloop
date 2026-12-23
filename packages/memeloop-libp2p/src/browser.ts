@@ -4,6 +4,7 @@ export type {
   BrowserLibp2pDeviceNetworkServiceOptions as Libp2pDeviceNetworkServiceOptions,
 } from './browserLibp2pDeviceNetworkService.js';
 export * from './cloudDeviceAuthorizer.js';
+export { fetchWikiGitBundle, readWikiGit, WIKI_GIT_PROTOCOL, type WikiGitAccess, type WikiGitHost, type WikiGitRequest } from './network/wikiGit.js';
 export {
   buildDeviceBindingMessage,
   buildDeviceConnectionGrantMessage,

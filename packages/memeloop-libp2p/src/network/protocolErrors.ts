@@ -8,6 +8,7 @@ const PUBLIC_RPC_ERROR_CODES = new Set([
   'device_not_trusted',
   'invalid_rpc_params',
   'invalid_rpc_request',
+  'prompt_preview_last_request_unavailable',
   'rpc_collection_scope_violation',
   'rpc_handler_not_configured',
   'rpc_method_not_found',
