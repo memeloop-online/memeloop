@@ -1,11 +1,91 @@
 ---
-title: "Design: Wiki contributions and workflow hooks"
-sidebar_label: Plugin and workflow design
+title: Wiki contributions and workflow hooks
+sidebar_label: Plugins and workflow hooks
 ---
 
-**Status: refactoring plan.** The fields, calls and cross-device behavior below are design targets. See the [picnic board guide](./wiki.md) for shipped features.
+If an assistant gives a final answer after a tool failed, you can ask it to double-check the answer once before ending the turn. The two TiddlyWiki (TW) tiddlers below do this without changing the agent loop, installing a board or exposing a new tool to the model.
 
-## Start with the running instances
+**Current implementation:** Core provides the invocation protocol. Each MJS workflow can declare its own versioned contribution points. Desktop discovers matching handlers in the running Wiki. The built-in default `agent-tool-loop` uses `agent.beforeTurnEnd@1` as an example. A CLI with paired hook support can run the workflow while the handler stays on the originating Desktop. The last section covers proposed workspace and replica policies.
+
+## Add a reminder to the default workflow
+
+Save two tiddlers in a writable primary Wiki you use for testing. The first declares the handler. Leave its body empty. `ai-entry` is the exact title of the second tiddler, not a file path, package name or script.
+
+```text
+title: $:/plugins/example/review/CheckFailures
+tags: $:/tags/AI/Hook
+ai-hook: agent.beforeTurnEnd@1
+ai-entry: $:/plugins/example/review/check.js
+```
+
+The second is a TW JavaScript module. This is the complete `check.js` in a plugin directory. In the tiddler editor, enter the three header fields separately and start the body at `exports.execute`.
+
+```js
+/*\
+title: $:/plugins/example/review/check.js
+type: application/javascript
+module-type: ai-hook
+\*/
+exports.execute = function ({ tools }) {
+  if (!tools.some(tool => tool.failed > 0)) return;
+  return {
+    action: 'continue',
+    prompt: 'A tool failed this turn. Check whether it affects the conclusion and correct the answer if needed. Do not retry writes automatically.',
+  };
+};
+```
+
+1. Restart the Wiki so TW registers the module. Bind an active, saved conversation to this Wiki, choose local execution and select the built-in default workflow. The minimal MJS in the [picnic board guide](./wiki.md) does not call this hook.
+2. Send a message that needs no tools. If prompted, review the workspace, calling device, handler title, point and revision. Consent comes **before** running the handler, even if it returns no reminder.
+3. In a test environment, have a tool with no side effects return an error, then let the assistant answer normally. Inspect the next model request in the same turn: a review prompt should follow the original answer. A run that fails or is cancelled without producing a final reply does not take this path.
+
+The first argument looks like `{"tools":[{"name":"lookup","succeeded":2,"failed":1}]}`. `tools` counts recorded tool results by name for this turn, including script child calls. It is **not** a callable tool catalog. With no calls, the array is empty. It contains no arguments, result bodies, chat history or availability flags. A success count does not prove a particular item was written or synced. A plugin can decide which tools matter to its project without coupling the workflow to a project type.
+
+## How the single reminder works
+
+The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('agent.beforeTurnEnd@1', { tools: ctx.toolActivity() })`. Tagging a tiddler cannot change the control flow of another MJS workflow.
+
+- **Trigger:** The default loop checks once when an iteration returns `stop` with a `finalMessageId` and the turn has not been cancelled. It does not check after every tool batch. Handlers run in TW tag-list order. No return value passes control to the next handler. The first valid `{ action: 'continue', prompt: 'nonblank text' }` ends this `bail` call. With no suggestion, the turn ends normally.
+- **Record:** Before invoking handlers, Core derives a message ID from the original `turnId` and point name. It checks IDs consumed during this run and, when storage supports lookup, previously saved messages. An existing record skips the call. The reminder is an `agent` step in the original turn. Its `metadata.workflowInput` identifies the contribution point. It neither starts another user turn nor replaces the earlier answer or tool call/result pairs.
+- **Model request:** Inspect the actual continuation request. The reminder should contain only `{ role: 'user', content: 'Reminder text' }`. The `user` role is how the model accepts this input, not an indication that the user wrote it. Do not mark the reminder `hidden: true`. Never send `hidden` or `metadata.workflowInput` to the provider.
+- **Limit:** All handlers at this point share one reminder per turn. The continuation may make several model or tool calls, but the loop does not review it again. Deduplication applies to the reminder message, not arbitrary plugin side effects. Return advice only; writes still need normal tool authorization.
+
+## Origin, consent and data boundaries
+
+**Local execution.** Desktop discovers handlers in the running, writable primary Wiki bound to the conversation. It neither wakes sleeping workspaces nor follows the active tab. Drafts, unregistered modules and code that differs from the boot-time source are excluded. Handlers are bound for the turn. Invocation rechecks the workspace, conversation, executor and revision. The revision covers the origins of the declaration and module, the point and the module body. Even an identical local override of a shadow can invalidate prior consent. Restart the Wiki after editing the module and begin a new turn.
+
+**Paired execution.** Start the turn on the Desktop that owns the Wiki and select a trusted, paired CLI in ordinary mode as executor. The CLI identifies the owner from the run's `requestPeerId`. The owner checks device authorization, the conversation's selected executor and the still-running, uncancelled request. Discovery exchanges handler titles, points and revisions. Invocation also carries conversation, run and call IDs, the expected revision and input. The response encodes `pass` or `value`. The handler module never goes to the CLI. Pairing does not grant access to arbitrary Wikis.
+
+**Code and data.** TW calls `exports.execute({ tools }, { $tw, workspaceId, signal })`. The second argument is local to the owner and does not cross RPC. Modules can access the real Wiki. Install trusted code only and honor `signal` during async operations. Cancellation cannot undo writes. Returned reminders enter persistent history and model requests. Keep credentials, private text and unchecked tool output out of reminders.
+
+**Prompts.** Edit the assistant's `agentFrameworkConfig.prompts`. Preview and execution share template compilation. Only definitions without `prompts` import the legacy `systemPrompt`; an explicit `[]` stays empty. Workspace guides are quoted reference data, CLI project memory is a runtime template node, and a reminder is workflow input in history. Do not copy the same text into the legacy field or prepend it to every model request. Preview does not run the end-of-turn hook.
+
+### Inspect a model request in the prompt editor
+
+Open **+ → Preview prompts** in a conversation and choose a request:
+
+- **Next request** compiles the template, history and draft currently available on the executor. Preview is read-only. If sending triggers compaction, the model receives the compacted history. Tools and guides authorized only for a live remote run become known when that run starts.
+- **Last request** shows the last input handed to the model adapter, including the selected model, messages, tool definitions and tool choice. Editing a template or draft leaves this snapshot intact. HTTP headers, credentials and provider cache statistics live outside this view.
+
+Use the tree to find a source and the message view to see model order. For instance, a `user` role can also carry a workspace reference or a workflow reminder. Raw details load in chunks. An open inspection stays on the original executor even if the conversation moves; opening it again resolves the new target. Each executor keeps only the latest snapshot per conversation in memory: three recent conversations by default on Desktop and CLI, one on mobile. After a restart, capture begins with the next dispatch.
+
+## Core dispatch rules
+
+Custom workflows can declare other versioned points, but the host must supply matching handlers. Each declaration specifies `mode`, `input` and `output` JSON Schemas, and `onError`. Calling an undeclared point throws. With no handlers, only `waterfall` returns the input. The other modes return `undefined`.
+
+| Mode | When a handler returns a valid value |
+| --- | --- |
+| `series` | Validate the result and continue in order. The call returns `undefined`. |
+| `waterfall` | Pass the replacement to the next handler and return the last valid value. |
+| `bail` | Return immediately to the workflow, which decides whether to continue the turn. |
+
+With handlers present, Core validates the input and passes detached JSON snapshots. Only `undefined` means pass. The output schema applies to `false`, `0`, empty strings and `null` too. The default point uses `report`: an exception or invalid result produces a diagnostic and the next handler gets a chance. `fail` throws back to the workflow. `report` does not swallow invalid input or cancellation. Keep mandatory permission checks in the host; an optional handler may be absent.
+
+## Planned: project replicas and workflow distribution
+
+**The following sections describe design goals, not current routing or availability guarantees.** Paired execution relies on the authorized origin for the run. It does not automatically switch replicas when the origin goes offline or deploy the selected Wiki workflow source to another device.
+
+### Start with the running instances
 
 Suppose you read a chat on your phone, the Project Wiki on Windows holds your board, and the MWC CLI runs the agent. Each role answers a different question:
 
@@ -28,7 +108,7 @@ These are roles. **Users choose only the executor and workspace.** One device ca
 
 “Open this note here” is a viewer action. “Update this project card” is a conversation tool. Tools requiring a real page bind to **a specific view of the selected Wiki**, as with the existing `location: client`. If the view closes, report it as closed. Reuse conversation and run authorization for RPC. A relay, matching directory names or matching Git URLs alone cannot establish that two Wikis are interchangeable.
 
-## Two purposes, one workspace picker
+### Two purposes, one workspace picker
 
 **Pick a project, not a writer.** Resolve destinations in the host and label tools with the purpose and Wiki name. The model uses bound tools instead of guessing device IDs.
 
@@ -36,7 +116,7 @@ These are roles. **Users choose only the executor and workspace.** One device ca
 - **Executor memory** uses an explicitly enabled and authorized local memory Wiki. The default prompt guides the agent to search first, write small evidence-backed notes on decisions and open questions, and organize them with `[[links]]`, tags and backlinks. Before compaction keep a short entry note and next steps. Resume by following relevant links. Use only available tools. Private memory and project boards have separate tools even when both refer to the same Wiki.
 - **View actions** affect only the current viewer. Native phone chat retains the bound project even when another Wiki is open. Reuse the existing workspace picker to change projects; show replica status in workspace details.
 
-### Writes and offline behavior
+#### Writes and offline behavior
 
 Choose one writer per operation. Only project data tools explicitly supporting replica writes may switch targets. Device-specific tools, view actions and handlers stay at their origin. Verify logical workspace identity and the sync relationship of Git clones. Require matching plugin capability, authorization, target card and expected revision before selecting a replica.
 
@@ -46,7 +126,7 @@ Choose one writer per operation. Only project data tools explicitly supporting r
 
 Git can merge changes in separate files but concurrent edits to the same card can conflict. Use one tiddler per card, independent progress tiddlers named by operation ID, and query-based board views. Check the previous revision before changing status; reread on conflict. Avoid rewriting the whole board or a shared list on each update.
 
-## Use live Wikis only
+### Use live Wikis only
 
 1. **Install once.** Use TW plugins via the Wiki plugin manager or `tw-cpl` on servers. TW owns directory and tiddler loading, shadow overrides, disabling, ordering and refresh. Query effective tiddlers in a running instance. Retire separate plugin scanning, manifest indexes and background preloading. npm still distributes the SDK.
 2. **Default workspace is a general preference.** Use the first primary Wiki created on Desktop. On migration, choose the first primary Wiki in list order once and save its stable ID. Mobile reuses `defaultWorkspaceId`. Label the remote device's default in discovery and let the user choose whether to make it the local default after sync. CLI may select a local Wiki; compute-only nodes can run built-in workflows.
@@ -56,7 +136,7 @@ Git can merge changes in separate files but concurrent edits to the same card ca
 
 Desktop, Mobile and CLI follow the same rules. Browser UI lives with its page. TW JS modules follow TW startup and reload rules; WikiText slots refresh with the view. Closing a viewer's Wiki removes its local contributions. If that Wiki also supplies the conversation, the remote executor loses access to those contributions too.
 
-## Separate workflows from handlers
+### Separate workflows from handlers
 
 **The execution menu lists executors only.** The workflow menu identifies the source of each compatible workflow from the executor and conversation Wiki. Initially support two paths:
 
@@ -64,97 +144,3 @@ Desktop, Mobile and CLI follow the same rules. Browser UI lives with its page. T
 - When choosing a portable MJS from the bound Wiki, authorize and send just that self-contained workflow's source and version for the turn. It uses tools via `ctx`. Scripts requiring `$tw`, DOM, local paths or platform modules stay on a compatible host. An admitted workflow finishes its turn; recheck the source for the next turn.
 
 Other plugin code stays in its Wiki. For a Windows screenshot handler, MWC sends the declared input to Windows, which runs the handler and returns the result. To work with MWC files use the executor's file tools. Bind platform operations through tools, rather than adding `portable`, `client` or “current device” as execution targets. Omit package pushes, remote installation, cross-device script caches and offline replay.
-
-## Declaration, invocation and return
-
-Compare [VS Code contribution points](https://code.visualstudio.com/api/references/contribution-points) with [agent hooks](https://code.visualstudio.com/docs/copilot/customization/hooks). The former describe what can be declared, the latter when code runs. Treating a hook as a contribution point with one TW declaration mechanism is a choice of this protocol:
-
-- A **contribution point** is an interface declared by the host or workflow. Specify a stable name, version, invocation mode, input/output shapes and error behavior.
-- A **contribution** is the actual tool, button or function supplied by a plugin. TW tags and fields express the declaration.
-- A **hook** is a callable contribution point. A workflow chooses when to invoke it. A **handler** is a function responding to that call. A declaration alone triggers nothing.
-
-The host provides contribution points for UI, workflow discovery, tools, prompts and model providers. Core dispatches calls, enforces permissions, propagates cancellation and records results and run state. Workflows own model requests, compaction, goals and tool batches. Official MJS workflows supply reusable standard hook definitions. Other workflows may adopt a subset or declare namespaced hooks. Match only names and compatible versions declared by the selected workflow.
-
-### Results and control flow
-
-Borrow the serial semantics of [Tapable](https://github.com/webpack/tapable#hook-types). One async entry point, `ctx.hooks.call`, uses the declared mode. Respect TW list order locally and across RPC.
-
-| Mode | Handling results | Example |
-| --- | --- | --- |
-| `series` | Await every handler and collect diagnostics | Refresh a board after a tool batch |
-| `waterfall` | Pass each replacement to the next handler; return the final value | Augment the current model input |
-| `bail` | End this hook call at the first explicit result | Decide whether to request confirmation |
-
-An omitted local return means continue. Encode it as `pass` across RPC; encode an explicit result as `value`. Preserve `false`, `0`, empty strings and permitted `null`. With zero handlers, `series` completes, `waterfall` returns the input and `bail` passes. Send only declared data. Preserve model history prefixes and complete tool call/result pairs.
-
-This research workflow example is **proposed API**, not runnable today. The workflow declares and invokes the hook:
-
-```js
-export const contributionPoints = {
-  'research.beforePublish@1': {
-    mode: 'bail',
-    input: { type: 'object', required: ['sourceCount'], properties: { sourceCount: { type: 'integer' } } },
-    output: { type: 'object', required: ['action'], properties: { action: { enum: ['ask', 'stop'] } } },
-    onError: 'fail',
-  },
-};
-
-// Called before publication. The workflow supplies its own actions.
-async function publishReport(ctx, sourceCount, actions) {
-  const decision = await ctx.hooks.call('research.beforePublish@1', { sourceCount });
-  if (decision?.action === 'ask') return actions.requestConfirmation();
-  if (decision?.action === 'stop') return actions.finishTurn();
-  return actions.publish();
-}
-```
-
-A Wiki plugin contributes a handler:
-
-```text
-title: $:/plugins/example/citations/Check
-tags: $:/tags/AI/Hook
-ai-hook: research.beforePublish@1
-ai-entry: $:/plugins/example/citations/check.mjs
-```
-
-```js
-export default async function check({ sourceCount }) {
-  if (sourceCount === 0) return { action: 'ask' };
-}
-```
-
-`bail` ends only the handler chain. MJS can continue, request confirmation or finish the turn normally. Here missing citations prompt confirmation; an exception stops publication. Mandatory checks belong in the workflow or host because plugins can be absent when their Wiki is closed.
-
-Handlers signal failure with `throw`. Record plugin, point, phase and a brief reason; send structured errors over RPC. `fail` ends the turn with a visible reason. `report` records the issue and continues with the last valid value. Apply the same rule to invalid results, a selected handler's source closing and changed versions. User cancellation takes priority. Propagate `AbortSignal` through handlers and RPC. Enforce host permissions independently of handler results.
-
-### Fields and a board reminder
-
-Keep `$:/tags/AI/` and prefix new protocol fields with lowercase `ai-`, e.g. `ai-hook` and `ai-entry`. Keep standard TW fields such as `title`, `tags`, `type`, `text`, `list-before` and `list-after`. Existing tool and workflow declarations use the [current format](./wiki.md). Migrate custom fields with readers, examples and docs together, preserving community-standard fields.
-
-```text
-title: $:/plugins/example/board/ReviewProgress
-tags: $:/tags/AI/Hook
-ai-hook: agent.beforeTurnEnd@1
-ai-entry: $:/plugins/example/board/review.mjs
-```
-
-The agent maintains the board. The handler only suggests a reminder. The default MJS calls this `bail` hook after the final complete tool batch is persisted and before ending the turn. Supply board availability and a summary of tool outcomes including script child calls. Count only confirmed writes to the target board. Resolve pending receipts first. Skip this check on cancellation, failure and the reminder continuation.
-
-```js
-export default function review({ boardAvailable, boardWrite }) {
-  if (boardAvailable && boardWrite === 'none') {
-    return { action: 'continue', prompt: 'Is there meaningful project progress this turn? Update the board if so, otherwise finish.' };
-  }
-}
-```
-
-Accept at most one board reminder per user turn. Key the record by root turn ID and target board identity, recording the contribution point and handler title. Persist consumption and reminder text together before appending the reminder to the next request tail. Reuse the record on recovery, retry and sync. Skip that reminder while retaining other handlers. A new user message begins a fresh turn. Treat the reminder as workflow input and preserve original user messages and paired tool history.
-
-## Implementation and acceptance
-
-1. Unify default workspace selection and live queries through TW modules and tiddlers. Migrate CLI file plugin users before retiring `memeloop-plugin.json` and directory scanning. Preserve programmatic tool injection for hosts.
-2. Route public behavior from `HookRegistry` and prompt `HookSlot` through one Promise API. Keep execution checks such as `PreToolUse` on script child calls. CLI terminal UI callbacks remain internal. Share plain async functions across mobile and server; use Tapable as a semantic reference.
-3. Run the same local and RPC tests for order, empty returns, `false`, transformations, early return, thrown errors, cancellation and duplicate requests. Assert one result for the workflow and one side effect per handler invocation.
-4. Exercise installation, disabling, overrides, refresh, sleep and wake with real TW. Then run on MWC with a Windows conversation Wiki and phone viewer. Cover native chat, sidebar, simultaneous views, backgrounding the phone, Windows as relay and closing the bound Wiki. Compare executor identity, tool origin and board write counts across view changes.
-5. Check routing when offline before dispatch, when a receipt is lost, when access is denied and when the card revision changes. Count actual writes on a same-project replica, an unrelated Wiki and executor memory. In a file-backed CLI Wiki, write an entry note and a linked tiddler, restart and verify content, links and backlinks.
-6. Check that successful board updates skip the reminder for both ordinary and nested script calls. When the board was untouched, simulate ignoring the reminder, retrying and recovering. Assert at most one board reminder per root turn and a stable history prefix.

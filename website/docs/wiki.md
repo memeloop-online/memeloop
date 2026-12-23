@@ -3,7 +3,7 @@ title: 实战：把 Wiki 变成可编程的聊天客户端
 sidebar_label: Wiki 可编程客户端
 ---
 
-本页介绍已有功能。跨设备插件与工作流的重构依据见[设计：Wiki 插件贡献与工作流 Hook](./wiki-contributions.md)。
+本页用一个测试 Wiki 演示当前实现。要给默认工作流添加一次回合结束提醒，见 [Wiki 插件贡献与工作流 Hook](./wiki-contributions.md)。请使用支持对应接口的 Desktop、Core 和 CLI；下文不假设旧版本已支持。
 
 从三张虚构的野餐任务卡开始。让助手列出任务，把一张卡改为已完成，再核对前后两次结果。过程中会用到两种不同的作用域：
 
@@ -142,11 +142,17 @@ export default async function* run(ctx) {
 
 `yield*` 把每一步交还宿主，迭代的返回值决定何时结束。该示例沿用宿主的模型调用和工具审批，不复制内置工作流的目标、压缩策略或全部发送模式。切换循环本身不会执行 `board_set_status`。
 
+**试用回合结束提醒时，先切回内置默认工作流。** 上面的循环在 `stop` 时直接返回，既没声明也没调用 `agent.beforeTurnEnd@1`。添加 Wiki 条目不会给任意循环自动插入 Hook。默认工作流才会在拿到最终回复且未取消时检查一次；处理函数只收到本轮工具的名称与成功、失败次数。见[声明、模块和验证步骤](./wiki-contributions.md)。
+
 - **入口。** `entry` 可指向另一条源码条目，默认是声明自身。`type: application/json` 的声明正文是清单，需另指非 JSON 源码。`metadata` 引用的条目只需正文为 JSON 对象，例如 `{"entry":"Program"}`，即使类型是 `text/plain` 也会解析。声明字段优先于清单，清单优先于元数据。选择器跟踪元数据及最终生效的入口；改指其他入口后，后续修改新源码会触发刷新。标签名取 `caption`、`name` 或标题。`loop-id`（或 `loopId`）默认 `agent-tool-loop`，另支持 `agent-agent-loop`，后者不使用上面的回合接口。
 - **发现。** 宿主按标题分页读取已保存的声明，复核已选工作流时直接按标题定位。入口和元数据使用 Wiki 标题，最长 512 个字符，方括号和控制字符除外。源码上限 512 KiB。选择器按循环类型和规范化脚本去重，有多种选择时才显示。
 - **授权。** 发现只读字段。选择 Wiki 工作流时保留当前助手的提示词、工具和历史，绑定该会话、工作区、来源和源码快照。`permissions` 仅供审阅，不是权限授予。已固定的运行继续用原快照；源码、覆盖来源或声明变化后，下一次运行需重新选择确认，或恢复基础工作流。空闲时切换工作区或助手会解除绑定。Wiki 选择器不切换远端执行中的工作流。
 
 ## Prompt：先说明用途，按需给细节
+
+**助手模板和插件说明是两种输入。** 编辑助手时只改 `agentFrameworkConfig.prompts`。预览和执行用同一个模板编译器；有模板就不再拼接 `systemPrompt`，即使模板是 `[]`。只有缺少 `prompts` 的旧定义才把旧文本导入系统节点。清空模板不会删除对话历史，也不等于关闭工具及其参考资料。
+
+CLI 先合并会话覆盖，再为有有效系统文本的模板添加一个 `cli:project-memory` 节点。默认读取启动目录的 `memeloop.md`；`projectMemory: ''` 关闭读取，自带 `getAgentDefinition` 的宿主需要显式提供记忆。这个节点不写回助手定义，但会随请求发给模型，不要放入密钥。
 
 按 [TW5 #9378](https://github.com/TiddlyWiki/TiddlyWiki5/issues/9378) 的约定，`prompts/` 下三条都设置 `plugin: $:/plugins/linonetwo/board`。调用时使用完整 ID。Desktop 以 TW 的 `getShadowSource()` 确认插件归属；`plugin` 可以省略，但填写后若与来源不符，整条说明会被忽略。
 
@@ -154,11 +160,11 @@ export default async function* run(ctx) {
 
 | 标签 | 读取时机与内容 |
 | --- | --- |
-| `$:/tags/AI/Prompt/Describe` | 一句用途。会话目录把它放进 `wiki_plugin_guide` 的说明 |
+| `$:/tags/AI/Prompt/Describe` | 一句用途，与完整插件 ID 一起进入 `wiki_plugin_guide` 的 `guide` 摘要 |
 | `$:/tags/AI/Prompt/DataSource` | 正文说明字段语义，`filter` 字段给出可复用的过滤器 |
 | `$:/tags/AI/Prompt/Actions` | 正文说明工具、参数、写入范围和验证方式 |
 
-调用 `wiki_plugin_guide({"pluginTitle":"$:/plugins/linonetwo/board"})` 得到 `dataSources` 和 `actions`。说明不会执行动作，也不会自动运行过滤器。可在 TW 高级搜索的过滤器页验证下面的表达式：初始和修改后都应返回三条。
+当目录提供 `wiki_plugin_guide` 时，Core 将摘要作为带引号的工作区参考数据放在 `user` 角色的模板节点里，不用它改写工具描述或系统指令。这不是一条新用户消息。调用 `wiki_plugin_guide({"pluginTitle":"$:/plugins/linonetwo/board"})` 才会读到 `dataSources` 和 `actions`。说明不会执行动作，也不会自动运行过滤器。可在 TW 高级搜索的过滤器页验证下面的表达式：初始和修改后都应返回三条。
 
 ```text
 [all[tiddlers+shadows]prefix[$:/plugins/linonetwo/board/Card/]tag[$:/plugins/linonetwo/board/Card]sort[title]]
@@ -201,7 +207,11 @@ result: $:/plugins/linonetwo/board/StatusResult
 2. 从桌面端的 Wiki 发送「只调用一次 `board_summary`，传入空对象，告诉我各状态数量」。首次使用时，按提示分别确认汇总脚本和读取卡片的工具。
 3. 展开 `board_summary`，应能看到它自己的 `board_list` 子调用。两端支持嵌套调用时，脚本的 `tools.call` 会回到执行端检查权限、分配父子调用 ID，再调用对应的宿主。给模型的下一次请求只包含汇总结果。较早的设备可先显式调用 `board_list`，再把 `cards` 交给汇总工具。
 
-目录只在这次父调用期间有效。停止会沿调用链传播。脚本源码留在 Wiki 宿主，CLI 收到的是工具名、说明、参数结构和版本。另一个对话无法复用这次调用的授权。
+子调用目录只在这次父调用期间有效。停止会沿调用链传播。脚本源码留在 Wiki 宿主；CLI 获得工具名、说明、参数结构、修订和可选指南摘要，调用时双方还会交换参数和结果。另一个对话无法复用这次调用的授权。
+
+若 CLI 运行默认工作流，配对的 Desktop 还可提供回合结束 Hook。它在来源 Wiki 中执行，`exports.execute({ tools })` 里的 `tools` 是计数数组，不是 `board_summary` 的 `tools.call`。授权处理函数不会自动授权写卡片。提醒只要求助手复核；是否需要更新、调用哪个工具，仍取决于任务和本轮可用的工具。
+
+对照会话记录和最近一次模型请求：提醒在原回合中是带 `metadata.workflowInput` 的 `agent` 步骤；续行时 provider 只收到这条提醒的 `user` 角色和正文，不接收 `hidden: true` 或工作流元数据。
 
 ## Provider：声明模型路由，凭证留在宿主
 

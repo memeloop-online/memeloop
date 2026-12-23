@@ -3,7 +3,7 @@ title: Build a programmable Wiki chat client
 sidebar_label: Programmable Wiki client
 ---
 
-This guide covers existing functionality. For the refactoring plan, see [Design: Wiki contributions and workflow hooks](./wiki-contributions.md).
+This walkthrough uses a test Wiki and the current implementation. To add a single end-of-turn reminder to the default workflow, see [Wiki contributions and workflow hooks](./wiki-contributions.md). Use builds of Desktop, Core and CLI that support the relevant interfaces; older releases may differ.
 
 Start with three fictional picnic tasks. Ask the assistant to list them, complete one, then compare the old and new results. Keep two scopes in mind:
 
@@ -142,11 +142,17 @@ export default async function* run(ctx) {
 
 `yield*` forwards the steps to the host and captures the iteration's return value. The example uses the host's model calls and tool approvals. It does not reproduce the built-in goal, compaction policy or every send mode. Choosing the loop does not run `board_set_status`.
 
+**Switch back to the built-in default workflow to try the end-of-turn reminder.** The loop above returns on `stop`. It neither declares nor calls `agent.beforeTurnEnd@1`. Adding a Wiki tiddler cannot insert a hook into an arbitrary loop. The default workflow checks once after a final reply if the turn has not been cancelled. The handler receives only tool names and success/failure counts for this turn. See [the declaration, module and verification steps](./wiki-contributions.md).
+
 - **Entry.** `entry` names a source tiddler and defaults to the declaration itself. An `application/json` declaration is a manifest and needs a separate non-JSON entry. The tiddler named by `metadata` only needs a JSON object in its body, such as `{"entry":"Program"}`, even if its type is `text/plain`. Declaration fields override the manifest, which overrides metadata. The picker tracks the metadata and the effective entry. After a redirect, edits to the new source refresh the picker. Labels use `caption`, `name` or the title. `loop-id` (or `loopId`) defaults to `agent-tool-loop`; the other supported value, `agent-agent-loop`, has a different interface.
 - **Discovery.** The host pages through saved declarations in title order and rechecks a selected workflow by title directly. Entry and metadata references are Wiki titles of up to 512 characters, excluding square brackets and control characters. Source is limited to 512 KiB. The picker deduplicates by loop type and normalized script and appears when there are multiple choices.
 - **Consent.** Discovery reads fields only. Choosing a Wiki loop retains the assistant's prompt, tools and history, binding the conversation to the workspace, origin and source snapshot. `permissions` describes intent; it grants nothing. A pinned run keeps its snapshot. If code, override origin or the declaration changes, review the new choice or restore the base workflow before the next run. Changing workspace or assistant while idle clears the binding. The Wiki picker cannot switch a remote executor's workflow.
 
 ## Prompt: introduce the plugin, then load details
+
+**The assistant template and plugin guides are separate inputs.** Edit the assistant's `agentFrameworkConfig.prompts` only. Preview and execution share a template compiler. A supplied template, even `[]`, takes precedence over `systemPrompt`. Only legacy definitions without `prompts` import that text as a system node. Clearing the template does not erase history or disable tools and their reference material.
+
+After applying conversation overrides, the CLI adds a `cli:project-memory` node to templates with active system text. It reads `memeloop.md` in the launch directory by default. Set `projectMemory: ''` to opt out. Hosts supplying `getAgentDefinition` must provide memory explicitly. The node is not saved back to the definition, but it does go to the model. Keep secrets out of it.
 
 Following [TW5 #9378](https://github.com/TiddlyWiki/TiddlyWiki5/issues/9378), all three entries under `prompts/` set `plugin: $:/plugins/linonetwo/board`. Use the full ID when calling the guide. Desktop checks ownership using TW's `getShadowSource()`. The `plugin` field is optional, but a conflicting value excludes the entire entry.
 
@@ -154,11 +160,11 @@ A local override of a shadow still belongs to the original plugin. Creating or r
 
 | Tag | When and what to read |
 | --- | --- |
-| `$:/tags/AI/Prompt/Describe` | One sentence included in the conversation's `wiki_plugin_guide` tool description |
+| `$:/tags/AI/Prompt/Describe` | A one-sentence summary paired with the full plugin ID in the `guide` field of `wiki_plugin_guide` |
 | `$:/tags/AI/Prompt/DataSource` | Field meanings in the body and a reusable filter in the `filter` field |
 | `$:/tags/AI/Prompt/Actions` | Tool names, arguments, write limits and verification steps in the body |
 
-Call `wiki_plugin_guide({"pluginTitle":"$:/plugins/linonetwo/board"})` to read `dataSources` and `actions`. The guide does not run filters or actions. Paste this expression into TW's advanced filter search. It should return three titles before and after the edit:
+When the catalog offers `wiki_plugin_guide`, Core quotes the summary as workspace reference data in a `user`-role template node. It does not rewrite the tool description or system instructions, or create a new user turn. Call `wiki_plugin_guide({"pluginTitle":"$:/plugins/linonetwo/board"})` to read `dataSources` and `actions` on demand. The guide does not run filters or actions. Paste this expression into TW's advanced filter search. It should return three titles before and after the edit:
 
 ```text
 [all[tiddlers+shadows]prefix[$:/plugins/linonetwo/board/Card/]tag[$:/plugins/linonetwo/board/Card]sort[title]]
@@ -201,7 +207,11 @@ A remote executor must have device authorization and match the conversation's se
 2. From the desktop Wiki, send “Call `board_summary` once with an empty object and report the count for each status.” Review the summary script and the card reader separately when prompted.
 3. Expand `board_summary` to inspect its `board_list` child. When both peers support nested calls, `tools.call` returns to the executor for permission checks and parent/child IDs before dispatch to the appropriate host. Only the summary goes into the next model request. With an older peer, call `board_list` explicitly and pass `cards` to the summary tool.
 
-The child catalog is valid only during that parent call. Stop propagates down the call tree. The script source stays on the Wiki host. The CLI receives tool names, descriptions, parameter schemas and revisions. Each conversation requires its own authorization.
+The child catalog is valid only during that parent call. Stop propagates down the call tree. The script source stays on the Wiki host. The CLI receives tool names, descriptions, parameter schemas, revisions and optional guide summaries. Invocations also exchange arguments and results. Each conversation requires its own authorization.
+
+If the CLI runs the default workflow, the paired Desktop can also supply an end-of-turn hook. It runs in the originating Wiki. In `exports.execute({ tools })`, `tools` is an array of counts, not the `tools.call` interface used by `board_summary`. Approving a handler does not authorize a card edit. A reminder asks the assistant to review the task; whether to update anything and which tool to use depend on the task and the tools available this turn.
+
+Compare the conversation history with the latest model request. The reminder appears as an `agent` step with `metadata.workflowInput` in the original turn. For that step, the provider receives only the `user` role and the reminder text, never `hidden: true` or workflow metadata.
 
 ## Provider: declare a route, keep credentials on the host
 
