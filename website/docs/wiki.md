@@ -3,6 +3,8 @@ title: 实战：把 Wiki 变成可编程的聊天客户端
 sidebar_label: Wiki 可编程客户端
 ---
 
+本页介绍已有功能。跨设备插件与工作流的重构依据见[设计：Wiki 插件贡献与工作流 Hook](./wiki-contributions.md)。
+
 从三张虚构的野餐任务卡开始。让助手列出任务，把一张卡改为已完成，再核对前后两次结果。过程中会用到两种不同的作用域：
 
 - **界面看当前视图。** `tidgi-language-model` 从显示聊天的 Wiki 读取布局和插槽。React 管理会话、消息窗口和流式正文，TW-React 在其中挂载 Widget。

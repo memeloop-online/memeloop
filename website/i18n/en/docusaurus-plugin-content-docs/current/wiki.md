@@ -3,6 +3,8 @@ title: Build a programmable Wiki chat client
 sidebar_label: Programmable Wiki client
 ---
 
+This guide covers existing functionality. For the refactoring plan, see [Design: Wiki contributions and workflow hooks](./wiki-contributions.md).
+
 Start with three fictional picnic tasks. Ask the assistant to list them, complete one, then compare the old and new results. Keep two scopes in mind:
 
 - **The view owns the UI.** `tidgi-language-model` reads layouts and slots from the Wiki displaying chat. React manages the conversation, windowed history and streaming text. TW-React mounts widgets inside that view.

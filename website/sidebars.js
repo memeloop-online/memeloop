@@ -1,1 +1,1 @@
-export default { guide: ['index', 'embed', 'wiki'] };
+export default { guide: ['index', 'embed', 'wiki', 'wiki-contributions'] };

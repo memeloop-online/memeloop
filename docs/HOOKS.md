@@ -1,8 +1,10 @@
 # Hooks System
 
+For the refactoring plan see [Wiki contributions and workflow hooks](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki-contributions.md) ([中文](../website/docs/wiki-contributions.md)). This page covers the current host API.
+
 MemeLoop has two hook surfaces:
 
-- **Agent loop lifecycle hooks** in `packages/memeloop/src/loopAPI/hooks`. These are global/registry hooks used by `AgentToolLoop`, the tool-use gate, tool-call runner, and compaction.
+- **Agent loop lifecycle hooks** in `packages/memeloop/src/loopAPI/hooks`. Each runtime has its own registry. The agent loop invokes these hooks at turn and tool boundaries.
 - **Prompt plugin hooks** in `packages/memeloop/src/tools/pluginRegistry.ts`. These support `defineTool` and `agentFrameworkConfig.plugins` during prompt assembly and response handling.
 
 This document describes the agent loop lifecycle hooks.
@@ -15,21 +17,17 @@ This document describes the agent loop lifecycle hooks.
 | `UserPromptSubmit` | When a user prompt enters the loop                                | routing, validation, auditing            |
 | `PreToolUse`       | Before a tool call executes                                       | permission override, argument mutation   |
 | `PostToolUse`      | After a tool call completes                                       | logging, result inspection, side effects |
-| `AgentStop`        | When the agent completes, errors, cancels, or hits max iterations | cleanup, notifications                   |
+| `AgentStop`        | When the agent completes, errors or cancels                       | cleanup, notifications                   |
 
 ## API
 
-```typescript
-import {
-  clearHooks,
-  executeHooks,
-  registerHook,
-  unregisterHook,
-  type HookContext,
-  type HookResult,
-} from "memeloop";
+Register handlers before passing `hooks` in the framework context to `createMemeLoopRuntime`. The factory forks a supplied `HookRegistry`. The following standalone example exercises the original registry with a host-provided `context`.
 
-registerHook(
+```typescript
+import { HookRegistry, type HookContext, type HookResult } from "memeloop";
+
+const hooks = new HookRegistry();
+const dispose = hooks.registerOwnedHook(
   "PreToolUse",
   async (_context: HookContext, data): Promise<HookResult> => {
     if (data.toolId === "terminal.rm") {
@@ -40,22 +38,21 @@ registerHook(
   "ask-before-rm",
 );
 
-const result = await executeHooks("PreToolUse", context, {
-  toolId: "file.read",
-  parameters: { path: "README.md" },
+const result = await hooks.executeHooks("PreToolUse", context, {
+  toolId: "terminal.rm",
+  parameters: { path: "example.tmp" },
   conversationId: "c1",
 });
 
-unregisterHook("PreToolUse", "ask-before-rm");
-clearHooks();
+dispose();
 ```
 
-Hooks run in registration order. If a hook returns `{ allowed: false }`, execution stops and the result is returned to the caller. `modified` values are merged into later hook data, and `permissionAction` may be used by `PreToolUse` callers to force `allow`, `ask`, or `deny`.
+Hooks run in registration order. `{ allowed: false }` ends that handler chain. The caller decides its effect: `PreToolUse` can block one tool, while `PostToolUse` observes an already completed operation. `modified` values feed later handlers. `PreToolUse` also supports `permissionAction` (`allow`, `ask`, `deny`).
 
 ## Source Map
 
 - Hook types: `packages/memeloop/src/loopAPI/hooks/types.ts`
 - Hook registry: `packages/memeloop/src/loopAPI/hooks/registry.ts`
-- Tool-use gate integration: `packages/memeloop/src/loopAPI/toolUseGate.ts`
-- Tool-call runner integration: `packages/memeloop/src/loopAPI/toolCallRunner.ts`
-- Compaction integration: `packages/memeloop/src/loopAPI/historyCompaction.ts`
+- Tool permissions: `packages/memeloop/src/loopAPI/agent-tool-loop/toolUseGate.ts`
+- Tool results: `packages/memeloop/src/loopAPI/agent-tool-loop/toolCallRunner.ts`
+- Turn lifecycle: `packages/memeloop/src/loopAPI/agent-tool-loop/turnPrimitives.ts`
