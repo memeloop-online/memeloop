@@ -61,9 +61,11 @@ export async function gitFixture() {
     const stop = () => {
       child.kill();
     };
+    child.stdin.once('error', stop);
     signal.addEventListener('abort', stop, { once: true });
     try {
-      child.stdin.end(body);
+      // --advertise-refs never reads stdin and may have already exited on Linux.
+      child.stdin.end(advertise ? undefined : body);
       if (advertise) yield Buffer.from('001e# service=git-upload-pack\n0000');
       for await (const chunk of child.stdout) yield chunk as Buffer;
       if ((await closed)[0] !== 0) throw new Error('upload_pack_failed');
