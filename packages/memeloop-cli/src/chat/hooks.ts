@@ -1,24 +1,10 @@
+import { createHookSlot as createCoreHookSlot, type HookSlot as CoreHookSlot } from 'memeloop';
 import type { ChatHookContext } from './types.js';
 
-export interface HookSlot {
-  tapAsync(name: string, function_: (context: ChatHookContext, callback: () => void) => void): void;
-  promise(context: ChatHookContext): Promise<void>;
-}
+export type HookSlot = CoreHookSlot<ChatHookContext>;
 
 export function createHookSlot(): HookSlot {
-  const handlers: Array<(context: ChatHookContext, callback: () => void) => void> = [];
-  return {
-    tapAsync(_name, function_) {
-      handlers.push(function_);
-    },
-    async promise(context) {
-      for (const function_ of handlers) {
-        await new Promise<void>((resolve) => {
-          function_(context, resolve);
-        });
-      }
-    },
-  };
+  return createCoreHookSlot<ChatHookContext>();
 }
 
 export interface ChatHooks {

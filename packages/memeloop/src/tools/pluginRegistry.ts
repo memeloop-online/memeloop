@@ -1,19 +1,21 @@
 import type { HookSlot, PromptConcatHooks, PromptConcatTool, TapAsyncHandler } from './types.js';
 
-/** Lightweight hook slot：tapAsync 注册，promise 串行执行（对齐 TidGi tapable AsyncSeriesHook） */
-function createHookSlot(): HookSlot & {
-  handlers: TapAsyncHandler[];
-} {
-  const handlers: TapAsyncHandler[] = [];
+/** Run taps in registration order, stopping on the first error. */
+export function createHookSlot<TContext = unknown>(): HookSlot<TContext> {
+  const handlers: TapAsyncHandler<TContext>[] = [];
   return {
-    handlers,
     tapAsync(_name, function_) {
       handlers.push(function_);
     },
-    async promise(context: unknown) {
-      for (const function_ of handlers) {
-        await new Promise<void>((resolve) => {
-          function_(context, resolve);
+    async promise(context) {
+      for (const handler of handlers) {
+        await new Promise<void>((resolve, reject) => {
+          const result = handler(context, error => {
+            if (error == null) resolve();
+            else reject(error);
+          });
+          // An async tap can reject before calling back. Only the callback signals success.
+          if (result !== undefined) void Promise.resolve(result).catch(reject);
         });
       }
     },
