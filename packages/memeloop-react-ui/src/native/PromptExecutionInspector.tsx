@@ -165,11 +165,13 @@ export const NativePromptExecutionInspector = forwardRef<NativePromptExecutionIn
           {(view === 'tree' ? buildPromptInspectionTree(state.page.items) : buildPromptInspectionFlat(state.page.items))
             .map(node => <TreeBranch key={node.key} node={node} labels={labels} onEntry={onEntry} onFieldSelect={props.onFieldSelect} />)}
           {state.page.items.length === 0 && <Text style={{ color: colors.onSurface }}>{labels.empty}</Text>}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-            {action(labels.earlier, () => void state.loadPage('before'), !state.page.hasMoreBefore || state.loading)}
-            <Text style={{ color: colors.onSurface }}>{state.page.items.length} / {state.page.totalEntries}</Text>
-            {action(labels.later, () => void state.loadPage('after'), !state.page.hasMoreAfter || state.loading)}
-          </View>
+          {state.pageLabel && (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              {action(labels.earlier, () => void state.loadPage('before'), !state.page.hasMoreBefore || state.loading)}
+              <Text style={{ color: colors.onSurface }}>{state.pageLabel}</Text>
+              {action(labels.later, () => void state.loadPage('after'), !state.page.hasMoreAfter || state.loading)}
+            </View>
+          )}
         </View>
         {state.error && <Text accessibilityRole='alert' style={{ color: colors.error }}>{labels.error}</Text>}
       </View>

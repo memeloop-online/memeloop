@@ -170,6 +170,7 @@ describe('native prompt inspection navigation', () => {
       ),
     };
     render(<NativePromptExecutionInspector audit={audit} controller={controller} />);
+    expect(screen.queryByRole('button', { name: /^(Previous|Next)$/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Persona/ }));
     expect(screen.queryByText('Instruction text')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('prompt-entry-1'));

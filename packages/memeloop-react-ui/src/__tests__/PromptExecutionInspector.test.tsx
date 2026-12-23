@@ -119,6 +119,7 @@ describe('single-request prompt inspection', () => {
     const controller = { getAuditPage: vi.fn(), getAuditDetail: vi.fn() };
     render(<PromptExecutionInspector audit={audit} controller={controller} />);
     expect(screen.getByText('Persona')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /^(Previous|Next)$/ })).not.toBeInTheDocument();
     expect(screen.getByText('Instruction')).toBeVisible();
     const visibleEntries = () => screen.getAllByTestId('prompt-preview-entry').map(button => button.textContent);
     expect(visibleEntries()).toEqual(entries.map(entry => entry.preview));

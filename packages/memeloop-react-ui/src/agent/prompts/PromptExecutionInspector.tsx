@@ -127,13 +127,13 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
       <Box data-testid={`prompt-preview-${view}`} hidden={!!state.detail}>
         {nodes.map(renderEntry)}
         {entries.length === 0 && <Typography>{labels.empty}</Typography>}
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Button disabled={!state.page.hasMoreBefore || state.loading} onClick={() => void state.loadPage('before')}>{labels.earlier}</Button>
-          <Typography variant='caption'>
-            {state.page.sampled ? entries.length : entries.length ? `${entries[0].entryIndex + 1}–${entries.at(-1)!.entryIndex + 1}` : '0'} / {state.page.totalEntries}
-          </Typography>
-          <Button disabled={!state.page.hasMoreAfter || state.loading} onClick={() => void state.loadPage('after')}>{labels.later}</Button>
-        </Box>
+        {state.pageLabel && (
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Button disabled={!state.page.hasMoreBefore || state.loading} onClick={() => void state.loadPage('before')}>{labels.earlier}</Button>
+            <Typography variant='caption'>{state.pageLabel}</Typography>
+            <Button disabled={!state.page.hasMoreAfter || state.loading} onClick={() => void state.loadPage('after')}>{labels.later}</Button>
+          </Box>
+        )}
       </Box>
       {state.error && <Typography role='alert' color='error'>{labels.error}</Typography>}
     </Box>
