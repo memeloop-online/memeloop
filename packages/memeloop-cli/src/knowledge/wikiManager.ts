@@ -62,7 +62,7 @@ async function bootWiki(wikiPath: string): Promise<TiddlyWikiInstance> {
   }
   const boot = await loadTiddlyWikiBoot();
   const $tw = boot.TiddlyWiki();
-  $tw.boot.argv = [absolutePath, '--load'];
+  $tw.boot.argv = [absolutePath];
   return new Promise((resolve, reject) => {
     $tw.boot.boot((error?: Error) => {
       if (error) {

@@ -34,7 +34,7 @@ describe('resolveLoopProfileCapabilities', () => {
     expect(profile.tools).not.toContain('generateImage');
     expect(profile.tools).not.toContain('updateAvatar');
     expect(profile.systemPrompt).toContain('Treat every host capability as optional');
-    expect(profile.systemPrompt).not.toMatch(/wiki/i);
+    expect(profile.tools?.filter(id => id.startsWith('knowledge.'))).toEqual([]);
   });
 
   it('fails closed with a typed error listing exact missing capabilities', () => {

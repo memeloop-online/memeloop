@@ -30,8 +30,10 @@ describe('built-in loop profile tool configuration', () => {
     );
     expect(defaultProfile?.systemPrompt).toContain("provider's native tool-calling interface");
     expect(defaultProfile?.systemPrompt).not.toContain('<tool_use');
-    expect(defaultProfile?.version).toBe('1.2.0');
-    expect(defaultProfile?.systemPrompt).not.toMatch(/wiki/i);
+    expect(defaultProfile?.version).toBe('1.3.0');
+    expect(defaultProfile?.systemPrompt).toContain('When the executor offers a local TiddlyWiki for memory');
+    expect(defaultProfile?.systemPrompt).toContain('[[links]]');
+    expect(defaultProfile?.systemPrompt).toContain("conversation workspace's board tool");
     expect(defaultProfile?.tools).not.toEqual(
       expect.arrayContaining(['workspacesList', 'wikiSearch', 'wikiOperation']),
     );
