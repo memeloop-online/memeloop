@@ -31,7 +31,7 @@ import {
 import { assertDeviceRpcRequest, DEVICE_MODEL_PROTOCOL } from 'memeloop/device-network/portable';
 import { defaultListen, emptyCapabilities } from './network/deviceDefaults.js';
 import { privateKeyFromIdentity } from './network/deviceIdentity.js';
-import { dialPeerRoutes } from './network/dialPeerRoutes.js';
+import { dialPeerRoutes, dialRoutes } from './network/dialPeerRoutes.js';
 import { deviceAgentVersion, isPrivateLanIPv4, lanWebSocketAddresses, parseDeviceAgentVersion } from './network/lanDiscovery.js';
 import { strictPairingMultiaddrs, strictPeerBoundMultiaddrs } from './network/networkAddresses.js';
 import type { Libp2pDeviceNetworkServiceOptions } from './network/networkTypes.js';
@@ -294,7 +294,14 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     this.pendingPairedDialAddresses.add(addresses);
     try {
       // Explicit addresses plus force prevent an old LAN connection from making a new Tailnet route appear successful.
-      const connection = await this.requireNode().dial(addresses.map(address => multiaddr(address)), { force: true, ...(signal ? { signal } : {}) });
+      const connection = await dialRoutes(
+        this.requireNode(),
+        peerIdFromString(peerId),
+        addresses.map(address => multiaddr(address)),
+        this.trustedDevices,
+        signal,
+        async connection => connection,
+      );
       try {
         await checkTrust();
         if (connection.remotePeer.toString() !== peerId) throw new Error('pairing_address_peer_id_mismatch');
@@ -389,7 +396,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     this.pendingPairedDialAddresses.add(pending);
     let stream: Stream;
     try {
-      stream = await dialPeerRoutes(node, targetPeer, protocol, addresses, this.trustedDevices, signal);
+      stream = await dialPeerRoutes(node, targetPeer, protocol, addresses, this.trustedDevices, signal, this.denyRelayAddress);
     } finally {
       this.pendingPairedDialAddresses.delete(pending);
     }

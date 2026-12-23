@@ -1,8 +1,10 @@
 import type { Libp2p } from '@libp2p/interface';
+import { multiaddr } from '@multiformats/multiaddr';
 import { buffer } from 'node:stream/consumers';
 import { expect, it, vi } from 'vitest';
 import { createBrowserLibp2p } from '../browserLibp2pFactory.js';
 import { createDeviceIdentity, PortableLibp2pDeviceNetworkService, readWikiGit, WIKI_GIT_PROTOCOL, type WikiGitAccess, type WikiGitHost } from '../index.js';
+import { resolveRelayTransportManager } from '../network/relayTransport.js';
 import { createNodeLibp2p } from '../nodeLibp2pFactory.js';
 import { gitFixture } from './wikiGitFixture.js';
 
@@ -66,6 +68,49 @@ async function peers(host: WikiGitHost | undefined, relay: boolean) {
 }
 
 const advertise = { operation: 'advertise-upload-pack', workspaceId: 'wiki-1' } as const;
+
+it('moves actual Git streams from a Cloud-directory circuit to a paired relay and then direct WS', async () => {
+  const cloud = await device('directory relay');
+  const { phone, owner, via, close } = await peers({
+    authorize: () => true,
+    async *read() {
+      // Inspect the live stream, not the order of addresses or open connections.
+      const carriers = phone.node.getConnections(owner.node.peerId).filter(connection => connection.streams.some(stream => stream.protocol === WIKI_GIT_PROTOCOL));
+      if (carriers.length !== 1) throw new Error('expected_one_git_carrier');
+      yield Buffer.from(carriers[0].remoteAddr.toString());
+    },
+  }, true);
+  try {
+    await cloud.service.start();
+    await pair(owner, cloud);
+    await pair(phone, cloud);
+    const circuit = `/p2p/${cloud.identity.peerId}/p2p-circuit`;
+    await vi.waitFor(() => {
+      expect(owner.service.getMultiaddrs().some(address => address.includes(circuit))).toBe(true);
+    }, { timeout: 10_000 });
+    // A second real local HOP stands in for the directory relay. It is not
+    // classified as a paired intermediary on the dialing end.
+    phone.service.upsertTrustedDevice({ ...cloud.identity, trustMode: 'cloud-account' });
+    const destination = owner.identity.peerId;
+    const route = `${circuit}/p2p/${destination}`;
+    phone.service.setCloudDeviceAddresses(destination, [route]);
+    await phone.node.hangUp(owner.node.peerId);
+    const existing = await phone.node.dial(multiaddr(route), { force: true });
+    expect(existing.remoteAddr.toString()).toContain(circuit);
+    const read = async () => (await buffer(readWikiGit(phone.service, destination, advertise))).toString();
+    const privateRoute = `/p2p/${via!.identity.peerId}/p2p-circuit`;
+    for (const carrier of await Promise.all([read(), read()])) expect(carrier).toContain(privateRoute);
+    expect(existing.status).toBe('open');
+    await resolveRelayTransportManager(owner.node)!.listen([multiaddr('/ip4/127.0.0.1/tcp/0/ws')]);
+    const direct = owner.service.getMultiaddrs().find(address => !address.includes('/p2p-circuit') && address.includes('/ws/'));
+    expect(direct).toBeDefined();
+    phone.service.setCloudDeviceAddresses(destination, [route, direct!]);
+    expect(await read()).toBe(direct);
+    expect(existing.status).toBe('open');
+  } finally {
+    await Promise.allSettled([close(), cloud.service.stop()]);
+  }
+}, 30_000);
 
 it('does not expose a Git protocol unless the owner opts in', async () => {
   const { phone, owner, close } = await peers(undefined, false);
