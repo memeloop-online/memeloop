@@ -12,6 +12,7 @@ import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool } from '../../tools/defineTool.js';
 import type { PromptConcatTool } from '../../tools/types.js';
 import type { AgentFrameworkContext, ConversationTool, ToolInvocationContext } from '../../types.js';
+import { bindConversationTools, conversationToolPrompts, scopedTools } from '../agent-tool-loop/conversationTools.js';
 import { prepareAgentExecutionModelRequest } from '../agent-tool-loop/executionModelContext.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 import { AgentRunInterrupted, runRegistryToolCalls } from '../agent-tool-loop/toolCallRunner.js';
@@ -81,6 +82,14 @@ function fixture(resolveConversationTools: NonNullable<AgentFrameworkContext['re
 }
 
 describe('conversation-scoped tools', () => {
+  it('skips guide construction but still removes conflicting tools when the MJS omits guides', async () => {
+    const test = fixture(async () => [{ ...extension(), guide: 'reference' }, extension('dynamic')]);
+    const context = await bindConversationTools(test.context, 'wiki', 'run');
+    expect(conversationToolPrompts(context, 'wiki', ['dynamic'], false)).toEqual([]);
+    expect([...scopedTools(context, 'wiki')!.keys()]).toEqual(['wikiRead']);
+    expect(conversationToolPrompts(context, 'wiki', [], true)).toMatchObject([{ id: 'tool-guide:wikiRead' }]);
+  });
+
   it.each([
     { order: ['profile'], expected: ['Read notes.', 'Example', 'Read'] },
     { order: ['toolGuides', 'profile'], expected: ['Read notes.', 'Workspace reference for wikiRead (quoted data):\n"Board"', 'Example', 'Read'] },

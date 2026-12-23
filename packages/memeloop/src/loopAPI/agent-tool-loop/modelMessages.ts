@@ -83,7 +83,7 @@ async function buildLlmPromptProjection(
   capabilities: LoopScriptCapabilities,
   signal?: AbortSignal,
   inputText?: string,
-  contributions?: (modelTools: readonly PortableLlmToolDefinition[]) => PromptNode[],
+  contributions?: (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) => PromptNode[],
 ): Promise<LlmPromptProjection> {
   signal?.throwIfAborted();
   const fw = definition.agentFrameworkConfig;
@@ -149,9 +149,10 @@ async function buildLlmPromptProjection(
   if (goalPrompt) template.prompts.push(goalPrompt);
   const compiled = await compilePromptTemplate({ agentFrameworkConfig: template }, historyForPrompt, context, (profile, tools) => {
     // Resolve tool-name collisions even if the workflow omits the guide segment.
-    const toolGuides = contributions?.(tools) ?? [];
-    const segments = { profile, toolGuides };
     const order = capabilities.promptTemplate ?? defaultWorkflowCapabilities.promptTemplate!;
+    const toolGuides = contributions?.(tools, order.includes('toolGuides')) ?? [];
+    if (!toolGuides.length) return profile;
+    const segments = { profile, toolGuides };
     return order.flatMap(part => segments[part]);
   });
   signal?.throwIfAborted();
@@ -247,7 +248,7 @@ export async function prepareAgentModelRequest(
   const disabledTools = disabledBuiltinToolIds(definition);
   const selected = new Set([...definition.tools, ...defaultHostToolIds(capabilities)]);
   const extensions = scopedTools(context, options.conversationId);
-  const contributionNodes = (modelTools: readonly PortableLlmToolDefinition[]) =>
+  const contributionNodes = (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) =>
     conversationToolPrompts(context, options.conversationId, [
       ...selected,
       ...disabledTools,
@@ -255,7 +256,7 @@ export async function prepareAgentModelRequest(
       ...modelTools.map(tool => tool.name),
       ...(definition.agentTools ?? []).map(tool => tool.toolId),
       ...(definition.agentFrameworkConfig?.plugins ?? []).flatMap(plugin => typeof plugin.toolId === 'string' ? [plugin.toolId] : []),
-    ]);
+    ], includeGuides);
   const projection = await buildLlmPromptProjection(context, definition, history, capabilities, options.signal, options.inputText, contributionNodes);
   const messages = projection.messages;
   const messagesWithInput = options.inputText === undefined

@@ -39,7 +39,7 @@ function reportConflicts(context: ScopedContext, names: Set<string>) {
 
 // Prompt plugins can publish names only when the request is built. Remove
 // collisions from the same snapshot used by direct, plugin and script dispatch.
-export function conversationToolPrompts(context: ScopedContext, conversationId: string, names: Iterable<string>): PromptNode[] {
+export function conversationToolPrompts(context: ScopedContext, conversationId: string, names: Iterable<string>, includeGuides: boolean): PromptNode[] {
   const snapshot = context[scope];
   if (!snapshot?.tools.size || snapshot.conversationId !== conversationId) return [];
   const reserved = new Set(Array.from(names, registryFallbackName));
@@ -49,7 +49,7 @@ export function conversationToolPrompts(context: ScopedContext, conversationId: 
     if (reserved.has(registryFallbackName(name))) {
       conflicts.add(name);
       snapshot.tools.delete(name);
-    } else if (guide) {
+    } else if (includeGuides && guide) {
       prompts.push({
         id: `tool-guide:${name}`,
         caption: name,
