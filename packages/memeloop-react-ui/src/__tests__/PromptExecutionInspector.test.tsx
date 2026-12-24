@@ -1,11 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { PortableLlmMessage, PromptPreviewAuditDetailChunk, PromptPreviewAuditEntrySummary, PromptPreviewPreparedExecution } from 'memeloop';
-import { PromptPreviewAuditSessionStore } from 'memeloop';
+import { MAX_PROMPT_PREVIEW_AUDIT_DETAIL_CHUNK_BYTES, PromptPreviewAuditSessionStore } from 'memeloop';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { buildPromptInspectionTree, defaultPromptExecutionInspectorLabels, promptEntryLabel, type PromptInspectionNode } from '../agent/promptInspection.js';
 import { PromptExecutionInspector } from '../agent/prompts/PromptExecutionInspector.js';
+import { comparisonSnapshot } from './fixtures/promptComparison.js';
 
 const roles = ['system', 'user', 'assistant', 'tool', 'assistant', 'user'] as const;
 const entries: PromptPreviewAuditEntrySummary[] = roles.map((role, index) => ({
@@ -118,6 +119,7 @@ describe('single-request prompt inspection', () => {
     expect(flatten(buildPromptInspectionTree(entries))).toEqual(entries.map(entry => entry.entryId));
     const controller = { getAuditPage: vi.fn(), getAuditDetail: vi.fn() };
     render(<PromptExecutionInspector audit={audit} controller={controller} />);
+    expect(screen.queryByTestId('prompt-preview-compare')).not.toBeInTheDocument();
     expect(screen.getByText('Persona')).toBeVisible();
     expect(screen.queryByRole('button', { name: /^(Previous|Next)$/ })).not.toBeInTheDocument();
     expect(screen.getByText('Instruction')).toBeVisible();
@@ -163,5 +165,103 @@ describe('single-request prompt inspection', () => {
     fireEvent.keyDown(screen.getByRole('button', { name: 'Back' }), { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('prompt-preview-audit-detail')).not.toBeInTheDocument());
     expect(controller.getAuditPage).not.toHaveBeenCalled();
+  });
+});
+
+describe('on-demand request comparison', () => {
+  it('compares canonical chunks once per side and only looks up provenance at the first missing index', async () => {
+    const prefix = '百万'.repeat(180_000);
+    const snapshot = (suffix: string) =>
+      comparisonSnapshot(suffix, {
+        messages: Array.from({ length: 80 }, (_, index) => ({
+          role: 'user',
+          content: index === 3 ? prefix + suffix : `Message ${index}`,
+        })),
+      }, Array.from({ length: 80 }, (_, index) => index < 20 ? { source: 'prompt', promptPath: [{ id: 'guide', caption: '参考资料' }] } : { source: 'conversation-message' }));
+    const previous = snapshot('a');
+    const next = snapshot('b');
+    const loadOther = vi.fn(async () => previous);
+    render(<PromptExecutionInspector {...next} locale='zh-CN' comparison={{ current: 'next', loadOther }} />);
+    fireEvent.click(screen.getByRole('tab', { name: '消息' }));
+    expect(loadOther).not.toHaveBeenCalled();
+    expect(next.controller.getAuditDetail).not.toHaveBeenCalled();
+    expect(next.controller.getAuditPage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '比较最近一次实际请求与下次预览' }));
+    await screen.findByText(/首个变化：第 4 条消息（修改）/);
+    const result = screen.getByRole('status');
+    expect(result).toHaveTextContent('用户 · 文本 · 可能来源：提示词 · 参考资料');
+    expect(result).toHaveTextContent('共同前缀：0 个工具定义，3 条消息');
+    expect(result).toHaveTextContent('不代表服务商实际缓存命中');
+    expect(result).not.toHaveTextContent('百万');
+    expect(loadOther).toHaveBeenCalledOnce();
+    for (const { audit: descriptor, controller } of [previous, next]) {
+      expect(controller.getAuditPage).toHaveBeenCalledOnce();
+      expect(controller.getAuditPage).toHaveBeenCalledWith(expect.objectContaining({ mode: 'around', entryIndex: 3, limit: 1 }), { signal: expect.any(AbortSignal) });
+      const reads = controller.getAuditDetail.mock.calls.map(([request]) => request);
+      expect(reads.length).toBeGreaterThan(4);
+      expect(new Set(reads.map(read => read.cursor)).size).toBe(reads.length);
+      for (const read of reads) {
+        expect(read).toMatchObject({
+          sessionId: descriptor.sessionId,
+          expectedRevision: descriptor.revision,
+          target: { kind: 'request' },
+          maxBytes: MAX_PROMPT_PREVIEW_AUDIT_DETAIL_CHUNK_BYTES,
+        });
+      }
+    }
+    expect(previous.release).toHaveBeenCalledOnce();
+    expect(next.release).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original inspection available when history is absent or an audit fails, and supports retry', async () => {
+    const previous = comparisonSnapshot('last', { messages: [] });
+    const next = comparisonSnapshot('next', { messages: [{ role: 'user', content: 'draft' }] }, [{ source: 'preview-input' }]);
+    const loadOther = vi.fn<() => Promise<typeof previous | null>>().mockResolvedValueOnce(null).mockResolvedValueOnce(previous)
+      .mockResolvedValueOnce(comparisonSnapshot('retry', { messages: [] }));
+    previous.controller.getAuditDetail.mockRejectedValueOnce(new Error('private details'));
+    render(<PromptExecutionInspector {...next} comparison={{ current: 'next', loadOther }} />);
+    const button = screen.getByTestId('prompt-preview-compare');
+    fireEvent.click(button);
+    await screen.findByText(/is unavailable/);
+    expect(next.controller.getAuditDetail).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not compare requests');
+    expect(screen.queryByText(/private details/)).not.toBeInTheDocument();
+    expect(previous.release).toHaveBeenCalledOnce();
+    fireEvent.click(button);
+    await screen.findByText(/First change: message #1 \(added\)/);
+    expect(screen.getByRole('status')).toHaveTextContent('Next preview: user · text · Possible source: Current message');
+    expect(screen.getByText('draft')).toBeVisible();
+  });
+
+  it('aborts old chunk reads on audit changes without overwriting a newer result', async () => {
+    const previous = comparisonSnapshot('last', { messages: [] });
+    const first = comparisonSnapshot('first', { messages: [] });
+    const second = comparisonSnapshot('second', { messages: [] });
+    let resolve!: (value: PromptPreviewAuditDetailChunk) => void;
+    previous.controller.getAuditDetail.mockImplementationOnce(() =>
+      new Promise(done => {
+        resolve = done;
+      })
+    );
+    const loadOther = vi.fn(async (_signal: AbortSignal) => comparisonSnapshot('retry', { messages: [] })).mockResolvedValueOnce(previous);
+    const comparison = { current: 'next' as const, loadOther };
+    const { rerender } = render(<PromptExecutionInspector {...first} comparison={comparison} />);
+    fireEvent.click(screen.getByTestId('prompt-preview-compare'));
+    await waitFor(() => {
+      expect(previous.controller.getAuditDetail).toHaveBeenCalledOnce();
+    });
+    rerender(<PromptExecutionInspector {...second} comparison={comparison} />);
+    expect(loadOther.mock.calls[0][0].aborted).toBe(true);
+    expect(previous.release).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId('prompt-preview-compare'));
+    const summary = await screen.findByText(/Tool definitions and messages match/);
+    await act(async () => {
+      resolve({ ...chunk(), nextCursor: 'late', complete: false });
+    });
+    expect(previous.controller.getAuditDetail).toHaveBeenCalledOnce();
+    expect(previous.release).toHaveBeenCalledOnce();
+    expect(first.controller.getAuditDetail).not.toHaveBeenCalled();
+    expect(summary).toHaveTextContent('Tool definitions and messages match');
   });
 });

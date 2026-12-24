@@ -66,6 +66,7 @@ describe('memeloop types/models alignment', () => {
       lamportClock: 0,
       role: 'user',
       content: 'hello',
+      parts: [{ type: 'text', text: 'hello' }],
       metadata: { foo: 'bar' },
     };
 

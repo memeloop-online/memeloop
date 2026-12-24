@@ -8,6 +8,7 @@ import type {
   PromptPreviewAuditPage,
   PromptPreviewAuditPageRequest,
   PromptPreviewClient,
+  PromptPreviewGeneratedResult,
   PromptPreviewPreparedExecution,
 } from '../types.js';
 
@@ -68,7 +69,7 @@ function detailFor(request: PromptPreviewAuditDetailRequest): PromptPreviewAudit
 
 function client(overrides: Partial<PromptPreviewClient> = {}): PromptPreviewClient {
   return {
-    generatePreview: vi.fn(async () => ({
+    generatePreview: vi.fn(async (): Promise<PromptPreviewGeneratedResult> => ({
       flatPrompts: [{ role: 'system', content: 'bounded preview' }],
       processedPrompts: [{ id: 'bounded-node', role: 'system', text: 'bounded preview' }],
     })),

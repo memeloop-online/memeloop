@@ -165,7 +165,9 @@ class MemoryEventStorage {
 
   public async getEventVersionFrontiersForKeys(
     keys: readonly { conversationId: string; originNodeId: string }[],
+    options?: SyncIoOptions,
   ) {
+    options?.signal?.throwIfAborted();
     const selected = new Set(keys.map(key => versionVectorKey(key.conversationId, key.originNodeId)));
     return (await this.calculateFrontiersForTest()).filter(frontier =>
       selected.has(
@@ -200,7 +202,8 @@ class MemoryEventStorage {
     };
   }
 
-  public async getAttachment(contentHash: string): Promise<AttachmentReference | null> {
+  public async getAttachment(contentHash: string, options?: SyncIoOptions): Promise<AttachmentReference | null> {
+    options?.signal?.throwIfAborted();
     return this.blobs.get(contentHash)?.reference ?? null;
   }
 
@@ -208,7 +211,8 @@ class MemoryEventStorage {
     return this.blobs.get(contentHash)?.data ?? null;
   }
 
-  public async readAttachmentRange(contentHash: string, offset: number, maxBytes: number) {
+  public async readAttachmentRange(contentHash: string, offset: number, maxBytes: number, options?: SyncIoOptions) {
+    options?.signal?.throwIfAborted();
     const data = this.blobs.get(contentHash)?.data;
     return data ? data.slice(offset, offset + maxBytes) : null;
   }
@@ -221,16 +225,21 @@ class MemoryEventStorage {
     reference: AttachmentReference,
     offset: number,
     data: Uint8Array,
+    options?: SyncIoOptions,
   ): Promise<number> {
+    options?.signal?.throwIfAborted();
     const existing = this.blobs.get(reference.contentHash)?.data ?? new Uint8Array(reference.size);
     existing.set(data, offset);
     this.blobs.set(reference.contentHash, { reference, data: existing });
     return offset + data.byteLength;
   }
 
-  public async commitStagedAttachment(_contentHash: string): Promise<void> {}
+  public async commitStagedAttachment(_contentHash: string, options?: SyncIoOptions): Promise<void> {
+    options?.signal?.throwIfAborted();
+  }
 
-  public async verifyAttachment(contentHash: string): Promise<boolean> {
+  public async verifyAttachment(contentHash: string, options?: SyncIoOptions): Promise<boolean> {
+    options?.signal?.throwIfAborted();
     const blob = this.blobs.get(contentHash);
     if (!blob || blob.reference.size !== blob.data.byteLength) return false;
     const match = /^sha256:([\da-f]{64})$/iu.exec(contentHash);
@@ -357,7 +366,9 @@ class ScaleEventStorage extends MemoryEventStorage {
 
   public override async getEventVersionFrontiersForKeys(
     keys: readonly { conversationId: string; originNodeId: string }[],
+    options?: SyncIoOptions,
   ) {
+    options?.signal?.throwIfAborted();
     return keys.flatMap(key => {
       const frontier = this.fastFrontierByKey.get(versionVectorKey(
         key.conversationId,

@@ -13,7 +13,7 @@ const conversationExpectation = {
   queryDigest: 'digest-1',
 };
 
-const cursors: ConversationProjectionCursor[] = [
+const cursors = [
   {
     version: 1,
     kind: 'conversation-list',
@@ -39,7 +39,7 @@ const cursors: ConversationProjectionCursor[] = [
     originNodeId: 'node-1',
     messageId: 'message-1',
   },
-];
+] as const satisfies readonly ConversationProjectionCursor[];
 
 describe('conversation projection cursor', () => {
   it.each(cursors)('round-trips the strict $kind envelope', cursor => {
@@ -83,12 +83,12 @@ describe('conversation projection cursor', () => {
   });
 
   it('rejects unknown fields and max+1 bounded values', () => {
-    const withUnknown = { ...cursors[0], extra: true } as unknown as ConversationProjectionCursor;
+    const withUnknown = { ...cursors[0], extra: true };
     expect(() => encodeConversationProjectionCursor(withUnknown)).toThrow('conversation_projection_cursor_invalid');
     const tooLong = {
       ...cursors[1],
       timelineCursor: 'x'.repeat(CONVERSATION_PROJECTION_CURSOR_LIMITS.timelineCursorCharacters + 1),
-    } as ConversationProjectionCursor;
+    };
     expect(() => encodeConversationProjectionCursor(tooLong)).toThrow('conversation_projection_cursor_invalid');
   });
 

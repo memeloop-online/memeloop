@@ -106,7 +106,8 @@ function composerAction(value: unknown): value is WorkflowComposerAction {
 
 export function isLoopScriptCapabilities(value: unknown): value is LoopScriptCapabilities {
   try {
-    return record(value, ['goal', 'inbox', 'composerActions', 'sendModes', 'settings', 'goalPolicy', 'defaultTools', 'promptTemplate']) &&
+    return record(value, ['goal', 'inbox', 'composerActions', 'sendModes', 'settings', 'goalPolicy', 'defaultTools', 'promptTemplate', 'toolDisclosure']) &&
+      (!('toolDisclosure' in value) || value.toolDisclosure === 'native' || value.toolDisclosure === 'script') &&
       (!('promptTemplate' in value) ||
         (list(value.promptTemplate, text) && value.promptTemplate.includes('profile') &&
           value.promptTemplate.every(part => part === 'profile' || part === 'toolGuides') &&

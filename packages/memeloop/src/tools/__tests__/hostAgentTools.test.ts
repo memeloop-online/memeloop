@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { tiddlerToAgentDefinition } from '../../agent/tiddlerTemplateConverter.js';
 import { registerBuiltinLoops } from '../../loopAPI/plugins/builtinLoopsPlugin.js';
 import { LoopRegistryImpl } from '../../loopAPI/registry.js';
 import type { AgentLoopStep, LoopProfile } from '../../loopAPI/types.js';
@@ -11,11 +12,9 @@ describe('mergeAgentToolsIntoFrameworkConfig', () => {
     [
       undefined,
       { prompts: [], plugins: [] },
-      { prompts: [], plugins: [], response: undefined },
     ] satisfies Array<AgentFrameworkConfig | undefined>,
-  )('runs an MJS profile after merging optional response config %j', async frameworkConfig => {
+  )('runs an MJS profile after merging optional framework config %j', async frameworkConfig => {
     const config = mergeAgentToolsIntoFrameworkConfig(frameworkConfig, []);
-    expect(Object.hasOwn(config, 'response')).toBe(false);
     expect(config).toEqual({ prompts: [], plugins: [] });
     const profile: LoopProfile = {
       id: 'merged-script',
@@ -38,13 +37,13 @@ describe('mergeAgentToolsIntoFrameworkConfig', () => {
     expect(steps).toContainEqual({ type: 'message', data: 'merged-script-result' });
   });
 
-  it('preserves an explicit response pipeline and its input configuration', () => {
-    const response = [{ id: 'response-template', type: 'text' as const, text: 'Result' }];
-    const config = { prompts: [], plugins: [], response };
-    const merged = mergeAgentToolsIntoFrameworkConfig(config, []);
-    expect(merged.response).toBe(response);
-    expect(config).toEqual({ prompts: [], plugins: [], response });
-    expect(mergeAgentToolsIntoFrameworkConfig({ prompts: [], plugins: [], response: [] }, []).response).toEqual([]);
+  it('preserves explicit tool exclusions and workflow inputs without copying obsolete editor fields', () => {
+    const config = { prompts: [], plugins: [], disabledTools: ['wikiSearch'], workflowInputs: { brief: '' } };
+    const legacy = { ...config, response: [{ text: 'old replacement' }] };
+    expect(mergeAgentToolsIntoFrameworkConfig(legacy, [])).toEqual(config);
+    const template = tiddlerToAgentDefinition({ title: 'Personal', text: JSON.stringify(legacy) });
+    expect(template?.agentFrameworkConfig).toEqual(config);
+    expect(legacy.response).toEqual([{ text: 'old replacement' }]);
   });
 
   it('merges agentTools into existing framework plugins without dropping prompt modifiers', () => {
@@ -52,10 +51,9 @@ describe('mergeAgentToolsIntoFrameworkConfig', () => {
       {
         prompts: [{ id: 'builtin-system', role: 'system', text: 'hello' }],
         plugins: [
-          { id: 'fullReplacement-default', toolId: 'fullReplacement' },
+          { id: 'custom-modifier', toolId: 'customModifier' },
           { id: 'wikiSearch-default', toolId: 'wikiSearch', wikiSearchParam: { sourceType: 'old' } },
         ],
-        response: [],
       },
       [
         {
@@ -79,7 +77,7 @@ describe('mergeAgentToolsIntoFrameworkConfig', () => {
     );
 
     expect(config.plugins).toEqual([
-      { id: 'fullReplacement-default', toolId: 'fullReplacement' },
+      { id: 'custom-modifier', toolId: 'customModifier' },
       {
         id: 'wikiSearch-agent-tool',
         toolId: 'wikiSearch',

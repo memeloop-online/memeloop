@@ -587,14 +587,25 @@ describe('LoopRegistry', () => {
   });
 
   it('scopes published host call names to their selected declaration', async () => {
-    registry.registerLoop({ id: 'loop:host-names', name: 'Host', description: 'test', createRunner: context => async function*() {
-      const tools = context.tools as { canCallFromScript(id: string): boolean };
-      yield { type: 'message', data: [tools.canCallFromScript('wiki-search'), tools.canCallFromScript('other-tool')] };
-    } });
-    const runner = registry.createRunnerForProfile(makeProfile({ loopId: 'loop:host-names', agentTools: [{ toolId: 'wikiSearch' }] }), { tools: {
-      getTool: () => undefined, listTools: () => ['wikiSearch', 'wiki-search', 'other-tool'], hasTool: () => true,
-      getToolCallNames: (id: string) => id === 'wikiSearch' ? ['wiki-search'] : [], canCallFromScript: () => true,
-    } });
+    registry.registerLoop({
+      id: 'loop:host-names',
+      name: 'Host',
+      description: 'test',
+      createRunner: context =>
+        async function*() {
+          const tools = context.tools as { canCallFromScript(id: string): boolean };
+          yield { type: 'message', data: [tools.canCallFromScript('wiki-search'), tools.canCallFromScript('other-tool')] };
+        },
+    });
+    const runner = registry.createRunnerForProfile(makeProfile({ loopId: 'loop:host-names', agentTools: [{ toolId: 'wikiSearch' }] }), {
+      tools: {
+        getTool: () => undefined,
+        listTools: () => ['wikiSearch', 'wiki-search', 'other-tool'],
+        hasTool: () => true,
+        getToolCallNames: (id: string) => id === 'wikiSearch' ? ['wiki-search'] : [],
+        canCallFromScript: () => true,
+      },
+    });
     const steps = [];
     for await (const step of runner?.({ conversationId: 'c', message: 'run' }) ?? []) steps.push(step);
     expect(steps[0]?.data).toEqual([true, false]);
@@ -633,6 +644,7 @@ describe('LoopRegistry', () => {
     expect(steps[0]?.data).toEqual({
       keys: [
         'getTool',
+        'getToolCallNames',
         'getToolEffect',
         'getToolMetadata',
         'getToolParameterSchema',

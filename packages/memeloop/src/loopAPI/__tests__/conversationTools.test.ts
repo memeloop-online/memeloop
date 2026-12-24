@@ -15,6 +15,7 @@ import type { AgentFrameworkContext, ConversationTool, ToolInvocationContext } f
 import { bindConversationTools, conversationToolPrompts, scopedTools } from '../agent-tool-loop/conversationTools.js';
 import { prepareAgentExecutionModelRequest } from '../agent-tool-loop/executionModelContext.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
+import { conversationToolGroups } from '../agent-tool-loop/modelMessages.js';
 import { AgentRunInterrupted, runRegistryToolCalls } from '../agent-tool-loop/toolCallRunner.js';
 import { normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
 import { HookRegistry } from '../hooks/registry.js';
@@ -42,6 +43,7 @@ function fixture(resolveConversationTools: NonNullable<AgentFrameworkContext['re
   const requests: PortableLlmRequest[] = [];
   const context = configureLoopTestContext({
     storage,
+    workflowCapabilities: { toolDisclosure: 'native' },
     localNodeId: 'node',
     resolveConversationTools,
     resolveAgentDefinition: async () => definition,
@@ -82,6 +84,38 @@ function fixture(resolveConversationTools: NonNullable<AgentFrameworkContext['re
 }
 
 describe('conversation-scoped tools', () => {
+  it('discovers live Wiki tools without changing the provider prefix or reading history for settings', async () => {
+    const tools = [extension()];
+    const test = fixture(async () => tools);
+    test.context.workflowCapabilities = { toolDisclosure: 'script' };
+    const history = vi.spyOn(test.context.storage, 'getMessagePage');
+    expect(await conversationToolGroups(test.context, 'wiki')).toContain('wikiRead');
+    expect(history).not.toHaveBeenCalled();
+    const { signal } = new AbortController();
+    const compile = async () =>
+      (await prepareAgentExecutionModelRequest(test.context, {
+        conversationId: 'wiki',
+        inputText: 'Read',
+        stream: true,
+        signal,
+      })).prepared;
+    const first = await compile();
+    expect(first.acceptsCall('wikiRead')).toBe(true);
+    expect(first.request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    tools.push({ ...extension('newTool'), guide: 'Not part of the provider request' });
+    test.definition.agentFrameworkConfig = { prompts: [{ id: 'system', role: 'system', text: 'Read notes.' }], plugins: [], disabledTools: ['wikiRead'] };
+    const changed = await compile();
+    expect(changed.acceptsCall('wikiRead')).toBe(false);
+    expect(changed.acceptsCall('newTool')).toBe(true);
+    expect(changed.request).toEqual(first.request);
+    test.definition.agentFrameworkConfig.disabledTools = [];
+    tools.pop();
+    const restored = await compile();
+    expect(restored.acceptsCall('wikiRead')).toBe(true);
+    expect(restored.acceptsCall('newTool')).toBe(false);
+    expect(restored.request).toEqual(first.request);
+  });
+
   it('skips guide construction but still removes conflicting tools when the MJS omits guides', async () => {
     const test = fixture(async () => [{ ...extension(), guide: 'reference' }, extension('dynamic')]);
     const context = await bindConversationTools(test.context, 'wiki', 'run');
@@ -250,6 +284,7 @@ describe('conversation-scoped tools', () => {
     const read = extension();
     const hidden = extension('local');
     const test = fixture(async () => [read, hidden]);
+    delete test.context.workflowCapabilities;
     test.definition.tools = [];
     if (mode === 'disabled') test.definition.agentTools = [{ toolId: 'runToolScript', enabled: false }];
     if (mode === 'orchestration-required') test.context.agentToolLoop!.toolExecutionRoute = mode;
@@ -267,7 +302,7 @@ describe('conversation-scoped tools', () => {
     const runtime = createMemeLoopRuntime(test.context, { allowEphemeralRunState: true });
     try {
       const preview = await test.preview('wiki');
-      const names = mode === 'disabled' ? ['wikiRead'] : ['wikiRead', 'runToolScript'];
+      const names = mode === 'disabled' ? ['wikiRead'] : ['runToolScript'];
       expect(preview.tools?.map(tool => tool.name)).toEqual(names);
       await runtime.sendMessage({ conversationId: 'wiki', definitionId: test.definition.id, message: 'Read' });
       await vi.waitFor(() => {
@@ -442,7 +477,7 @@ describe('conversation-scoped tools', () => {
         signal,
         input,
         script: `export default async ({tools, input}) => {
-          const names = tools.list().map(tool => tool.name);
+          const names = (await tools.list()).map(tool => tool.name);
           return {result: {names, answer: await tools.call('wikiLookup', input)}};
         }`,
       });

@@ -1,7 +1,6 @@
-import type { PromptPreviewEntryProvenance } from '../../agent-management/types.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ChatMessage, ContextCompactionProgress } from '../../conversation/index.js';
-import { type PreparedModelRequest, type ResolvedAgentModelRoute, resolveExecutionModelRoute } from '../../llm/prepareModelRequest.js';
+import { type ResolvedAgentModelRoute, resolveExecutionModelRoute } from '../../llm/prepareModelRequest.js';
 import type { DefineToolAgentFrameworkContext } from '../../tools/types.js';
 import type { AgentFrameworkContext } from '../../types.js';
 import { type ContextCompactionWorkBudget, loadBoundedModelContext } from './boundedModelContext.js';
@@ -51,7 +50,7 @@ export interface PrepareLoadedAgentExecutionModelRequestOptions {
 }
 
 export interface PreparedAgentExecutionModelRequest extends AgentExecutionModelContext {
-  prepared: PreparedModelRequest & { provenance: PromptPreviewEntryProvenance[] };
+  prepared: Awaited<ReturnType<typeof prepareAgentModelRequest>>;
 }
 
 /**

@@ -14,6 +14,7 @@ describe('createControlStoreLoopCheckpointStore', () => {
       await checkpoints.saveCheckpoint('conversation-1', 'state:flag', result);
       await expect(checkpoints.loadCheckpoint('conversation-1', 'state:flag')).resolves.toBe(result);
     }
+    if (!checkpoints.loadCheckpointRecord) throw new Error('Expected ControlStore to support loading checkpoint records');
     await expect(checkpoints.loadCheckpointRecord('conversation-1', 'state:flag')).resolves.toMatchObject({
       result: true,
       revision: 4,

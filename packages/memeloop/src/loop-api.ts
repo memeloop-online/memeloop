@@ -58,7 +58,6 @@ export * from './conversation/index.js';
 export type { AttachmentReference, ChatMessage } from './conversation/types.js';
 
 // Prompt utilities (used by tool plugins)
-export { registerBuiltinPromptPlugins } from './promptUtilities/builtinPromptPlugins.js';
 export { findPromptById, flattenPrompts, promptConcatStream } from './promptUtilities/promptConcat.js';
 export type { PromptConcatPluginPreview, PromptConcatStreamState } from './promptUtilities/promptConcat.js';
 export * from './promptUtilities/responsePatternUtility.js';

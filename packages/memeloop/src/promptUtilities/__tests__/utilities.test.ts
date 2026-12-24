@@ -23,6 +23,7 @@ describe('prompt utilities', () => {
         lamportClock: 1,
         role: 'user',
         content: 'old',
+        parts: [{ type: 'text', text: 'old' }],
       },
       {
         messageId: 'b',
@@ -34,6 +35,7 @@ describe('prompt utilities', () => {
         lamportClock: 2,
         role: 'user',
         content: 'new',
+        parts: [{ type: 'text', text: 'new' }],
       },
     ];
     const kept = filterOldMessagesByDuration(msgs, 1000, now);

@@ -119,8 +119,6 @@ export interface AgentDefinition {
   agentTools?: AgentDefinitionToolConfig[];
   /** Host-specific avatar or icon URL. */
   avatarUrl?: string;
-  /** Host-specific agent handler / framework ID. */
-  agentFrameworkID?: string;
   /** Periodic auto-wake configuration. */
   heartbeat?: AgentHeartbeatConfig;
   version: string;

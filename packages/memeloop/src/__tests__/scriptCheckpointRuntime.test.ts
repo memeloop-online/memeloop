@@ -6,6 +6,7 @@ import {
   type AgentLoopGenerator,
   type AgentLoopStep,
   type LoopCheckpointRecord,
+  type LoopCheckpointScope,
   type LoopProfile,
   type LoopScriptCheckpointBinding,
   type LoopScriptCheckpointStore,
@@ -29,13 +30,13 @@ function checkpointStore(): LoopScriptCheckpointStore {
   let nextFenceEpoch = 0;
   const storageKey = (conversationId: string, key: string, scope: Parameters<LoopScriptCheckpointStore['loadCheckpoint']>[2]) =>
     `${conversationId}:${scopedLoopCheckpointKey(key, scope?.scope)}`;
-  const save = async (
+  const save = async <T>(
     conversationId: string,
     key: string,
-    result: unknown,
+    result: T,
     expectedRevision: number | undefined,
     options: Parameters<NonNullable<LoopScriptCheckpointStore['compareAndSetCheckpoint']>>[4],
-  ): Promise<LoopCheckpointRecord> => {
+  ): Promise<LoopCheckpointRecord<T>> => {
     const precondition = options?.leasePrecondition;
     if (precondition) {
       const currentFence = executionFences.get(precondition.name);
@@ -53,7 +54,7 @@ function checkpointStore(): LoopScriptCheckpointStore {
     }
     const fencingEpoch = options?.fencingEpoch ?? existing?.fencingEpoch ?? 0;
     if (fencingEpoch < (existing?.fencingEpoch ?? 0)) throw new Error('checkpoint stale fence');
-    const record: LoopCheckpointRecord = {
+    const record: LoopCheckpointRecord<T> = {
       result: structuredClone(result),
       revision: (existing?.revision ?? 0) + 1,
       fencingEpoch,
@@ -67,11 +68,11 @@ function checkpointStore(): LoopScriptCheckpointStore {
       const existing = values.get(storageKey(conversationId, key, options));
       await save(conversationId, key, result, options.expectedRevision ?? existing?.revision, options);
     },
-    async loadCheckpoint<T>(conversationId: string, key: string, options) {
+    async loadCheckpoint<T>(conversationId: string, key: string, options?: { scope?: LoopCheckpointScope }) {
       const record = values.get(storageKey(conversationId, key, options));
       return record === undefined ? undefined : structuredClone(record.result) as T;
     },
-    async loadCheckpointRecord<T>(conversationId, key, options) {
+    async loadCheckpointRecord<T>(conversationId: string, key: string, options?: { scope?: LoopCheckpointScope }) {
       const record = values.get(storageKey(conversationId, key, options));
       return record === undefined ? undefined : structuredClone(record) as LoopCheckpointRecord<T>;
     },

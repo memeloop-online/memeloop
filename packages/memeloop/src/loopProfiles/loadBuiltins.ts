@@ -1,10 +1,8 @@
 /**
  * Built-in Loop Profiles.
  *
- * Each profile defines which agent loop to run, which .mjs script to load,
- * which prompts, plugins, and hook plugins to enable.
- *
- * Replaces the old `src/prompt/loadBuiltins.ts`.
+ * A persona supplies the editable prompt. The selected MJS describes how
+ * tools are discovered; a host need not implement any particular tool.
  */
 
 import type { LoopRegistry } from '../loopAPI/registry.js';

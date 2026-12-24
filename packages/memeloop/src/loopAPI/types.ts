@@ -81,6 +81,8 @@ export type AgentLoopGenerator = AsyncIterable<AgentLoopStep>;
 
 /** Features explicitly supported by a loaded MJS workflow. */
 export interface LoopScriptCapabilities {
+  /** Offer one stable script API instead of serializing the host catalog into every model request. */
+  readonly toolDisclosure?: 'script' | 'native';
   /** Ordered template segments, before conversation history. The editable profile occurs exactly once. */
   readonly promptTemplate?: readonly ('profile' | 'toolGuides')[];
   readonly inbox?: boolean;
@@ -209,7 +211,7 @@ export type LoopPluginDisposer = () => void;
 
 /** Capability extension point for a loop. */
 export interface LoopPlugin {
-  /** Unique plugin id, e.g. "fullReplacement" or "wikiTools". */
+  /** Unique plugin id, e.g. "wikiTools". */
   id: string;
   /** Which loop id this plugin targets, or "*" for all loops. */
   targetLoopId?: string;
@@ -255,10 +257,8 @@ export interface LoopProfile {
   agentFrameworkConfig?: AgentFrameworkConfig;
   /** System prompt(s) for the agent. */
   prompts?: LoopProfilePrompt[];
-  /** Tool / prompt / response plugin configs. */
+  /** Tool and prompt plugin configs. */
   plugins?: LoopProfilePluginEntry[];
-  /** Hook plugin configs. */
-  hookPlugins?: LoopProfilePluginEntry[];
   /** Model configuration. */
   modelConfig?: AgentModelConfig;
   /** Periodic auto-wake configuration. */
@@ -269,8 +269,6 @@ export interface LoopProfile {
     activeHoursStart?: string;
     activeHoursEnd?: string;
   };
-  /** Host-specific handler / framework ID. */
-  agentFrameworkID?: string;
   /** Host-specific avatar or icon URL. */
   avatarUrl?: string;
   /** Tool permission configuration. */

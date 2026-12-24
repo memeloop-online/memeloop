@@ -1,5 +1,5 @@
 import * as workflow from '../../loops/agent-tool-loop/default.mjs';
-import type { LoopScriptCapabilities, WorkflowContributionPoints, WorkflowSettings } from '../types.js';
+import type { WorkflowContributionPoints, WorkflowSettings } from '../types.js';
 import { snapshotWorkflowCapabilities } from '../workflowCapabilities.js';
 import type { AgentToolLoopScript, AgentToolLoopState } from './contracts.js';
 import type { WorkflowCompactionPolicy } from './workflowCompaction.js';
@@ -11,6 +11,3 @@ export const defaultContributionPoints: WorkflowContributionPoints = workflow.co
 export const decideToolProgress: NonNullable<AgentToolLoopState['toolProgress']> = workflow.decideToolProgress;
 export const compactionInstruction: WorkflowCompactionPolicy['instruction'] = workflow.compactionInstruction;
 export const createDefaultCompactionPolicy: (settings?: WorkflowSettings) => WorkflowCompactionPolicy = workflow.createDefaultCompactionPolicy;
-
-/** Profiles without an explicit script have only ever opted into inbox delivery. */
-export const legacyWorkflowCapabilities: LoopScriptCapabilities = Object.freeze({ inbox: true });

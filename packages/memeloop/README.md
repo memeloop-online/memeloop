@@ -21,28 +21,42 @@ pnpm add memeloop
 npm install memeloop
 ```
 
-## Usage
+## Choose a workflow
 
 ```ts
-import { createAgentLoopRunner, registerBuiltinLoops, registerBuiltinToolPlugins } from "memeloop";
+import { getBuiltinLoopProfile } from "memeloop";
 
-registerBuiltinLoops();
-registerBuiltinToolPlugins();
-
-const runner = createAgentLoopRunner({ profileId: "general-assistant" });
+const persona = getBuiltinLoopProfile("memeloop:general-assistant");
+console.log(persona?.loopId); // agent-tool-loop
+console.log(persona?.scriptReference); // { kind: "builtin", id: "builtin:agent-tool-loop/default" }
 ```
 
-For LLM provider setup:
+`loopId` selects the workflow's `ctx` API. `scriptReference` selects the MJS module.
+The default module owns the `while` loop and calls `yield* ctx.runIteration(state)`
+once per iteration. Swap the script to change the policy without changing the API.
 
-```ts
-import { createLanguageModel } from "memeloop/llm-providers";
+With script discovery enabled and a Worker available, the default workflow exposes
+only `runToolScript` to the model. The model supplies a separate `source` module:
 
-const model = createLanguageModel({
-  provider: "openai",
-  modelId: "gpt-4o",
-  apiKey: process.env.OPENAI_API_KEY,
-});
+```js
+export default async ({ tools }) => {
+  const matches = await tools.search('wiki');
+  const read = matches.find(tool => tool.name === 'wikiRead');
+  if (!read) return matches;
+  return await tools.describe(read.name);
+};
 ```
+
+`await tools.list()` and `await tools.search(query)` return summaries. Use
+`await tools.describe(name)` for details and the argument schema, or call a known
+tool directly with `await tools.call(name, args)`. Set `agentFrameworkConfig.disabledTools`
+to actual tool or group IDs, e.g. `["generateImage"]`. Changing the child catalog
+does not rewrite the model request prefix in script mode. A workflow declaring
+`toolDisclosure: 'native'` sends individual tool schemas instead.
+
+See the [developer guide](https://memeloop-online.github.io/memeloop/en/) ·
+[中文指南](https://memeloop-online.github.io/memeloop/) for configuration and host examples.
+For model routing use `createLLMProviderFromAccountRoute` from `memeloop/llm-providers`.
 
 ## Run JavaScript directly
 
@@ -60,7 +74,7 @@ const result = await runScript({
 }); // 10
 ```
 
-Pass `tools: { list, call }` to expose host operations. `list()` returns tool descriptors
+Pass `tools: { list, call }` to expose host operations. The host's synchronous `list()` returns tool descriptors
 with a `name`, optional `description` and `parameters`. `call(name, args, signal)` receives
 the cancellation signal. Inside the script, use `await tools.call(name, args)`.
 

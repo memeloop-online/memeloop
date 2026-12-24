@@ -676,10 +676,17 @@ async function appendTerminalCompleteToolMessageToParent(
   });
 }
 
+const terminalCommand = {
+  type: 'string',
+  minLength: 1,
+  pattern: '\\S',
+  description: 'Executable, not a shell expression. Without args, command is split on whitespace. Use explicit args for paths or arguments containing spaces.',
+} as const;
+
 export const terminalExecuteSchema = {
   type: 'object',
   properties: {
-    command: { type: 'string', description: "Shell command to run (e.g. 'npm run build')" },
+    command: terminalCommand,
     args: {
       type: 'array',
       items: { type: 'string' },
@@ -690,9 +697,13 @@ export const terminalExecuteSchema = {
       additionalProperties: { type: 'string' },
       description: 'Environment variable overrides merged with the current process environment.',
     },
-    timeoutMs: { type: 'number', description: 'Optional command timeout in ms. Without a limit, wait for exit or cancellation; explicit until-timeout defaults to 60000.' },
+    timeoutMs: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Optional command timeout in ms. Without a limit, wait for exit or cancellation; explicit until-timeout defaults to 60000.',
+    },
     waitMode: { type: 'string', enum: ['until-exit', 'until-timeout', 'detached'] },
-    maxWaitMs: { type: 'number', description: '0 means no proactive timeout' },
+    maxWaitMs: { type: 'integer', minimum: 0, description: 'Overrides timeoutMs; 0 means no proactive timeout' },
     stream: { type: 'boolean', description: 'Include chunks array in response' },
     cwd: { type: 'string', description: 'Working directory' },
   },
@@ -709,7 +720,7 @@ export const terminalListSchema = {
 export const terminalRespondSchema = {
   type: 'object',
   properties: {
-    sessionId: { type: 'string', description: 'Terminal session ID' },
+    sessionId: { type: 'string', minLength: 1, description: 'Terminal session ID' },
     input: { type: 'string', description: 'Line to send to stdin' },
   },
   required: ['sessionId', 'input'],
@@ -719,10 +730,10 @@ export const terminalRespondSchema = {
 export const terminalFollowSchema = {
   type: 'object',
   properties: {
-    sessionId: { type: 'string', description: 'Terminal session ID' },
-    fromSeq: { type: 'number', description: 'Read chunks from this sequence (inclusive)' },
+    sessionId: { type: 'string', minLength: 1, description: 'Terminal session ID' },
+    fromSeq: { type: 'integer', minimum: 1, description: 'Read chunks from this sequence (inclusive)' },
     untilExit: { type: 'boolean', description: 'Wait until process exits' },
-    maxWaitMs: { type: 'number', description: 'Max wait time in milliseconds' },
+    maxWaitMs: { type: 'integer', minimum: 0, description: 'Max wait time in milliseconds (default 30000, 0 means unlimited)' },
   },
   required: ['sessionId'],
   additionalProperties: false,
@@ -740,7 +751,7 @@ export const terminalCancelSchema = {
 export const terminalStartSchema = {
   type: 'object',
   properties: {
-    command: { type: 'string', minLength: 1 },
+    command: terminalCommand,
     args: { type: 'array', items: { type: 'string' }, maxItems: 256 },
     env: {
       type: 'object',
@@ -758,6 +769,7 @@ export const terminalStartSchema = {
     idleTimeoutMs: { type: 'integer', minimum: 1, maximum: 3_600_000 },
   },
   required: ['command'],
+  dependencies: { parentConversationId: ['parentTurnId'] },
   additionalProperties: false,
 } as const;
 

@@ -1,12 +1,12 @@
 import { buildCanonicalChatMessageParts, type ChatMessage, messageToConversationEvent, projectChatMessageParts } from '../../conversation/index.js';
 import { resolveExecutionModelRoute } from '../../llm/prepareModelRequest.js';
 
-import { responseConcat } from '../../promptUtilities/responseConcat.js';
 import { matchAllToolCallings, type ToolCallingMatch } from '../../promptUtilities/responsePatternUtility.js';
 import { AGENT_RUN_ERROR_MESSAGE_KEYS, AgentRunFailure, createAgentRunError } from '../../runState.js';
-import { createHooksWithPlugins, resolvePromptPluginMap, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
+import { disabledBuiltinToolIds } from '../../tools/defaultToolCapabilities.js';
+import { createHooksWithPlugins, resolvePromptPluginMap, runPostProcessHooks, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
 import { RUN_TOOL_SCRIPT_ID } from '../../tools/toolScript/schema.js';
-import type { DefineToolAgentFrameworkContext } from '../../tools/types.js';
+import type { AIResponseContext, DefineToolAgentFrameworkContext, PostProcessContext, YieldNextRoundTarget } from '../../tools/types.js';
 import type { AgentFrameworkContext, AgentInstanceModel } from '../../types.js';
 import { assertPendingAgentUserMessageWithinLimits, normalizeAgentUserMessageForAdmission } from '../../userMessageAdmission.js';
 import type { AgentStopData } from '../hooks/types.js';
@@ -709,14 +709,8 @@ export async function* runAgentToolLoopIteration(
   );
 
   input.signal?.throwIfAborted();
-  const frameworkConfig = definition.agentFrameworkConfig as
-    | { prompts?: unknown[]; plugins?: unknown[]; response?: unknown[] }
-    | undefined;
-  const hasPlugins = Boolean(
-    frameworkConfig?.plugins &&
-      Array.isArray(frameworkConfig.plugins) &&
-      frameworkConfig.plugins.length > 0,
-  );
+  const frameworkConfig = definition.agentFrameworkConfig;
+  const hasPlugins = Array.isArray(frameworkConfig?.plugins) && frameworkConfig.plugins.length > 0;
 
   // Text tool tags are an explicit provider protocol. Never infer or parse
   // them unless the host opted in; native provider-issued calls remain the
@@ -819,53 +813,45 @@ export async function* runAgentToolLoopIteration(
       `${input.runId ?? assistantTurnId}:${iteration}`,
       calls,
       input.signal,
+      prepared.acceptsCall,
     )
     : [];
   if (calls.length && !allowedCalls.length) return { action: 'continue' };
   const extensions = scopedTools(context, input.conversationId);
   if (hasPlugins && frameworkConfig) {
-    const { hooks } = await createHooksWithPlugins(
-      frameworkConfig as { plugins: Array<{ toolId: string }> },
-      {
-        pluginRegistry: resolvePromptPluginMap(context),
-      },
-    );
-    const responseCompletePayload: {
-      agentFrameworkContext: DefineToolAgentFrameworkContext;
-      response: { status: 'done'; content: string };
-      toolCalls: Array<ToolCallingMatch & { found: true }>;
-      isParallel: boolean;
-      agentFrameworkConfig: {
-        plugins?: import('../../tools/types.js').FrameworkPluginToolConfig[];
-      };
-      requestId: string | undefined;
-      toolConfig: import('../../tools/types.js').FrameworkPluginToolConfig;
-      actions?: { yieldNextRoundTo?: 'human' | 'self' };
-    } = {
+    const disabled = disabledBuiltinToolIds(definition);
+    const plugins = frameworkConfig.plugins.filter(plugin => plugin.enabled !== false && !disabled.has(plugin.toolId));
+    const { hooks } = await createHooksWithPlugins({ plugins }, {
+      pluginRegistry: resolvePromptPluginMap(context),
+    });
+    const responseCompletePayload: AIResponseContext = {
       agentFrameworkContext: hookContext,
       response: { status: 'done', content: assistantText },
       toolCalls: allowedCalls.filter(call => !extensions?.has(call.toolId) && call.toolId !== RUN_TOOL_SCRIPT_ID),
       isParallel: parallel,
-      agentFrameworkConfig: frameworkConfig as {
-        plugins?: import('../../tools/types.js').FrameworkPluginToolConfig[];
-      },
+      agentFrameworkConfig: frameworkConfig,
       requestId: input.runId,
       toolConfig: { id: '_memeloop', toolId: '_memeloop' },
       actions: {},
     };
     await runResponseCompleteHooks(hooks, responseCompletePayload);
 
-    const postProcess = await responseConcat(
-      frameworkConfig as {
-        response?: import('../../tools/types.js').AgentResponse[];
-        plugins?: import('../../tools/types.js').FrameworkPluginToolConfig[];
-      },
-      assistantText,
-      hookContext,
-      hookContext.agent.messages,
-    );
-
-    const yieldTarget = responseCompletePayload.actions?.yieldNextRoundTo ?? postProcess.yieldNextRoundTo;
+    // The assistant message is already durable. Hooks can request the next turn, not replace its text.
+    let postProcessTarget: YieldNextRoundTarget | undefined;
+    for (const toolConfig of plugins) {
+      const postProcess: PostProcessContext = {
+        agentFrameworkContext: hookContext,
+        messages: hookContext.agent.messages,
+        prompts: [],
+        toolConfig,
+        llmResponse: assistantText,
+        metadata: {},
+        actions: {},
+      };
+      await runPostProcessHooks(hooks, postProcess);
+      postProcessTarget = postProcess.actions?.yieldNextRoundTo ?? postProcessTarget;
+    }
+    const yieldTarget = responseCompletePayload.actions?.yieldNextRoundTo ?? postProcessTarget;
 
     if (yieldTarget === 'human') {
       const notExecuted = allowedCalls.filter(call => nativeCalls.length > 0 && !toolCallHandledInAgentMessages(hookContext.agent.messages, assistantText, call));
@@ -926,12 +912,15 @@ export async function* runAgentToolLoopIteration(
     return { action: 'continue' };
   }
 
+  const interaction = { awaitingAnswer: false };
   yield* runRegistryToolCalls({
     executeCall: createToolScriptExecutor({
       context: hookContext,
       parentMessage: assistantMessage,
       definition,
-      tools: prepared.request.tools ?? [],
+      tools: prepared.executionTools,
+      scriptTools: prepared.scriptTools,
+      interaction,
       recentToolCalls: state.recentToolCalls,
     }),
     context,
@@ -946,6 +935,10 @@ export async function* runAgentToolLoopIteration(
     runId: input.runId,
   });
 
+  if (interaction.awaitingAnswer) {
+    yield finishAgentToolLoopThinking(state, 'completed', { status: 'input-required', conversationId: input.conversationId });
+    return { action: 'stop', reason: 'completed' };
+  }
   if (checkpointOptions?.enabled) {
     const checkpointStore = checkpointOptions.store;
     if (!checkpointStore) {

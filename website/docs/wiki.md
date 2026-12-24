@@ -140,7 +140,7 @@ export default async function* run(ctx) {
 }
 ```
 
-`yield*` 把每一步交还宿主，迭代的返回值决定何时结束。该示例沿用宿主的模型调用和工具审批，不复制内置工作流的目标、压缩策略或全部发送模式。切换循环本身不会执行 `board_set_status`。
+`loop-id` 选择 `ctx` API，循环由这段 MJS 控制。`yield*` 把步骤交还宿主，脚本根据迭代结果决定何时结束。这个示例没有声明 `toolDisclosure`，因此使用原生工具。要像[默认工作流](./index.md)一样按需发现工具，给 `capabilities` 加上 `toolDisclosure: 'script'`。示例沿用宿主的模型调用和工具审批，不复制内置工作流的目标、压缩策略或全部发送模式。切换循环本身不会执行 `board_set_status`。
 
 **试用回合结束提醒时，先切回内置默认工作流。** 上面的循环在 `stop` 时直接返回，既没声明也没调用 `agent.beforeTurnEnd@1`。添加 Wiki 条目不会给任意循环自动插入 Hook。默认工作流才会在拿到最终回复且未取消时检查一次；处理函数只收到本轮工具的名称与成功、失败次数。见[声明、模块和验证步骤](./wiki-contributions.md)。
 
@@ -164,7 +164,9 @@ CLI 先合并会话覆盖，再为有有效系统文本的模板添加一个 `cl
 | `$:/tags/AI/Prompt/DataSource` | 正文说明字段语义，`filter` 字段给出可复用的过滤器 |
 | `$:/tags/AI/Prompt/Actions` | 正文说明工具、参数、写入范围和验证方式 |
 
-当目录提供 `wiki_plugin_guide` 时，Core 将摘要作为带引号的工作区参考数据放在 `user` 角色的模板节点里，不用它改写工具描述或系统指令。这不是一条新用户消息。调用 `wiki_plugin_guide({"pluginTitle":"$:/plugins/linonetwo/board"})` 才会读到 `dataSources` 和 `actions`。说明不会执行动作，也不会自动运行过滤器。可在 TW 高级搜索的过滤器页验证下面的表达式：初始和修改后都应返回三条。
+当目录提供 `wiki_plugin_guide` 时，默认脚本模式不把指南写入请求前缀。在 `runToolScript` 中用 `await tools.describe('wiki_plugin_guide')` 读取说明中的摘要，用 `await tools.call('wiki_plugin_guide', { pluginTitle: '$:/plugins/linonetwo/board' })` 读取 `dataSources` 和 `actions`。原生模式下，包含 `toolGuides` 的模板会将摘要作为引用数据放入 `user` 角色的节点，不新增用户回合。
+
+说明不会执行动作，也不会自动运行过滤器。可在 TW 高级搜索的过滤器页验证下面的表达式：初始和修改后都应返回三条。
 
 ```text
 [all[tiddlers+shadows]prefix[$:/plugins/linonetwo/board/Card/]tag[$:/plugins/linonetwo/board/Card]sort[title]]
@@ -191,7 +193,7 @@ result: $:/plugins/linonetwo/board/StatusResult
 | `action` / `wiki` | Wiki 进程执行 `action` 指定的固定 WikiText。读取 `<<arg-id>>`、`<<arg-status>>`、完整 JSON `<<args>>`、`<<workspaceId>>`；`currentTiddler` 为声明标题。执行后把 `result` 指定模板渲染成纯文本，未指定返回 `null`。不是浏览器 DOM 操作 |
 | `action` / `client` | 在会话绑定工作区的主 Wiki 视图执行固定动作，并在同一视图渲染可选结果模板。变量和返回规则同上。`action` 省略 `location` 时默认在 `wiki` 执行 |
 | `module` / `wiki` | `module` 必须精确指向启动时注册的 `type: application/javascript`、`module-type: tidgi-ai-tool` 条目。导出 `exports.execute = async (args, { $tw, workspaceId, signal }) => …`。更新模块需重启。`board_list` 返回 `{result:{cards}}`，Core 取内层对象作为展示投影 |
-| `mjs` / `client` | 声明正文是自包含 `export default async ({ input, tools }) => …`。接收调用的 Desktop 宿主通过 `runScript` 在独立 Worker 执行，不是网页，也不直接提供 `$tw`。只有 `tools.list()` 列出的工具可由 `tools.call()` 调用 |
+| `mjs` / `client` | 声明正文是自包含 `export default async ({ input, tools }) => …`。接收调用的 Desktop 宿主通过 `runScript` 在独立 Worker 执行，不是网页，也不直接提供 `$tw`。用 `await tools.list()` 查看子工具摘要，`await tools.call(name, args)` 仅能调用获授权的子工具 |
 
 `tools/Highlight.tid` 声明 `kind: action`、`location: client`，只接受 `map`、`signs`、`water` 三种 `id`。`HighlightAction.tid` 用 `<<arg-id>>` 设置 `$:/temp/linonetwo/board/highlight`，`HighlightResult.tid` 读回该值。Desktop 完成授权、版本和参数检查后才通过 `wikiOperationInBrowser` 发送。视图会在写入前复核工作区、声明及两个模板的来源和内容。视图缺失或不同步时调用失败，不会改发到当前标签页或服务端。切换执行位置会改变修订，需要重新授权。
 

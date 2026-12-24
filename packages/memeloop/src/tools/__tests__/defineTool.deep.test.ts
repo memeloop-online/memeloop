@@ -333,7 +333,6 @@ describe('defineTool deep behavior', () => {
       messages: [],
       agentFrameworkContext: {},
       llmResponse: 'hello',
-      responses: [],
     };
     await runPostProcessHooks(hooks, context);
     expect(spy).toHaveBeenCalledWith('hello');

@@ -7,6 +7,7 @@ import type { AgentDefinition } from '../../agent/types.js';
 import type { ChatMessage, ChatToolCallPart } from '../../conversation/index.js';
 import { type ConversationToolsRpcHost, createConversationToolsRpcHandler } from '../../device-network/conversationToolsRpc.js';
 import { createPairedConversationToolsResolver } from '../../device-network/pairedConversationTools.js';
+import type { PortableLlmRequest } from '../../llm/request.js';
 import { createMemeLoopRuntime } from '../../runtime.js';
 import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool } from '../../tools/defineTool.js';
@@ -45,6 +46,7 @@ function setup(source: string, denied = false) {
     agentFrameworkConfig: { prompts: [], plugins: [{ id: 'writeNote', toolId: 'writeNote' }] },
   };
   const tails: unknown[] = [];
+  const sent: PortableLlmRequest[] = [];
   let requests = 0;
   const context: AgentFrameworkContext = {
     storage,
@@ -60,6 +62,7 @@ function setup(source: string, denied = false) {
     llmProvider: {
       name: 'test',
       chat: async function*(request) {
+        sent.push(request);
         tails.push(request.messages.at(-1));
         requests++;
         if (requests === 1) {
@@ -85,7 +88,7 @@ function setup(source: string, denied = false) {
     },
   };
   context.resolveAgentDefinition = async () => definition;
-  return { context: configureLoopTestContext(context), definition, messages, read, pluginCalls, requests: () => requests, tails };
+  return { context: configureLoopTestContext(context), definition, messages, read, pluginCalls, requests: () => requests, tails, sent };
 }
 
 async function run(context: AgentFrameworkContext, signal?: AbortSignal) {
@@ -93,6 +96,73 @@ async function run(context: AgentFrameworkContext, signal?: AbortSignal) {
 }
 
 describe('tool script dispatch', () => {
+  it('waits for human input after a nested question and rejects subsequent script actions', async () => {
+    const test = setup(`
+      await tools.call('ask', {});
+      return tools.call('readNote', {value:1}).catch(error=>error.message);
+    `);
+    defineTool({
+      toolId: 'askGroup',
+      displayName: 'Ask',
+      description: 'Ask',
+      configSchema: z.object({}),
+      llmToolSchemas: { ask: z.object({}) },
+      onProcessPrompts({ registerModelTool }) {
+        registerModelTool({ name: 'ask', inputSchema: { type: 'object' } }, { scriptCallable: true });
+      },
+      async onResponseComplete({ toolCall, addToolResult, yieldToHuman }) {
+        if (!toolCall?.found || toolCall.toolId !== 'ask') return;
+        addToolResult({ toolName: 'ask', parameters: {}, result: 'Which one?' });
+        yieldToHuman();
+      },
+    }, { pluginRegistry: test.context.promptPlugins });
+    test.definition.agentFrameworkConfig!.plugins.push({ id: 'ask', toolId: 'askGroup', askGroupParam: {} });
+    await run(test.context);
+    expect(test.requests()).toBe(1);
+    expect(test.read).not.toHaveBeenCalled();
+    expect(test.messages.filter(message => message.role === 'tool').map(message => message.content))
+      .toEqual(['Which one?', 'Waiting for the user to answer']);
+  });
+
+  it('sends a stable single definition while a workspace guide and schemas stay local until explicitly returned', async () => {
+    const test = setup(`
+      const [brief] = await tools.search('workspaceRead');
+      const details = await tools.describe(brief.name);
+      return {brief, guide: details.description, required: details.parameters.required};
+    `);
+    test.context.resolveConversationTools = async () => [{
+      name: 'workspaceRead',
+      description: 'Read workspace',
+      guide: 'Private guide',
+      parameters: { type: 'object', required: ['secretField'] },
+      execute: vi.fn(),
+    }];
+    await run(test.context);
+    const [first, next] = test.sent;
+    expect(first.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    for (const api of ['tools.list()', 'tools.search(query)', 'tools.describe(name)', 'tools.call(name, args)']) {
+      expect(first.tools?.[0]?.description).toContain(api);
+    }
+    expect(JSON.stringify([first.tools, first.messages])).not.toMatch(/Private guide|secretField|workspaceRead/);
+    expect(next.tools).toEqual(first.tools);
+    expect(next.messages.slice(0, first.messages.length)).toEqual(first.messages);
+    expect(JSON.parse(test.messages.find(message => message.role === 'tool')!.content)).toEqual({
+      brief: { name: 'workspaceRead', description: 'Read workspace' },
+      guide: expect.stringContaining('Private guide'),
+      required: ['secretField'],
+    });
+  });
+
+  it('rejects disabled tools even if a model remembers their exact names', async () => {
+    const test = setup(`return Promise.all([tools.list(), tools.call('writeNote',{value:1}).catch(()=>'blocked')]);`);
+    test.definition.agentFrameworkConfig!.disabledTools = ['writeNote'];
+    await run(test.context);
+    expect(test.pluginCalls).not.toHaveBeenCalled();
+    const result = test.messages.find(message => message.role === 'tool')!.content;
+    expect(result).toContain('blocked');
+    expect(result).not.toContain('writeNote');
+  });
+
   it('reviews nested outcomes once and persists a single continuation under the original turn', async () => {
     const test = setup("return tools.call('readNote', { value: 42 });");
     const invoke = vi.fn((_input: unknown) => ({ action: 'continue', prompt: 'Check whether anything needs recording.' }));
@@ -125,7 +195,7 @@ describe('tool script dispatch', () => {
 
   it('lists scoped and local tools together and gives each approved child its persisted call ID', async () => {
     const test = setup(`
-      const names = tools.list().map(tool => tool.name);
+      const names = (await tools.list()).map(tool => tool.name);
       const first = await tools.call('wikiRead', {value: 1});
       const second = await tools.call('wikiRead', {value: 2});
       return {names, first, second};

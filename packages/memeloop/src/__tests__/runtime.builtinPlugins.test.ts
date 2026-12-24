@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { sha256HexSync } from '../encoding/sha256.js';
 import { ProviderRegistry } from '../llm/providerRegistry.js';
-import type { PortableLlmJsonValue, PortableLlmRequest } from '../llm/request.js';
+import type { PortableLlmRequest } from '../llm/request.js';
 import { LoopRegistryImpl } from '../loopAPI/registry.js';
 import type { LoopPlugin, LoopProfile } from '../loopAPI/types.js';
 import { MemoryAgentRunStateStore } from '../runState.js';
@@ -10,13 +10,8 @@ import { createAgentLoopRunner, createMemeLoopRuntime, type MemeLoopRuntime } fr
 import type { AgentFrameworkContext, ILLMProvider, IToolRegistry } from '../types.js';
 import { createTestStorage, type TestStorage } from './testStorage.js';
 
-const GENERAL_TOOL_IDS = [
-  'mcpClient',
-  'mcpForward',
-  'spawnAgent',
-  'ask-question',
-  'runToolScript',
-] as const;
+const GENERAL_SCRIPT_TOOLS = ['mcpClient', 'mcpForward', 'spawnAgent', 'ask-question'];
+const listForwardedTools = `export default ({tools}) => tools.call('mcpForward', {action: 'list'})`;
 
 function emptyHostTools(): IToolRegistry & { registerTool: ReturnType<typeof vi.fn> } {
   return {
@@ -84,8 +79,8 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
           yield {
             type: 'tool-call',
             toolCallId: 'standalone-tool',
-            toolName: 'mcpForward',
-            input: { action: 'list' },
+            toolName: 'runToolScript',
+            input: { source: listForwardedTools },
           } as const;
         } else {
           yield { type: 'text-delta', id: 'standalone-done', text: 'done' } as const;
@@ -121,7 +116,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       // Drain the bounded standalone runner scope.
     }
 
-    expect(requests[0]?.tools?.map(tool => tool.name)).toEqual(GENERAL_TOOL_IDS);
+    expect(requests[0]?.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
     expect(storage.state.messages.some(message => message.role === 'tool' && message.parts?.some(part => part.type === 'tool-result' && part.toolName === 'mcpForward'))).toBe(
       true,
     );
@@ -130,25 +125,27 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
   });
 
   it('runs every general-assistant builtin through an empty host tool registry', async () => {
-    const pendingCalls: Array<{ toolName: string; input: PortableLlmJsonValue }> = [
-      { toolName: 'mcpClient', input: { nodeId: 'n', serverName: 's', toolName: 't' } },
-      { toolName: 'mcpForward', input: { action: 'list' } },
-      { toolName: 'spawnAgent', input: {} },
-      { toolName: 'ask-question', input: {} },
-      { toolName: 'runToolScript', input: { source: 'export default ({tools}) => tools.list().map(tool => tool.name)' } },
-    ];
+    const source = `export default async ({tools}) => {
+      const names = (await tools.list()).map(tool => tool.name);
+      await Promise.allSettled([
+        tools.call('mcpClient', {nodeId: 'n', serverName: 's', toolName: 't'}),
+        tools.call('mcpForward', {action: 'list'}),
+        tools.call('ask-question', {})
+      ]);
+      const report = await tools.call('spawnAgent', {definitionId: 'memeloop:general-assistant', message: 'Check'});
+      return {names, summary: report.summary};
+    }`;
     const requests: PortableLlmRequest[] = [];
     const provider: ILLMProvider = {
       name: 'empty-host-provider',
       async *chat(request) {
         requests.push(request);
-        const call = pendingCalls.shift();
-        if (call) {
+        if (requests.length === 1) {
           yield {
             type: 'tool-call',
-            toolCallId: `call-${requests.length}`,
-            toolName: call.toolName,
-            input: call.input,
+            toolCallId: 'script',
+            toolName: 'runToolScript',
+            input: { source },
           } as const;
         } else {
           yield { type: 'text-delta', id: 'done', text: 'done' } as const;
@@ -158,6 +155,9 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
     };
     const hostTools = emptyHostTools();
     const { context, storage } = runtimeContext({ provider, tools: hostTools });
+    context.runChildAgent = async function*({ prompt }) {
+      yield { type: 'message', data: `Child: ${prompt}` };
+    };
     const runtime = createMemeLoopRuntime(context, {
       runStateStore: new MemoryAgentRunStateStore(),
     });
@@ -175,16 +175,17 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
 
     expect(hostTools.registerTool).not.toHaveBeenCalled();
     expect(hostTools.listTools()).toEqual([]);
-    expect(requests).toHaveLength(GENERAL_TOOL_IDS.length + 1);
+    expect(requests).toHaveLength(2);
     for (const request of requests) {
-      expect(request.tools?.map(tool => tool.name)).toEqual(GENERAL_TOOL_IDS);
+      expect(request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
     }
-    const toolNames = storage.state.messages
+    const results = storage.state.messages
       .filter(message => message.role === 'tool')
       .flatMap(message => message.parts ?? [])
-      .filter(part => part.type === 'tool-result')
-      .map(part => part.toolName);
-    expect(toolNames).toEqual(GENERAL_TOOL_IDS);
+      .filter(part => part.type === 'tool-result');
+    expect(results.filter(part => !part.parentCallId).map(part => part.toolName)).toEqual(['runToolScript']);
+    expect(results.filter(part => part.parentCallId === 'script').map(part => part.toolName).sort()).toEqual([...GENERAL_SCRIPT_TOOLS].sort());
+    expect(results.at(-1)?.payload).toEqual({ names: expect.arrayContaining([...GENERAL_SCRIPT_TOOLS, 'runToolScript']), summary: 'Child: Check' });
 
     await runtime.dispose();
   });
@@ -199,8 +200,8 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
           yield {
             type: 'tool-call',
             toolCallId: 'mobile-first-tool',
-            toolName: 'mcpForward',
-            input: { action: 'list' },
+            toolName: 'runToolScript',
+            input: { source: listForwardedTools },
           } as const;
         } else {
           yield { type: 'text-delta', id: 'mobile-done', text: 'done' } as const;

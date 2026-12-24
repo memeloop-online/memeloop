@@ -10,7 +10,7 @@ import type { AgentFrameworkContext, ILLMProvider } from '../../types.js';
 import { createDefaultCompactionPolicy } from '../agent-tool-loop/defaultWorkflow.js';
 import { loadAgentExecutionModelContext, prepareAgentExecutionModelRequest } from '../agent-tool-loop/executionModelContext.js';
 import { estimateRequestTokens, modelInputBudget } from '../agent-tool-loop/modelRequestBudget.js';
-import { loadWorkflowModelContext, prepareWorkflowModelRequest } from '../agent-tool-loop/workflowCompaction.js';
+import { compactBeforeEdit, loadWorkflowModelContext, prepareWorkflowModelRequest } from '../agent-tool-loop/workflowCompaction.js';
 
 const CONVERSATION_ID = 'execution-context-conversation';
 
@@ -149,6 +149,30 @@ function contextFixture(messageCount = 6) {
 }
 
 describe('loadAgentExecutionModelContext', () => {
+  it('hands off the complete old prompt and appends no artificial user turn before an edit', async () => {
+    const { context, storage, chat } = contextFixture();
+    const options = { conversationId: CONVERSATION_ID, definitionId: definition().id, signal: new AbortController().signal };
+    const old = await prepareAgentExecutionModelRequest(context, { ...options, stream: true });
+    await compactBeforeEdit(context, options);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(chat.mock.calls[0][0].messages.slice(0, -1)).toEqual(old.prepared.request.messages);
+    expect(storage.state.events.map(event => event.kind)).toEqual(['compaction']);
+    await compactBeforeEdit(context, options);
+    expect(chat).toHaveBeenCalledOnce();
+  });
+
+  it('does not commit an idle handoff on identity drift or provider failure', async () => {
+    const { context, storage, chat } = contextFixture();
+    const options = { conversationId: CONVERSATION_ID, definitionId: definition().id, signal: new AbortController().signal };
+    await expect(compactBeforeEdit(context, { ...options, definitionId: 'other' })).rejects.toThrow('identity changed');
+    expect(chat).not.toHaveBeenCalled();
+    chat.mockImplementationOnce(() => {
+      throw new Error('offline');
+    });
+    await expect(compactBeforeEdit(context, options)).rejects.toThrow();
+    expect(storage.state.events).toEqual([]);
+  });
+
   it('uses one frozen route and reuses durable compaction across repeated loads', async () => {
     const { context, storage, chat } = contextFixture();
     const signal = new AbortController().signal;

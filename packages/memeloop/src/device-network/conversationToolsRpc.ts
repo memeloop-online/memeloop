@@ -1,4 +1,5 @@
-import type { ScriptTools } from '../scripts.js';
+import type { ScriptToolDefinition, ScriptTools } from '../scripts.js';
+import { describeScriptTool, findScriptTool, scriptToolSummary } from '../tools/toolScript/discovery.js';
 import { AGENT_DEVICE_RPC_LIMITS, assertAgentDeviceRpcRequestEnvelope } from './agentDeviceRpc.js';
 import { type AgentDeviceRpcSend, createAgentDeviceRpcRequestId } from './agentDeviceRpcClient.js';
 import { hasOnlyKeys } from './libp2pEnvelope.js';
@@ -52,13 +53,16 @@ interface ChildGrant {
   catalog: ReturnType<ScriptTools['list']>;
 }
 
-interface ChildCall extends Scope {
+// A lookup is a separate read-only request. Omitting args also makes legacy
+// executors reject it before dispatch instead of treating it as an invocation.
+type ChildOperation = { operation: 'lookup' } | { args: Record<string, unknown> };
+
+type ChildCall = Scope & ChildOperation & {
   parentCallId: string;
   capabilityId: string;
   callId: string;
   name: string;
-  args: Record<string, unknown>;
-}
+};
 
 export interface ConversationToolsRpcContext extends Scope {
   remotePeerId: string;
@@ -125,15 +129,17 @@ function identifier(value: unknown): value is string {
     value.trim().length > 0 && value.trim() === value && !/[\p{Cc}]/u.test(value);
 }
 
+function isChildDefinition(value: unknown): value is ScriptToolDefinition {
+  return record(value) && identifier(value.name) && (value.description === undefined || typeof value.description === 'string') &&
+    hasOnlyKeys(value, ['name', 'description', 'parameters']);
+}
+
 function childGrant(value: unknown): ChildGrant {
   if (!record(value) || !identifier(value.capabilityId) || !Array.isArray(value.catalog) || !hasOnlyKeys(value, ['capabilityId', 'catalog'])) {
     throw new Error('invalid_rpc_params');
   }
   for (const item of value.catalog as unknown[]) {
-    if (
-      !record(item) || !identifier(item.name) || (item.description !== undefined && typeof item.description !== 'string') ||
-      !hasOnlyKeys(item, ['name', 'description', 'parameters'])
-    ) throw new Error('invalid_rpc_params');
+    if (!isChildDefinition(item)) throw new Error('invalid_rpc_params');
   }
   return { capabilityId: value.capabilityId, catalog: value.catalog };
 }
@@ -141,11 +147,14 @@ function childGrant(value: unknown): ChildGrant {
 function parseChild(value: unknown): ChildCall {
   if (
     !record(value) || value.version !== 1 || !identifier(value.conversationId) || !identifier(value.runId) ||
-    !identifier(value.parentCallId) || !identifier(value.capabilityId) || !identifier(value.callId) || !identifier(value.name) || !record(value.args) ||
-    !hasOnlyKeys(value, ['version', 'conversationId', 'runId', 'parentCallId', 'capabilityId', 'callId', 'name', 'args'])
+    !identifier(value.parentCallId) || !identifier(value.capabilityId) || !identifier(value.callId) || !identifier(value.name)
   ) throw new Error('invalid_rpc_params');
   const { conversationId, runId, parentCallId, capabilityId, callId, name, args } = value;
-  return { conversationId, runId, parentCallId, capabilityId, callId, name, args };
+  const scope = { conversationId, runId, parentCallId, capabilityId, callId, name };
+  const keys = ['version', 'conversationId', 'runId', 'parentCallId', 'capabilityId', 'callId', 'name'];
+  if (value.operation === 'lookup' && hasOnlyKeys(value, [...keys, 'operation'])) return { ...scope, operation: 'lookup' };
+  if (record(args) && hasOnlyKeys(value, [...keys, 'args'])) return { ...scope, args };
+  throw new Error('invalid_rpc_params');
 }
 
 function parseRequest(method: string, value: unknown): Scope | (ConversationToolRpcCall & { children?: ChildGrant }) {
@@ -293,30 +302,56 @@ async function linkedCall<T>(signals: (AbortSignal | undefined)[], run: (signal:
 
 function ownerTools(parent: ConversationToolsRpcContext & ConversationToolRpcCall, grant: ChildGrant, send: AgentDeviceRpcSend, lifetime: AbortSignal): ScriptTools {
   const { conversationId, runId, callId: parentCallId } = parent;
-  const names = new Set(grant.catalog.map(tool => tool.name));
+  const catalog = new Map(grant.catalog.map(tool => [tool.name, tool]));
+  const requestChild = (name: string, operation: ChildOperation, signal: AbortSignal) => {
+    if (!catalog.has(name)) throw new Error('conversation_tool_child_unavailable');
+    const callId = createAgentDeviceRpcRequestId();
+    const request = { version: 1, conversationId, runId, parentCallId, capabilityId: grant.capabilityId, callId, name, ...operation };
+    assertAgentDeviceRpcRequestEnvelope(request);
+    parseChild(request);
+    return linkedCall([lifetime, parent.signal, signal], async linked => {
+      try {
+        const response = await send(parent.remotePeerId, CONVERSATION_TOOLS_RPC_METHODS.child, request, { signal: linked });
+        assertResponse(response, request);
+        const field = 'operation' in operation ? 'definition' : 'result';
+        if (
+          response.parentCallId !== parentCallId || response.callId !== callId || response.name !== name || !Object.hasOwn(response, field) ||
+          !hasOnlyKeys(response, ['version', 'conversationId', 'runId', 'parentCallId', 'callId', 'name', field])
+        ) throw new Error('invalid_conversation_tool_response');
+        return response[field];
+      } catch {
+        linked.throwIfAborted();
+        // A child refusal is not proof that the outer script had no effects.
+        throw new Error('conversation_tool_child_failed');
+      }
+    });
+  };
   return {
-    list: () => structuredClone(grant.catalog),
+    list() {
+      lifetime.throwIfAborted();
+      parent.signal?.throwIfAborted();
+      return grant.catalog.map(scriptToolSummary);
+    },
+    get(name) {
+      lifetime.throwIfAborted();
+      parent.signal?.throwIfAborted();
+      const entry = catalog.get(name);
+      return entry && scriptToolSummary(entry);
+    },
+    async describe(name, signal) {
+      lifetime.throwIfAborted();
+      parent.signal?.throwIfAborted();
+      signal.throwIfAborted();
+      const entry = catalog.get(name);
+      if (!entry) return undefined;
+      // Older executors included schemas inline and don't support lookup.
+      if (entry.parameters !== undefined) return structuredClone(entry);
+      const definition = await requestChild(name, { operation: 'lookup' }, signal);
+      if (!isChildDefinition(definition) || definition.name !== name) throw new Error('invalid_conversation_tool_response');
+      return definition;
+    },
     async call(name, arguments_, signal) {
-      if (!names.has(name)) throw new Error('conversation_tool_child_unavailable');
-      const callId = createAgentDeviceRpcRequestId();
-      const request = { version: 1, conversationId, runId, parentCallId, capabilityId: grant.capabilityId, callId, name, args: arguments_ };
-      assertAgentDeviceRpcRequestEnvelope(request);
-      parseChild(request);
-      return linkedCall([lifetime, parent.signal, signal], async linked => {
-        try {
-          const response = await send(parent.remotePeerId, CONVERSATION_TOOLS_RPC_METHODS.child, request, { signal: linked });
-          assertResponse(response, request);
-          if (
-            response.parentCallId !== parentCallId || response.callId !== callId || response.name !== name || !Object.hasOwn(response, 'result') ||
-            !hasOnlyKeys(response, ['version', 'conversationId', 'runId', 'parentCallId', 'callId', 'name', 'result'])
-          ) throw new Error('invalid_conversation_tool_response');
-          return response.result;
-        } catch {
-          linked.throwIfAborted();
-          // A child refusal is not proof that the outer script had no effects.
-          throw new Error('conversation_tool_child_failed');
-        }
-      });
+      return requestChild(name, { args: arguments_ }, signal);
     },
   };
 }
@@ -334,7 +369,7 @@ export function createConversationToolChildBridge() {
     if (!dispatch) throw new Error('rpc_permission_denied');
     const { conversationId, runId, parentCallId, name, callId } = call;
     const result = await dispatch({ ...call, remotePeerId, signal }) ?? null;
-    const response = { version: 1, conversationId, runId, parentCallId, name, callId, result };
+    const response = { version: 1, conversationId, runId, parentCallId, name, callId, ...('operation' in call ? { definition: result } : { result }) };
     assertAgentDeviceRpcRequestEnvelope(response);
     return response;
   };
@@ -346,11 +381,7 @@ export function createConversationToolChildBridge() {
     parent.signal?.throwIfAborted();
     const catalog = parent.tools.list()
       .filter(tool => tool.name !== 'runToolScript' && tool.name !== 'run-tool-script')
-      .map(({ name, description, parameters }) => ({
-        name,
-        ...(description === undefined ? {} : { description }),
-        ...(parameters === undefined ? {} : { parameters }),
-      }));
+      .map(scriptToolSummary);
     const names = new Set(catalog.map(tool => tool.name));
     const capabilityId = createAgentDeviceRpcRequestId();
     const consumed = new Set<string>();
@@ -367,7 +398,12 @@ export function createConversationToolChildBridge() {
       ) throw new Error('rpc_permission_denied');
       // Claim synchronously after the last await; never evict IDs while the scope is live.
       consumed.add(call.callId);
-      return linkedCall([lifetime.signal, call.signal], signal => parent.tools.call(call.name, call.args, signal));
+      return linkedCall([lifetime.signal, call.signal], signal => {
+        const tool = findScriptTool(parent.tools, call.name);
+        if (!tool) throw new Error('rpc_permission_denied');
+        if ('operation' in call) return describeScriptTool(parent.tools, tool, signal);
+        return parent.tools.call(call.name, call.args, signal);
+      });
     });
     parent.signal?.addEventListener('abort', close, { once: true });
     try {

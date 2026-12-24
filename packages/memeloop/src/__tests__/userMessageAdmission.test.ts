@@ -10,7 +10,7 @@ import {
 } from '../conversation/index.js';
 import { canonicalJsonBytes } from '../encoding/canonicalJson.js';
 import { appendLocalMessageEvent } from '../loopAPI/agent-tool-loop/localMessageEvent.js';
-import { buildConversationMessagePage } from '../storage/conversationPaging.js';
+import { buildConversationFullContentMessagePage } from '../storage/conversationPaging.js';
 import {
   AGENT_USER_MESSAGE_LIMITS,
   AgentUserMessageLimitError,
@@ -43,10 +43,10 @@ describe('agent user message admission', () => {
     // this ceiling-sized body; retaining a duplicate text part would exceed
     // the canonical whole-message budget.
     const admitted = normalizeAgentUserMessageForAdmission(userMessage(exactUnicode, { parts: [] }));
-    const page = buildConversationMessagePage(
+    const page = buildConversationFullContentMessagePage(
       [admitted],
       admitted.conversationId,
-      { limit: 1, maxBytes: AGENT_USER_MESSAGE_LIMITS.pagingEnvelopeBytes, mode: 'full-content' },
+      { limit: 1, maxBytes: AGENT_USER_MESSAGE_LIMITS.pagingEnvelopeBytes },
       'revision:user-message-admission',
     );
 
@@ -54,6 +54,7 @@ describe('agent user message admission', () => {
       AGENT_USER_MESSAGE_LIMITS.contentBytes,
     );
     expect(page.reset).toBe(false);
+    if (!page.reset) expect(page.items[0].content).toBe(exactUnicode);
     expect(
       canonicalJsonBytes(page, {
         maxBytes: AGENT_USER_MESSAGE_LIMITS.pagingEnvelopeBytes,
@@ -120,9 +121,7 @@ describe('agent user message admission', () => {
           turnId: 'turn:existing-user-root',
           role,
           content: '',
-          ...(role === 'tool'
-            ? { parts: [{ type: 'tool-result' as const, toolName: 'test', result: '' }] }
-            : {}),
+          parts: role === 'tool' ? [{ type: 'tool-result', toolName: 'test', result: '' }] : [],
           metadata: {
             padding: 'x'.repeat(AGENT_USER_MESSAGE_LIMITS.canonicalMessageBytes),
           },

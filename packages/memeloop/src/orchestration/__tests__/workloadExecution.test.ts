@@ -859,7 +859,7 @@ describe('createWorkloadExecutionController', () => {
     });
     await createBoundWorkload(store, 'w-stop-fence', 'node-1');
     await waitFor(async () => {
-      const run = await store.get({
+      const run = await store.get<AgentRunResource['spec'], AgentRunResource['status']>({
         apiVersion: AGENT_RUN_API_VERSION,
         kind: 'AgentRun',
         name: 'w-stop-fence-run',

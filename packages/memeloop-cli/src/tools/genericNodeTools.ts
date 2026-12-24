@@ -8,8 +8,28 @@ import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedTo
 
 const execFileAsync = promisify(execFile);
 
+const gitSubcommands = [
+  'status',
+  'diff',
+  'log',
+  'branch',
+  'add',
+  'commit',
+  'checkout',
+  'clone',
+  'pull',
+  'push',
+  'show',
+  'stash',
+  'merge',
+  'rebase',
+  'reset',
+  'remote',
+  'tag',
+] as const;
+
 export const gitSchema = z.object({
-  subcommand: z.string().optional(),
+  subcommand: z.enum(gitSubcommands).optional(),
   args: z.array(z.string()).optional(),
   cwd: z.string().optional(),
   timeout: z.number().positive().optional(),
@@ -89,26 +109,7 @@ async function gitImpl(arguments_: Record<string, unknown>, signal?: AbortSignal
   const cwd = typeof arguments_.cwd === 'string' ? arguments_.cwd : process.cwd();
   const timeout = typeof arguments_.timeout === 'number' && arguments_.timeout > 0 ? arguments_.timeout : DEFAULT_TIMEOUT;
 
-  const allowed = new Set([
-    'status',
-    'diff',
-    'log',
-    'branch',
-    'add',
-    'commit',
-    'checkout',
-    'clone',
-    'pull',
-    'push',
-    'show',
-    'stash',
-    'merge',
-    'rebase',
-    'reset',
-    'remote',
-    'tag',
-  ]);
-  if (!allowed.has(subcommand)) {
+  if (!gitSubcommands.some(command => command === subcommand)) {
     return { error: `Unsupported subcommand: ${subcommand}` };
   }
 

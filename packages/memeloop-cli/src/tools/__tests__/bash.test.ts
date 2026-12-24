@@ -1,3 +1,6 @@
+import { mkdtempSync, realpathSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { BASH_TOOL_ID, bashSchema, bashTool } from '../bash.js';
 
@@ -25,19 +28,9 @@ describe('bashTool', () => {
     expect(result.output).toBe('(no output)');
   });
 
-  it('blocks dangerous rm -rf commands', async () => {
-    const result = await bashTool.execute({ command: 'rm -rf /' });
-    expect(result.output).toContain('Blocked dangerous');
-    expect(result.metadata?.blocked).toBe(true);
-  });
-
-  it('blocks dangerous dd commands', async () => {
-    const result = await bashTool.execute({ command: 'dd if=/dev/zero of=/dev/sda' });
-    expect(result.output).toContain('Blocked dangerous');
-  });
-
   it('truncates very long output', async () => {
-    const result = await bashTool.execute({ command: 'python3 -c "print(\'x\'*40000)"' });
+    const result = await bashTool.execute({ command: "printf '%040000d' 0" });
+    expect(result.metadata.exitCode).toBe(0);
     expect(result.output).toContain('truncated');
   });
 
@@ -47,9 +40,24 @@ describe('bashTool', () => {
     expect(result.output).toContain('timed out');
   }, 10000);
 
+  it('propagates cancellation after starting Bash', async () => {
+    const controller = new AbortController();
+    const reason = new Error('turn cancelled');
+    const pending = bashTool.execute({ command: 'read -t 10 value' }, controller.signal);
+    controller.abort(reason);
+    await expect(pending).rejects.toBe(reason);
+  });
+
   it('respects cwd option', async () => {
-    const result = await bashTool.execute({ command: 'pwd', cwd: '/tmp' });
-    expect(result.output.trim()).toBe('/tmp');
+    const cwd = mkdtempSync(path.join(tmpdir(), 'memeloop bash '));
+    try {
+      // MSYS pwd -W prints a native drive path instead of /d/...
+      const result = await bashTool.execute({ command: process.platform === 'win32' ? 'pwd -W' : 'pwd', cwd });
+      expect(result.metadata.exitCode).toBe(0);
+      expect(realpathSync(result.output.trim())).toBe(realpathSync(cwd));
+    } finally {
+      rmdirSync(cwd);
+    }
   });
 
   it('reports execution time', async () => {

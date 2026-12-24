@@ -43,7 +43,7 @@ console.log(total); // 10
 
 Pass `tools: { list, call }` to expose host operations. `list()` describes the available tools; `call(name, args, signal)` validates the request and forwards cancellation to the operation. Self-contained module source runs in a disposable worker. An imported function runs on the caller’s thread and must check `signal` itself. A worker is not a security sandbox.
 
-In an agent conversation, the model can instead call `runToolScript` with a `source` string. The script can use `tools.list()` and `tools.call()` for tools the host has enabled for scripts. The parent model receives the script’s return value. Tools that call models, such as `spawnAgent`, still incur their own usage.
+The pinned inventory example uses native tools. In the [current default workflow](packages/memeloop/README.md#choose-a-workflow), script discovery exposes only `runToolScript` to the model. Inside its `source` module, `await tools.list()` and `await tools.search(query)` return summaries. Use `await tools.describe(name)` for the schema or `await tools.call(name, args)` to call a known tool directly. The parent model receives the script’s return value. Tools that call models, such as `spawnAgent`, still incur their own usage.
 
 ## Repository
 

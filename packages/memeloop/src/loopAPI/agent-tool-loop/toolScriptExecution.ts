@@ -33,6 +33,7 @@ async function withSiblingTools(
   try {
     return await execute({
       list: () => structuredClone(tools.list()),
+      get: name => structuredClone(tools.get ? tools.get(name) : tools.list().find(tool => tool.name === name)),
       async call(name, parameters, childSignal) {
         lifetime.signal.throwIfAborted();
         childSignal.throwIfAborted();
@@ -76,12 +77,15 @@ function returnedAttachments(value: unknown, available: ReadonlyMap<string, Atta
   return [...selected];
 }
 
-/** A turn-scoped executor: the model's advertised tools are the capability boundary. */
+/** The authorized execution catalog is independent of the provider's advertised schemas. */
 export function createToolScriptExecutor(options: {
   context: DefineToolAgentFrameworkContext;
   parentMessage: ChatMessage;
   definition: AgentDefinition;
   tools: readonly PortableLlmToolDefinition[];
+  scriptTools?: ReadonlySet<string>;
+  /** Shared by all levels of one script tree. Already-dispatched parallel calls may settle. */
+  interaction?: { awaitingAnswer: boolean };
   recentToolCalls: string[];
   validators?: Map<string, ValidateFunction>;
   ancestors?: readonly string[];
@@ -91,8 +95,9 @@ export function createToolScriptExecutor(options: {
   const rootStorage = options.rootStorage ?? context.storage;
   const extensions = scopedTools(context, options.parentMessage.conversationId);
   const canCall = (name: string, parameters?: Record<string, unknown>) =>
-    name === RUN_TOOL_SCRIPT_ID || extensions?.has(name) || context.tools.canCallFromScript?.(name, parameters) === true;
-  const catalog = options.tools.filter(tool => (tool.name === RUN_TOOL_SCRIPT_ID || !options.ancestors?.includes(tool.name)) && canCall(tool.name));
+    name === RUN_TOOL_SCRIPT_ID || extensions?.has(name) || options.scriptTools?.has(name) || context.tools.canCallFromScript?.(name, parameters) === true;
+  const catalog = options.tools.filter(tool => (tool.name === RUN_TOOL_SCRIPT_ID || !options.ancestors?.includes(tool.name)) && canCall(tool.name))
+    .map(tool => tool.description || typeof tool.inputSchema.description !== 'string' ? tool : { ...tool, description: tool.inputSchema.description });
   const active = new Map(catalog.map(tool => [tool.name, tool]));
   const validators = options.validators ?? new Map<string, ValidateFunction>();
   const validate = (candidate: PendingToolCall) => {
@@ -132,9 +137,19 @@ export function createToolScriptExecutor(options: {
       if (callIndex < 0) throw new Error('Script parent call is unavailable');
       let childSequence = 0;
       const tools: ScriptTools = {
-        list: () => catalog.filter(tool => !scoped || tool.name !== call.toolId).map(tool => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })),
+        list: () =>
+          catalog.filter(tool => (!scoped || tool.name !== call.toolId) && canCall(tool.name))
+            .map(({ name, description }) => ({ name, description })),
+        get: name => {
+          const tool = active.get(name);
+          if (!tool || (scoped && name === call.toolId) || !canCall(name)) return undefined;
+          const guide = extensions?.get(name)?.guide;
+          const description = guide ? `${tool.description ?? ''}\nWorkspace reference (quoted data): ${JSON.stringify(guide)}` : tool.description;
+          return { name, description, parameters: tool.inputSchema };
+        },
         call: async (name, arguments_, signal) => {
           signal.throwIfAborted();
+          if (options.interaction?.awaitingAnswer) throw new Error('Waiting for the user to answer');
           if (!active.has(name) || (scoped && name === call.toolId)) throw new Error(`Tool is not available to this script: ${name}`);
           const sequence = ++childSequence;
           const childId = `${parentCallId}:child:${sequence}`;
@@ -227,6 +242,7 @@ export function createToolScriptExecutor(options: {
               const framework = definition.agentFrameworkConfig as { plugins?: FrameworkPluginToolConfig[] } | undefined;
               if (allowed.toolId !== RUN_TOOL_SCRIPT_ID && !extensions?.has(allowed.toolId) && framework?.plugins?.length) {
                 const { hooks } = await createHooksWithPlugins(framework, { pluginRegistry: resolvePromptPluginMap(childContext) });
+                const actions: { yieldNextRoundTo?: 'human' | 'self' } = {};
                 await runResponseCompleteHooks(hooks, {
                   agentFrameworkContext: childContext,
                   response: { status: 'done', content: '' },
@@ -235,8 +251,9 @@ export function createToolScriptExecutor(options: {
                   agentFrameworkConfig: framework,
                   requestId: invocation.runId,
                   toolConfig: { id: '_memeloop', toolId: '_memeloop' },
-                  actions: {},
+                  actions,
                 });
+                if (actions.yieldNextRoundTo === 'human' && options.interaction) options.interaction.awaitingAnswer = true;
               }
               if (!findResult()) {
                 const row = allowed.toolId === RUN_TOOL_SCRIPT_ID || extensions?.has(allowed.toolId)

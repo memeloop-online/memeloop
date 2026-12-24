@@ -1,6 +1,8 @@
+import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { createUnconfiguredLLMProvider } from '../../providers/unconfiguredProvider.js';
 import { createNodeRuntime } from '../../runtime/nodeRuntime.js';
+import { TerminalSessionManager } from '../../terminal/index.js';
 import type { ChatHooks } from '../hooks.js';
 import type { ChatHookContext } from '../types.js';
 
@@ -34,14 +36,22 @@ export function registerRuntimeInitHandler(hooks: ChatHooks) {
   });
 }
 
+export function chatRuntimeOptions(context: ChatHookContext) {
+  const { config, localNodeId, print } = context.options;
+  return {
+    localNodeId: localNodeId ?? (print ? 'memeloop-cli-print' : 'memeloop-cli'),
+    dataDir: context.dataDir,
+    config,
+    terminalManager: new TerminalSessionManager(),
+    wikiBasePath: config?.wikiPath ? path.resolve(config.wikiPath) : undefined,
+    wikiAgentDefinitionWikiIds: config?.wikiAgentDefinitionWikiIds,
+  };
+}
+
 async function initRuntime(context: ChatHookContext): Promise<void> {
   while (true) {
     try {
-      context.runtime = await createNodeRuntime({
-        localNodeId: context.options.localNodeId ?? 'memeloop-cli',
-        dataDir: context.dataDir,
-        config: context.options.config,
-      });
+      context.runtime = await createNodeRuntime(chatRuntimeOptions(context));
       return;
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
@@ -63,9 +73,7 @@ async function initRuntime(context: ChatHookContext): Promise<void> {
 
         // User declined — create runtime with placeholder provider
         context.runtime = await createNodeRuntime({
-          localNodeId: context.options.localNodeId ?? 'memeloop-cli',
-          dataDir: context.dataDir,
-          config: context.options.config,
+          ...chatRuntimeOptions(context),
           llmProvider: createUnconfiguredLLMProvider(),
         });
         context.providerMissingHandled = true;

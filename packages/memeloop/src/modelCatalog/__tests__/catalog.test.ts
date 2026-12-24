@@ -278,8 +278,7 @@ describe('model catalog', () => {
     expect(Object.isFrozen(parsed.providers[0].models)).toBe(true);
 
     expect(() => parseModelCatalog({ ...structuredClone(input), unknown: true })).toThrow('unknown');
-    const duplicateProvider = structuredClone(input);
-    duplicateProvider.providers.push(structuredClone(duplicateProvider.providers[0]));
+    const duplicateProvider = { ...input, providers: [...input.providers, structuredClone(input.providers[0])] };
     expect(() => parseModelCatalog(duplicateProvider)).toThrow('Duplicate');
     const unsafeLimit = structuredClone(input);
     unsafeLimit.providers[0].models[0].limit = { context: Number.MAX_VALUE };
@@ -296,7 +295,7 @@ describe('model catalog', () => {
     const firstProvider = EMBEDDED_MODEL_CATALOG.providers[0];
     if (firstProvider === undefined) throw new Error('embedded catalog must contain a provider');
     expect(() => {
-      EMBEDDED_MODEL_CATALOG.providers.push(structuredClone(firstProvider));
+      Array.prototype.push.call(EMBEDDED_MODEL_CATALOG.providers, structuredClone(firstProvider));
     }).toThrow();
   });
 

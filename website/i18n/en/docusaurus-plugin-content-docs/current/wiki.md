@@ -140,7 +140,7 @@ export default async function* run(ctx) {
 }
 ```
 
-`yield*` forwards the steps to the host and captures the iteration's return value. The example uses the host's model calls and tool approvals. It does not reproduce the built-in goal, compaction policy or every send mode. Choosing the loop does not run `board_set_status`.
+`loop-id` selects the `ctx` API. This MJS module controls the loop: `yield*` forwards steps to the host and the script uses the iteration result to decide when to stop. This example omits `toolDisclosure`, so it uses native tools. Add `toolDisclosure: 'script'` to `capabilities` for on-demand discovery like the [default workflow](./index.md). The example uses the host's model calls and tool approvals. It does not reproduce the built-in goal, compaction policy or every send mode. Choosing the loop does not run `board_set_status`.
 
 **Switch back to the built-in default workflow to try the end-of-turn reminder.** The loop above returns on `stop`. It neither declares nor calls `agent.beforeTurnEnd@1`. Adding a Wiki tiddler cannot insert a hook into an arbitrary loop. The default workflow checks once after a final reply if the turn has not been cancelled. The handler receives only tool names and success/failure counts for this turn. See [the declaration, module and verification steps](./wiki-contributions.md).
 
@@ -164,7 +164,9 @@ A local override of a shadow still belongs to the original plugin. Creating or r
 | `$:/tags/AI/Prompt/DataSource` | Field meanings in the body and a reusable filter in the `filter` field |
 | `$:/tags/AI/Prompt/Actions` | Tool names, arguments, write limits and verification steps in the body |
 
-When the catalog offers `wiki_plugin_guide`, Core quotes the summary as workspace reference data in a `user`-role template node. It does not rewrite the tool description or system instructions, or create a new user turn. Call `wiki_plugin_guide({"pluginTitle":"$:/plugins/linonetwo/board"})` to read `dataSources` and `actions` on demand. The guide does not run filters or actions. Paste this expression into TW's advanced filter search. It should return three titles before and after the edit:
+When the catalog offers `wiki_plugin_guide`, the default script mode keeps the guide out of the request prefix. Inside `runToolScript`, use `await tools.describe('wiki_plugin_guide')` to read the summary in the description and `await tools.call('wiki_plugin_guide', { pluginTitle: '$:/plugins/linonetwo/board' })` to read `dataSources` and `actions`. In native mode, templates that include `toolGuides` quote the summary in a `user`-role node without creating a new user turn.
+
+The guide does not run filters or actions. Paste this expression into TW's advanced filter search. It should return three titles before and after the edit:
 
 ```text
 [all[tiddlers+shadows]prefix[$:/plugins/linonetwo/board/Card/]tag[$:/plugins/linonetwo/board/Card]sort[title]]
@@ -191,7 +193,7 @@ result: $:/plugins/linonetwo/board/StatusResult
 | `action` / `wiki` | The Wiki process runs fixed WikiText named by `action`. Read `<<arg-id>>`, `<<arg-status>>`, full JSON `<<args>>` and `<<workspaceId>>`; `currentTiddler` is the declaration title. The optional `result` template renders to plain text after the action, otherwise the return is `null`. No browser DOM |
 | `action` / `client` | The primary Wiki view of the conversation's bound workspace runs the fixed action and renders the optional result template in that same view. Variables and return values are as above. An `action` without `location` defaults to `wiki` |
 | `module` / `wiki` | `module` must exactly name a boot-registered `type: application/javascript`, `module-type: tidgi-ai-tool` tiddler. Export `exports.execute = async (args, { $tw, workspaceId, signal }) => …`. Restart after edits. `board_list` returns `{result:{cards}}`; Core projects the inner object for display |
-| `mjs` / `client` | The declaration body is a self-contained `export default async ({ input, tools }) => …`. The receiving Desktop host uses `runScript` in a dedicated Worker, not the browser view. There is no direct `$tw`. Only names in `tools.list()` are available through `tools.call()` |
+| `mjs` / `client` | The declaration body is a self-contained `export default async ({ input, tools }) => …`. The receiving Desktop host uses `runScript` in a dedicated Worker, not the browser view. There is no direct `$tw`. Use `await tools.list()` for child tool summaries. `await tools.call(name, args)` can only invoke authorized children |
 
 `tools/Highlight.tid` declares `kind: action`, `location: client` and accepts only `map`, `signs` or `water` as `id`. `HighlightAction.tid` sets `$:/temp/linonetwo/board/highlight` from `<<arg-id>>`. `HighlightResult.tid` reads it back. Desktop sends the request through `wikiOperationInBrowser` only after consent, revision checks and argument validation. Before writing, the view checks its workspace, the declaration and the origin and content of both templates. A missing or out-of-sync view fails the call. There is no fallback to the active tab or server. Changing the execution location changes the revision and requires fresh approval.
 

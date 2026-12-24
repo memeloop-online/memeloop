@@ -179,7 +179,6 @@ export * from './loopAPI/hooks/registry.js';
 export * from './loopAPI/hooks/types.js';
 export * from './permission/index.js';
 export * from './plugin/index.js';
-export { registerBuiltinPromptPlugins } from './promptUtilities/builtinPromptPlugins.js';
 export { findPromptById, flattenPrompts, promptConcatStream } from './promptUtilities/promptConcat.js';
 export type { PromptConcatPluginPreview, PromptConcatStreamState } from './promptUtilities/promptConcat.js';
 export * from './promptUtilities/responsePatternUtility.js';

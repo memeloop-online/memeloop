@@ -49,6 +49,25 @@ describe('AgentProfileRegistry', () => {
     expect(registry.getAgentProfile('test:custom')).toEqual(def);
   });
 
+  it('preserves workflow choice, tool exclusions and declared inputs on a persona', () => {
+    const def = makeTestDef();
+    def.protocolDef.loopId = 'agent-tool-loop';
+    def.protocolDef.agentFrameworkConfig = { prompts: [], plugins: [], disabledTools: ['wikiSearch'], workflowInputs: { brief: 'Read only' } };
+    registry.registerAgentProfile(def);
+    expect(registry.getAgentProfile(def.id)?.protocolDef).toEqual(def.protocolDef);
+  });
+
+  it('rejects obsolete response templates without rejecting tool-specific settings', () => {
+    const def = makeTestDef();
+    const config = { prompts: [], plugins: [{ id: 'custom', toolId: 'custom', response: 'handler option' }] };
+    const legacy = { ...config, response: [] };
+    def.protocolDef.agentFrameworkConfig = legacy;
+    expect(() => registry.registerAgentProfile(def)).toThrow('Agent framework config has unknown fields');
+    def.protocolDef.agentFrameworkConfig = config;
+    registry.registerAgentProfile(def);
+    expect(registry.getAgentProfile(def.id)?.protocolDef.agentFrameworkConfig).toEqual(config);
+  });
+
   it('rejects accidental override of an existing agent profile', () => {
     const updated: AgentProfile = {
       ...buildAgent,

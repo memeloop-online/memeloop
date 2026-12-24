@@ -3,85 +3,16 @@
   "name": "代码助手",
   "description": "专注于代码编写、重构和调试的助手。",
   "loopId": "agent-tool-loop",
-  "tools": [
-    "workspacesList",
-    "mcpClient",
-    "mcpForward",
-    "spawnAgent",
-    "ask-question",
-    "getErrors",
-    "webFetch"
-  ],
-  "plugins": [
-    { "id": "builtin:mcp-client" },
-    { "id": "builtin:mcp-forward" },
-    { "id": "builtin:spawn-agent" },
-    { "id": "builtin:ask-question" }
-  ],
-  "agentTools": [
-    {
-      "toolId": "workspacesList",
-      "parameters": {
-        "workspacesListParam": { "targetId": "builtin-system", "position": "after" }
-      }
-    },
-    {
-      "toolId": "mcpClient",
-      "parameters": {
-        "mcpClientParam": {
-          "useHostServer": true,
-          "serverUrl": "http://127.0.0.1:38385/mcp",
-          "timeoutSecond": 30,
-          "toolListPosition": { "targetId": "builtin-system", "position": "after" },
-          "toolResultDuration": 1
-        }
-      }
-    },
-    {
-      "toolId": "spawnAgent",
-      "parameters": {
-        "spawnAgentParam": {
-          "toolListPosition": { "targetId": "builtin-system", "position": "after" },
-          "toolResultDuration": 2
-        }
-      }
-    },
-    {
-      "toolId": "ask-question",
-      "parameters": {
-        "ask-questionParam": {
-          "toolListPosition": { "targetId": "builtin-system", "position": "after" }
-        }
-      }
-    },
-    {
-      "toolId": "getErrors",
-      "parameters": {
-        "getErrorsParam": {
-          "toolListPosition": { "targetId": "builtin-system", "position": "after" }
-        }
-      }
-    },
-    {
-      "toolId": "webFetch",
-      "parameters": {
-        "webFetchParam": {
-          "toolListPosition": { "targetId": "builtin-system", "position": "after" },
-          "toolResultDuration": 1
-        }
-      }
-    }
-  ],
+  "scriptReference": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
   "agentFrameworkConfig": {
     "prompts": [
       {
         "id": "builtin-system",
         "role": "system",
-        "text": "You are a senior software engineer helping the user write and refactor code. Prefer small, safe edits; use file.read and file.search before changing code; use terminal.execute for build/tests when appropriate."
+        "text": "You are a senior software engineer helping the user write and refactor code. Prefer small, safe edits. Search and read the relevant files before changing code, then run appropriate builds and tests. When runToolScript is available, use await tools.search(query) to discover the current executor's capabilities and await tools.describe(name) to check unfamiliar tools before calling them."
       }
     ],
-    "plugins": [{ "toolId": "fullReplacement" }],
-    "response": []
+    "plugins": []
   },
   "version": "1.0.0"
 }

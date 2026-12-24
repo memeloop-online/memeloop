@@ -28,13 +28,13 @@ const DEFINITION_KEYS = new Set([
   'name',
   'description',
   'systemPrompt',
+  'loopId',
   'tools',
   'modelConfig',
   'promptSchema',
   'agentFrameworkConfig',
   'agentTools',
   'avatarUrl',
-  'agentFrameworkID',
   'heartbeat',
   'version',
 ]);
@@ -110,21 +110,22 @@ function assertProtocolDefinition(value: unknown): void {
   requireString(value.description, 'Agent protocolDef description', true);
   requireString(value.systemPrompt, 'Agent protocolDef systemPrompt', true);
   assertStringArray(value.tools, 'Agent protocolDef tools');
+  if (value.loopId !== undefined) requireString(value.loopId, 'Agent loop ID');
   requireString(value.version, 'Agent protocolDef version');
   if (value.modelConfig !== undefined) assertAgentModelConfig(value.modelConfig);
   if (value.agentTools !== undefined) assertAgentTools(value.agentTools);
   if (value.avatarUrl !== undefined) requireString(value.avatarUrl, 'Agent avatarUrl');
-  if (value.agentFrameworkID !== undefined) requireString(value.agentFrameworkID, 'Agent framework ID');
   if (value.heartbeat !== undefined) assertHeartbeat(value.heartbeat);
   if (value.agentFrameworkConfig !== undefined) {
     const framework = value.agentFrameworkConfig;
     if (!isRecord(framework)) throw new TypeError('Agent framework config must be an object');
-    assertOnlyKeys(framework, new Set(['prompts', 'response', 'plugins']), 'Agent framework config');
+    assertOnlyKeys(framework, new Set(['prompts', 'plugins', 'disabledTools', 'workflowInputs']), 'Agent framework config');
+    if (framework.disabledTools !== undefined) assertStringArray(framework.disabledTools, 'Disabled tools');
+    if (framework.workflowInputs !== undefined && (!isRecord(framework.workflowInputs) || Object.values(framework.workflowInputs).some(input => typeof input !== 'string'))) {
+      throw new TypeError('Workflow inputs must be strings');
+    }
     if (!Array.isArray(framework.prompts) || !Array.isArray(framework.plugins)) {
       throw new TypeError('Agent framework config prompts/plugins must be arrays');
-    }
-    if (framework.response !== undefined && !Array.isArray(framework.response)) {
-      throw new TypeError('Agent framework config response must be an array');
     }
   }
 }

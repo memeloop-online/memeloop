@@ -34,8 +34,8 @@ export * from './device-network/deviceModel.js';
 export * from './device-network/mutableDeviceAuthorizer.js';
 export * from './device-network/scheduledTaskCursor.js';
 export * from './device-network/scheduledTaskRpc.js';
-export * from './device-network/settingsTransfer.js';
 export * from './device-network/settingsSelection.js';
+export * from './device-network/settingsTransfer.js';
 export * from './device-network/sharedModelDirectory.js';
 export type * from './device-network/types.js';
 export * from './encoding/canonicalJson.js';
@@ -154,6 +154,7 @@ export type {
 } from './storage/ports.js';
 export { readConversationToolActivity } from './storage/toolActivity.js';
 export type { ConversationToolActivity } from './storage/toolActivity.js';
+export { conversationIdentityTool } from './tools/conversationIdentity.js';
 export type * from './types.js';
 export * from './userMessageAdmission.js';
 

@@ -105,7 +105,11 @@ export const wikiToolSchemas = {
       query: { type: 'string', minLength: 1 },
       tag: { type: 'string', minLength: 1 },
     },
-    required: ['action'],
+    oneOf: [
+      { properties: { action: { enum: ['get', 'set'] } }, required: ['title'] },
+      { properties: { action: { const: 'search' } }, required: ['action', 'query'] },
+      { properties: { action: { const: 'list' } }, required: ['action'] },
+    ],
     additionalProperties: false,
   },
   [WIKI_PLUGIN_ID]: {

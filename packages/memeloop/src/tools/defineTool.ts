@@ -144,6 +144,7 @@ export function defineTool<
             findPrompt: (id: string) => findPromptById(prompts, id),
 
             injectToolList: (options: InjectToolListOptions) => {
+              if (agentFrameworkContext.workflowCapabilities?.toolDisclosure === 'script') return;
               const target = findPromptById(prompts, options.targetId);
               if (!target) {
                 logger.warn(`Target prompt not found for tool list injection`, {
@@ -720,7 +721,7 @@ export function defineTool<
         `${toolId}-postProcess`,
         async (context: PostProcessContext, callback) => {
           try {
-            const { toolConfig, prompts, messages, agentFrameworkContext, llmResponse, responses } = context;
+            const { toolConfig, prompts, messages, agentFrameworkContext, llmResponse } = context;
             agentFrameworkContext.operationSignal?.throwIfAborted();
 
             if (toolConfig.toolId !== toolId) {
@@ -748,7 +749,6 @@ export function defineTool<
               messages,
               agentFrameworkContext,
               llmResponse,
-              responses,
 
               findPrompt: (id: string) => findPromptById(prompts, id),
 

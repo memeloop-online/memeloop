@@ -1,6 +1,6 @@
 import { getLoadedScriptCapabilities } from '../scriptLoader.js';
 import type { AgentLoopDefinition } from '../types.js';
-import { legacyWorkflowCapabilities } from './defaultWorkflow.js';
+import { defaultWorkflowCapabilities } from './defaultWorkflow.js';
 import { createAgentToolLoopRunner } from './directRunner.js';
 import { loadAgentToolLoopScript } from './scriptLoader.js';
 import { asAgentToolLoopContext, resolveAgentToolLoopScript, runAgentToolLoopScript } from './scriptRunner.js';
@@ -25,7 +25,7 @@ export function createAgentToolLoopDefinition(name = 'AgentToolLoop'): AgentLoop
     name,
     description: 'Agent/tool loop that alternates between LLM output and external tool execution.',
     resolveCapabilities: async ({ profile, scriptPolicy }) => {
-      if (!profile.scriptReference) return legacyWorkflowCapabilities;
+      if (!profile.scriptReference) return defaultWorkflowCapabilities;
       const script = await loadAgentToolLoopScript(profile.scriptReference, scriptPolicy);
       return getLoadedScriptCapabilities(script) ?? {};
     },

@@ -2,6 +2,7 @@ import { type ChatMessage, getContextCompactionBoundary, isContextCompactionSumm
 import type { PreparedModelRequest } from '../../llm/prepareModelRequest.js';
 import type { AgentFrameworkContext } from '../../types.js';
 import { BoundedModelContextError, compactModelContextPrefix, loadBoundedModelContext } from './boundedModelContext.js';
+import { createDefaultCompactionPolicy } from './defaultWorkflow.js';
 import {
   type AgentExecutionModelContext,
   loadAgentExecutionModelContext,
@@ -31,6 +32,47 @@ export interface WorkflowCompactionPolicy {
 interface WorkflowOptions {
   policy?: WorkflowCompactionPolicy;
   compactFirst?: boolean;
+}
+
+/** An idle edit has no pending user message. Never create a synthetic turn to force a summary. */
+export async function compactBeforeEdit(
+  context: AgentFrameworkContext,
+  options: { conversationId: string; definitionId: string; signal: AbortSignal },
+): Promise<void> {
+  const { conversationId, definitionId, signal } = options;
+  const loaded = await loadAgentExecutionModelContext(context, { conversationId, signal, keepToolBatches: true });
+  if (loaded.definitionId !== definitionId) throw new Error('Conversation identity changed');
+  const { scriptReference, loopId } = loaded.definition;
+  if (
+    (loopId && loopId !== 'agent-tool-loop') || (scriptReference &&
+      (scriptReference.kind !== 'builtin' || scriptReference.id !== 'builtin:agent-tool-loop/default'))
+  ) {
+    throw new Error('The selected workflow does not support an idle handoff');
+  }
+  if (loaded.hasUncoveredPrefix) throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
+  const prefix = uncoveredPrefix(loaded.messages, loaded.messages.length);
+  if (!prefix.some(message => !isContextCompactionSummary(message))) return;
+  const policy = createDefaultCompactionPolicy(await context.getWorkflowSettings?.(loaded.definition));
+  const mode = policy.decide({ used: 0, manual: true, knowledgeAvailable: false });
+  if (!mode) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
+  const { prepared } = await prepareLoadedAgentExecutionModelRequest(context, loaded, { conversationId, signal, stream: true });
+  const instruction = policy.instruction({ mode });
+  const budget = modelInputBudget(prepared.route, context.agentToolLoop?.autoCompact?.maxTokens);
+  const fits = budget === undefined || estimateRequestTokens(prepared.request) + estimateMessageTokens({ role: 'user', content: instruction }) <= budget;
+  await compactModelContextPrefix({
+    storage: context.storage,
+    conversationId,
+    localNodeId: context.localNodeId ?? '',
+    signal,
+    summarize: async (messages, summarySignal) => {
+      if (mode === 'free' && context.resolveSmallModelRoute) {
+        return summarizeModelContextPages(await context.resolveSmallModelRoute(), messages, summarySignal, instruction);
+      }
+      return fits
+        ? summarizePreparedRequest(prepared, instruction, summarySignal)
+        : summarizeModelContextPages(prepared.route, messages, summarySignal, instruction);
+    },
+  }, prefix);
 }
 
 function checkBudget(compiled: PreparedAgentExecutionModelRequest, budget?: number): PreparedAgentExecutionModelRequest {

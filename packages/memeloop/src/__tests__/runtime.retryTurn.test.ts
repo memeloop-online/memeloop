@@ -527,6 +527,7 @@ describe('MemeLoopRuntime durable retry seam', () => {
         turnId: NEW_TURN_ID,
         role: 'user',
         content: 'occupied by another request',
+        parts: [{ type: 'text', text: 'occupied by another request' }],
       },
     };
     const storage = createTestStorage({

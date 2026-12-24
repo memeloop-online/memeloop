@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTestStorage } from '../../__tests__/testStorage.js';
 import { prepareModelRequest, resolveExecutionModelRoute } from '../../llm/prepareModelRequest.js';
 import type { ProviderAccountConfig } from '../../llm/providerAccount.js';
 import { ProviderRegistry } from '../../llm/providerRegistry.js';
@@ -33,6 +34,15 @@ function network(devices: Device[] = []) {
   return { getLocalDevice: async () => device('local'), listDevices: async () => devices, openStream: vi.fn() };
 }
 
+function routeContext(resolveModelBindings: NonNullable<AgentFrameworkContext['resolveModelBindings']>, host?: ReturnType<typeof network>): AgentFrameworkContext {
+  return {
+    storage: createTestStorage(),
+    tools: { registerTool: vi.fn(), getTool: () => undefined, listTools: () => [] },
+    resolveModelBindings,
+    resolvePeerModelRoute: host && resolvePeerModelRoute.bind(undefined, host),
+  };
+}
+
 afterEach(() => {
   vi.resetAllMocks();
   vi.useRealTimers();
@@ -47,7 +57,7 @@ describe('shared model directory', () => {
       modelProviderRegistry.register({ kind: 'plugin', ownerId: `wiki-${conversationId}` }, { name: account.providerId, chat: vi.fn() }, { models });
       return { modelProviderRegistry };
     });
-    const context = { resolveModelBindings } as unknown as AgentFrameworkContext;
+    const context = routeContext(resolveModelBindings);
     const routes = await Promise.all(['a', 'b'].map(id => resolveExecutionModelRoute(context, { modelConfig }, id)));
     expect(resolveModelBindings.mock.calls).toEqual([['a', modelConfig], ['b', modelConfig]]);
     expect(routes.map(route => route.wireModelId)).toEqual(['route-a', 'route-b']);
@@ -148,7 +158,7 @@ describe('shared model directory', () => {
     vi.mocked(listDeviceModelAccounts).mockResolvedValue([{ ...account, catalogProvider: { id: 'personal', name: 'Host', env: [], models: [model] } }]);
     vi.mocked(createDeviceModelProvider).mockReturnValue(provider);
     const resolveModelBindings = vi.fn().mockRejectedValue(new Error('no local credentials'));
-    const context = { resolveModelBindings, resolvePeerModelRoute: resolvePeerModelRoute.bind(undefined, host) } as AgentFrameworkContext;
+    const context = routeContext(resolveModelBindings, host);
     const route = await resolveExecutionModelRoute(context, { modelConfig: { ...selection, parameters: { temperature: 0.4 } } });
     expect(route).toMatchObject({ ...selection, provider, remote: true, limit: { context: 8192 }, parameters: { topP: 0.8, temperature: 0.4 } });
     expect(route.catalogModel).toEqual(model);
@@ -168,7 +178,7 @@ describe('shared model directory', () => {
     const legacy = { providerId: selection.providerId, modelId: selection.modelId };
     const local = { ...legacy, ownerPeerId: 'local' };
     const resolveModelBindings = vi.fn(async () => ({ modelProviderRegistry, defaultModelConfig: local }));
-    const context = { resolveModelBindings, resolvePeerModelRoute: resolvePeerModelRoute.bind(undefined, host) } as AgentFrameworkContext;
+    const context = routeContext(resolveModelBindings, host);
     expect(await resolveExecutionModelRoute(context, {})).toMatchObject({ ...local, provider });
     expect(resolveModelBindings).toHaveBeenCalledOnce();
     expect(await resolveExecutionModelRoute(context, { modelConfig: legacy })).not.toHaveProperty('ownerPeerId');
@@ -178,7 +188,7 @@ describe('shared model directory', () => {
   it('never falls back to a same-named local account on a missing, private or unavailable peer route', async () => {
     const host = network();
     const resolveModelBindings = vi.fn();
-    const context = { resolveModelBindings, resolvePeerModelRoute: resolvePeerModelRoute.bind(undefined, host) } as AgentFrameworkContext;
+    const context = routeContext(resolveModelBindings, host);
     const resolve = () => resolveExecutionModelRoute(context, { modelConfig: selection });
     vi.mocked(listDeviceModelAccounts)
       .mockResolvedValueOnce([])

@@ -298,6 +298,7 @@ export async function* gateToolCallsWithPreToolUse(
   messageIdentity: string,
   calls: PendingToolCall[],
   signal?: AbortSignal,
+  acceptsCall?: (name: string) => boolean,
 ): AsyncGenerator<AgentLoopStep, PendingToolCall[], unknown> {
   const hookContext: AgentFrameworkContext = { ...context, operationSignal: signal };
   const permissionHook = createPermissionPreToolUseHook(options, definitionId);
@@ -305,7 +306,9 @@ export async function* gateToolCallsWithPreToolUse(
 
   for (const [callIndex, originalCall] of calls.entries()) {
     signal?.throwIfAborted();
-    let call = originalCall;
+    let call = acceptsCall && !acceptsCall(originalCall.toolId)
+      ? { ...originalCall, argumentError: `Tool is not available for this turn: ${originalCall.toolId}` }
+      : originalCall;
     if (call.argumentError !== undefined) {
       const errorText = call.argumentError;
       yield {

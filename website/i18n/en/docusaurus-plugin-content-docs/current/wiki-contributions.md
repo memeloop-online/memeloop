@@ -60,7 +60,9 @@ The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('
 
 **Prompts.** Edit the assistant's `agentFrameworkConfig.prompts`. Preview and execution share template compilation. Only definitions without `prompts` import the legacy `systemPrompt`; an explicit `[]` stays empty. Workspace guides are quoted reference data, CLI project memory is a runtime template node, and a reminder is workflow input in history. Do not copy the same text into the legacy field or prepend it to every model request. Preview does not run the end-of-turn hook.
 
-The MJS `capabilities.promptTemplate` declares the segment order. The default `['profile', 'toolGuides']` places the assistant template and examples before the guides authorized for this turn, followed by conversation history. Use `['toolGuides', 'profile']` to put the guides before examples, or `['profile']` to omit guides while retaining tool permissions. Include `profile` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position. Without an authorized catalog the guide segment is empty.
+With [script discovery](./index.md) active in the default workflow, the request preview lists only `runToolScript` under `tools`. Even if the MJS `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Scripts read guides on demand with `await tools.describe(name)` so catalog changes do not rewrite the request prefix.
+
+In native mode, `['profile', 'toolGuides']` places authorized guides after the persona template and examples, before conversation history. Use `['toolGuides', 'profile']` to put the guides before examples, or `['profile']` to omit guides while retaining tool permissions. Include `profile` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position.
 
 ### Inspect a model request in the prompt editor
 

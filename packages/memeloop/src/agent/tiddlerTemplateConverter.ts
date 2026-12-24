@@ -5,7 +5,7 @@
  * This pure function handles the parsing and field mapping.
  */
 import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig } from '../agent/types.js';
-import type { AgentFrameworkConfig, PromptNode, PromptPluginConfig } from '../promptUtilities/types.js';
+import type { PromptNode, PromptPluginConfig } from '../promptUtilities/types.js';
 
 /** Minimal tiddler fields shape consumed by the converter. */
 export interface TiddlerFieldsForAgent {
@@ -14,8 +14,6 @@ export interface TiddlerFieldsForAgent {
   caption?: string;
   description?: string;
   avatar_url?: string;
-  handler_id?: string;
-  agentFrameworkID?: string;
   ai_api_config?: string | Record<string, unknown>;
   agent_tools?: string | unknown[];
 }
@@ -92,6 +90,7 @@ export function tiddlerToAgentDefinition(
       .filter((t) => typeof t?.toolId === 'string')
       .map((t) => String(t.toolId))
     : [];
+  const { workflowInputs } = agentFrameworkConfig;
 
   return {
     id,
@@ -109,10 +108,13 @@ export function tiddlerToAgentDefinition(
       plugins: Array.isArray(agentFrameworkConfig.plugins)
         ? (agentFrameworkConfig.plugins as PromptPluginConfig[])
         : [],
-      response: Array.isArray(agentFrameworkConfig.response)
-        ? agentFrameworkConfig.response
-        : undefined,
-    } as AgentFrameworkConfig,
+      ...(Array.isArray(agentFrameworkConfig.disabledTools)
+        ? { disabledTools: agentFrameworkConfig.disabledTools.filter((id): id is string => typeof id === 'string') }
+        : {}),
+      ...(workflowInputs && typeof workflowInputs === 'object' && !Array.isArray(workflowInputs) && Object.values(workflowInputs).every(value => typeof value === 'string')
+        ? { workflowInputs: workflowInputs as Record<string, string> }
+        : {}),
+    },
     version: '1',
   };
 }

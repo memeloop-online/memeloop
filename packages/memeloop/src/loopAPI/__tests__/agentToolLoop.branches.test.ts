@@ -19,7 +19,7 @@ import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool as defineToolForRegistry } from '../../tools/defineTool.js';
 import type { ToolDefinition } from '../../tools/defineToolTypes.js';
 import { MAX_TOOL_ARGUMENT_CANONICAL_BYTES } from '../../tools/structuredToolArguments.js';
-import type { PromptConcatTool } from '../../tools/types.js';
+import type { PostProcessContext, PromptConcatTool } from '../../tools/types.js';
 import type { AgentFrameworkContext, IToolRegistry } from '../../types.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 import { HookRegistry } from '../hooks/registry.js';
@@ -560,6 +560,37 @@ describe('agentToolLoop branch coverage', () => {
       expect(requests).toBe(2);
       expect(executed).toEqual(expectedExecutions);
     }
+  });
+
+  it('keeps the model output when post-processing yields to self and then to a human', async () => {
+    const observed: string[] = [];
+    promptPlugins.set('decision', hooks => {
+      hooks.postProcess.tapAsync('decide', (context: PostProcessContext, done) => {
+        observed.push(context.llmResponse);
+        expect(context).not.toHaveProperty('responses');
+        context.actions = { yieldNextRoundTo: observed.length === 1 ? 'self' : 'human' };
+        done();
+      });
+    });
+    const disabled = vi.fn();
+    promptPlugins.set('disabled', disabled);
+    promptPlugins.set('excluded', disabled);
+    let round = 0;
+    const { context, storageMessages } = createBase([], async function*() {
+      yield `model ${++round}`;
+    });
+    context.resolveAgentDefinition = async () =>
+      makeDefinition('test:agent', {
+        prompts: [],
+        disabledTools: ['excluded'],
+        plugins: [{ id: 'p1', toolId: 'decision' }, { id: 'p2', toolId: 'disabled', enabled: false }, { id: 'p3', toolId: 'excluded' }],
+      });
+    const steps: AgentLoopStep[] = [];
+    for await (const step of createAgentToolLoopRunner(context)({ conversationId: 'yield:chat', message: 'hi' })) steps.push(step);
+    expect(disabled).not.toHaveBeenCalled();
+    expect(observed).toEqual(['model 1', 'model 2']);
+    expect(storageMessages.filter(message => message.role === 'assistant').map(message => message.content)).toEqual(observed);
+    expect(steps).toContainEqual(expect.objectContaining({ type: 'thinking', data: expect.objectContaining({ status: 'input-required' }) }));
   });
 
   it('plugin yieldToHuman branch returns input-required', async () => {

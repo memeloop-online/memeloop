@@ -6,7 +6,7 @@
  */
 
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
-import { conversationToolPolicy, disabledBuiltinToolIds, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
+import { conversationToolPolicy, disabledBuiltinToolIds, isOptionalHostTool, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
 import { RUN_TOOL_SCRIPT_ID } from '../tools/toolScript/schema.js';
 import type {
   AgentLoopDefinition,
@@ -59,10 +59,8 @@ const PROFILE_KEYS = new Set([
   'agentFrameworkConfig',
   'prompts',
   'plugins',
-  'hookPlugins',
   'modelConfig',
   'heartbeat',
-  'agentFrameworkID',
   'avatarUrl',
   'permissions',
   'schema',
@@ -188,20 +186,18 @@ function normalizeLoopProfile(value: LoopProfile): LoopProfile {
       for (const item of items) requireIdentifier(item, `Loop profile ${field} item`);
     }
   }
-  for (const field of ['plugins', 'hookPlugins'] as const) {
-    const entries = profile[field];
-    if (entries === undefined) continue;
-    if (!Array.isArray(entries) || entries.length > 1_024) {
-      throw new TypeError(`Loop profile ${field} must be a bounded array`);
+  if (profile.plugins !== undefined) {
+    if (!Array.isArray(profile.plugins) || profile.plugins.length > 1_024) {
+      throw new TypeError('Loop profile plugins must be a bounded array');
     }
-    for (const entry of entries) {
-      const item = assertDataObject(entry, new Set(['id', 'enabled', 'config']), `Loop profile ${field} entry`);
-      requireIdentifier(item.id, `Loop profile ${field} id`);
+    for (const entry of profile.plugins) {
+      const item = assertDataObject(entry, new Set(['id', 'enabled', 'config']), 'Loop profile plugins entry');
+      requireIdentifier(item.id, 'Loop profile plugins id');
       if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
-        throw new TypeError(`Loop profile ${field} enabled must be boolean`);
+        throw new TypeError('Loop profile plugins enabled must be boolean');
       }
       if (item.config !== undefined && !isPlainRecord(item.config)) {
-        throw new TypeError(`Loop profile ${field} config must be an object`);
+        throw new TypeError('Loop profile plugins config must be an object');
       }
     }
   }
@@ -421,12 +417,10 @@ export class LoopRegistryImpl implements LoopRegistry {
       const dispose = installProfilePlugins(storedProfile, context);
       try {
         assertProfileToolCapabilities(storedProfile, context);
-        const capabilities = (context.imageTools || context.conversationInbox)
-          ? await definition.resolveCapabilities?.({
-            profile: storedProfile,
-            scriptPolicy: (context.scriptPolicy ?? context.loopScriptPolicy) as AgentLoopScriptPolicy | undefined,
-          }) ?? context.workflowCapabilities as LoopScriptCapabilities | undefined
-          : undefined;
+        const capabilities = await definition.resolveCapabilities?.({
+          profile: storedProfile,
+          scriptPolicy: (context.scriptPolicy ?? context.loopScriptPolicy) as AgentLoopScriptPolicy | undefined,
+        }) ?? context.workflowCapabilities as LoopScriptCapabilities | undefined;
         const scopedContext = {
           ...scopeContextForProfile(storedProfile, context, capabilities ?? {}),
           profile: storedProfile,
@@ -657,11 +651,25 @@ export class LoopRegistryImpl implements LoopRegistry {
         const getEffect = this.findDataMethod(candidate, 'getToolEffect');
         const canCallFromScript = this.findDataMethod(candidate, 'canCallFromScript');
         const getToolCallNames = this.findDataMethod(candidate, 'getToolCallNames');
+        // Flow-specific discovery is limited to callable registrations explicitly
+        // exposed by the host. A prompt plugin is not itself a callable tool.
+        if (capabilities.toolDisclosure === 'script' && canCallFromScript) {
+          for (const id of listTools.call(candidate) as string[]) {
+            if (isOptionalHostTool(id) || disabled.has(id)) continue;
+            if (canCallFromScript.call(candidate, id) === true && getTool.call(candidate, id) !== undefined) allowed.add(id);
+          }
+        }
+        for (const id of [...disabled]) {
+          for (const name of (getToolCallNames?.call(candidate, id) ?? []) as string[]) disabled.add(name);
+        }
+        for (const name of disabled) allowed.delete(name);
         for (const id of [...allowed]) {
           const names = getToolCallNames?.call(candidate, id);
           if (Array.isArray(names)) for (const name of names) if (typeof name === 'string' && !disabled.has(name)) allowed.add(name);
         }
-        if (!disabled.has(RUN_TOOL_SCRIPT_ID) && [...allowed].some(id => canCallFromScript?.call(candidate, id) === true)) allowed.add(RUN_TOOL_SCRIPT_ID);
+        if (!disabled.has(RUN_TOOL_SCRIPT_ID) && (capabilities.toolDisclosure === 'script' || [...allowed].some(id => canCallFromScript?.call(candidate, id) === true))) {
+          allowed.add(RUN_TOOL_SCRIPT_ID);
+        }
         // Do not widen `allowed`: the loop can offer the script wrapper only
         // after an eligible conversation tool actually survives projection.
         const listed = typeof context.resolveConversationTools === 'function' ? listTools.call(candidate) : undefined;
@@ -695,6 +703,7 @@ export class LoopRegistryImpl implements LoopRegistry {
             ),
           getToolParameterSchema: (id: string): unknown => allowed.has(id) ? getSchema?.call(candidate, id) : undefined,
           getToolMetadata: (id: string): unknown => allowed.has(id) ? getMetadata?.call(candidate, id) : undefined,
+          getToolCallNames: (id: string): readonly string[] => allowed.has(id) ? ((getToolCallNames?.call(candidate, id) ?? []) as string[]).filter(name => allowed.has(name)) : [],
           getToolEffect: (id: string): unknown => allowed.has(id) ? getEffect?.call(candidate, id) : undefined,
           ...(canCallFromScript === undefined ? {} : {
             canCallFromScript: (id: string, parameters?: Record<string, unknown>): boolean => allowed.has(id) && canCallFromScript.call(candidate, id, parameters) === true,

@@ -176,6 +176,7 @@ function boundedResult(value: unknown): string {
 class StdioLanguageServerClient {
   private buffer = Buffer.alloc(0);
   private closed = false;
+  private readonly processClosed: Promise<void>;
   private nextId = 1;
   private readonly pending = new Map<number | string, PendingRequest>();
   private readonly stderr: string[] = [];
@@ -184,6 +185,11 @@ class StdioLanguageServerClient {
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly timeoutMs: number,
   ) {
+    this.processClosed = new Promise((resolve) => {
+      child.once('close', () => {
+        resolve();
+      });
+    });
     child.stdout.on('data', (chunk: Buffer | string) => {
       this.onData(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     });
@@ -192,10 +198,12 @@ class StdioLanguageServerClient {
       this.stderr.push(text.slice(0, 4096));
       if (this.stderr.length > 8) this.stderr.shift();
     });
-    child.once('error', (error) => {
+    const onError = (error: Error) => {
       this.closed = true;
       this.rejectAll(error);
-    });
+    };
+    child.once('error', onError);
+    child.stdin.on('error', onError);
     child.once('exit', (code, signal) => {
       this.closed = true;
       this.rejectAll(
@@ -229,16 +237,30 @@ class StdioLanguageServerClient {
   }
 
   public async close(): Promise<void> {
-    if (this.closed) return;
     try {
-      await this.request('shutdown', null, Math.min(this.timeoutMs, 1000));
-      this.notify('exit', null);
+      if (!this.closed) {
+        await this.request('shutdown', null, Math.min(this.timeoutMs, 1000));
+        this.notify('exit', null);
+      }
     } catch (error) {
       if (!isExpectedLspCleanupError(error)) throw error;
     } finally {
       this.closed = true;
-      this.child.kill('SIGTERM');
       this.rejectAll(new Error('language server client closed'));
+      // Give the server time to stop its workers. On Windows killing it
+      // immediately can leave tsserver holding the workspace open.
+      this.child.stdin.end();
+      const forceStop = setTimeout(() => {
+        this.child.kill('SIGKILL');
+        // A descendant can inherit the pipes and keep 'close' pending.
+        this.child.stdout.destroy();
+        this.child.stderr.destroy();
+      }, 1000);
+      try {
+        await this.processClosed;
+      } finally {
+        clearTimeout(forceStop);
+      }
     }
   }
 
@@ -334,10 +356,13 @@ function spawnLanguageServer(
     signal,
     cwd: workspaceRoot,
     shell: false,
+    windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
     env: {
       PATH: process.env.PATH ?? '',
       ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
+      ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
       ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
       ...(process.env.XDG_CACHE_HOME
         ? { XDG_CACHE_HOME: process.env.XDG_CACHE_HOME }
@@ -362,6 +387,11 @@ export async function executeLanguageServerRequest(
       processId: process.pid,
       rootUri: workspaceUri,
       workspaceFolders: [{ uri: workspaceUri, name: path.basename(request.workspaceRoot) }],
+      // A one-shot query should not start a background typings installer
+      // that can outlive tsserver and retain the workspace as its cwd.
+      ...(request.server.name === 'typescript-language-server'
+        ? { initializationOptions: { disableAutomaticTypingAcquisition: true } }
+        : {}),
       capabilities: {
         textDocument: {
           definition: {},

@@ -75,19 +75,12 @@ export interface PromptConcatHookContext extends BaseToolContext {
   toolConfig: FrameworkPluginToolConfig;
   pluginIndex?: number;
   /** Register one turn-scoped native model tool discovered by this plugin. */
-  registerModelTool: (tool: PortableLlmToolDefinition) => void;
+  /** Dynamic adapters may opt a specific, validated name into this request's script catalog. */
+  registerModelTool: (tool: PortableLlmToolDefinition, options?: { scriptCallable?: boolean }) => void;
 }
 
-export interface AgentResponse {
-  id: string;
-  text?: string;
-  enabled?: boolean;
-  children?: AgentResponse[];
-}
-
-export interface PostProcessContext extends PromptConcatHookContext {
+export interface PostProcessContext extends Omit<PromptConcatHookContext, 'registerModelTool'> {
   llmResponse: string;
-  responses?: AgentResponse[];
 }
 
 /** 流式响应子集（memeloop ILLMProvider 聚合为最终文本后注入） */

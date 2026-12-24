@@ -32,6 +32,8 @@ describe('tryHandleImSlashCommand', () => {
       sendMessage: vi.fn(),
     };
     const runtime: MemeLoopRuntime = {
+      getConversationToolGroups: vi.fn(),
+      compactBeforeEdit: vi.fn(),
       preparePromptPreview: vi.fn(),
       createAgent: vi.fn(),
       continueConversation: vi.fn(),
@@ -69,6 +71,9 @@ describe('tryHandleImSlashCommand', () => {
       storage: createTestStorage(undefined, { listConversationsPage: vi.fn() }),
       driver: { createAgent: vi.fn(), sendMessage: vi.fn() },
       runtime: {
+        preparePromptPreview: vi.fn(),
+        getConversationToolGroups: vi.fn(),
+        compactBeforeEdit: vi.fn(),
         createAgent: vi.fn(),
         continueConversation: vi.fn(),
         sendMessage: vi.fn(),

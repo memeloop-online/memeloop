@@ -23,8 +23,10 @@ import { FileDeviceTrustStore } from '../../trustStore.js';
 
 const conversationId = 'demo-chat';
 const tool = { name: 'wiki_save', revision: 'demo:v1', description: 'Save a synthetic page', parameters: { type: 'object' } };
+const lookupSchema = { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false };
 const args = { title: 'Example' };
-const toolCallId = 'save-1';
+const scriptCallId = 'save-1';
+const toolCallId = `${scriptCallId}:child:1`;
 const transport = {
   enableMdns: false,
   enableCircuitRelay: false,
@@ -81,9 +83,12 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
           tools: call.tools,
           signal: call.signal,
           script: `export default async ({input, tools}) => {
-            const names = tools.list().map(tool => tool.name);
+            const names = (await tools.list()).map(tool => tool.name);
+            const blocked = await Promise.allSettled([tools.describe('disabledDemo'), tools.call('disabledDemo', input)]);
+            if (blocked.some(result => result.status !== 'rejected')) throw new Error('Disabled tool exposed');
+            const {parameters} = await tools.describe('lookupDemo');
             const answer = await tools.call('lookupDemo', input);
-            return {result: {names, answer}};
+            return {result: {names, parameters, answer}};
           }`,
         });
       }
@@ -126,8 +131,15 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
       release = resolve;
     });
     const chat = vi.fn<ILLMProvider['chat']>(async function*(request) {
-      if (request.messages.at(-1)?.role === 'user' && request.tools?.some(item => item.name === tool.name)) {
-        yield { type: 'tool-call', toolCallId, toolName: tool.name, input: args };
+      if (request.messages.at(-1)?.role === 'user' && request.tools?.some(item => item.name === 'runToolScript')) {
+        const source = `export default async ({tools}) => {
+          const save = (await tools.search('wiki_save')).find(tool => tool.name === 'wiki_save');
+          if (!save) return 'No paired save tool';
+          const {parameters} = await tools.describe(save.name);
+          if (parameters.type !== 'object') throw new Error('Missing paired tool schema');
+          return tools.call(save.name, ${JSON.stringify(args)});
+        }`;
+        yield { type: 'tool-call', toolCallId: scriptCallId, toolName: 'runToolScript', input: { source } };
         yield { type: 'finish', finishReason: 'tool-calls' };
       } else {
         if (scenario === 'lost-ack') await resume;
@@ -157,12 +169,22 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
       providerRegistry: registry,
       config: {
         defaultModelConfig: { providerId: provider.name, modelId: 'demo' },
-        agents: [{ id: 'agent', name: 'Demo', description: 'Demo', systemPrompt: 'Save a page', tools: ['lookupDemo', 'privateDemo', 'runToolScript'], version: '1' }],
+        agents: [{
+          id: 'agent',
+          name: 'Demo',
+          description: 'Demo',
+          systemPrompt: 'Save a page',
+          tools: ['lookupDemo', 'privateDemo', 'disabledDemo', 'runToolScript'],
+          agentFrameworkConfig: { disabledTools: ['disabledDemo'] },
+          version: '1',
+        }],
       },
       configureTools(registry) {
-        registry.registerTool('lookupDemo', lookup);
+        registry.registerTool('lookupDemo', lookup, lookupSchema);
         registry.setToolScriptAccess!('lookupDemo', true);
         registry.registerTool('privateDemo', vi.fn());
+        registry.registerTool('disabledDemo', vi.fn());
+        registry.setToolScriptAccess!('disabledDemo', true);
       },
       pairedConversationTools: bridge,
     });
@@ -192,7 +214,8 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
         await vi.waitFor(async () => {
           expect(await storage.get(runId)).toMatchObject({ state: 'completed', requestPeerId: ownerId.peerId });
         }, { timeout: 5000 });
-        expect(chat).toHaveBeenCalledOnce();
+        expect(chat).toHaveBeenCalledTimes(2);
+        expect(JSON.stringify(chat.mock.calls[1][0].messages.at(-1))).toContain('No paired save tool');
         expect(chat.mock.calls[0][0].tools ?? []).not.toContainEqual(expect.objectContaining({ name: tool.name }));
         expect(list).not.toHaveBeenCalled();
         expect(execute).not.toHaveBeenCalled();
@@ -205,7 +228,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
       const scope = { conversationId, runId, remotePeerId: executorId.peerId };
       expect(list).toHaveBeenCalledOnce();
       expect(list).toHaveBeenCalledWith(expect.objectContaining(scope));
-      expect(chat.mock.calls[0][0].tools).toContainEqual(expect.objectContaining({ name: tool.name, inputSchema: tool.parameters }));
+      expect(chat.mock.calls[0][0].tools?.map(item => item.name)).toEqual(['runToolScript']);
       expect(execute).toHaveBeenCalledWith(expect.objectContaining({
         ...scope,
         name: tool.name,
@@ -220,7 +243,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
             expect(lookup).toHaveBeenCalledOnce();
           }, { timeout: 5000 });
           // The genuine callback is still live here: rejection must not depend on parent cleanup.
-          const callback = childRequests[0] as Record<string, unknown>;
+          const callback = childRequests[1] as Record<string, unknown>;
           await expect(owner.sendRpc(executorId.peerId, methods.child, callback)).rejects.toThrow('rpc_permission_denied');
           const forged = [
             { capabilityId: 'wrong' },
@@ -228,6 +251,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
             { runId: 'other' },
             { parentCallId: 'other' },
             { name: 'privateDemo' },
+            { name: 'disabledDemo' },
             { name: 'runToolScript' },
           ];
           for (const patch of forged) {
@@ -258,15 +282,18 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
           if (scenario === 'mjs') {
             expect(lookup).toHaveBeenCalledWith(args, expect.objectContaining({ conversationId, runId, parentCallId: toolCallId, toolCallId: `${toolCallId}:child:1` }));
             const result = page.items.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
-            expect(JSON.parse(result!.content)).toEqual({ names: ['lookupDemo'], answer: { page: args.title } });
+            const payload = JSON.parse(result!.content);
+            expect(payload).toEqual({ names: expect.arrayContaining(['lookupDemo']), parameters: lookupSchema, answer: { page: args.title } });
+            for (const name of ['privateDemo', 'disabledDemo', tool.name, 'runToolScript']) expect(payload.names).not.toContain(name);
           } else {
             expect(lookup).not.toHaveBeenCalled();
           }
         }
-        expect(childRequests).toHaveLength(1);
-        expect(childRequests[0]).toMatchObject({ conversationId, runId, parentCallId: toolCallId, name: 'lookupDemo', args });
+        const childScope = { conversationId, runId, parentCallId: toolCallId, name: 'lookupDemo' };
+        expect(childRequests).toMatchObject([{ ...childScope, operation: 'lookup' }, { ...childScope, args }]);
+        expect(childRequests[0]).not.toHaveProperty('args');
         expect(JSON.stringify(childRequests)).not.toContain('export default');
-        await expect(owner.sendRpc(executorId.peerId, methods.child, childRequests[0])).rejects.toThrow('rpc_permission_denied');
+        for (const request of childRequests) await expect(owner.sendRpc(executorId.peerId, methods.child, request)).rejects.toThrow('rpc_permission_denied');
         expect(lookup).toHaveBeenCalledTimes(scenario === 'mjs-denied' ? 0 : 1);
         return;
       }

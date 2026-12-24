@@ -1,5 +1,6 @@
 export * from './approval.js';
 export * from './builtins/index.js';
+export { conversationIdentityTool } from './conversationIdentity.js';
 export * from './defineTool.js';
 export * from './defineToolTypes.js';
 export { mergeAgentToolsIntoFrameworkConfig } from './hostAgentTools.js';

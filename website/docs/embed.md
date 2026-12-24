@@ -41,7 +41,9 @@ const runtime = createMemeLoopRuntime({
 
 助手没有指定模型，因此使用 `defaultModelConfig`。`providerId` 选中已注册的提供方，`modelId` 是应用内的名称，`wireModelId` 是上游实际接受的模型名，`apiMode` 指定请求协议。只改一个显示名称不会切换模型。
 
-工具有三处要对齐：`definition.tools` 列出 `lookupStock`，`tools.getToolParameterSchema` 提供参数结构，`tools.getTool` 返回宿主执行的函数。观察一次调用：
+这个固定版本的示例演示原生调用，模型直接看到 `lookupStock`。当前[默认工作流](./index.md)启用脚本发现时，模型只看到 `runToolScript`。若宿主已允许脚本调用库存工具，脚本内可用 `await tools.call('lookupStock', { sku: 'A1' })`。
+
+原生示例中有三处要对齐：`definition.tools` 列出 `lookupStock`，`tools.getToolParameterSchema` 提供参数结构，`tools.getTool` 返回宿主执行的函数。观察一次调用：
 
 1. `provider.chat(request)` 在 `request.tools` 里找到工具，发出结构化调用，然后以 `tool-calls` 结束本轮生成。
 

@@ -1,5 +1,147 @@
 import { describe, expect, it, vi } from 'vitest';
-import { runScript } from '../../../scripts.js';
+import { runScript, type ScriptTools } from '../../../scripts.js';
+import { toolSchemaToJsonSchema } from '../../schemaRegistry.js';
+import { runToolScriptSchema } from '../schema.js';
+
+describe('progressive tool discovery', () => {
+  it('starts without consulting the host and calls a known name without enumerating tools or loading schemas', async () => {
+    const list = vi.fn(() => {
+      throw new Error('unexpected enumeration');
+    });
+    const get = vi.fn((name: string) => ({
+      name,
+      get parameters() {
+        throw new Error('unexpected schema access');
+      },
+    }));
+    const call = vi.fn(async (_name: string, args: Record<string, unknown>) => args.title);
+    const tools = { list, get, call };
+    await expect(runScript({ script: 'export default () => 42', tools })).resolves.toBe(42);
+    expect(get).not.toHaveBeenCalled();
+    await expect(runScript({ script: `export default ({tools}) => tools.call('read', {title: 'Home'})`, tools })).resolves.toBe('Home');
+    expect(get.mock.calls).toEqual([['read']]);
+    expect(list).not.toHaveBeenCalled();
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it('returns short summaries and transfers only the requested full definition across the worker boundary', async () => {
+    const description = `Read a page.\n${'details '.repeat(30)}`;
+    const parameters = { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false };
+    const readSchema = vi.fn(() => parameters);
+    const read = {
+      name: 'wikiRead',
+      description,
+      hostOnly: () => {},
+      get parameters() {
+        return readSchema();
+      },
+    };
+    const write = {
+      name: 'wikiWrite',
+      get parameters() {
+        throw new Error('unrelated schema accessed');
+      },
+    };
+    const call = vi.fn();
+    const result = await runScript({
+      tools: { list: () => [read, write], call },
+      script: `export default async ({tools}) => Promise.all([
+        tools.list(), tools.search('  PAGE '), tools.search('WRITE'), tools.search('title'), tools.describe('wikiRead')
+      ])`,
+    });
+    const brief = { name: read.name, description: `${description.replace('\n', ' ').slice(0, 157)}...` };
+    expect(result).toEqual([
+      [brief, { name: write.name }],
+      [brief],
+      [{ name: write.name }],
+      [],
+      { name: read.name, description, parameters },
+    ]);
+    expect(readSchema).toHaveBeenCalledOnce();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to enumeration when the authorized lookup rejects a name', async () => {
+    const list = vi.fn(() => [{ name: 'disabled' }]);
+    const call = vi.fn();
+    const result = await runScript({
+      tools: { list, get: () => undefined, call },
+      script: `export default async ({tools}) => Promise.all([
+        tools.describe('disabled').catch(error => error.message),
+        tools.call('disabled').catch(error => error.message)
+      ])`,
+    });
+    expect(result).toEqual(['Unknown script tool: disabled', 'Unknown script tool: disabled']);
+    expect(list).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the current grant on every operation even if a script has seen the tool before', async () => {
+    let enabled = true;
+    const call = vi.fn(async () => {
+      enabled = false;
+    });
+    const result = await runScript({
+      tools: { list: () => enabled ? [{ name: 'once' }] : [], call },
+      script: `export default async ({tools}) => {
+        const [known] = await tools.list();
+        await tools.call(known.name);
+        return Promise.all([
+          tools.list(), tools.search('once'),
+          tools.describe(known.name).catch(error => error.message),
+          tools.call(known.name).catch(error => error.message)
+        ]);
+      }`,
+    });
+    expect(result).toEqual([[], [], 'Unknown script tool: once', 'Unknown script tool: once']);
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it('gives imported workflows the same API without sharing host definitions', async () => {
+    const tool = { name: 'read', description: 'Read a page', parameters: { type: 'object' }, hostOnly: true };
+    const call = vi.fn(async () => 'ok');
+    await runScript({
+      tools: { list: () => [tool], call },
+      script: async ({ tools }) => {
+        const brief = { name: 'read', description: 'Read a page' };
+        expect(await tools.list()).toEqual([brief]);
+        expect(await tools.search('PAGE')).toEqual([brief]);
+        const details = await tools.describe('read');
+        expect(details).toEqual({ ...brief, parameters: tool.parameters });
+        expect(details.parameters).not.toBe(tool.parameters);
+        details.name = 'disabled';
+        await expect(tools.call(details.name)).rejects.toThrow('Unknown script tool');
+        await expect(tools.call('read')).resolves.toBe('ok');
+      },
+    });
+    expect(call).toHaveBeenCalledOnce();
+  });
+
+  it('allows a recursive runToolScript call under the child invocation’s own grant', async () => {
+    const child = `export default async ({tools}) => [await tools.list(), await tools.call('read')]`;
+    const tools: ScriptTools = {
+      list: () => [{ name: 'runToolScript' }],
+      call: async (name, args, signal) => {
+        expect(name).toBe('runToolScript');
+        return runScript({ script: String(args.source), signal, tools: { list: () => [{ name: 'read' }], call: async () => 'page' } });
+      },
+    };
+    const result = await runScript({
+      input: child,
+      script: `export default ({tools, input}) => tools.call('runToolScript', {source: input})`,
+      tools,
+    });
+    expect(result).toEqual([[{ name: 'read' }], 'page']);
+  });
+
+  it('documents direct calls, discovery and recursion in the native source schema', () => {
+    const schema = toolSchemaToJsonSchema(runToolScriptSchema);
+    expect(schema).toMatchObject({ type: 'object', required: ['source'], additionalProperties: false });
+    for (const usage of ['tools.call(name, args)', 'tools.list()', 'tools.search(query)', 'tools.describe(name)', 'parameters', 'runToolScript']) {
+      expect(schema).toMatchObject({ properties: { source: { description: expect.stringContaining(usage) } } });
+    }
+  });
+});
 
 describe('tool script module', () => {
   it.each([
@@ -15,7 +157,7 @@ describe('tool script module', () => {
       script: `export default async ({ tools }) => {
       const titles = await tools.call('search');
       const rows = await Promise.all(titles.slice(1).map(title => tools.call('read', {title})));
-      return [tools.list()[1].name, rows.map(row => row.body), typeof process, typeof fetch];
+      return [(await tools.list())[1].name, rows.map(row => row.body), typeof process, typeof fetch];
     }`,
       tools: { list: () => [{ name: 'search' }, { name: 'read' }], call },
     });

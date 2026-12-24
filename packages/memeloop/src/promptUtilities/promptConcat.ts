@@ -151,7 +151,7 @@ export async function compilePromptTemplate(
   messages: ChatMessage[],
   agentFrameworkContext: AgentFrameworkContext,
   compose?: (profile: PromptNode[], modelTools: readonly PortableLlmToolDefinition[]) => PromptNode[],
-): Promise<PromptConcatStreamState & { provenance: PromptPreviewEntryProvenance[] }> {
+): Promise<PromptConcatStreamState & { provenance: PromptPreviewEntryProvenance[]; scriptTools: ReadonlySet<string> }> {
   const frameworkConfig = agentConfig.agentFrameworkConfig;
   const promptConfigs: PromptNode[] = frameworkConfig?.prompts ?? [];
   const plugins: PromptPluginConfig[] = frameworkConfig?.plugins.filter(plugin => plugin.enabled !== false) ?? [];
@@ -167,6 +167,7 @@ export async function compilePromptTemplate(
 
   const hooks = createAgentFrameworkHooks();
   const modelTools = new Map<string, PortableLlmToolDefinition>();
+  const scriptTools = new Set<string>();
   if (plugins.length) {
     const pluginMap = resolvePromptPluginMap(agentFrameworkContext);
     for (const toolId of new Set(plugins.map(plugin => plugin.toolId))) {
@@ -185,11 +186,12 @@ export async function compilePromptTemplate(
       toolConfig: plugin,
       pluginIndex: index,
       agentFrameworkContext,
-      registerModelTool: (tool: PortableLlmToolDefinition) => {
+      registerModelTool: (tool: PortableLlmToolDefinition, options?: { scriptCallable?: boolean }) => {
         if (modelTools.has(tool.name)) {
           throw new Error(`Prompt plugins registered duplicate model tool: ${tool.name}`);
         }
         modelTools.set(tool.name, tool);
+        if (options?.scriptCallable) scriptTools.add(tool.name);
       },
     });
   }
@@ -236,6 +238,7 @@ export async function compilePromptTemplate(
     isComplete: true,
     sourcePaths: collectPromptSourcePaths(processed),
     modelTools: registeredTools,
+    scriptTools,
     provenance,
   };
 }
