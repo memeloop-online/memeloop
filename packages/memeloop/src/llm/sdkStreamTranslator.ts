@@ -1,17 +1,54 @@
 import { assertPortableLlmJsonValue } from './request.js';
 import { assertPortableLlmStreamPart, type PortableLlmStreamPart, PortableLlmStreamProtocolError } from './response.js';
 
+/**
+ * AI SDK v7 emits an invalid dynamic call followed by a synthetic error for
+ * tools absent from the wire schema. Only the call carries the typed error;
+ * the companion reuses its input and stringifies the error. Match it once
+ * per call, including when generateText batches errors after several calls.
+ */
+export class SdkUndeclaredToolErrors {
+  private readonly pending = new Map<string, { name: string; input: unknown; error: string }>();
+
+  constructor(private readonly noSuchToolError: typeof import('ai').NoSuchToolError) {}
+
+  remember(call: Record<string, unknown>): void {
+    if (
+      readOptionalSdkChunkField(call, 'invalid') !== true || readOptionalSdkChunkField(call, 'dynamic') !== true ||
+      readOptionalSdkChunkField(call, 'providerExecuted') === true
+    ) return;
+    const error = readOptionalSdkChunkField(call, 'error');
+    if (!this.noSuchToolError.isInstance(error) || error.toolName !== readSdkChunkField(call, 'toolName')) return;
+    const id = requireSdkChunkString(call, 'toolCallId', 'tool-call');
+    this.pending.set(id, { name: error.toolName, input: readSdkChunkField(call, 'input'), error: String(error) });
+  }
+
+  consume(part: unknown): boolean {
+    if (!isPlainSdkChunk(part) || readOptionalSdkChunkField(part, 'type') !== 'tool-error') return false;
+    const id = readOptionalSdkChunkField(part, 'toolCallId');
+    if (typeof id !== 'string') return false;
+    const call = this.pending.get(id);
+    if (
+      !call || readOptionalSdkChunkField(part, 'dynamic') !== true || readOptionalSdkChunkField(part, 'providerExecuted') === true ||
+      readOptionalSdkChunkField(part, 'toolName') !== call.name || readOptionalSdkChunkField(part, 'input') !== call.input ||
+      readOptionalSdkChunkField(part, 'error') !== call.error
+    ) return false;
+    return this.pending.delete(id);
+  }
+}
+
 export async function* translateSdkFullStream(
   source: AsyncIterable<unknown>,
   options: {
     signal?: AbortSignal;
+    undeclaredTools?: SdkUndeclaredToolErrors;
     getStreamingError?: () => unknown;
   } = {},
 ): AsyncGenerator<PortableLlmStreamPart, void, unknown> {
   let sawFinish = false;
   for await (const chunk of source) {
     options.signal?.throwIfAborted();
-    const parts = toPortableStreamParts(chunk);
+    const parts = toPortableStreamParts(chunk, options.undeclaredTools);
     if (sawFinish) {
       throw new PortableLlmStreamProtocolError(
         parts.some(part => part.type === 'finish')
@@ -36,7 +73,7 @@ export async function* translateSdkFullStream(
 }
 
 /** Internal AI SDK -> portable stream boundary. Kept out of package exports. */
-export function toPortableStreamParts(chunk: unknown): PortableLlmStreamPart[] {
+export function toPortableStreamParts(chunk: unknown, undeclaredTools?: SdkUndeclaredToolErrors): PortableLlmStreamPart[] {
   if (!isPlainSdkChunk(chunk)) throw new TypeError('invalid AI SDK stream chunk');
   const type = readSdkChunkField(chunk, 'type');
   if (typeof type !== 'string') throw new TypeError('invalid AI SDK stream chunk type');
@@ -67,6 +104,7 @@ export function toPortableStreamParts(chunk: unknown): PortableLlmStreamPart[] {
     case 'tool-call': {
       const input = readSdkChunkField(chunk, 'input');
       assertPortableLlmJsonValue(input);
+      undeclaredTools?.remember(chunk);
       return [{
         type: 'tool-call',
         toolCallId: requireSdkChunkString(chunk, 'toolCallId', type),
@@ -76,6 +114,7 @@ export function toPortableStreamParts(chunk: unknown): PortableLlmStreamPart[] {
     }
     case 'tool-result':
     case 'tool-error':
+      if (type === 'tool-error' && undeclaredTools?.consume(chunk)) return [];
       throw new PortableLlmStreamProtocolError(
         'LLM_STREAM_UNEXPECTED_TOOL_RESULT',
         'model stream must not execute tools',

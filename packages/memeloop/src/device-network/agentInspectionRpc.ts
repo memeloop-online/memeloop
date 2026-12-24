@@ -16,6 +16,7 @@ import type {
   PromptPreviewPrepareRequest,
 } from '../agent-management/types.js';
 import { type AgentModelConfig, assertAgentModelConfig, sameModelSelection } from '../agent/types.js';
+import { CONVERSATION_EVENT_LIMITS, isConversationDisabledTools } from '../conversation/events.js';
 import { decodeBase64, encodeBase64 } from '../encoding/base64.js';
 import { isReasoningEffort } from '../llm/reasoningEffort.js';
 import type { WorkflowSendMode } from '../loopAPI/types.js';
@@ -24,6 +25,7 @@ import type { ModelCatalogModel } from '../modelCatalog/types.js';
 
 export const AGENT_INSPECTION_RPC_METHODS = {
   getConversationWorkflowCapabilities: 'memeloop.chat.getConversationWorkflowCapabilities',
+  getConversationToolGroups: 'memeloop.chat.getConversationToolGroups',
   preparePromptPreviewExecutionModelRequest: 'memeloop.chat.preparePromptPreviewExecutionModelRequest',
   getPromptPreviewAuditPage: 'memeloop.chat.getPromptPreviewAuditPage',
   getPromptPreviewAuditDetail: 'memeloop.chat.getPromptPreviewAuditDetail',
@@ -77,6 +79,11 @@ export interface AgentInspectionRpcContract {
   [AGENT_INSPECTION_RPC_METHODS.getConversationWorkflowCapabilities]: {
     request: { conversationId: string };
     response: ConversationWorkflowCapabilities;
+  };
+  [AGENT_INSPECTION_RPC_METHODS.getConversationToolGroups]: {
+    request: { conversationId: string };
+    /** Settings catalog, including disabled groups that can be re-enabled. Not a grant to call tools. */
+    response: { groups: string[] };
   };
   [AGENT_INSPECTION_RPC_METHODS.preparePromptPreviewExecutionModelRequest]: {
     request: PromptPreviewPrepareRequest;
@@ -132,6 +139,12 @@ export function assertAgentInspectionRpcRequest(method: AgentInspectionRpcMethod
       keys(request, ['requestId', 'conversationId']);
       identifier(request.requestId);
       break;
+    case AGENT_INSPECTION_RPC_METHODS.getConversationToolGroups: {
+      keys(request, ['conversationId']);
+      const id = request.conversationId;
+      if (id !== id.trim() || /\p{Cc}/u.test(id) || new TextEncoder().encode(id).length > CONVERSATION_EVENT_LIMITS.identifierBytes) invalid();
+      break;
+    }
     case AGENT_INSPECTION_RPC_METHODS.getConversationWorkflowCapabilities:
     case AGENT_INSPECTION_RPC_METHODS.getConversationModelParameters:
       keys(request, ['conversationId']);
@@ -145,6 +158,13 @@ export function assertAgentInspectionRpcRequest(method: AgentInspectionRpcMethod
 
 export function assertAgentInspectionRpcResponse(method: AgentInspectionRpcMethod, value: unknown): void {
   switch (method) {
+    case AGENT_INSPECTION_RPC_METHODS.getConversationToolGroups: {
+      const response = record(value);
+      keys(response, ['groups']);
+      // Group IDs must round-trip through the same bounded, unique selection format.
+      if (!isConversationDisabledTools(response.groups)) invalid();
+      break;
+    }
     case AGENT_INSPECTION_RPC_METHODS.getConversationWorkflowCapabilities: {
       const response = record(value);
       keys(response, ['goal', 'sendModes', 'defaultSendMode']);
@@ -269,7 +289,7 @@ function record(value: unknown): Record<string, unknown> {
 function keys(value: Record<string, unknown>, allowed: readonly string[]): void {
   if (Object.keys(value).some(key => !allowed.includes(key))) invalid();
 }
-function identifier(value: unknown): void {
+function identifier(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !value.trim()) invalid();
 }
 function invalid(): never {

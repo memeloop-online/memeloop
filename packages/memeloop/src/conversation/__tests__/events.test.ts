@@ -32,6 +32,41 @@ const messageEvent = {
 } as const;
 
 describe('isConversationEvent', () => {
+  it('keeps explicit tool selections and clears distinct from an absent metadata field', () => {
+    const draft = { eventId: 'tools', conversationId: 'chat', originNodeId: 'desktop', timestamp: 1, kind: 'metadataPatch' };
+    const event = { ...draft, originSequence: 1, lamportClock: 1 };
+    for (const disabledTools of [[], ['wiki-search', '工作区.工具'], ['界'.repeat(170) + 'ab'], Array.from({ length: 256 }, (_, i) => `tool-${i}`)]) {
+      const patch = { disabledTools };
+      assertCanonicalConversationEventDraft({ ...draft, patch });
+      expect(normalizeCanonicalConversationEvent({ ...event, patch })).toEqual({ ...event, patch });
+    }
+    expect(normalizeCanonicalConversationEvent({ ...event, patch: { title: 'chat', disabledTools: undefined } }))
+      .toEqual({ ...event, patch: { title: 'chat' } });
+    expect(() => {
+      assertCanonicalConversationEventDraft({ ...draft, patch: { disabledTools: undefined } });
+    }).toThrow();
+  });
+
+  it('rejects malformed or oversized selections as a whole, including when other fields are valid', () => {
+    const event = { eventId: 'tools', conversationId: 'chat', originNodeId: 'desktop', originSequence: 1, lamportClock: 1, timestamp: 1, kind: 'metadataPatch' };
+    const invalid = [
+      null, false, 'tool', {}, ['ok', 1], [''], [' '], [' tool'], ['tool '], ['a\u0000b'], ['\uD800'], ['same', 'same'],
+      new Array(1), ['界'.repeat(171)], Array.from({ length: 257 }, (_, i) => `tool-${i}`),
+    ];
+    for (const disabledTools of invalid) {
+      const candidate = { ...event, patch: { title: 'valid', disabledTools } };
+      expect(isConversationEvent(candidate)).toBe(false);
+      expect(() => {
+        assertCanonicalConversationEvent(candidate);
+      }).toThrow(/invalid canonical conversation event/);
+    }
+    const ids = Array.from({ length: 96 }, (_, i) => String(i).padEnd(508, 'x'));
+    const last = 'y'.repeat(92);
+    expect(JSON.stringify([...ids, last])).toHaveLength(48 * 1024);
+    expect(isConversationEvent({ ...event, patch: { disabledTools: [...ids, last] } })).toBe(true);
+    expect(isConversationEvent({ ...event, patch: { disabledTools: [...ids, last + 'z'] } })).toBe(false);
+  });
+
   it('keeps the execution host separate from the author of a metadata patch', () => {
     const event = {
       eventId: 'target-1', conversationId: 'conversation-1', originNodeId: 'phone', originSequence: 1, lamportClock: 1, timestamp: 1,

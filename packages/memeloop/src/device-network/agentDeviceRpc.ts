@@ -7,6 +7,7 @@ import {
   conversationEventToMessage,
   type ConversationMessageEvent,
   type ConversationTombstoneEvent,
+  isConversationDisabledTools,
   isConversationEvent,
   MAX_CONVERSATION_EVENT_BYTES,
 } from '../conversation/events.js';
@@ -2252,6 +2253,7 @@ function assertConversationMeta(value: unknown, field: string): asserts value is
   const record = asRecord(value, field);
   assertIdentifier(record.conversationId, `${field}.conversationId`);
   if (record.executionPeerId !== undefined) assertIdentifier(record.executionPeerId, `${field}.executionPeerId`);
+  if (record.disabledTools !== undefined && !isConversationDisabledTools(record.disabledTools)) fail(`${field}.disabledTools`);
   if (
     typeof record.title !== 'string' || record.title.length > 512 ||
     (record.shortName !== undefined && (typeof record.shortName !== 'string' || record.shortName.length > 256)) ||

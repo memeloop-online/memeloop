@@ -100,6 +100,8 @@ export interface AgentDefinitionRepository {
 
 /** Observable agent runtime metadata exposed to the UI layer. */
 export interface AgentRuntimeView extends AgentInstanceMetadata {
+  /** Synced conversation selection. Use local configuration only when absent, never for []. */
+  disabledTools?: string[];
   /** If applicable, the agent definition merged with instance overrides. */
   definition?: AgentDefinition;
 }

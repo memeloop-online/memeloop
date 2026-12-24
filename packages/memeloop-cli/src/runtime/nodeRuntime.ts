@@ -1298,9 +1298,11 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
         : definition;
       const prompts = resolveAgentPrompts(effective, resolution?.conversationId ? projectMemory : undefined);
       const denied = toolRegistry instanceof ToolRegistry ? toolRegistry.deniedToolIds() : [];
-      if (denied.length) {
+      if (conversation?.disabledTools !== undefined || denied.length) {
         const framework = prompts.agentFrameworkConfig ?? { prompts: [], plugins: [] };
-        prompts.agentFrameworkConfig = { ...framework, disabledTools: [...new Set([...framework.disabledTools ?? [], ...denied])] };
+        // An explicit [] resets the legacy conversation choice, never host policy.
+        const selection = conversation?.disabledTools ?? framework.disabledTools ?? [];
+        prompts.agentFrameworkConfig = { ...framework, disabledTools: [...new Set([...selection, ...denied])] };
       }
       return {
         ...definition,

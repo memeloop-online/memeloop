@@ -73,6 +73,32 @@ function turn(turnId: string): AgentDeviceRpcTurnSummary {
 }
 
 describe('Agent device RPC contract', () => {
+  it('validates the synced tool selection on every conversation metadata envelope', () => {
+    const meta = {
+      conversationId: 'chat', definitionId: 'assistant', title: 'Chat', lastMessagePreview: '', lastMessageTimestamp: 0,
+      messageCount: 0, originNodeId: 'desktop', originClock: 1, isUserInitiated: true,
+    };
+    const request = { requestId: 'request', turnId: 'turn', conversationId: 'chat', definitionId: 'assistant', message: 'hi' };
+    const methods = AGENT_DEVICE_RPC_METHODS;
+    for (const disabledTools of [[], ['wiki-search']]) {
+      const conversation = { ...meta, disabledTools };
+      assertAgentDeviceRpcRequest(methods.runTurn, { ...request, conversation });
+      expect(parseAgentDeviceRpcResponse(methods.getConversationMeta, { meta: conversation }).meta).toEqual(conversation);
+    }
+    for (const disabledTools of [null, ['valid', 0], ['x'.repeat(513)]]) {
+      const conversation = { ...meta, disabledTools };
+      expect(() => {
+        assertAgentDeviceRpcRequest(methods.runTurn, { ...request, conversation });
+      }).toThrow(AgentDeviceRpcProtocolError);
+      expect(() => parseAgentDeviceRpcResponse(methods.getConversationMeta, { meta: conversation })).toThrow(AgentDeviceRpcProtocolError);
+      expect(() => parseAgentDeviceRpcResponse(methods.listConversations, { items: [conversation], hasMoreBefore: false, hasMoreAfter: false }))
+        .toThrow(AgentDeviceRpcProtocolError);
+    }
+    expect(() => {
+      assertAgentDeviceRpcRequest(methods.runTurn, { ...request, disabledTools: [] });
+    }).toThrow(AgentDeviceRpcProtocolError);
+  });
+
   it('rejects page limits and invalid opaque cursors before transport', () => {
     expect(() => {
       assertAgentDeviceRpcRequest(AGENT_DEVICE_RPC_METHODS.getMessagePage, {

@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdtempSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -235,12 +235,65 @@ async function syncSqliteStores(
 }
 
 describe('SQLiteAgentStorage', () => {
+  it('syncs the independent tool selection winner through paging, replay and restart', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'memeloop-tool-selection-'));
+    const filename = join(directory, 'host.sqlite');
+    let host = new SQLiteAgentStorage({ filename });
+    const owner = new SQLiteAgentStorage({ filename: ':memory:' });
+    const base = { kind: 'metadataPatch', conversationId: 'c1', timestamp: 1, originNodeId: 'host' } as const;
+    const instanceDelta = { modelConfig: { providerId: 'local', modelId: 'private' } };
+    try {
+      const created = await host.appendLocalEvent({ ...base, eventId: 'create', patch: { definitionId: 'agent' } });
+      await owner.insertEventsIfAbsent([created]);
+      expect(await host.getConversationMeta('c1')).not.toHaveProperty('disabledTools');
+      const disabledTools = ['terminal.execute', 'knowledge.wikiSearch'];
+      await owner.appendLocalEvent({ ...base, originNodeId: 'owner', eventId: 'disable', patch: { disabledTools } });
+      // Newer, unrelated winners on the host must not suppress the tool patch.
+      await host.appendLocalEvent({ ...base, eventId: 'model', patch: { instanceDelta } });
+      await host.appendLocalEvent({ ...base, eventId: 'rename', patch: { title: 'Host' } });
+      await syncSqliteStores('owner', owner, 'host', host);
+      const expected = { title: 'Host', instanceDelta, disabledTools };
+      expect(await host.getConversationMeta('c1')).toMatchObject(expected);
+      const options = { limit: 1, maxBytes: 65536 };
+      const page = await host.listConversationsPage(options);
+      if (page.reset) throw new Error('Unexpected initial page reset');
+      expect(page.items).toMatchObject([expected]);
+      await expect(host.listConversationsPage({ ...options, maxBytes: Buffer.byteLength(canonicalJsonString(page)) - 1 }))
+        .rejects.toThrow('conversation_list_item_exceeds_byte_budget');
+      host.close();
+      host = new SQLiteAgentStorage({ filename });
+      expect(await host.getConversationMeta('c1')).toMatchObject(expected);
+
+      await owner.appendLocalEvent({ ...base, originNodeId: 'owner', eventId: 'clear', patch: { disabledTools: [] } });
+      await syncSqliteStores('owner', owner, 'host', host);
+      await expect(host.listConversationsPage({ ...options, expectedRevision: page.revision })).resolves.toMatchObject({ reset: true });
+      // A previously unseen, stale event arrives later with a newer wall clock.
+      await host.insertEventsIfAbsent([{
+        ...base, eventId: 'offline', originNodeId: 'offline', originSequence: 1, lamportClock: 2,
+        timestamp: 100, patch: { disabledTools: ['bash'] },
+      }]);
+      host.close();
+      host = new SQLiteAgentStorage({ filename });
+      expect(await host.getConversationMeta('c1')).toMatchObject({ ...expected, disabledTools: [] });
+      await expect(host.listConversationsPage(options)).resolves.toMatchObject({ items: [{ ...expected, disabledTools: [] }] });
+    } finally {
+      host.close();
+      owner.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('relays trash, restore and erasure across three stores, including stale offline writes and a fresh replica', async () => {
     const a = new SQLiteAgentStorage();
     const relay = new SQLiteAgentStorage();
     const b = new SQLiteAgentStorage();
     const base = { conversationId: 'c1', timestamp: 1, originNodeId: 'a' };
-    await a.appendLocalEvent({ ...base, kind: 'metadataPatch', eventId: 'create', patch: { definitionId: 'memeloop:test', title: 'private title', isUserInitiated: true } });
+    await a.appendLocalEvent({
+      ...base,
+      kind: 'metadataPatch',
+      eventId: 'create',
+      patch: { definitionId: 'memeloop:test', title: 'private title', isUserInitiated: true, disabledTools: ['file.write'] },
+    });
     const message = messageToConversationEvent(createMessage({ content: 'private text', originNodeId: 'a', originSequence: 2, lamportClock: 2 }));
     await a.insertEventsIfAbsent([message]);
     const transfer = async () => {
@@ -259,10 +312,10 @@ describe('SQLiteAgentStorage', () => {
     await transfer();
     const list = (scope: 'active' | 'trash') => b.listConversationsPage({ query: { scope }, limit: 10, maxBytes: 65536 });
     expect(await list('active')).toMatchObject({ items: [] });
-    expect(await list('trash')).toMatchObject({ items: [{ title: 'private title' }] });
+    expect(await list('trash')).toMatchObject({ items: [{ title: 'private title', disabledTools: ['file.write'] }] });
     await change('active', 4);
     await transfer();
-    expect(await list('active')).toMatchObject({ items: [{ messageCount: 1 }] });
+    expect(await list('active')).toMatchObject({ items: [{ messageCount: 1, disabledTools: ['file.write'] }] });
     await change('trash', 5);
     await change('purged', 6);
     await transfer();
@@ -272,6 +325,7 @@ describe('SQLiteAgentStorage', () => {
     await syncSqliteStores('b', b, 'fresh', fresh);
     for (const storage of [b, relay, fresh]) {
       expect(await storage.getConversationMeta('c1')).toMatchObject({ title: '', messageCount: 0, lifecycle: { state: 'purged' } });
+      expect(await storage.getConversationMeta('c1')).not.toHaveProperty('disabledTools');
       const page = await storage.getConversationEventPage('c1', { limit: 20, direction: 'forward' });
       expect(page.items.filter(event => event.kind !== 'omitted')).toMatchObject([{ patch: { lifecycle: { state: 'purged' } } }]);
     }
@@ -1965,6 +2019,31 @@ describe('SQLiteAgentStorage', () => {
     if (list.reset) throw new Error('unexpected conversation list reset');
     const row = list.items.find((c) => c.conversationId === 'c-merge');
     expect(row?.messageCount).toBe(2);
+  });
+
+  it('allows a directory-only tool choice until the first event winner and ignores stale snapshots thereafter', async () => {
+    const storage = new SQLiteAgentStorage({ filename: ':memory:' });
+    try {
+      const snapshot = createConversationMeta({ disabledTools: ['bash'], originClock: 50 });
+      await storage.upsertConversationMetadata(snapshot);
+      await storage.upsertConversationMetadata(createConversationMeta());
+      expect((await storage.getConversationMeta('c1'))?.disabledTools).toEqual(['bash']);
+      await storage.upsertConversationMetadata({ ...snapshot, disabledTools: [] });
+      expect((await storage.getConversationMeta('c1'))?.disabledTools).toEqual([]);
+      await storage.appendLocalEvent({
+        kind: 'metadataPatch',
+        eventId: 'selection',
+        originNodeId: 'owner',
+        timestamp: 1,
+        conversationId: 'c1',
+        patch: { disabledTools: ['file.write'] },
+      });
+      await storage.upsertConversationMetadata(snapshot);
+      expect((await storage.getConversationMeta('c1'))?.disabledTools).toEqual(['file.write']);
+      await expect(storage.upsertConversationMetadata({ ...snapshot, disabledTools: [''] })).rejects.toThrow('invalid conversation disabledTools');
+    } finally {
+      storage.close();
+    }
   });
 
   it('upsertConversationMetadata stores instanceDelta + sourceChannel and insertMessagesIfAbsent handles empty', async () => {

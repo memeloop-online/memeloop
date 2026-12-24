@@ -9,6 +9,7 @@ import {
   ProviderRegistry,
   type TrustedDeviceRecord,
 } from 'memeloop';
+import { mainConversationSyncStorage } from 'memeloop/device-network/portable';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -110,9 +111,11 @@ async function setup(tools?: ToolPermissionConfig, configureTools?: NodeRuntimeO
       sendRpc: (_peerId, method, parameters) => handler({ remotePeerId, method, parameters }),
     });
   await client('owner').createAgent({ conversationId, definitionId });
+  let turn = 0;
   const send = (peer: string, script: string) => {
     source = script;
-    return client(peer).send({ conversationId, requestId: 'request', turnId: 'turn', message: 'test' });
+    turn += 1;
+    return client(peer).send({ conversationId, requestId: `request-${turn}`, turnId: `turn-${turn}`, message: 'test' });
   };
   const run = async (script: string) => {
     const { runId } = await send('owner', script);
@@ -123,7 +126,7 @@ async function setup(tools?: ToolPermissionConfig, configureTools?: NodeRuntimeO
     expect(status.state, JSON.stringify(status.error)).toBe('completed');
     const page = await node.storage.getFullContentMessagePage(conversationId, { limit: 32, maxBytes: 128 * 1024 });
     if (page.reset) throw new Error('Unexpected reset');
-    return page.items.flatMap(message => message.parts).filter(part => part.type === 'tool-result');
+    return page.items.filter(message => message.turnId === `turn-${turn}`).flatMap(message => message.parts).filter(part => part.type === 'tool-result');
   };
   const command = JSON.stringify({
     command: process.execPath,
@@ -136,6 +139,66 @@ async function setup(tools?: ToolPermissionConfig, configureTools?: NodeRuntimeO
 }
 
 describe('CLI script execution', () => {
+  it('applies synced tool-only patches to an existing paired conversation without clearing host denials', async () => {
+    const { storage, run, command, search, start } = await setup({ blocklist: ['terminal.execute'] });
+    const owner = new SQLiteAgentStorage({ filename: ':memory:' });
+    onTestFinished(() => {
+      owner.close();
+    });
+    const initial = await storage.getConversationEventPage(conversationId, { direction: 'forward', limit: 32 });
+    await owner.insertEventsIfAbsent(initial.items);
+    const incoming = mainConversationSyncStorage(storage);
+    const outgoing = mainConversationSyncStorage(owner);
+    const select = async (eventId: string, disabledTools: string[]) => {
+      await owner.appendLocalEvent({
+        kind: 'metadataPatch',
+        conversationId,
+        eventId,
+        originNodeId: 'owner',
+        timestamp: Date.now(),
+        patch: {
+          disabledTools,
+          instanceDelta: { modelConfig: { providerId: 'owner-only', modelId: 'private' } },
+          sourceChannel: { channelId: 'private', platform: 'chat', imUserId: 'owner' },
+        },
+      });
+      const page = await outgoing.getConversationEventPage(conversationId, { direction: 'forward', limit: 32 });
+      const event = page.items.find(item => item.eventId === eventId);
+      if (event?.kind !== 'metadataPatch') throw new Error('Expected a metadata patch');
+      expect(event.patch).toEqual({ disabledTools });
+      await incoming.insertEventsIfAbsent([event]);
+    };
+    const check = async (enabled: boolean) => {
+      const result = await run(`export default async ({tools}) => {
+        const names = (await tools.list()).map(tool => tool.name);
+        const [wiki, terminal] = await Promise.allSettled([
+          tools.call('knowledge.wikiSearch', { query: 'Fixture' }),
+          tools.call('terminal.execute', ${command})
+        ]);
+        return { visible: names.includes('knowledge.wikiSearch'), wiki: wiki.status,
+          terminalVisible: names.includes('terminal.execute'), terminal: terminal.status };
+      }`);
+      expect(result.find(row => row.toolCallId === 'script'), JSON.stringify(result)).toMatchObject({
+        isError: false,
+        payload: { visible: enabled, wiki: enabled ? 'fulfilled' : 'rejected', terminalVisible: false, terminal: 'rejected' },
+      });
+      expect(start).not.toHaveBeenCalled();
+    };
+    await check(true);
+    await select('disable', ['knowledge.wikiSearch']);
+    await check(false);
+    expect(search).toHaveBeenCalledOnce();
+    const instanceDelta = { agentFrameworkConfig: { disabledTools: ['knowledge.wikiSearch'], workflowInputs: { note: 'host-only' } } };
+    await storage.appendLocalEvent({
+      kind: 'metadataPatch', conversationId, eventId: 'legacy', originNodeId: 'cli', timestamp: Date.now(), patch: { instanceDelta },
+    });
+    await select('clear', []);
+    await check(true);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(await storage.getConversationMeta(conversationId)).toMatchObject({ disabledTools: [], instanceDelta });
+    expect(await storage.getConversationMeta(conversationId)).not.toHaveProperty('sourceChannel');
+  });
+
   it('names only the current conversation through a script child and protects a same-text manual title', async () => {
     const { storage, run, chat } = await setup();
     const current = await storage.getConversationMeta(conversationId);

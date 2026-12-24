@@ -26,6 +26,7 @@
 import type { JSONValue, LanguageModel, ModelMessage, ToolModelMessage } from 'ai';
 
 import type { AgentReasoningEffort } from '../agent/types.js';
+import { RUN_TOOL_SCRIPT_ID } from '../tools/toolScript/schema.js';
 import type { ILLMProvider } from '../types.js';
 import type { ProviderApiMode } from './providerRegistry.js';
 import {
@@ -38,7 +39,7 @@ import {
 } from './request.js';
 import { assertPortableLlmStreamPart, type PortableLlmStreamPart } from './response.js';
 import { toPortableGenerateResultParts } from './sdkGenerateResultTranslator.js';
-import { translateSdkFullStream } from './sdkStreamTranslator.js';
+import { SdkUndeclaredToolErrors, translateSdkFullStream } from './sdkStreamTranslator.js';
 
 export type FetchLLMChatRequest = PortableLlmRequest;
 export type * from './request.js';
@@ -176,7 +177,7 @@ export function createFetchLLMProvider(config: FetchLLMProviderConfig): ILLMProv
       const { maxOutputTokens, providerOptions, reasoningEffort, signal, temperature, topP } = resolveFetchLLMCallSettings(body, model.provider, config.compatibleChat);
       // `ai` is ESM-only. Keep it behind the async chat boundary so portable
       // CommonJS entry points and Jest can load without evaluating the SDK.
-      const { generateText, jsonSchema, Output, streamText } = await import('ai');
+      const { generateText, jsonSchema, NoSuchToolError, Output, streamText } = await import('ai');
       const output = body.output
         ? Output.object({
           schema: jsonSchema(body.output.schema),
@@ -195,6 +196,11 @@ export function createFetchLLMProvider(config: FetchLLMProviderConfig): ILLMProv
       const toolChoice = typeof body.toolChoice === 'object'
         ? { type: 'tool' as const, toolName: body.toolChoice.toolName }
         : body.toolChoice;
+      // Only the gateway is advertised. Core's per-turn acceptsCall and ToolGate
+      // still decide whether a direct call is available and authorized.
+      const undeclaredTools = body.tools?.length === 1 && body.tools[0].name === RUN_TOOL_SCRIPT_ID && (toolChoice === undefined || toolChoice === 'auto')
+        ? new SdkUndeclaredToolErrors(NoSuchToolError)
+        : undefined;
 
       if (body.stream !== false) {
         let streamingError: unknown;
@@ -220,6 +226,7 @@ export function createFetchLLMProvider(config: FetchLLMProviderConfig): ILLMProv
           for await (
             const portable of translateSdkFullStream(result.stream, {
               signal,
+              undeclaredTools,
               getStreamingError: () => streamingError,
             })
           ) {
@@ -258,7 +265,7 @@ export function createFetchLLMProvider(config: FetchLLMProviderConfig): ILLMProv
         output,
       });
       signal?.throwIfAborted();
-      const parts = toPortableGenerateResultParts(result, body.output !== undefined);
+      const parts = toPortableGenerateResultParts(result, body.output !== undefined, undeclaredTools);
       return (async function*(): AsyncGenerator<PortableLlmStreamPart, void, unknown> {
         for (const part of parts) {
           signal?.throwIfAborted();

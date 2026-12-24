@@ -323,6 +323,25 @@ describe('RemoteAgentExecutionCoordinator', () => {
     expect(injected.executeRemote).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['execute', 'retry', 'continue'] as const)('blocks remote %s when conversation metadata sync fails', async operation => {
+    const injected = ports({
+      syncConversation: vi.fn().mockRejectedValue(new Error('invalid canonical conversation event schema')),
+      continueRemote: vi.fn().mockResolvedValue({ runId: 'remote-continue' }),
+    });
+    const coordinator = new RemoteAgentExecutionCoordinator(injected);
+    const request = { target: { kind: 'remote', peerId: 'executor' } as const, provenance: provenance() };
+    const result = operation === 'execute'
+      ? coordinator.execute({ ...request, message: 'hello' })
+      : operation === 'retry'
+      ? coordinator.retry({ ...request, sourceTurnId: 'previous' })
+      : coordinator.continueConversation(request);
+    await expect(result).rejects.toMatchObject({ code: 'SYNC_FAILED' });
+    expect(injected.syncConversation).toHaveBeenCalledWith('executor', 'conversation-1', expect.anything());
+    expect(injected.executeRemote).not.toHaveBeenCalled();
+    expect(injected.retryRemote).not.toHaveBeenCalled();
+    expect(injected.continueRemote).not.toHaveBeenCalled();
+  });
+
   it('does not post-sync failed remote work and publishes a typed port failure', async () => {
     const injected = ports({ executeRemote: vi.fn().mockRejectedValue(new Error('secret upstream body')) });
     const coordinator = new RemoteAgentExecutionCoordinator(injected);

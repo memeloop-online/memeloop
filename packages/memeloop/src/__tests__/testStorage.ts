@@ -60,6 +60,7 @@ export function createTestStorage(
         originNodeId: previous?.originNodeId ?? event.originNodeId,
         originClock: Math.max(previous?.originClock ?? 0, event.lamportClock),
         definitionId: previous?.definitionId ?? '',
+        ...(previous?.disabledTools !== undefined && { disabledTools: previous.disabledTools }),
         instanceDelta: previous?.instanceDelta,
         executionPeerId: previous?.executionPeerId,
         ...(previous?.avatar === undefined ? {} : { avatar: previous.avatar }),
@@ -70,6 +71,14 @@ export function createTestStorage(
     }
     if (event.kind === 'metadataPatch') {
       const previous = state.conversations.get(event.conversationId);
+      // Match the hosts' per-field (Lamport, origin, event ID) order, even on relay replay.
+      const superseded = event.patch.disabledTools !== undefined && state.events.some(other => {
+        if (other.kind !== 'metadataPatch' || other.conversationId !== event.conversationId || other.patch.disabledTools === undefined) return false;
+        if (other.lamportClock !== event.lamportClock) return other.lamportClock > event.lamportClock;
+        if (other.originNodeId !== event.originNodeId) return other.originNodeId > event.originNodeId;
+        return other.eventId > event.eventId;
+      });
+      const disabledTools = event.patch.disabledTools === undefined || superseded ? previous?.disabledTools : [...event.patch.disabledTools];
       const sourceChannel = event.patch.sourceChannel === null
         ? undefined
         : event.patch.sourceChannel ?? previous?.sourceChannel;
@@ -83,6 +92,7 @@ export function createTestStorage(
         originNodeId: event.originNodeId,
         originClock: Math.max(previous?.originClock ?? 0, event.lamportClock),
         definitionId: event.patch.definitionId ?? previous?.definitionId ?? '',
+        ...(disabledTools !== undefined && { disabledTools }),
         instanceDelta: event.patch.instanceDelta ?? previous?.instanceDelta,
         executionPeerId: event.patch.executionPeerId ?? previous?.executionPeerId,
         isUserInitiated: event.patch.isUserInitiated ?? previous?.isUserInitiated ?? false,

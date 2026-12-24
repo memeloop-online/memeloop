@@ -1,6 +1,6 @@
 import { assertPortableLlmJsonValue } from './request.js';
 import { assertPortableLlmStreamPart, type PortableLlmStreamPart } from './response.js';
-import { toPortableToolErrorPart, toPortableToolResultOutput, unsupportedSdkPart } from './sdkStreamTranslator.js';
+import { type SdkUndeclaredToolErrors, toPortableToolErrorPart, toPortableToolResultOutput, unsupportedSdkPart } from './sdkStreamTranslator.js';
 
 interface SdkGenerateResult {
   reasoningText?: string;
@@ -26,6 +26,7 @@ interface SdkGenerateResult {
 export function toPortableGenerateResultParts(
   result: SdkGenerateResult,
   outputRequested: boolean,
+  undeclaredTools?: SdkUndeclaredToolErrors,
 ): PortableLlmStreamPart[] {
   assertSupportedCompleteResult(result);
   const parts: PortableLlmStreamPart[] = [];
@@ -41,6 +42,7 @@ export function toPortableGenerateResultParts(
   }
   for (const call of result.toolCalls) {
     assertPortableLlmJsonValue(call.input);
+    undeclaredTools?.remember(call);
     parts.push({
       type: 'tool-call',
       toolCallId: call.toolCallId,
@@ -53,6 +55,7 @@ export function toPortableGenerateResultParts(
     ? contentToolResults
     : result.toolResults ?? [];
   for (const toolResult of toolResults) {
+    if (undeclaredTools?.consume(toolResult)) continue;
     parts.push(toPortableCompleteToolResult(toolResult));
   }
   if (outputRequested) {
