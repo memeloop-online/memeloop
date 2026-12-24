@@ -87,12 +87,16 @@ describe('Agent device RPC contract', () => {
     }
     for (const disabledTools of [null, ['valid', 0], ['x'.repeat(513)]]) {
       const conversation = { ...meta, disabledTools };
-      expect(() => assertAgentDeviceRpcRequest(methods.runTurn, { ...request, conversation })).toThrow(AgentDeviceRpcProtocolError);
+      expect(() => {
+        assertAgentDeviceRpcRequest(methods.runTurn, { ...request, conversation });
+      }).toThrow(AgentDeviceRpcProtocolError);
       expect(() => parseAgentDeviceRpcResponse(methods.getConversationMeta, { meta: conversation })).toThrow(AgentDeviceRpcProtocolError);
       expect(() => parseAgentDeviceRpcResponse(methods.listConversations, { items: [conversation], hasMoreBefore: false, hasMoreAfter: false }))
         .toThrow(AgentDeviceRpcProtocolError);
     }
-    expect(() => assertAgentDeviceRpcRequest(methods.runTurn, { ...request, disabledTools: [] })).toThrow(AgentDeviceRpcProtocolError);
+    expect(() => {
+      assertAgentDeviceRpcRequest(methods.runTurn, { ...request, disabledTools: [] });
+    }).toThrow(AgentDeviceRpcProtocolError);
   });
 
   it('rejects page limits and invalid opaque cursors before transport', () => {

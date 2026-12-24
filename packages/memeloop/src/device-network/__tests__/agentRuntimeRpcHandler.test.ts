@@ -259,7 +259,10 @@ describe('conversation tool group inspection', () => {
     const getConversationToolGroups = vi.fn().mockResolvedValue(['updateConversationIdentity', 'wiki-read']);
     const store = storage({ getConversationMeta: vi.fn().mockResolvedValue({ ...metadata(), disabledTools: ['wiki-read', 'removed'] }) });
     const handler = createAgentRuntimeDeviceRpcHandler({
-      runtime: runtime({ getConversationToolGroups }), storage: store, scheduledTaskHandler: vi.fn(), authorize,
+      runtime: runtime({ getConversationToolGroups }),
+      storage: store,
+      scheduledTaskHandler: vi.fn(),
+      authorize,
     });
     const presentedGrant = grant({ mode: 'ids', ids: [method] }, {
       conversationScope: { mode: 'ids', ids: [CONVERSATION_ID] },
@@ -272,8 +275,12 @@ describe('conversation tool group inspection', () => {
     });
     await expect(client.getConversationToolGroups(parameters)).resolves.toStrictEqual({ groups: ['updateConversationIdentity', 'wiki-read'] });
     expect(authorize).toHaveBeenLastCalledWith({
-      remotePeerId: REMOTE_PEER_ID, method: 'memeloop.chat.getConversationToolGroups', permission: 'agent.read',
-      presentedGrant, conversationId: CONVERSATION_ID, definitionId: DEFINITION_ID,
+      remotePeerId: REMOTE_PEER_ID,
+      method: 'memeloop.chat.getConversationToolGroups',
+      permission: 'agent.read',
+      presentedGrant,
+      conversationId: CONVERSATION_ID,
+      definitionId: DEFINITION_ID,
     });
     expect(getConversationToolGroups).toHaveBeenCalledWith(CONVERSATION_ID);
     getConversationToolGroups.mockResolvedValue([]);
@@ -285,19 +292,24 @@ describe('conversation tool group inspection', () => {
     const getConversationToolGroups = vi.fn();
     const getConversationMeta = vi.fn().mockResolvedValue(metadata());
     const handler = createAgentRuntimeDeviceRpcHandler({
-      runtime: runtime({ getConversationToolGroups }), storage: storage({ getConversationMeta }), scheduledTaskHandler: vi.fn(), localNodeId: 'executor',
+      runtime: runtime({ getConversationToolGroups }),
+      storage: storage({ getConversationMeta }),
+      scheduledTaskHandler: vi.fn(),
+      localNodeId: 'executor',
     });
     for (const presentedGrant of [undefined, grant({ mode: 'none' }), grant({ mode: 'all' }, { conversationScope: { mode: 'none' } })]) {
       await expect(handler({ ...input, presentedGrant })).rejects.toThrow('rpc_permission_denied');
     }
     expect(getConversationMeta).not.toHaveBeenCalled();
     await expect(handler({ ...input, presentedGrant: grant({ mode: 'all' }, { definitionScope: { mode: 'none' } }) })).rejects.toThrow('rpc_permission_denied');
-    for (const meta of [
-      undefined,
-      { ...metadata(), conversationId: 'other' },
-      { ...metadata(), lifecycle: { state: 'trash', at: 1 } },
-      { ...metadata(), executionPeerId: 'other-executor' },
-    ]) {
+    for (
+      const meta of [
+        undefined,
+        { ...metadata(), conversationId: 'other' },
+        { ...metadata(), lifecycle: { state: 'trash', at: 1 } },
+        { ...metadata(), executionPeerId: 'other-executor' },
+      ]
+    ) {
       getConversationMeta.mockResolvedValueOnce(meta);
       await expect(handler({ ...input, presentedGrant: grant() })).rejects.toThrow('rpc_resource_not_found');
     }
@@ -309,20 +321,33 @@ describe('conversation tool group inspection', () => {
     const handler = createTrustedHandler({ runtime: runtime({ getConversationToolGroups }), storage: storage() });
     const sendRpc = vi.fn();
     const client = createAgentDeviceRpcClient({ peerId: 'executor', sendRpc });
-    for (const request of [
-      { conversationId: ' ' }, { conversationId: 'x\nx' }, { conversationId: 'x'.repeat(513) },
-      { ...parameters, definitionId: 'other' }, { ...parameters, disabledTools: [] },
-    ]) {
+    for (
+      const request of [
+        { conversationId: ' ' },
+        { conversationId: 'x\nx' },
+        { conversationId: 'x'.repeat(513) },
+        { ...parameters, definitionId: 'other' },
+        { ...parameters, disabledTools: [] },
+      ]
+    ) {
       await expect(client.getConversationToolGroups(request)).rejects.toThrow('invalid_agent_inspection_rpc');
       await expect(handler({ ...input, parameters: request })).rejects.toThrow('invalid_agent_inspection_rpc');
     }
     expect(sendRpc).not.toHaveBeenCalled();
     expect(getConversationToolGroups).not.toHaveBeenCalled();
     await expect(handler(input)).rejects.toThrow('invalid_agent_inspection_rpc');
-    for (const response of [
-      {}, { groups: 'wiki' }, { groups: ['wiki', 'wiki'] }, { groups: [' wiki'] }, { groups: ['x'.repeat(513)] },
-      { groups: [{ name: 'wiki', parameters: {} }] }, { groups: [], config: {} }, { groups: [], apiKey: 'private' },
-    ]) {
+    for (
+      const response of [
+        {},
+        { groups: 'wiki' },
+        { groups: ['wiki', 'wiki'] },
+        { groups: [' wiki'] },
+        { groups: ['x'.repeat(513)] },
+        { groups: [{ name: 'wiki', parameters: {} }] },
+        { groups: [], config: {} },
+        { groups: [], apiKey: 'private' },
+      ]
+    ) {
       sendRpc.mockResolvedValueOnce(response);
       await expect(client.getConversationToolGroups(parameters)).rejects.toThrow('invalid_agent_inspection_rpc');
     }

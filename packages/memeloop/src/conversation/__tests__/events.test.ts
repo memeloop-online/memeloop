@@ -42,7 +42,9 @@ describe('isConversationEvent', () => {
     }
     expect(normalizeCanonicalConversationEvent({ ...event, patch: { title: 'chat', disabledTools: undefined } }))
       .toEqual({ ...event, patch: { title: 'chat' } });
-    expect(() => assertCanonicalConversationEventDraft({ ...draft, patch: { disabledTools: undefined } })).toThrow();
+    expect(() => {
+      assertCanonicalConversationEventDraft({ ...draft, patch: { disabledTools: undefined } });
+    }).toThrow();
   });
 
   it('rejects malformed or oversized selections as a whole, including when other fields are valid', () => {
@@ -54,7 +56,9 @@ describe('isConversationEvent', () => {
     for (const disabledTools of invalid) {
       const candidate = { ...event, patch: { title: 'valid', disabledTools } };
       expect(isConversationEvent(candidate)).toBe(false);
-      expect(() => assertCanonicalConversationEvent(candidate)).toThrow(/invalid canonical conversation event/);
+      expect(() => {
+        assertCanonicalConversationEvent(candidate);
+      }).toThrow(/invalid canonical conversation event/);
     }
     const ids = Array.from({ length: 96 }, (_, i) => String(i).padEnd(508, 'x'));
     const last = 'y'.repeat(92);

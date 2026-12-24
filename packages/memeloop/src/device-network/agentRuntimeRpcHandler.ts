@@ -96,8 +96,9 @@ export interface AgentRuntimeRpcRetryTurnResult {
 }
 
 export interface AgentRuntimeDeviceRpcHandlerOptions {
-  runtime: Pick<MemeLoopRuntime, 'createAgent' | 'sendMessage' | 'continueConversation' | 'getRunStatus' | 'cancelRun'> &
-    Partial<Pick<MemeLoopRuntime, 'getConversationToolGroups'>>;
+  runtime:
+    & Pick<MemeLoopRuntime, 'createAgent' | 'sendMessage' | 'continueConversation' | 'getRunStatus' | 'cancelRun'>
+    & Partial<Pick<MemeLoopRuntime, 'getConversationToolGroups'>>;
   storage: AgentRuntimeRpcStorage;
   /** Existing durable edit store; fork publication must be atomic and idempotent. */
   conversationEditing?: ConversationEditingPort;
