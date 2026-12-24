@@ -126,7 +126,9 @@ describe.skipIf(process.platform === 'win32')('private daemon Unix socket', () =
     try {
       socket.write('pair\n');
       socket.end(invite);
-      await vi.waitFor(() => expect(network.acceptPairing).toHaveBeenCalledWith('session'));
+      await vi.waitFor(() => {
+        expect(network.acceptPairing).toHaveBeenCalledWith('session');
+      });
       expect(await getDaemonStatus()).toEqual(status);
       confirm();
       expect(await readBounded(socket, 6)).toBe('001234');
