@@ -157,7 +157,7 @@ export interface NodeConfig {
   mcpServers?: McpServerEntry[];
   /** IM 平台 Webhook（/im/webhook/<channelId>） */
   im?: { channels?: ImChannelYaml[] };
-  /** `remoteAgent` 等待远端流式输出的超时（毫秒），默认 30000 */
+  /** 可选的 remoteAgent 总等待时限（毫秒）。默认等待远端终态或调用方取消。 */
   remoteAgentStreamTimeoutMs?: number;
   /** Trusted local JavaScript plugins. Disabled unless enabled with exact directory paths. */
   plugins?: {

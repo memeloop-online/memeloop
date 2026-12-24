@@ -40,12 +40,14 @@ async function searchViaEndpoint(
   endpoint: string,
   query: string,
   numberResults: number,
+  signal?: AbortSignal,
 ): Promise<SearchResult[]> {
   const url = new URL(endpoint);
   url.searchParams.set('q', query);
   url.searchParams.set('limit', String(numberResults));
 
   const { response, text } = await fetchBoundedText(url.toString(), {
+    signal,
     headers: { Accept: 'application/json' },
   }, {
     maximumBytes: SEARCH_RESPONSE_MAXIMUM_BYTES,
@@ -72,12 +74,13 @@ async function searchViaEndpoint(
 async function searchViaDuckDuckGo(
   query: string,
   numberResults: number,
+  signal?: AbortSignal,
 ): Promise<SearchResult[]> {
   // Fallback: use DuckDuckGo HTML (no official API, returns basic HTML)
   try {
     const { text: html } = await fetchBoundedText(
       `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
-      {},
+      { signal },
       {
         maximumBytes: SEARCH_RESPONSE_MAXIMUM_BYTES,
         timeoutMs: SEARCH_TIMEOUT_MS,
@@ -117,6 +120,7 @@ async function searchViaDuckDuckGo(
 
     return results;
   } catch {
+    signal?.throwIfAborted();
     return [];
   }
 }
@@ -134,7 +138,9 @@ function formatResults(results: SearchResult[]): string {
 
 export async function webSearchImpl(
   arguments_: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<{ result: string } | { error: string }> {
+  signal?.throwIfAborted();
   const parsed = webSearchConfigSchema.safeParse(arguments_);
   if (!parsed.success) {
     return { error: `invalid_webSearch_args: ${parsed.error.message}` };
@@ -147,14 +153,15 @@ export async function webSearchImpl(
     let results: SearchResult[];
 
     if (endpoint) {
-      results = await searchViaEndpoint(endpoint, query, numResults);
+      results = await searchViaEndpoint(endpoint, query, numResults, signal);
     } else {
-      results = await searchViaDuckDuckGo(query, numResults);
+      results = await searchViaDuckDuckGo(query, numResults, signal);
     }
 
     const formatted = formatResults(results);
     return { result: `Web search results for: "${query}"\n\n${formatted}` };
   } catch (error) {
+    signal?.throwIfAborted();
     const message = error instanceof Error ? error.message : String(error);
     return { error: `Web search failed: ${message}` };
   }

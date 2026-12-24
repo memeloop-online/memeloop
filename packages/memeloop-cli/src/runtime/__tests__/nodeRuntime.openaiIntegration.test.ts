@@ -25,6 +25,12 @@ import { createNodeRuntime } from '../nodeRuntime.js';
 import { ToolRegistry } from '../toolRegistry.js';
 
 const INTEGRATION_TEST_TIMEOUT_MS = 30_000;
+// Exercise the real model gateway, audit store and tool loop without starting
+// unrelated process-workload controllers for every mock HTTP endpoint.
+const modelHost = {
+  workloadExecution: { enabled: false },
+  workerGateway: { enabled: false },
+};
 const configuredModel = {
   defaultModelConfig: { providerId: 'oai', modelId: 'test-model' },
   models: [{ modelId: 'test-model', wireModelId: 'test-model', apiMode: 'chat-completions' as const }],
@@ -77,6 +83,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     const model = await startMockOpenAI([{ response: 'first reply' }, { response: 'second reply' }]);
     const identity = await createDeviceIdentity('cli', 'execution host');
     const host = await createNodeRuntime({
+      ...modelHost,
       config: { providers: [configuredProvider(model.baseUrl)], defaultModelConfig: configuredModel.defaultModelConfig },
       dataDir,
       localNodeId: identity.peerId,
@@ -102,7 +109,9 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
       await server.start();
       for (const platform of ['desktop', 'mobile'] as const) {
         const clientId = await createDeviceIdentity(platform, platform);
-        const storage = new SQLiteAgentStorage({ filename: path.join(dataDir, `${platform}.sqlite`) });
+        // Each client is used once. Keep replicas isolated without two additional
+        // on-disk schema migrations competing with the host's execution lease.
+        const storage = new SQLiteAgentStorage({ filename: ':memory:' });
         const Network = platform === 'mobile' ? BrowserNetwork : Libp2pDeviceNetworkService;
         const client = new Network({ identity: clientId, syncStorage: storage, enableMdns: false, listen: { addresses: [] } });
         const sync = () => client.syncWithDevice(identity.peerId, { conversationIds: [conversationId] });
@@ -156,8 +165,10 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-oai-'));
     dirs.push(dataDir);
     const mock = await startMockOpenAI([{ response: 'mock says hello', stream: true }]);
+    let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
     try {
-      const { runtime, storage } = await createNodeRuntime({
+      node = await createNodeRuntime({
+        ...modelHost,
         config: {
           providers: [{
             ...configuredProvider(mock.baseUrl),
@@ -166,6 +177,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         },
         dataDir,
       });
+      const { runtime, storage } = node;
       const { conversationId } = await runtime.createAgent({
         definitionId: 'memeloop:general-assistant',
       });
@@ -216,6 +228,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         JSON.stringify(msgs),
       ).toBe(true);
     } finally {
+      await node?.stop();
       await mock.stop();
     }
   }, INTEGRATION_TEST_TIMEOUT_MS);
@@ -227,8 +240,10 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
       { response: '<tool_use name="e2eEcho">{"text":"openai-mock"}</tool_use>', stream: true },
       { response: 'final line after tool execution', stream: true },
     ]);
+    let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
     try {
-      const { runtime, storage } = await createNodeRuntime({
+      node = await createNodeRuntime({
+        ...modelHost,
         config: {
           providers: [{
             ...configuredProvider(mock.baseUrl),
@@ -249,6 +264,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         },
       });
 
+      const { runtime, storage } = node;
       const { conversationId } = await runtime.createAgent({
         definitionId: 'memeloop:general-assistant',
       });
@@ -290,6 +306,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         ),
       ).toBe(true);
     } finally {
+      await node?.stop();
       await mock.stop();
     }
   }, INTEGRATION_TEST_TIMEOUT_MS);
@@ -315,7 +332,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
       const ownerId = await createDeviceIdentity('cli', 'owner');
       const executorId = await createDeviceIdentity('cli', 'executor');
       if (mode === 'paired') {
-        owner = await createNodeRuntime({ config: { providers }, dataDir: fs.mkdtempSync(path.join(dataDir, 'owner-')), localNodeId: ownerId.peerId });
+        owner = await createNodeRuntime({ ...modelHost, config: { providers }, dataDir: fs.mkdtempSync(path.join(dataDir, 'owner-')), localNodeId: ownerId.peerId });
         const registry = owner.context.modelProviderRegistry!;
         server = new Libp2pDeviceNetworkService({
           identity: ownerId,
@@ -355,6 +372,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         await client.acceptPairing(session.sessionId);
       }
       node = await createNodeRuntime({
+        ...modelHost,
         localNodeId: executorId.peerId,
         resolvePeerModelRoute: client ? resolvePeerModelRoute.bind(undefined, client) : undefined,
         config: {
@@ -469,9 +487,11 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
     try {
       node = await createNodeRuntime({
+        ...modelHost,
         config: { providers: [configuredProvider(mock.baseUrl)], defaultModelConfig: configuredModel.defaultModelConfig },
         dataDir,
       });
+      if (!node.context.llmProvider) throw new Error('missing gateway provider');
       const stream = await node.context.llmProvider.chat({
         providerId: 'oai',
         logicalModelId: 'test-model',
@@ -500,8 +520,10 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-tools-'));
     dirs.push(dataDir);
     const mock = await startMockOpenAI([{ response: 'ok' }]);
+    let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
     try {
-      const { toolRegistry } = await createNodeRuntime({
+      node = await createNodeRuntime({
+        ...modelHost,
         config: {
           providers: [{
             ...configuredProvider(mock.baseUrl),
@@ -510,12 +532,13 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         },
         dataDir,
       });
-      const tools = toolRegistry.listTools();
+      const tools = node.toolRegistry.listTools();
       expect(tools).toContain('file.read');
       expect(tools).toContain('git');
       expect(tools).toContain('webFetch');
       expect(tools).toContain('summary');
     } finally {
+      await node?.stop();
       await mock.stop();
     }
   });
@@ -564,12 +587,17 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         yield { type: 'finish' as const, finishReason: 'stop' };
       },
     };
-    const { runtime, providerRegistry } = await createNodeRuntime({
+    const node = await createNodeRuntime({
       storage,
       llmProvider,
       toolRegistry: new ToolRegistry(),
     });
-    expect(runtime).toBeDefined();
-    expect(providerRegistry).toBeDefined();
+    try {
+      expect(node.runtime).toBeDefined();
+      expect(node.providerRegistry).toBeDefined();
+    } finally {
+      await node.stop();
+      storage.close();
+    }
   });
 });

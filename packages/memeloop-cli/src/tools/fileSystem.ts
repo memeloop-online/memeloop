@@ -128,7 +128,7 @@ export function registerFileTools(
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_SEARCH_ID,
-      (arguments_: Record<string, unknown>) => searchImpl(arguments_, root),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => searchImpl(arguments_, root, invocation?.signal),
       fileToolSchemas[FILE_SEARCH_ID],
       'read',
     ));
@@ -277,16 +277,19 @@ async function collectDirectoryEntries(
 async function searchImpl(
   arguments_: Record<string, unknown>,
   root: string,
+  signal?: AbortSignal,
 ): Promise<unknown> {
+  signal?.throwIfAborted();
   const pattern = arguments_.pattern as string | undefined;
   if (!pattern || typeof pattern !== 'string') {
     return { error: "Missing 'pattern'. Example: { pattern: 'function', path?: '.' }" };
   }
   try {
     const full = resolvePath((arguments_.path as string) ?? '.', root);
-    const lines = await searchFiles(root, full, pattern, arguments_);
+    const lines = await searchFiles(root, full, pattern, arguments_, signal);
     return { pattern, path: full, matches: lines, count: lines.length };
   } catch (error) {
+    signal?.throwIfAborted();
     return { error: String(error), hint: 'Ensure ripgrep (rg) is installed and in PATH.' };
   }
 }

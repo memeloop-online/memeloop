@@ -39,7 +39,7 @@ describe('model catalog store', () => {
       fetch: async () => new Response(JSON.stringify(payload), { status: 200, headers: { etag: '"v1"' } }),
     });
     expect(first.source).toBe('remote');
-    expect(fs.statSync(cachePath).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(fs.statSync(cachePath).mode & 0o777).toBe(0o600);
 
     const second = await resolveModelCatalog({
       cachePath,

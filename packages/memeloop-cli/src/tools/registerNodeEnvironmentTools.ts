@@ -35,7 +35,7 @@ export interface RegisterNodeEnvironmentToolsOptions {
   /** When set with `terminalManager`, terminal output is persisted under `terminal:<sessionId>`. */
   storage?: FullAgentStorage;
   /** For `terminal.start` interactive mode (host UI / IM bridge). */
-  terminalAskQuestion?: (question: string) => Promise<string>;
+  terminalAskQuestion?: (question: string, signal?: AbortSignal) => Promise<string>;
 }
 
 export function registerNodeEnvironmentTools(

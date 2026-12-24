@@ -190,7 +190,9 @@ function requestCapability(capability, input) {
     return Promise.reject(new Error('worker capability request exceeds its bound'));
   }
   return new Promise(function (resolve, reject) {
-    var timer = setTimeout(function () {
+    // A child turn may stream or wait for input. The parent enforces the
+    // RuntimeClass wall clock and cancellation; only storage RPCs time out here.
+    var timer = capability === 'runAgent' ? undefined : setTimeout(function () {
       pendingCapabilities.delete(requestId);
       reject(new Error('worker capability request timed out'));
     }, CAPABILITY_TIMEOUT_MS);

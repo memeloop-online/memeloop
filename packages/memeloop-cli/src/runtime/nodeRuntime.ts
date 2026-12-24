@@ -1081,7 +1081,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     waitForTerminalSession: options.agentToolLoop?.waitForTerminalSession ??
       (terminalManager
         ? (sessionId) =>
-          new Promise((resolve) => {
+          new Promise((resolve, reject) => {
             const finish = (info: import('../terminal/types.js').TerminalSessionInfo) => {
               resolve({
                 exitCode: info.exitCode,
@@ -1089,7 +1089,11 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
               });
             };
             const current = terminalManager.get(sessionId);
-            if (current && current.status !== 'running') {
+            if (!current) {
+              reject(new Error(`Terminal session not found: ${sessionId}`));
+              return;
+            }
+            if (current.status !== 'running') {
               finish(current);
               return;
             }
@@ -1303,10 +1307,10 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   const runLocalAgent = createAgentToolLoopRunner(context);
 
   const embedBuiltin = options.builtinToolContext ?? {};
+  // Leave the total wait unset unless the host explicitly limits remote turns.
   const streamTimeout = options.remoteAgentStreamTimeoutMs ??
     embedBuiltin.remoteAgentStreamTimeoutMs ??
-    config.remoteAgentStreamTimeoutMs ??
-    30_000;
+    config.remoteAgentStreamTimeoutMs;
 
   const builtinToolContext: BuiltinToolContext = {
     ...context,

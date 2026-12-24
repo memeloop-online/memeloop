@@ -25,6 +25,10 @@ function createFakeAgentInstanceClient(): AgentInstanceClient {
     id: 'test-agent-1',
     name: 'Test Agent',
     agentDefId: 'test-def',
+    created: new Date(0),
+    closed: false,
+    volatile: false,
+    preview: false,
     status: { state: 'idle' },
   };
 

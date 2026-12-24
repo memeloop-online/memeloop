@@ -38,7 +38,7 @@ export interface RegisterTerminalToolsOptions {
   /** Message `originNodeId` and `DetailRef.nodeId` */
   nodeId?: string;
   /** Used when `terminal.start` runs with `mode: interactive`. */
-  askQuestion?: (question: string) => Promise<string>;
+  askQuestion?: (question: string, signal?: AbortSignal) => Promise<string>;
   /**
    * JSON-RPC WS：推送 `memeloop.terminal.output.delta`（`MEMELOOP_TERMINAL_OUTPUT_NOTIFICATION`，内部按 1s 节流合并）。
    * 与 `storage` 同时存在时，输出既落库也推送。
@@ -130,7 +130,7 @@ export function registerTerminalTools(
   try {
     cleanups.push(registry.registerOwnedTool(
       EXECUTE_ID,
-      (arguments_: Record<string, unknown>) => executeImpl(arguments_, sessionManager, options),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => executeImpl(arguments_, sessionManager, options, invocation?.signal),
       terminalExecuteSchema,
       'execute',
     ));
@@ -148,7 +148,7 @@ export function registerTerminalTools(
     ));
     cleanups.push(registry.registerOwnedTool(
       FOLLOW_ID,
-      (arguments_: Record<string, unknown>) => followImpl(arguments_, sessionManager),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => followImpl(arguments_, sessionManager, invocation?.signal),
       terminalFollowSchema,
       'read',
     ));
@@ -160,7 +160,7 @@ export function registerTerminalTools(
     ));
     cleanups.push(registry.registerOwnedTool(
       START_ID,
-      (arguments_: Record<string, unknown>) => runTerminalStart(arguments_, sessionManager, options),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => runTerminalStart(arguments_, sessionManager, options, invocation?.signal),
       terminalStartSchema,
       'execute',
     ));
@@ -190,7 +190,9 @@ export async function runTerminalStart(
   arguments_: Record<string, unknown>,
   manager: ITerminalSessionManager,
   options?: RegisterTerminalToolsOptions,
+  signal?: AbortSignal,
 ): Promise<unknown> {
+  signal?.throwIfAborted();
   const cwd = arguments_.cwd as string | undefined;
   const modeRaw = (arguments_.mode as string) ?? 'background';
   const mode = modeRaw === 'await' ||
@@ -242,6 +244,7 @@ export async function runTerminalStart(
     cwd,
     env,
     mode,
+    signal: mode === 'await' ? signal : undefined,
     parentConversationId,
     label,
     promptPatterns,
@@ -392,8 +395,10 @@ async function executeImpl(
   arguments_: Record<string, unknown>,
   manager: ITerminalSessionManager,
   options?: RegisterTerminalToolsOptions,
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  const timeoutMs = (arguments_.timeoutMs as number) ?? 60_000;
+  signal?.throwIfAborted();
+  const timeoutMs = (arguments_.timeoutMs as number) ?? (arguments_.waitMode === 'until-timeout' ? 60_000 : 0);
   const cwd = arguments_.cwd as string | undefined;
   const waitMode = arguments_.waitMode === 'until-exit' ||
       arguments_.waitMode === 'until-timeout' ||
@@ -420,8 +425,9 @@ async function executeImpl(
     args: cmdArguments,
     cwd,
     env,
+    signal: waitMode === 'until-timeout' ? signal : undefined,
     promptPatterns: [{ name: 'generic', regex: /[?%]\s*$|>\s*$|:\s*$/m }],
-    idleTimeoutMs: Math.min(15_000, timeoutMs),
+    idleTimeoutMs: timeoutMs > 0 ? Math.min(15_000, timeoutMs) : 15_000,
   });
 
   let persistQueue: Promise<void> = Promise.resolve();
@@ -485,9 +491,12 @@ async function executeImpl(
   try {
     const follow = await manager.follow(sessionId, {
       fromSeq: 1,
-      untilExit: waitMode === 'until-exit',
+      // Returning on the first output chunk would treat normal progress as a timeout.
+      untilExit: true,
       maxWaitMs,
+      signal,
     });
+    signal?.throwIfAborted();
     await persistQueue;
     const timedOut = waitMode === 'until-timeout' && !follow.done;
     if (timedOut) await manager.cancel(sessionId);
@@ -513,7 +522,10 @@ async function executeImpl(
       ...structuredPayload(follow.exitCode, timedOut, stdout, stderr),
     };
   } catch (error) {
-    await persistQueue;
+    if (signal?.aborted) {
+      await manager.cancel(sessionId);
+      signal.throwIfAborted();
+    }
     throw error;
   } finally {
     await persistQueue;
@@ -554,7 +566,9 @@ async function respondImpl(
 async function followImpl(
   arguments_: Record<string, unknown>,
   manager: ITerminalSessionManager,
+  signal?: AbortSignal,
 ): Promise<unknown> {
+  signal?.throwIfAborted();
   const sessionId = arguments_.sessionId as string | undefined;
   if (!sessionId || typeof sessionId !== 'string') {
     return {
@@ -565,8 +579,9 @@ async function followImpl(
   const untilExit = arguments_.untilExit === true;
   const maxWaitMs = typeof arguments_.maxWaitMs === 'number' ? arguments_.maxWaitMs : 30_000;
   try {
-    return await manager.follow(sessionId, { fromSeq, untilExit, maxWaitMs });
+    return await manager.follow(sessionId, { fromSeq, untilExit, maxWaitMs, signal });
   } catch (error) {
+    signal?.throwIfAborted();
     return { error: String(error) };
   }
 }
@@ -675,7 +690,7 @@ export const terminalExecuteSchema = {
       additionalProperties: { type: 'string' },
       description: 'Environment variable overrides merged with the current process environment.',
     },
-    timeoutMs: { type: 'number', description: 'Max wait in ms (default 60000)' },
+    timeoutMs: { type: 'number', description: 'Optional command timeout in ms. Without a limit, wait for exit or cancellation; explicit until-timeout defaults to 60000.' },
     waitMode: { type: 'string', enum: ['until-exit', 'until-timeout', 'detached'] },
     maxWaitMs: { type: 'number', description: '0 means no proactive timeout' },
     stream: { type: 'boolean', description: 'Include chunks array in response' },

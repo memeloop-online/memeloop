@@ -62,7 +62,12 @@ describe('unconfigured provider runtime', () => {
 
   it('does not override an explicitly configured provider', () => {
     expect(resolveUnconfiguredDaemonModelRuntime({
-      providers: [{ name: 'openai', models: {} }],
+      providers: [{
+        providerId: 'openai',
+        providerType: 'openai-compatible',
+        baseUrl: 'https://example.test/v1',
+        models: [{ modelId: 'test', wireModelId: 'test', apiMode: 'chat-completions' }],
+      }],
     })).toBeUndefined();
   });
 
@@ -82,6 +87,7 @@ describe('unconfigured provider runtime', () => {
     try {
       expect(runtime.modelEndpointRegistrar).toBeUndefined();
       expect(runtime.modelGateway).toBeUndefined();
+      if (!runtime.context.llmProvider) throw new Error('missing fallback provider');
       const iterator = runtime.context.llmProvider.chat(request(runtime.context.llmProvider.name)) as AsyncIterable<unknown>;
       await expect(iterator[Symbol.asyncIterator]().next()).rejects.toThrow(
         UNCONFIGURED_PROVIDER_ERROR,

@@ -263,7 +263,7 @@ describe('createProcessLoopRuntimeDriver (Phase 4.2)', () => {
         if (key === 'phase') persisted();
       },
       loadCheckpoint: (conversationId, key, options) => firstBackingStore.loadCheckpoint(conversationId, key, options),
-      loadCheckpointRecord: (conversationId, key, options) => firstBackingStore.loadCheckpointRecord?.(conversationId, key, options),
+      loadCheckpointRecord: async (conversationId, key, options) => firstBackingStore.loadCheckpointRecord?.(conversationId, key, options),
     };
     const firstSource = [
       'export default async function s(ctx) {',
@@ -405,9 +405,9 @@ describe('createProcessLoopRuntimeDriver (Phase 4.2)', () => {
       async saveCheckpoint() {
         writes += 1;
       },
-      async loadCheckpoint() {
+      async loadCheckpoint<T>() {
         reads += 1;
-        return 'x'.repeat(512 * 1024 + 1);
+        return 'x'.repeat(512 * 1024 + 1) as T;
       },
     };
     for (
@@ -635,6 +635,33 @@ describe('createProcessLoopRuntimeDriver (Phase 4.2)', () => {
     expect(outcome.phase).toBe('Failed');
     expect(outcome.error?.code).toBe('TIMEOUT');
   }, 15_000);
+
+  it.each(['timeout', 'cancel'] as const)('aborts an in-flight profile agent on worker %s', async reason => {
+    const source = 'export default async function s(ctx) { await ctx.runAgent({ profileId: "code", prompt: "build", conversationId: "child" }); }';
+    let started!: (signal: AbortSignal) => void;
+    const active = new Promise<AbortSignal>(resolve => {
+      started = resolve;
+    });
+    const driver = makeDriver({
+      runtimeClasses: { 'test-process': { ...FAST_CLASS['test-process'], timeLimitMs: reason === 'timeout' ? 1500 : 10_000 } },
+      killGraceMs: 100,
+      async runChildAgent({ signal }) {
+        if (!signal) throw new Error('worker did not provide a cancellation signal');
+        started(signal);
+        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      },
+    });
+    const handle = await driver.start(request(`w-child-${reason}`, { scriptReference: digestOf(source), runtimeClass: 'test-process' }, source));
+    const signal = await Promise.race([active, handle.wait().then(outcome => {
+      throw new Error(`Worker exited before starting child: ${JSON.stringify(outcome)}`);
+    })]);
+    expect(signal.aborted).toBe(false);
+    if (reason === 'cancel') await handle.cancel();
+    const outcome = await handle.wait();
+    expect(signal.aborted).toBe(true);
+    if (reason === 'timeout') expect(outcome.error?.code).toBe('TIMEOUT');
+    else expect(outcome.phase).toBe('Cancelled');
+  });
 
   it('cancel() terminates the child and reports Cancelled', async () => {
     const source = 'export default async function* s() { await new Promise(() => {}); }';

@@ -328,8 +328,10 @@ class StdioLanguageServerClient {
 function spawnLanguageServer(
   server: LanguageServerSpec,
   workspaceRoot: string,
+  signal?: AbortSignal,
 ): ChildProcessWithoutNullStreams {
   return spawn(server.command, server.arguments_, {
+    signal,
     cwd: workspaceRoot,
     shell: false,
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -348,8 +350,10 @@ function spawnLanguageServer(
 /** Execute one real LSP request. Exported for protocol-level tests. */
 export async function executeLanguageServerRequest(
   request: ExecuteLanguageServerRequest,
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  const child = spawnLanguageServer(request.server, request.workspaceRoot);
+  signal?.throwIfAborted();
+  const child = spawnLanguageServer(request.server, request.workspaceRoot, signal);
   const client = new StdioLanguageServerClient(child, request.timeoutMs);
   const fileUri = pathToFileURL(request.filePath).toString();
   const workspaceUri = pathToFileURL(request.workspaceRoot).toString();
@@ -420,7 +424,9 @@ export async function executeLanguageServerRequest(
 
 export async function lspImpl(
   arguments_: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<{ result: string } | { error: string }> {
+  signal?.throwIfAborted();
   const parsed = lspConfigSchema.safeParse(arguments_);
   if (!parsed.success) {
     return { error: `invalid_lsp_args: ${parsed.error.message}` };
@@ -468,9 +474,11 @@ export async function lspImpl(
       ...(symbolName ? { symbolName } : {}),
       includeDeclaration,
       timeoutMs,
-    });
+    }, signal);
+    signal?.throwIfAborted();
     return { result: boundedResult(result) };
   } catch (error) {
+    signal?.throwIfAborted();
     const message = error instanceof Error ? error.message : String(error);
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
       return {

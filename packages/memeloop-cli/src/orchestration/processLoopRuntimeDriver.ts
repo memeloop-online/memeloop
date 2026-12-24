@@ -482,10 +482,12 @@ export function createProcessLoopRuntimeDriver(options: ProcessLoopRuntimeDriver
         signal: childAbortController.signal,
         ...(typeof input.runId === 'string' ? { runId: input.runId } : {}),
       });
+      childAbortController.signal.throwIfAborted();
       const steps: unknown[] = [];
       let text = '';
       if (result && typeof (result as AsyncIterable<unknown>)[Symbol.asyncIterator] === 'function') {
         for await (const step of result as AsyncIterable<unknown>) {
+          childAbortController.signal.throwIfAborted();
           steps.push(step);
           text += stepText(step);
           if (jsonBytes({ steps, text }) > MAX_CAPABILITY_RESPONSE_BYTES) {
@@ -688,13 +690,18 @@ export function createProcessLoopRuntimeDriver(options: ProcessLoopRuntimeDriver
     });
 
     const timeoutTimer = setTimeout(() => {
+      if (cancelRequested) return;
       timedOut = true;
+      childAbortController.abort(new Error('worker time limit exceeded'));
       escalate('SIGTERM');
     }, timeLimitMs);
     timeoutTimer.unref?.();
 
     const waitPromise = (async (): Promise<LoopRunOutcome> => {
       const { code, signal } = await exitPromise;
+      // A crash or early completion must not leave an in-flight child turn
+      // consuming the parent's model budget.
+      childAbortController.abort();
       clearTimeout(timeoutTimer);
       if (killTimer) clearTimeout(killTimer);
 
@@ -739,7 +746,7 @@ export function createProcessLoopRuntimeDriver(options: ProcessLoopRuntimeDriver
     return {
       wait: () => waitPromise,
       async cancel() {
-        if (cancelRequested) return;
+        if (childAbortController.signal.aborted) return;
         cancelRequested = true;
         childAbortController.abort();
         escalate('SIGTERM');

@@ -21,7 +21,7 @@ export function registerCoreNodeTools(registry: OwnedToolRegistry): () => void {
   try {
     cleanups.push(registry.registerOwnedTool(
       bashTool.id,
-      (arguments_: Record<string, unknown>) => bashTool.execute(bashSchema.parse(arguments_)),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => bashTool.execute(bashSchema.parse(arguments_), invocation?.signal),
       bashSchema,
       'execute',
     ));
@@ -45,7 +45,7 @@ export function registerCoreNodeTools(registry: OwnedToolRegistry): () => void {
     ));
     cleanups.push(registry.registerOwnedTool(
       GREP_TOOL_ID,
-      (arguments_: Record<string, unknown>) => grepImpl(arguments_),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => grepImpl(arguments_, invocation?.signal),
       grepConfigSchema,
       'read',
     ));
@@ -57,13 +57,13 @@ export function registerCoreNodeTools(registry: OwnedToolRegistry): () => void {
     ));
     cleanups.push(registry.registerOwnedTool(
       WEB_SEARCH_TOOL_ID,
-      (arguments_: Record<string, unknown>) => webSearchImpl(arguments_),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => webSearchImpl(arguments_, invocation?.signal),
       webSearchConfigSchema,
       'read',
     ));
     cleanups.push(registry.registerOwnedTool(
       LSP_TOOL_ID,
-      (arguments_: Record<string, unknown>) => lspImpl(arguments_),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => lspImpl(arguments_, invocation?.signal),
       lspConfigSchema,
       'read',
     ));

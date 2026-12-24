@@ -46,7 +46,7 @@ describe('CLI device identity storage', () => {
     expect(onDisk.privateKeyRawSeedBase64Url).toBeUndefined();
     expect(onDisk.privateKeyRef).toMatch(/^keyring:device-/);
     expect([...secretStore.values.values()]).toEqual([created.privateKeyRawSeedBase64Url]);
-    expect(fs.statSync(identityPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(fs.statSync(identityPath).mode & 0o777).toBe(0o600);
 
     await expect(
       loadOrCreateDeviceIdentity(identityPath, 'ignored-name', { secretStore }),
@@ -92,7 +92,7 @@ describe('CLI device identity storage', () => {
     expect(fs.readFileSync(identityPath, 'utf8')).toContain(
       created.privateKeyRawSeedBase64Url,
     );
-    expect(fs.statSync(identityPath).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(fs.statSync(identityPath).mode & 0o777).toBe(0o600);
   });
 
   it('fails closed instead of rotating an identity whose keyring entry is unavailable', async () => {
