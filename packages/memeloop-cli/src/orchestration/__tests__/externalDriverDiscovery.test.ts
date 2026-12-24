@@ -31,8 +31,10 @@ fs.copyFileSync(fixtureSourcePath, fixturePath);
 // Production intentionally rejects group/world-writable driver bundles. Git
 // cannot preserve those permission bits, so a checkout created under umask
 // 0002 would otherwise make this positive fixture invalid by accident.
-fs.chmodSync(fixturePath, 0o600);
+// Windows maps the writable flag to all three POSIX write bits.
+fs.chmodSync(fixturePath, process.platform === 'win32' ? 0o400 : 0o600);
 afterAll(() => {
+  if (process.platform === 'win32') fs.chmodSync(fixturePath, 0o600);
   fs.rmSync(fixtureDirectory, { recursive: true, force: true });
 });
 const fixturePackageDigest = `sha256:${createHash('sha256').update(fs.readFileSync(fixturePath)).digest('hex')}`;
@@ -52,6 +54,17 @@ function mkLLMProvider() {
 
 function writeManifest(directory: string, name: string, manifest: unknown): void {
   fs.writeFileSync(path.join(directory, name), JSON.stringify(manifest));
+}
+
+function linkFixture(target: string, link: string): void {
+  try {
+    fs.symlinkSync(target, link);
+  } catch (error) {
+    if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    // A directory junction is a real lstat().isSymbolicLink() without SeCreateSymbolicLinkPrivilege.
+    fs.symlinkSync(fixtureDirectory, link, 'junction');
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+  }
 }
 
 async function waitFor<T>(read: () => Promise<T>, accept: (value: T) => boolean): Promise<T> {
@@ -243,7 +256,7 @@ describe('discoverExternalDrivers (plan 24.62 item 3)', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-drivers-unsafe-'));
     try {
       const unsafePath = path.join(directory, 'unsafe-module.mjs');
-      if (kind === 'symlink') fs.symlinkSync(fixturePath, unsafePath);
+      if (kind === 'symlink') linkFixture(fixturePath, unsafePath);
       else if (kind === 'nonregular') fs.mkdirSync(unsafePath);
       else {
         const handle = fs.openSync(unsafePath, 'w');
@@ -270,7 +283,7 @@ describe('discoverExternalDrivers (plan 24.62 item 3)', () => {
         if (kind === 'symlink') {
           const target = path.join(directory, 'manifest-target');
           writeManifest(directory, 'manifest-target', validManifest(fixturePath));
-          fs.symlinkSync(target, manifestPath);
+          linkFixture(target, manifestPath);
         } else if (kind === 'nonregular') {
           fs.mkdirSync(manifestPath);
         } else if (kind === 'oversize') {

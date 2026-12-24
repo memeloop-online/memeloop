@@ -20,7 +20,9 @@ export const GREP_TOOL_ID = 'grep';
 
 export async function grepImpl(
   arguments_: Record<string, unknown>,
+  signal?: AbortSignal,
 ): Promise<{ result: string } | { error: string }> {
+  signal?.throwIfAborted();
   const parsed = grepConfigSchema.safeParse(arguments_);
   if (!parsed.success) {
     return { error: `Invalid args: ${parsed.error.message}` };
@@ -30,7 +32,8 @@ export async function grepImpl(
 
   try {
     // Try rg (ripgrep) first, fall back to grep
-    const useRg = await isCommandAvailable('rg');
+    const useRg = await isCommandAvailable('rg', signal);
+    signal?.throwIfAborted();
 
     const cmdArguments: string[] = [];
 
@@ -55,6 +58,7 @@ export async function grepImpl(
 
     const cmd = useRg ? 'rg' : 'grep';
     const { stdout } = await execFileAsync(cmd, cmdArguments, {
+      signal,
       maxBuffer: 10 * 1024 * 1024,
       timeout: 30000,
     });
@@ -71,6 +75,7 @@ export async function grepImpl(
 
     return { result };
   } catch (error: unknown) {
+    signal?.throwIfAborted();
     const ex = error as { code?: string; stderr?: string; message?: string };
     if (ex.code === 'ENOENT') {
       return { error: 'Neither rg nor grep is available. Install ripgrep (recommended) or grep.' };
@@ -86,9 +91,9 @@ export async function grepImpl(
   }
 }
 
-async function isCommandAvailable(cmd: string): Promise<boolean> {
+async function isCommandAvailable(cmd: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    await execFileAsync('which', [cmd]);
+    await execFileAsync('which', [cmd], { signal });
     return true;
   } catch {
     return false;

@@ -17,6 +17,14 @@ export interface MemeLoopParticipantActionContext {
   signal: AbortSignal;
 }
 
+/** The displayed row, never the source participant's inbox anchor. */
+export interface MemeLoopMessageCopyRequest extends MemeLoopParticipantActionContext {
+  action: 'copy-conversation-link' | 'copy-message-link' | 'copy-message' | 'copy-name';
+  messageId: string;
+  /** Visible participant name for copy-name. For copy-message only, read by both IDs when absent. */
+  text?: string;
+}
+
 export interface MemeLoopParticipantLabels {
   user: string;
   agent: string;
@@ -24,6 +32,10 @@ export interface MemeLoopParticipantLabels {
   avatarActions: (name: string) => string;
   uploadAvatar: string;
   generateAvatar: string;
+  copyConversationLink?: string;
+  copyMessageLink?: string;
+  copyMessage?: string;
+  copyName?: string;
 }
 
 export const defaultParticipantLabels: MemeLoopParticipantLabels = {
@@ -33,6 +45,10 @@ export const defaultParticipantLabels: MemeLoopParticipantLabels = {
   avatarActions: (name) => 'Change avatar for ' + name,
   uploadAvatar: 'Upload avatar',
   generateAvatar: 'Generate avatar',
+  copyConversationLink: 'Copy deep link to current conversation',
+  copyMessageLink: 'Copy deep link to this message',
+  copyMessage: 'Copy this message',
+  copyName: 'Copy name',
 };
 
 /** Callbacks own routing, picking/generation and persistence; refresh this value after a successful change.
@@ -47,7 +63,11 @@ export interface MemeLoopParticipants {
   observeConversation?: (conversationId: string) => () => void;
   byMessageId?: Readonly<Record<string, MemeLoopParticipant | readonly MemeLoopParticipant[]>>;
   labels?: Partial<MemeLoopParticipantLabels>;
+  /** A shared navigation handler may not have a destination for every sender. */
+  canOpen?: (participant: MemeLoopParticipant) => boolean;
   onOpen?: (participant: MemeLoopParticipant, context: MemeLoopParticipantActionContext) => void | Promise<void>;
+  /** The host owns link formatting, full-text reads and clipboard access. */
+  onCopyMessageAction?: (request: MemeLoopMessageCopyRequest) => void | Promise<void>;
   uploadAvatar?: (participant: MemeLoopParticipant, context: MemeLoopParticipantActionContext) => void | Promise<void>;
   generateAvatar?: (participant: MemeLoopParticipant, context: MemeLoopParticipantActionContext) => void | Promise<void>;
 }

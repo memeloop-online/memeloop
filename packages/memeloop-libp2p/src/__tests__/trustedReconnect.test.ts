@@ -1,8 +1,83 @@
-import type { Libp2p, Stream } from '@libp2p/interface';
+import type { Connection, Libp2p, Stream } from '@libp2p/interface';
 import { peerIdFromString } from '@libp2p/peer-id';
+import { type Multiaddr, multiaddr } from '@multiformats/multiaddr';
 import { expect, it, vi } from 'vitest';
 import { createBrowserLibp2p } from '../browserLibp2pFactory.js';
+import { dialPeerRoutes } from '../network/dialPeerRoutes.js';
 import { createDeviceIdentity, type Libp2pNodeFactoryOptions, PortableLibp2pDeviceNetworkService } from '../portableLibp2pDeviceNetworkService.js';
+
+async function routes() {
+  const target = peerIdFromString((await createDeviceIdentity('desktop', 'target')).peerId);
+  const helper = await createDeviceIdentity('cli', 'helper');
+  const relay = await createDeviceIdentity('cli', 'directory relay');
+  const trusted = new Map([[helper.peerId, { ...helper, trustMode: 'local-pairing' as const }]]);
+  const connection = (prefix: string) => ({
+    status: 'open',
+    remotePeer: target,
+    remoteAddr: multiaddr(`${prefix}/p2p/${target.toString()}`),
+    newStream: vi.fn(async () => ({}) as Stream),
+  });
+  const direct = connection('/ip4/127.0.0.1/tcp/43210/ws');
+  const paired = connection(`/p2p/${helper.peerId}/p2p-circuit`);
+  const cloud = connection(`/p2p/${relay.peerId}/p2p-circuit`);
+  const connected = [cloud];
+  const dial = vi.fn(async (_addresses: Multiaddr[]) => direct);
+  const node = { getConnections: () => connected, peerStore: { get: async () => ({ addresses: [] }) }, dial } as unknown as Libp2p;
+  const open = (addresses = [cloud, paired, direct]) => dialPeerRoutes(node, target, '/memeloop/rpc/2.0.0', addresses.map(c => c.remoteAddr.toString()), trusted);
+  return { open, connected, dial, direct, paired, cloud };
+}
+
+it('backs off only failed upgrades on a live fallback and retries a new direct route immediately', async () => {
+  const { open, dial, direct, paired, cloud } = await routes();
+  dial.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+  await open();
+  await open();
+  expect(dial.mock.calls.map(([addresses]) => addresses.map(String))).toEqual([[String(direct.remoteAddr)], [String(paired.remoteAddr)]]);
+  expect(cloud.newStream).toHaveBeenCalledTimes(2);
+  direct.remoteAddr = multiaddr(`/ip4/127.0.0.1/tcp/43211/ws/p2p/${direct.remotePeer.toString()}`);
+  await open();
+  expect(direct.newStream).toHaveBeenCalledOnce();
+});
+
+it('reuses the best live circuit and falls back if opening its stream fails', async () => {
+  const { open, connected, dial, paired, cloud } = await routes();
+  connected.push(paired);
+  await open([]);
+  expect(paired.newStream).toHaveBeenCalledOnce();
+  expect(cloud.newStream).not.toHaveBeenCalled();
+  paired.newStream.mockRejectedValueOnce(new Error('closing'));
+  await open([]);
+  expect(cloud.newStream).toHaveBeenCalledOnce();
+  expect(dial).not.toHaveBeenCalled();
+});
+
+it('retries higher routes after the cooldown without extending it on every read', async () => {
+  const { open, dial, direct, cloud } = await routes();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    dial.mockRejectedValueOnce(new Error('offline'));
+    await open([direct]);
+    vi.setSystemTime(Date.now() + 20_000);
+    await open([direct]);
+    expect(dial).toHaveBeenCalledOnce();
+    expect(cloud.newStream).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(Date.now() + 10_001);
+    await open([direct]);
+    expect(direct.newStream).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not create a stream on a different tier returned by a concurrent PeerId dial', async () => {
+  const { open, dial, direct, paired, cloud } = await routes();
+  dial.mockResolvedValueOnce(cloud).mockResolvedValueOnce(direct);
+  await open();
+  expect(dial).toHaveBeenCalledTimes(2);
+  expect(direct.newStream).toHaveBeenCalledOnce();
+  expect(paired.newStream).not.toHaveBeenCalled();
+  expect(cloud.newStream).not.toHaveBeenCalled();
+});
 
 it('permits paired browser WS routes, stops on cancellation and releases permission on unpair', async () => {
   const local = await createDeviceIdentity('mobile', 'phone');
@@ -24,7 +99,7 @@ it('permits paired browser WS routes, stops on cancellation and releases permiss
   try {
     await service.start();
     const controller = new AbortController();
-    const dial = vi.spyOn(node, 'dialProtocol').mockImplementation(async (target, _protocol, dialOptions) => {
+    const dial = vi.spyOn(node, 'dial').mockImplementation(async (target, dialOptions) => {
       expect(Array.isArray(target) && target.map(address => address.toString())).toEqual([ws]);
       expect(options.isExplicitDialAddress!(ws)).toBe(true);
       controller.abort(new Error('cancelled_route'));
@@ -94,7 +169,7 @@ it('restores trusted invite addresses into the real peer store before the first 
   }
 });
 
-it('retries retained identity-bound routes when real peer-store addresses expire despite being merged again', async () => {
+it('dials retained identity-bound routes even when real peer-store addresses expire despite being merged again', async () => {
   const local = await createDeviceIdentity('mobile', 'phone');
   const desktop = await createDeviceIdentity('desktop', 'desktop');
   const address = `/ip4/127.0.0.1/tcp/41001/ws/p2p/${desktop.peerId}`;
@@ -125,21 +200,19 @@ it('retries retained identity-bound routes when real peer-store addresses expire
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(Date.now() + 3_600_001);
     expect((await node!.peerStore.get(target)).addresses).toHaveLength(0);
-    const originalDial = node!.dialProtocol.bind(node);
     const stream = { close: vi.fn().mockResolvedValue(undefined) } as unknown as Stream;
-    const dial = vi.spyOn(node!, 'dialProtocol').mockImplementation((peer, protocol, options) => {
-      // Keep the first real dial: it must fail because merge does not refresh
-      // observed timestamps. Only the direct network attempt is substituted.
-      if (!Array.isArray(peer)) return originalDial(peer, protocol, options);
-      return Promise.resolve(stream);
+    const newStream = vi.fn(async () => stream);
+    const dial = vi.spyOn(node!, 'dial').mockImplementation(async peer => {
+      if (!Array.isArray(peer)) throw new Error('expected_retained_address');
+      return { remoteAddr: peer[0], remotePeer: target, newStream } as unknown as Connection;
     });
     const controller = new AbortController();
     const result = await service.openStream(desktop.peerId, '/memeloop/rpc/2.0.0', { signal: controller.signal });
-    expect(dial).toHaveBeenCalledTimes(2);
-    const fallback = dial.mock.calls[1];
-    expect(Array.isArray(fallback[0]) && fallback[0].map(item => item.toString())).toEqual([address]);
-    expect(fallback[1]).toBe('/memeloop/rpc/2.0.0');
-    expect(fallback[2]).toMatchObject({ signal: controller.signal, runOnLimitedConnection: true });
+    expect(dial).toHaveBeenCalledOnce();
+    const [routes, options] = dial.mock.calls[0];
+    expect(Array.isArray(routes) && routes.map(item => item.toString())).toEqual([address]);
+    expect(options).toMatchObject({ signal: controller.signal, force: true });
+    expect(newStream).toHaveBeenCalledWith('/memeloop/rpc/2.0.0', { signal: controller.signal, runOnLimitedConnection: true });
     await result.close();
     expect(stream.close).toHaveBeenCalledOnce();
   } finally {

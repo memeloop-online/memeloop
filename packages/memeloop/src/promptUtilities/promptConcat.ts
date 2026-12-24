@@ -1,5 +1,7 @@
 import type { PromptPreviewEntryProvenance, PromptPreviewPromptPathNode } from '../agent-management/types.js';
+import { MAX_PROMPT_PREVIEW_INLINE_BYTES, MAX_PROMPT_PREVIEW_INLINE_SOURCES } from '../agent-management/types.js';
 import type { ChatMessage } from '../conversation/index.js';
+import { canonicalJsonBytes } from '../encoding/canonicalJson.js';
 import type { PortableLlmToolDefinition } from '../llm/request.js';
 import { safeErrorMessageFromUnknown } from '../safeError.js';
 
@@ -64,16 +66,26 @@ export function findPromptById(
 
 export function flattenPrompts(
   prompts: PromptNode[],
-  onMessage?: (path: readonly PromptNode[]) => void,
+  onMessage?: (path: readonly PromptNode[], inline: readonly { node: PromptNode; depth: number }[], total: number) => void,
 ): PromptFlatModelMessage[] {
   const result: PromptFlatModelMessage[] = [];
+  const inline: { node: PromptNode; depth: number }[] = [];
+  let total = 0;
 
-  function processPrompt(prompt: PromptNode): string {
+  function processPrompt(prompt: PromptNode, depth = 0): string {
     let text = prompt.text ?? '';
     if (prompt.children) {
       for (const child of prompt.children) {
-        if (!child.role) {
-          text += processPrompt(child);
+        if (child.enabled !== false && !child.role) {
+          const start = total;
+          if (onMessage && total++ < MAX_PROMPT_PREVIEW_INLINE_SOURCES) inline.push({ node: child, depth: depth + 1 });
+          const content = processPrompt(child, depth + 1);
+          if (!content) {
+            // A container with only role-bearing descendants contributes no inline text.
+            total = start;
+            if (inline.length > start) inline.length = start;
+          }
+          text += content;
         }
       }
     }
@@ -84,13 +96,16 @@ export function flattenPrompts(
     for (const prompt of nodes) {
       if (prompt.enabled === false) continue;
 
-      const content = processPrompt(prompt);
-      if (content.trim() || prompt.role) {
-        result.push({
-          role: prompt.role ?? 'system',
-          content: content.trim(),
-        });
-        onMessage?.([...ancestors, prompt]);
+      // An inline child belongs to the nearest message. Its descendants may
+      // still introduce their own roles, so keep walking the tree.
+      if (ancestors.length === 0 || prompt.role) {
+        inline.length = 0;
+        total = 0;
+        const content = processPrompt(prompt).trim();
+        if (content || prompt.role) {
+          result.push({ role: prompt.role ?? 'system', content });
+          onMessage?.([...ancestors, prompt], inline, total);
+        }
       }
 
       if (prompt.children) {
@@ -130,15 +145,16 @@ export interface PromptConcatOptions {
   readAttachmentFile?: (path: string) => Promise<Uint8Array>;
 }
 
-export async function* promptConcatStream(
+/** Compile the template only. The execution path projects structured history separately. */
+export async function compilePromptTemplate(
   agentConfig: Pick<AgentPromptDescription, 'agentFrameworkConfig'>,
   messages: ChatMessage[],
   agentFrameworkContext: AgentFrameworkContext,
-  options?: PromptConcatOptions,
-): AsyncGenerator<PromptConcatStreamState, PromptConcatStreamState, unknown> {
+  compose?: (profile: PromptNode[], modelTools: readonly PortableLlmToolDefinition[]) => PromptNode[],
+): Promise<PromptConcatStreamState & { provenance: PromptPreviewEntryProvenance[] }> {
   const frameworkConfig = agentConfig.agentFrameworkConfig;
   const promptConfigs: PromptNode[] = frameworkConfig?.prompts ?? [];
-  const plugins: PromptPluginConfig[] = frameworkConfig?.plugins ?? [];
+  const plugins: PromptPluginConfig[] = frameworkConfig?.plugins.filter(plugin => plugin.enabled !== false) ?? [];
   const editablePaths = new Map<string, string[]>();
   const collectEditablePaths = (nodes: PromptNode[], parent: string[]) => {
     for (const node of nodes) {
@@ -151,10 +167,11 @@ export async function* promptConcatStream(
 
   const hooks = createAgentFrameworkHooks();
   const modelTools = new Map<string, PortableLlmToolDefinition>();
-  const pluginMap = resolvePromptPluginMap(agentFrameworkContext);
-  for (const plugin of plugins) {
-    const entry = pluginMap.get(plugin.toolId);
-    if (entry) entry(hooks);
+  if (plugins.length) {
+    const pluginMap = resolvePromptPluginMap(agentFrameworkContext);
+    for (const toolId of new Set(plugins.map(plugin => plugin.toolId))) {
+      pluginMap.get(toolId)?.(hooks);
+    }
   }
 
   // Run processPrompts hooks once per plugin so each handler sees its own toolConfig.
@@ -177,25 +194,61 @@ export async function* promptConcatStream(
     });
   }
 
-  const processed = processedContext.prompts;
+  const registeredTools = [...modelTools.values()];
+  const processed = compose ? compose(processedContext.prompts, registeredTools) : processedContext.prompts;
+  const sourceNode = (node: PromptNode): PromptPreviewPromptPathNode => {
+    const fieldPaths = Array.isArray(node.source) && node.source.every(part => typeof part === 'string')
+      ? node.source
+      : editablePaths.get(node.id);
+    return {
+      id: node.id,
+      ...(node.caption === undefined ? {} : { caption: node.caption }),
+      ...(fieldPaths === undefined ? {} : { fieldPaths: [...fieldPaths] }),
+    };
+  };
   const provenance: PromptPreviewEntryProvenance[] = [];
-  const flat = flattenPrompts(processed, path => {
+  const flat = flattenPrompts(processed, (path, inline, total) => {
+    const inlineSources: NonNullable<PromptPreviewEntryProvenance['inlineSources']> = [];
+    let bytes = 2; // JSON array brackets
+    for (const { node, depth } of inline) {
+      const source = { ...sourceNode(node), depth };
+      try {
+        bytes += canonicalJsonBytes(source, { maxBytes: MAX_PROMPT_PREVIEW_INLINE_BYTES }).byteLength + (inlineSources.length ? 1 : 0);
+      } catch {
+        // Optional audit metadata must never prevent a model call.
+        break;
+      }
+      if (bytes > MAX_PROMPT_PREVIEW_INLINE_BYTES) break;
+      inlineSources.push(source);
+    }
     provenance.push({
       source: 'prompt',
-      promptPath: path.map((node): PromptPreviewPromptPathNode => {
-        const fieldPaths = Array.isArray(node.source) && node.source.every(part => typeof part === 'string')
-          ? node.source
-          : editablePaths.get(node.id);
-        return {
-          id: node.id,
-          ...(node.caption === undefined ? {} : { caption: node.caption }),
-          ...(fieldPaths === undefined ? {} : { fieldPaths: [...fieldPaths] }),
-        };
-      }),
+      promptPath: path.map(sourceNode),
+      ...(inlineSources.length ? { inlineSources } : {}),
+      ...(total > inlineSources.length ? { omittedInlineSources: total - inlineSources.length } : {}),
     });
   });
 
-  // 如果最后一条消息是 user，把其内容追加到 prompts
+  return {
+    processedPrompts: processed,
+    flatPrompts: flat,
+    step: 'complete',
+    isComplete: true,
+    sourcePaths: collectPromptSourcePaths(processed),
+    modelTools: registeredTools,
+    provenance,
+  };
+}
+
+export async function* promptConcatStream(
+  agentConfig: Pick<AgentPromptDescription, 'agentFrameworkConfig'>,
+  messages: ChatMessage[],
+  agentFrameworkContext: AgentFrameworkContext,
+  options?: PromptConcatOptions,
+): AsyncGenerator<PromptConcatStreamState, PromptConcatStreamState, unknown> {
+  const state = await compilePromptTemplate(agentConfig, messages, agentFrameworkContext);
+  const { flatPrompts: flat, provenance } = state;
+  // Standalone callers expect the latest user input as well as the template.
   const last = messages[messages.length - 1];
   if (last && last.role === 'user') {
     const beforeInput = flat.length;
@@ -230,16 +283,6 @@ export async function* promptConcatStream(
       provenance.push({ source: 'conversation-message', messageId: last.messageId });
     }
   }
-
-  const state: PromptConcatStreamState = {
-    processedPrompts: processed,
-    flatPrompts: flat,
-    step: 'complete',
-    isComplete: true,
-    sourcePaths: collectPromptSourcePaths(processed),
-    modelTools: [...modelTools.values()],
-    provenance,
-  };
 
   yield state;
   return state;

@@ -171,7 +171,7 @@ export function createInProcessLoopRuntimeDriver(
           }
           const { resolveModelBindings, modelProviderRegistry: registry, defaultModelConfig: defaultModel, ...scriptContext } = context;
           const { modelProviderRegistry, defaultModelConfig } = resolveModelBindings
-            ? await resolveModelBindings()
+            ? await resolveModelBindings(conversationId)
             : { modelProviderRegistry: registry, defaultModelConfig: defaultModel };
           executionContext = {
             ...scriptContext,

@@ -140,7 +140,7 @@ describe('prepareModelRequest', () => {
       const index = prepared.request.messages.findIndex(message => message.content === GOAL_SYSTEM_PROMPT);
       expect(index).toBeGreaterThanOrEqual(0);
       expect(prepared.request.messages[index].role).toBe('system');
-      expect(prepared.provenance[index]).toMatchObject({ source: 'prompt', promptPath: [{ id: 'builtin:goal', caption: 'Goal' }] });
+      expect(prepared.provenance[index]).toMatchObject({ source: 'prompt', promptPath: [{ id: 'builtin:goal', caption: 'Goal', fieldPaths: [] }] });
       expect(prepared.request.messages.filter(message => message.role === 'user')).toEqual([{ role: 'user', content: 'Verify the deliverable' }]);
       expect(prepared.request.tools).toEqual([expect.objectContaining({ name: 'goal', inputSchema: expect.objectContaining({ required: ['action'] }) })]);
       const custom = await prepareAgentModelRequest(
@@ -469,7 +469,7 @@ describe('prepareModelRequest', () => {
           id: 'root',
           caption: 'Policy',
           children: [{ id: 'policy', caption: 'Instructions', role: 'system', text: 'policy' }],
-        }],
+        }, { id: 'example', role: 'user', text: 'example input' }],
         plugins: [{ id: 'dynamic-config', toolId: 'dynamic' }],
       },
     };
@@ -533,6 +533,7 @@ describe('prepareModelRequest', () => {
       'prompt',
       'prompt',
       'context-compaction-summary',
+      'prompt',
       'conversation-message',
       'conversation-message',
       'tool',
@@ -544,7 +545,9 @@ describe('prepareModelRequest', () => {
       { id: 'policy', caption: 'Instructions', fieldPaths: ['prompts', 'root', 'policy'] },
     ]);
     expect(exact!.provenance[1].promptPath?.at(-1)?.fieldPaths).toEqual(['plugins', 'dynamic-config']);
-    expect(exact!.provenance.slice(2, 7).map(item => item.messageId)).toEqual(history.map(item => item.messageId));
+    expect(exact!.request.messages[3]).toEqual({ role: 'user', content: 'example input' });
+    expect(exact!.provenance[3].promptPath?.at(-1)?.id).toBe('example');
+    expect(exact!.provenance.flatMap(item => item.messageId ?? [])).toEqual(history.map(item => item.messageId));
 
     const reconstructed: unknown[] = [];
     let page = await controller.getAuditPage({
@@ -580,7 +583,7 @@ describe('prepareModelRequest', () => {
     expect(pluginCalls).toBe(1);
   });
 
-  it('retains a configured user prompt when the historical attachment cannot be appended by prompt concat', async () => {
+  it('uses structured history once and leaves legacy attachment paths out of template compilation', async () => {
     const readAttachmentFile = vi.fn(async () => {
       throw new Error('file unavailable');
     });
@@ -612,8 +615,15 @@ describe('prepareModelRequest', () => {
       metadata: { file: { path: 'unavailable-image' } },
     };
     const messages = await buildLlmMessages(context, definition, [history]);
-    expect(readAttachmentFile).toHaveBeenCalledOnce();
+    expect(readAttachmentFile).not.toHaveBeenCalled();
     expect(messages.map(message => message.content)).toEqual(['configured instruction', 'historical question']);
+    const legacy = { ...definition, systemPrompt: 'legacy', agentFrameworkConfig: undefined };
+    expect(await buildLlmMessages(context, legacy, [history])).toEqual([
+      { role: 'system', content: 'legacy' },
+      { role: 'user', content: 'historical question' },
+    ]);
+    const cleared = { ...legacy, agentFrameworkConfig: { prompts: [], plugins: [] } };
+    expect(await buildLlmMessages(context, cleared, [history])).toEqual([{ role: 'user', content: 'historical question' }]);
   });
 
   it('projects a compaction summary as explicit continuity memory, not an assistant reply', async () => {

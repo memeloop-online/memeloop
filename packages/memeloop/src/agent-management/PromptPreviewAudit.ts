@@ -16,6 +16,8 @@ import {
   MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES,
   MAX_PROMPT_PREVIEW_AUDIT_PAGE_ENTRIES,
   MAX_PROMPT_PREVIEW_GENERATED_RESULT_BYTES,
+  MAX_PROMPT_PREVIEW_INLINE_BYTES,
+  MAX_PROMPT_PREVIEW_INLINE_SOURCES,
   MIN_PROMPT_PREVIEW_AUDIT_DETAIL_CHUNK_BYTES,
   MIN_PROMPT_PREVIEW_AUDIT_PAGE_BYTES,
 } from './types.js';
@@ -269,6 +271,8 @@ function assertEntrySummary(value: unknown): asserts value is PromptPreviewAudit
     'preview',
     'canonicalBytes',
     'promptPath',
+    'inlineSources',
+    'omittedInlineSources',
     'messageId',
   ]);
   const item = value;
@@ -290,15 +294,31 @@ function assertEntrySummary(value: unknown): asserts value is PromptPreviewAudit
   if (item.messageId !== undefined) assertBoundedText(item.messageId, MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES);
   if (item.promptPath !== undefined) {
     if (!Array.isArray(item.promptPath)) throw new Error();
-    for (const node of item.promptPath) {
-      assertRecordKeys(node, ['id', 'caption', 'fieldPaths']);
-      assertBoundedText(node.id, MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES);
-      if (node.caption !== undefined) assertBoundedText(node.caption, MAX_PROMPT_PREVIEW_AUDIT_ENTRY_PREVIEW_CODE_UNITS, true);
-      if (node.fieldPaths !== undefined) {
-        if (!Array.isArray(node.fieldPaths)) throw new Error();
-        for (const part of node.fieldPaths) assertBoundedText(part, MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES);
-      }
+    for (const node of item.promptPath) assertPathNode(node);
+  }
+  if (item.inlineSources !== undefined || item.omittedInlineSources !== undefined) {
+    if (item.source !== 'prompt' || !Array.isArray(item.promptPath) || !item.promptPath.length) throw new Error();
+    if (item.omittedInlineSources !== undefined) assertPositiveBound(item.omittedInlineSources, Number.MAX_SAFE_INTEGER);
+    if (item.inlineSources === undefined) return;
+    if (!Array.isArray(item.inlineSources)) throw new Error();
+    assertPositiveBound(item.inlineSources.length, MAX_PROMPT_PREVIEW_INLINE_SOURCES);
+    strictCanonicalSize(item.inlineSources, MAX_PROMPT_PREVIEW_INLINE_BYTES);
+    let depth = 0;
+    for (const node of item.inlineSources) {
+      assertPathNode(node, true);
+      assertPositiveBound(node.depth, depth + 1);
+      depth = node.depth;
     }
+  }
+}
+
+function assertPathNode(node: unknown, inline = false): asserts node is Record<string, unknown> {
+  assertRecordKeys(node, inline ? ['id', 'caption', 'fieldPaths', 'depth'] : ['id', 'caption', 'fieldPaths']);
+  assertBoundedText(node.id, MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES);
+  if (node.caption !== undefined) assertBoundedText(node.caption, MAX_PROMPT_PREVIEW_AUDIT_ENTRY_PREVIEW_CODE_UNITS, true);
+  if (node.fieldPaths !== undefined) {
+    if (!Array.isArray(node.fieldPaths)) throw new Error();
+    for (const part of node.fieldPaths) assertBoundedText(part, MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES);
   }
 }
 
@@ -326,7 +346,7 @@ function assertPageBounds(limit: unknown, maxBytes: unknown): void {
   assertPositiveBound(maxBytes, MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES, MIN_PROMPT_PREVIEW_AUDIT_PAGE_BYTES);
 }
 
-function assertPositiveBound(value: unknown, maximum: number, minimum = 1): void {
+function assertPositiveBound(value: unknown, maximum: number, minimum = 1): asserts value is number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum || value > maximum) {
     throw new Error();
   }

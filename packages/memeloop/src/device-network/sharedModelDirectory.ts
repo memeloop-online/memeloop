@@ -2,8 +2,8 @@ import { type AgentModelConfig, assertAgentModelConfig } from '../agent/types.js
 import { resolveAgentModelRoute, type ResolvedAgentModelRoute } from '../llm/prepareModelRequest.js';
 import type { ProviderAccountConfig } from '../llm/providerAccount.js';
 import { ProviderRegistry } from '../llm/providerRegistry.js';
-import { createDeviceModelProvider, listDeviceModelAccounts } from './deviceModel.js';
-import { publicModelAccounts } from './deviceModelWire.js';
+import { createDeviceModelProvider, listDeviceModelAccounts, requestConversationModel } from './deviceModel.js';
+import { isConversationModelProviderId, publicModelAccounts } from './deviceModelWire.js';
 import type { Device, DeviceNetworkService } from './types.js';
 
 export interface SharedModelAccount extends ProviderAccountConfig {
@@ -112,10 +112,22 @@ export async function listExecutionModelAccounts(
 export async function resolvePeerModelRoute(
   network: ModelNetwork,
   selection: AgentModelConfig,
+  conversationId?: string,
 ): Promise<ResolvedAgentModelRoute | undefined> {
   assertAgentModelConfig(selection);
   const { ownerPeerId, providerId, modelId } = selection;
   if (ownerPeerId === undefined || ownerPeerId === (await network.getLocalDevice()).peerId) return undefined;
+  if (isConversationModelProviderId(providerId)) {
+    if (!conversationId) throw new Error('conversation_model_scope_required');
+    const model = await requestConversationModel(network, ownerPeerId, { conversationId, providerId, modelId });
+    const registry = new ProviderRegistry();
+    registry.register({ kind: 'host', ownerId: ownerPeerId }, createDeviceModelProvider(network, ownerPeerId, providerId), { models: [model] });
+    const bindRun: NonNullable<ResolvedAgentModelRoute['bindRun']> = run => {
+      if (run.requestPeerId !== ownerPeerId || run.conversationId !== conversationId) throw new Error('conversation_model_requester_mismatch');
+      return createDeviceModelProvider(network, ownerPeerId, providerId, { conversationId, runId: run.runId });
+    };
+    return Object.freeze({ ...resolveAgentModelRoute(registry, selection), remote: true, bindRun });
+  }
   const accounts = await listDeviceModelAccounts(network, ownerPeerId);
   const matches = accounts.filter(account => account.providerId === providerId && isSharedAccount(account));
   if (matches.length !== 1) throw new Error('peer_model_account_unavailable');

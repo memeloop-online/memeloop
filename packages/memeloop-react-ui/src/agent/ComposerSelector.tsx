@@ -11,6 +11,13 @@ export type ComposerSelectorProps<Option> =
     'inputValue' | 'onClose' | 'onInputChange' | 'renderOption' | 'slotProps'
   >;
 
+// MUI anchors the portal to a single narrow column. Let Popper position a wider list.
+const compactPopperSx = {
+  minWidth: 'min(15rem, 94vw)',
+  maxWidth: '94vw',
+  '& .MuiAutocomplete-option': { overflowWrap: 'anywhere', whiteSpace: 'normal' },
+};
+
 /** The default combobox and the picker share filtering, identity, availability and persistence. */
 export function ComposerSelector<Option>(options: ComposerSelectorProps<Option>) {
   const mode = useContext(RingLayoutContext);
@@ -44,9 +51,19 @@ export function ComposerSelector<Option>(options: ComposerSelectorProps<Option>)
   }
   const labels = { ...defaultComposerSelectorLabels, ...overrides };
   const filter = props.filterOptions ?? createFilterOptions<Option>();
+  const popper = props.slotProps?.popper;
   const field = (
     <Autocomplete<Option, false, boolean>
       {...props}
+      slotProps={mode?.layout.compact
+        ? {
+          ...props.slotProps,
+          popper: state => {
+            const slot = typeof popper === 'function' ? popper(state) : popper;
+            return { ...slot, sx: [compactPopperSx, slot?.sx ?? []].flat() };
+          },
+        }
+        : props.slotProps}
       onOpen={mode ? undefined : props.onOpen}
       filterOptions={mode ? (items, state) => filter(items, state).slice(0, 80) : filter}
       size='small'

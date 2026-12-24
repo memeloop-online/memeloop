@@ -12,6 +12,7 @@ import { assertPendingAgentUserMessageWithinLimits, normalizeAgentUserMessageFor
 import type { AgentStopData } from '../hooks/types.js';
 import type { AgentLoopInput, AgentLoopStep } from '../types.js';
 import type { AgentToolLoopIterationGenerator, AgentToolLoopState, AgentToolLoopTurnStartResult } from './contracts.js';
+import { scopedTools } from './conversationTools.js';
 import { loadAgentExecutionModelContext } from './executionModelContext.js';
 import { streamLlm } from './llmStream.js';
 import { appendLocalMessageEvent, requireLocalNodeId } from './localMessageEvent.js';
@@ -343,7 +344,7 @@ export async function startAgentToolLoopTurn(
   if (!definition) throw new Error(`agent definition '${initialDefinitionId}' was not found`);
   state.definitionId = initialDefinitionId;
   state.definition = definition;
-  state.modelRoute = input.modelRoute ?? await resolveExecutionModelRoute(context, definition);
+  state.modelRoute = input.modelRoute ?? await resolveExecutionModelRoute(context, definition, input.conversationId);
 
   const now = Date.now();
   const persistedUserMessage = input.persistedUserMessage;
@@ -660,6 +661,7 @@ export async function* runAgentToolLoopIteration(
   let assistantMessage: ChatMessage;
   let durableAssistantPersisted = false;
   try {
+    context.onModelRequest?.({ conversationId: input.conversationId, request: prepared.request, provenance: prepared.provenance });
     for await (const chunk of streamLlm(prepared.route.provider, prepared.request)) {
       input.signal?.throwIfAborted();
       if (input.runId ? context.runCancellation?.has(input.runId) === true : false) {
@@ -729,7 +731,6 @@ export async function* runAgentToolLoopIteration(
   const calls = normalizePendingToolCalls(
     nativeCalls.length > 0 ? nativeCalls : parsedTextCalls,
   );
-  const normalizedNativeCalls = nativeCalls.length > 0 ? calls : [];
   const parallel = nativeCalls.length > 0 ? nativeCalls.length > 1 : textToolCalls.parallel;
   input.signal?.throwIfAborted();
   try {
@@ -801,6 +802,27 @@ export async function* runAgentToolLoopIteration(
     return { action: 'stop', reason: 'error' };
   }
 
+  // Response plugins can execute tools themselves. Gate the canonical batch
+  // before either dispatcher sees it, and never ask twice on registry fallback.
+  if (calls.length && !enableToolLoop) {
+    markAgentToolLoopStop(state, 'completed');
+    return { action: 'stop', reason: 'completed' };
+  }
+  const allowedCalls = calls.length
+    ? yield* gateToolCallsWithPreToolUse(
+      context,
+      options,
+      state.definitionId ?? definition.id,
+      input.conversationId,
+      assistantTurnId,
+      input.runId ?? assistantTurnId,
+      `${input.runId ?? assistantTurnId}:${iteration}`,
+      calls,
+      input.signal,
+    )
+    : [];
+  if (calls.length && !allowedCalls.length) return { action: 'continue' };
+  const extensions = scopedTools(context, input.conversationId);
   if (hasPlugins && frameworkConfig) {
     const { hooks } = await createHooksWithPlugins(
       frameworkConfig as { plugins: Array<{ toolId: string }> },
@@ -822,7 +844,7 @@ export async function* runAgentToolLoopIteration(
     } = {
       agentFrameworkContext: hookContext,
       response: { status: 'done', content: assistantText },
-      toolCalls: calls,
+      toolCalls: allowedCalls.filter(call => !extensions?.has(call.toolId) && call.toolId !== RUN_TOOL_SCRIPT_ID),
       isParallel: parallel,
       agentFrameworkConfig: frameworkConfig as {
         plugins?: import('../../tools/types.js').FrameworkPluginToolConfig[];
@@ -846,7 +868,7 @@ export async function* runAgentToolLoopIteration(
     const yieldTarget = responseCompletePayload.actions?.yieldNextRoundTo ?? postProcess.yieldNextRoundTo;
 
     if (yieldTarget === 'human') {
-      const notExecuted = normalizedNativeCalls.filter(call => !toolCallHandledInAgentMessages(hookContext.agent.messages, assistantText, call));
+      const notExecuted = allowedCalls.filter(call => nativeCalls.length > 0 && !toolCallHandledInAgentMessages(hookContext.agent.messages, assistantText, call));
       for (const [index, call] of notExecuted.entries()) {
         input.signal?.throwIfAborted();
         const result = 'Not executed: the agent yielded for human input. Request this action again after human input if it is still needed.';
@@ -884,15 +906,10 @@ export async function* runAgentToolLoopIteration(
 
   if (calls.length === 0) {
     markAgentToolLoopStop(state, 'completed');
-    return { action: 'stop', reason: 'completed' };
+    return { action: 'stop', reason: 'completed', finalMessageId: assistantMessageId };
   }
 
-  if (!enableToolLoop) {
-    markAgentToolLoopStop(state, 'completed');
-    return { action: 'stop', reason: 'completed' };
-  }
-
-  const pending = calls.filter(
+  const pending = allowedCalls.filter(
     (call) => !toolCallHandledInAgentMessages(hookContext.agent.messages, assistantText, call),
   );
 
@@ -904,25 +921,8 @@ export async function* runAgentToolLoopIteration(
     return { action: 'stop', reason: 'completed' };
   }
 
-  if (!fallbackRegistry && hasPlugins && pending.some(call => call.toolId !== RUN_TOOL_SCRIPT_ID)) {
+  if (!fallbackRegistry && hasPlugins && pending.some(call => call.toolId !== RUN_TOOL_SCRIPT_ID && !extensions?.has(call.toolId))) {
     if (nativeCalls.length > 0) throw new Error('Tool plugins did not complete all requested tool calls');
-    return { action: 'continue' };
-  }
-
-  if (!state.definitionId) throw new Error('Agent loop definitionId was not initialized');
-  const allowedCalls = yield* gateToolCallsWithPreToolUse(
-    context,
-    options,
-    state.definitionId,
-    input.conversationId,
-    assistantTurnId,
-    input.runId ?? assistantTurnId,
-    `${input.runId ?? assistantTurnId}:${iteration}`,
-    pending,
-    input.signal,
-  );
-
-  if (allowedCalls.length === 0) {
     return { action: 'continue' };
   }
 
@@ -939,7 +939,7 @@ export async function* runAgentToolLoopIteration(
     conversationId: input.conversationId,
     turnId: assistantTurnId,
     messageIdentity: `${input.runId ?? assistantTurnId}:${iteration}`,
-    calls: allowedCalls,
+    calls: pending,
     parallel,
     recentToolCalls: state.recentToolCalls,
     signal: input.signal,
@@ -1024,7 +1024,8 @@ export async function stopAgentToolLoopTurn(
   state: AgentToolLoopState,
   reason?: AgentStopData['reason'],
 ): Promise<void> {
-  if (reason) markAgentToolLoopStop(state, reason);
+  // A workflow review can still be stopped after the model finished its reply.
+  if (reason && !state.agentStopped) state.stopReason = reason;
   const hooks = context.hooks;
   if (
     state.agentStarted &&

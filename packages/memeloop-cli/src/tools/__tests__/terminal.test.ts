@@ -8,10 +8,11 @@ vi.mock('../../terminal/sessionStorage', () => ({
   }),
 }));
 
+import { TerminalSessionManager } from '../../terminal/sessionManager.js';
 import { registerTerminalTools } from '../terminal.js';
 
 class FakeRegistry {
-  tools = new Map<string, (args: Record<string, unknown>) => Promise<unknown>>();
+  tools = new Map<string, (args: Record<string, unknown>, invocation?: { signal: AbortSignal }) => Promise<unknown>>();
   registerTool(id: string, fn: (args: Record<string, unknown>) => Promise<unknown>): void {
     this.tools.set(id, fn);
   }
@@ -74,6 +75,42 @@ describe('terminal tools', () => {
     );
     expect(manager.follow).toHaveBeenCalled();
     expect(res.stdout).toContain('ok');
+  });
+
+  it('waits past progress output until the real command exits', async () => {
+    const local = new FakeRegistry();
+    const sessions = new TerminalSessionManager();
+    const follow = vi.spyOn(sessions, 'follow');
+    registerTerminalTools(local as any, sessions);
+    const result = await local.tools.get('terminal.execute')!({
+      command: process.execPath,
+      args: ['-e', 'console.log("progress"); setTimeout(() => console.log("finished"), 500)'],
+    });
+    expect(follow).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ untilExit: true, maxWaitMs: 0 }));
+    expect(result).toMatchObject({ done: true, timedOut: false, exitCode: 0, stdout: expect.stringMatching(/progress\s+finished/) });
+  });
+
+  it.each([
+    [{ timeoutMs: 125 }, 125, true],
+    [{ waitMode: 'until-timeout' }, 60_000, true],
+    [{ waitMode: 'until-exit', maxWaitMs: 25 }, 25, false],
+  ] as const)('respects explicit limits %j', async (options, maxWaitMs, kill) => {
+    manager.follow.mockResolvedValueOnce({ done: false, chunks: [], exitCode: null, status: 'running' });
+    await registry.tools.get('terminal.execute')!({ command: 'node', ...options });
+    expect(manager.follow).toHaveBeenCalledWith('s1', expect.objectContaining({ untilExit: true, maxWaitMs }));
+    expect(manager.cancel).toHaveBeenCalledTimes(kill ? 1 : 0);
+  });
+
+  it.each(['terminal.execute', 'terminal.follow'])('cancels %s but kills only an owned process', async tool => {
+    const owner = new AbortController();
+    const reason = new Error('turn cancelled');
+    manager.follow.mockImplementationOnce(async (_id: string, options: { signal: AbortSignal }) => {
+      expect(options.signal).toBe(owner.signal);
+      owner.abort(reason);
+      throw new Error('interrupted wait');
+    });
+    await expect(registry.tools.get(tool)!({ command: 'node', sessionId: 's1' }, { signal: owner.signal })).rejects.toBe(reason);
+    expect(manager.cancel).toHaveBeenCalledTimes(tool === 'terminal.execute' ? 1 : 0);
   });
 
   it('terminal.execute prefers explicit args and env without splitting command', async () => {

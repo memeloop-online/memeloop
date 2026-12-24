@@ -3,7 +3,7 @@
 import type { ToolSchemaInput } from './defineToolTypes.js';
 import { toolSchemaToJsonSchema } from './schemaRegistry.js';
 
-export function schemaToToolContent(schema: ToolSchemaInput) {
+export function schemaToToolContent(schema: ToolSchemaInput, protocol: 'native' | 'text' = 'native') {
   const jsonSchema = toolSchemaToJsonSchema(schema);
 
   // zod v4 stores title/description/examples in .meta()
@@ -29,11 +29,14 @@ export function schemaToToolContent(schema: ToolSchemaInput) {
       .join('\n');
   }
 
-  const exampleSection = examples
-    .map((example) => `- <tool_use name="${title}">${JSON.stringify(example)}</tool_use>`)
-    .join('\n');
-
-  return `\n## ${title}\n**Description**: ${description}\n**Parameters**:\n${parameterLines}\n\n**Examples**:\n${exampleSection}\n`;
+  const descriptionBlock = `\n## ${title}\n**Description**: ${description}\n**Parameters**:\n${parameterLines}\n`;
+  if (!examples.length) return descriptionBlock;
+  const heading = protocol === 'text' ? 'Examples' : 'Example arguments';
+  const lines = examples.map(example => {
+    const exampleArguments = JSON.stringify(example);
+    return protocol === 'text' ? `- <tool_use name="${title}">${exampleArguments}</tool_use>` : `- ${exampleArguments}`;
+  });
+  return `${descriptionBlock}\n**${heading}**:\n${lines.join('\n')}\n`;
 }
 
 function schemaMetadata(schema: ToolSchemaInput): Record<string, unknown> | undefined {

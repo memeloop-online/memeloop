@@ -67,14 +67,17 @@ describe('createHmacModelHandleSigner', () => {
 describe('loadOrCreateModelBrokerKey', () => {
   it('persists a 0600 host-local key and reloads it', () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-broker-key-'));
+    const write = vi.spyOn(fs, 'writeFileSync');
     try {
       const first = loadOrCreateModelBrokerKey(dataDir);
       const second = loadOrCreateModelBrokerKey(dataDir);
       expect(first.length).toBeGreaterThanOrEqual(32);
       expect(Buffer.from(first).equals(Buffer.from(second))).toBe(true);
-      const stat = fs.statSync(path.join(dataDir, 'model-broker.key'));
-      expect(stat.mode & 0o777).toBe(0o600);
+      const keyPath = path.join(dataDir, 'model-broker.key');
+      expect(write).toHaveBeenCalledWith(keyPath, expect.any(Uint8Array), { mode: 0o600, flag: 'wx' });
+      if (process.platform !== 'win32') expect(fs.statSync(keyPath).mode & 0o777).toBe(0o600);
     } finally {
+      write.mockRestore();
       fs.rmSync(dataDir, { recursive: true, force: true });
     }
   });
@@ -537,6 +540,8 @@ describe('nodeRuntime model gateway (plan §12 / 24.65)', () => {
           }),
         ]));
 
+      const provider = runtime.context.llmProvider;
+      if (!provider) throw new Error('missing gateway provider');
       for (
         const model of [
           'westlake/deepseek',
@@ -546,7 +551,7 @@ describe('nodeRuntime model gateway (plan §12 / 24.65)', () => {
         ]
       ) {
         await expect(async () => {
-          const stream = runtime.context.llmProvider.chat(llmRequest(
+          const stream = provider.chat(llmRequest(
             'cpa',
             model,
             model.startsWith('gpt-5.6-') ? 'responses' : 'chat-completions',
@@ -570,7 +575,7 @@ describe('nodeRuntime model gateway (plan §12 / 24.65)', () => {
       expect(requests[3]?.body.max_output_tokens).toBe(128_000);
 
       await expect(async () => {
-        const stream = runtime.context.llmProvider.chat({
+        const stream = provider.chat({
           ...llmRequest('cpa', 'not-advertised', 'chat-completions', 'invalid-model'),
           messages: [],
         }) as AsyncIterable<unknown>;
@@ -618,6 +623,7 @@ describe('nodeRuntime model gateway (plan §12 / 24.65)', () => {
     });
     try {
       // The loop-facing provider is the gateway-mediated adapter, not the raw one.
+      if (!runtime.context.llmProvider) throw new Error('missing gateway provider');
       expect(runtime.context.llmProvider).not.toBe(directProvider);
       expect(runtime.context.llmProvider.name).toBe('gw-test');
 

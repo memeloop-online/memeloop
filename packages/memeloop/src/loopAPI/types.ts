@@ -11,6 +11,9 @@ import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import type { AgentOrchestrationClient, ScriptDeploymentClientConfig } from '../orchestration/index.js';
 import type { ScriptTrustClass } from '../orchestration/scripts/scriptAdmission.js';
 import type { AgentFrameworkConfig } from '../promptUtilities/types.js';
+
+export type { WorkflowContributionPoints, WorkflowHookDiagnostic, WorkflowHookHandler, WorkflowHooks } from './workflowHooks.js';
+
 // ─── Loop Input ────────────────────────────────────────────────────────
 
 /** User-root payload waiting for the local event store to allocate causal identity. */
@@ -78,6 +81,8 @@ export type AgentLoopGenerator = AsyncIterable<AgentLoopStep>;
 
 /** Features explicitly supported by a loaded MJS workflow. */
 export interface LoopScriptCapabilities {
+  /** Ordered template segments, before conversation history. The editable profile occurs exactly once. */
+  readonly promptTemplate?: readonly ('profile' | 'toolGuides')[];
   readonly inbox?: boolean;
   readonly goal?: boolean;
   readonly goalPolicy?: WorkflowGoalPolicy;

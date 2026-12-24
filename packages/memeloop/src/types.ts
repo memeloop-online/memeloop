@@ -1,13 +1,14 @@
 import type { ConversationInbox } from './agent-management/conversationInbox.js';
 import type { ConversationTitleGenerator } from './agent-management/conversationTitle.js';
 import type { GoalToolHost } from './agent-management/goal.js';
+import type { SentModelRequest } from './agent-management/PromptPreviewAuditSessionStore.js';
 import type { AgentProfileRegistry } from './agent/agentProfileRegistry.js';
 import type { AgentDefinition, AgentModelConfig } from './agent/types.js';
 import type { ChatMessage, ContextCompactionProgress } from './conversation/index.js';
 import type { AgentOrchestrationClient, NodeTrustClass, ScriptDeploymentClientConfig, ToolOperationEffect } from './orchestration/index.js';
 import type { AgentFrameworkConfig } from './promptUtilities/types.js';
 import type { AgentRunError, AgentRunStateStore } from './runState.js';
-import type { ScriptWorkerFactory } from './scripts.js';
+import type { ScriptTools, ScriptWorkerFactory } from './scripts.js';
 import type { Sha256HexProvider } from './storage/atomicAgentRetry.js';
 import type { FullAgentStorage } from './storage/ports.js';
 import type { ConversationMeta } from './sync/protocol.js';
@@ -20,13 +21,15 @@ import type { PortableLlmStreamPart } from './llm/response.js';
 import type { HookExecutionRegistry } from './loopAPI/hooks/types.js';
 import type { LoopRegistry } from './loopAPI/registry.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, LoopCheckpointScope } from './loopAPI/types.js';
-import type { LoopProfile, LoopScriptCapabilities, LoopScriptCheckpointStore, WorkflowSettings } from './loopAPI/types.js';
+import type { LoopProfile, LoopScriptCapabilities, LoopScriptCheckpointStore, WorkflowHookHandler, WorkflowSettings } from './loopAPI/types.js';
 import type { ControlStore } from './orchestration/controlStore.js';
 import type { CheckpointStore } from './storage/sessionStorage.js';
 import type { ToolApprovalBroker } from './tools/approval.js';
 import type { QuestionWaitBroker } from './tools/builtins/questionWaitRegistry.js';
 import type { ToolSchemaRegistry } from './tools/schemaRegistry.js';
 import type { PromptConcatTool } from './tools/types.js';
+
+export type { ScriptTools } from './scripts.js';
 
 // Storage types are defined once in `storage/ports.ts` (narrow ports).
 export type { FullAgentStorage, GetConversationListPageOptions } from './storage/ports.js';
@@ -66,6 +69,23 @@ export interface ToolInvocationContext {
   signal?: AbortSignal;
   conversationId: string;
   runId?: string;
+  /** Persisted call identity, including the distinct identity of a script child. */
+  toolCallId?: string;
+  /** Immediate caller for nested tools; absent for a top-level model call. */
+  parentCallId?: string;
+  /** Only for scoped executors: pass to runScript with this invocation's signal. Never serialize. */
+  tools?: ScriptTools;
+}
+
+/** A host capability bound to the workspace and revision selected for a conversation. */
+export interface ConversationTool {
+  name: string;
+  description: string;
+  /** Optional workspace reference material. The host controls its role and placement. */
+  guide?: string;
+  /** Portable JSON Schema for the arguments object. */
+  parameters: Record<string, unknown>;
+  execute(parameters: Record<string, unknown>, invocation: ToolInvocationContext): Promise<unknown>;
 }
 
 /* eslint-disable @typescript-eslint/no-redundant-type-constituents */
@@ -156,8 +176,9 @@ export interface AgentToolLoopOptions {
   doomLoopSameToolThreshold?: number;
   /**
    * Timeout for a single ToolOperation executed through the orchestration
-   * facade (default 60_000ms). Covers the full lifecycle from apply until a
-   * terminal phase, including scheduling and remote execution.
+   * facade, from apply until a terminal phase, including scheduling and
+   * remote execution. Omit for no overall deadline. Management requests
+   * and loss of contact with the operation remain independently bounded.
    */
   toolOperationTimeoutMs?: number;
   /**
@@ -167,9 +188,10 @@ export interface AgentToolLoopOptions {
    * - `orchestration-required`: every tool call must pass through a
    *   `ToolOperation`; a missing/incompatible/unreachable facade fails closed.
    *
-   * When omitted, Core selects `orchestration-required` whenever an
-   * orchestration facade is present, otherwise `local`. The model and tool
-   * call payload cannot select or downgrade this host-owned route.
+   * When omitted, a host-marked paired resolver uses its authenticated RPC
+   * for its own run-bound tools only. Other calls require orchestration when
+   * a facade is present, otherwise they run locally. An explicit requirement
+   * always wins. Neither tool descriptors nor model arguments select a route.
    */
   toolExecutionRoute?: 'local' | 'orchestration-required';
   /**
@@ -231,9 +253,9 @@ export interface AgentFrameworkContext {
   /** Host-declared fallback used only when the resolved agent has no modelConfig. */
   defaultModelConfig?: AgentModelConfig;
   /** Read the current provider routes and default when preparing a new request. */
-  resolveModelBindings?: () => Promise<Pick<AgentFrameworkContext, 'modelProviderRegistry' | 'defaultModelConfig'>>;
+  resolveModelBindings?: (conversationId?: string, selection?: AgentModelConfig) => Promise<Pick<AgentFrameworkContext, 'modelProviderRegistry' | 'defaultModelConfig'>>;
   /** Resolve an explicit owner before local credential lookup. Return undefined only for this device. */
-  resolvePeerModelRoute?: (selection: AgentModelConfig) => Promise<ResolvedAgentModelRoute | undefined>;
+  resolvePeerModelRoute?: (selection: AgentModelConfig, conversationId?: string) => Promise<ResolvedAgentModelRoute | undefined>;
   /** Current run cancellation, present only on per-run context projections. */
   operationSignal?: AbortSignal;
   /** Portable runtime digest capability; native hosts may inject a non-blocking implementation. */
@@ -253,6 +275,15 @@ export interface AgentFrameworkContext {
    * canonical runtime tools may safely shadow same-named host registrations.
    */
   tools: IToolRegistry;
+  /**
+   * Additional tools available directly and through runToolScript. Bind execution
+   * to the authorized workspace/revision here. Resolved once per turn; previews
+   * may have no run ID. Return [] when no tools are available.
+   */
+  resolveConversationTools?: ((conversationId: string, runId?: string) => Promise<readonly ConversationTool[]>) & {
+    /** Host-only: mark a dedicated authenticated paired resolver, never a mixed catalog. */
+    readonly executionRoute?: 'paired-rpc';
+  };
   syncAdapters?: IChatSyncAdapter[];
   network?: INetworkService;
   /** Runtime-local lifecycle hooks. Runtime factories always inject this port. */
@@ -261,6 +292,13 @@ export interface AgentFrameworkContext {
   loopRegistry?: LoopRegistry;
   /** Capabilities of the admitted workflow executing this invocation; shared by inbox projection and model tools. */
   workflowCapabilities?: LoopScriptCapabilities;
+  /** Bind live contributions from this conversation's host once per turn. */
+  resolveWorkflowHookHandlers?: (scope: {
+    conversationId: string;
+    runId?: string;
+    points: readonly string[];
+    signal?: AbortSignal;
+  }) => Promise<readonly WorkflowHookHandler[]>;
   getWorkflowSettings?: (profile: LoopProfile) => WorkflowSettings | Promise<WorkflowSettings>;
   resolveSmallModelRoute?: () => Promise<ResolvedAgentModelRoute>;
   workflowKnowledge?: {
@@ -307,6 +345,8 @@ export interface AgentFrameworkContext {
 
   /** AgentToolLoop ReAct behavior, migrated from the TidGi-Desktop agentToolLoop integration. */
   agentToolLoop?: AgentToolLoopOptions;
+  /** Trusted executor audit sink. Called only for a model dispatch, never when rendering a preview. */
+  onModelRequest?: (input: SentModelRequest) => void;
   /**
    * Host-injected runner used by `createMemeLoopRuntime` after a user sends a message.
    */

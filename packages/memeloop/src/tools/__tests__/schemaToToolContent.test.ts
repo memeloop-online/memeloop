@@ -4,6 +4,14 @@ import { z } from 'zod';
 import { schemaToToolContent } from '../schemaToToolContent.js';
 
 describe('schemaToToolContent', () => {
+  it('shows only arguments for native calls and reserves XML for the explicit text protocol', () => {
+    const schema = z.object({ query: z.string() }).meta({ title: 'search', examples: [{ query: 'notes' }] });
+    const native = schemaToToolContent(schema);
+    expect(native).toContain('**Example arguments**:\n- {"query":"notes"}');
+    expect(native).not.toContain('<tool_use');
+    expect(schemaToToolContent(schema, 'text')).toContain('<tool_use name="search">{"query":"notes"}</tool_use>');
+  });
+
   it('renders tool content with parameters and examples', () => {
     const schema = z
       .object({
@@ -29,5 +37,6 @@ describe('schemaToToolContent', () => {
     const content = schemaToToolContent(z.string());
     expect(content).toContain('## tool');
     expect(content).toContain('**Parameters**');
+    expect(content).not.toContain('**Examples**');
   });
 });

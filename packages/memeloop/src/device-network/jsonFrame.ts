@@ -21,6 +21,8 @@ export interface JsonFrameReaderOptions {
   maxPayloadBytes: number;
   idleTimeoutMs: number;
   totalTimeoutMs: number;
+  /** Allow execution before each frame. The first header byte starts both transfer clocks. */
+  waitForFrameStart?: boolean;
   signal?: AbortSignal;
   abort?: (error: JsonFrameError) => void | Promise<void>;
   /** Receives failures thrown by the abort notification hook. */
@@ -162,7 +164,7 @@ async function readNextChunk(
       });
     };
 
-    timer = setTimeout(onTimeout, Math.max(1, deadline.at - now));
+    if (deadline.at !== Infinity) timer = setTimeout(onTimeout, Math.max(1, deadline.at - now));
     signal?.addEventListener('abort', onAbort, { once: true });
     // Cover an abort racing between the entry check and listener attachment.
     if (signal?.aborted) {
@@ -267,7 +269,7 @@ export function createJsonFrameReader(
       for (;;) {
         const result = await readNextChunk(
           iterator,
-          idleDeadline,
+          options.waitForFrameStart && totalDeadline === undefined ? Infinity : idleDeadline,
           totalDeadline,
           options.signal,
         );

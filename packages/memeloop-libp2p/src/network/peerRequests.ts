@@ -7,7 +7,14 @@ import type {
   FullAgentStorage,
   SyncResult,
 } from 'memeloop/device-network/portable';
-import { type ChatSyncEngine, createAgentDeviceRpcRequestId, isLibp2pRpcResponse, JsonFrameError, LIBP2P_RPC_REQUEST_TYPE } from 'memeloop/device-network/portable';
+import {
+  AGENT_DEVICE_RPC_METHODS,
+  type ChatSyncEngine,
+  CONVERSATION_TOOLS_RPC_METHODS,
+  createAgentDeviceRpcRequestId,
+  isLibp2pRpcResponse,
+  LIBP2P_RPC_REQUEST_TYPE,
+} from 'memeloop/device-network/portable';
 import { DEVICE_SYNC_MAX_PASSES, RPC_PROTOCOL, SYNC_TOTAL_TIMEOUT_MS } from './protocolConstants.js';
 import { abortSignalError, elapsedMilliseconds, linkedTimeoutController, raceWithAbortSignal, readStreamJson, writeStreamJson } from './streamIO.js';
 import { requestedConversationIdsForGrant } from './syncParameters.js';
@@ -18,6 +25,18 @@ interface PeerSyncHost {
   createDeviceSyncEngine(peerId: string, grant: DeviceConnectionGrant | undefined, conversationIds: string[] | undefined): ChatSyncEngine;
 }
 
+// Only execution requests may be silent while the remote handler works.
+// Discovery, cancellation, status and arbitrary registered methods stay bounded.
+const executionMethods = new Set<string>([
+  AGENT_DEVICE_RPC_METHODS.runTurn,
+  AGENT_DEVICE_RPC_METHODS.send,
+  AGENT_DEVICE_RPC_METHODS.continueConversation,
+  AGENT_DEVICE_RPC_METHODS.retryTurn,
+  CONVERSATION_TOOLS_RPC_METHODS.execute,
+  CONVERSATION_TOOLS_RPC_METHODS.child,
+  CONVERSATION_TOOLS_RPC_METHODS.invokeHook,
+]);
+
 export async function sendRpc<T>(
   host: Pick<DeviceNetworkService, 'openStream'>,
   peerId: string,
@@ -25,7 +44,8 @@ export async function sendRpc<T>(
   parameters: unknown,
   options: DeviceStreamOptions = {},
 ): Promise<T> {
-  const { presentedGrant } = options;
+  const { presentedGrant, signal } = options;
+  signal?.throwIfAborted();
   const stream = await host.openStream(peerId, RPC_PROTOCOL, options);
   const request = {
     type: LIBP2P_RPC_REQUEST_TYPE,
@@ -34,24 +54,28 @@ export async function sendRpc<T>(
     params: parameters,
     grant: presentedGrant,
   };
+  let response: unknown;
   try {
-    await writeStreamJson(stream, request);
-    const response = await readStreamJson(stream);
-    if (!isLibp2pRpcResponse(response)) throw new Error('invalid_rpc_response');
-    if (response.id !== request.id) throw new Error('rpc_response_id_mismatch');
-    if (!response.ok) throw new Error(response.error.code);
-    return response.result as T;
+    signal?.throwIfAborted();
+    const writing = writeStreamJson(stream, request);
+    await (signal ? raceWithAbortSignal(writing, signal) : writing);
+    response = await readStreamJson(stream, { signal, waitForExecution: executionMethods.has(method) });
+    signal?.throwIfAborted();
   } catch (error) {
-    if (options.signal?.aborted) {
-      const abortError = abortSignalError(options.signal);
-      await stream.abort(abortError);
-      throw abortError;
-    }
-    if (error instanceof JsonFrameError) await stream.abort(error);
-    throw error;
+    const failure = signal?.aborted
+      ? abortSignalError(signal)
+      : error instanceof Error
+      ? error
+      : new Error('rpc_stream_failed', { cause: error });
+    await stream.abort(failure);
+    throw failure;
   } finally {
     await stream.close().catch(() => undefined);
   }
+  if (!isLibp2pRpcResponse(response)) throw new Error('invalid_rpc_response');
+  if (response.id !== request.id) throw new Error('rpc_response_id_mismatch');
+  if (!response.ok) throw new Error(response.error.code);
+  return response.result as T;
 }
 
 export async function syncWithDevice(host: PeerSyncHost, peerId: string, options: DeviceSyncOptions = {}): Promise<SyncResult> {

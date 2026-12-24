@@ -4,7 +4,7 @@ import path from 'node:path';
 import { parseVerifiedDevicePairingInvite } from '@memeloop/libp2p';
 import type { PairingSession } from 'memeloop';
 
-const MAXIMUM_INVITE_FILE_BYTES = 64 * 1024;
+export const MAXIMUM_INVITE_FILE_BYTES = 64 * 1024;
 
 export interface PairingInviteNetwork {
   acceptPairing(sessionId: string): Promise<void>;
@@ -63,8 +63,13 @@ export async function pairWithInviteFile(input: {
   inviteFile: string;
   network: PairingInviteNetwork;
 }): Promise<PairingInviteEvidence> {
-  const invite = await parseVerifiedDevicePairingInvite(readInviteFile(input.inviteFile));
-  const session = await input.network.requestLocalPairing(invite.peerId, {
+  return pairWithInvite(readInviteFile(input.inviteFile), input.network);
+}
+
+export async function pairWithInvite(payload: string, network: PairingInviteNetwork): Promise<PairingInviteEvidence> {
+  if (!payload.trim() || Buffer.byteLength(payload) > MAXIMUM_INVITE_FILE_BYTES) throw new Error('Invalid pairing invite size');
+  const invite = await parseVerifiedDevicePairingInvite(payload.trim());
+  const session = await network.requestLocalPairing(invite.peerId, {
     multiaddrs: invite.multiaddrs,
   });
   if (
@@ -72,13 +77,13 @@ export async function pairWithInviteFile(input: {
     session.remotePeerId !== invite.peerId ||
     session.remotePublicKeyMultibase !== invite.publicKeyMultibase
   ) {
-    await input.network.rejectPairing(session.sessionId).catch(() => undefined);
+    await network.rejectPairing(session.sessionId).catch(() => undefined);
     throw new Error('pairing response identity does not match the signed invite');
   }
   // A trusted introduction can finish both sides during requestLocalPairing.
   const alreadyAccepted = session.status === 'accepted';
   if (session.status === 'pending') {
-    await input.network.acceptPairing(session.sessionId);
+    await network.acceptPairing(session.sessionId);
   } else if (session.status !== 'accepted') {
     throw new Error(`pairing session is not active: ${session.status}`);
   }

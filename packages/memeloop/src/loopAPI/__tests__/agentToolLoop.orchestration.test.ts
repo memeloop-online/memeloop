@@ -421,6 +421,39 @@ describe('AgentToolLoop ToolOperation routing', () => {
     });
   });
 
+  it('keeps a healthy default ToolOperation running beyond 60s with bounded management calls', async () => {
+    vi.useFakeTimers();
+    try {
+      const deadlines: number[] = [];
+      const apply = vi.fn(async (manifest: Parameters<typeof operationFromManifest>[0]) =>
+        operationFromManifest(manifest, { phase: 'Running', attempts: 1 }));
+      const client = createClient({
+        apply: vi.fn().mockImplementation(apply),
+        get: vi.fn().mockImplementation(async (ref: { name: string }, options: { deadline: string }) => {
+          deadlines.push(Date.parse(options.deadline) - Date.now());
+          const resource = completedOperation(ref.name, { result: 'slow response' });
+          if (deadlines.length <= 500) resource.status = { phase: 'Running', attempts: 1 };
+          return resource;
+        }),
+      });
+      const { context, messageLog } = createContext({ orchestration: client });
+      const run = (async () => {
+        for await (const _step of createAgentToolLoopRunner(context)({ conversationId: 'slow', message: 'hi' })) {
+          // Drain the real tool loop, including persistence.
+        }
+      })();
+      await vi.waitFor(() => { expect(deadlines.length).toBeGreaterThan(0); });
+      await vi.advanceTimersByTimeAsync(126_000);
+      await run;
+      expect(apply.mock.calls[0][0].spec).not.toHaveProperty('timeoutMs');
+      expect(deadlines).toHaveLength(501);
+      expect(deadlines.every(ms => ms > 0 && ms <= 60_000)).toBe(true);
+      expect(messageLog.find(message => message.role === 'tool')?.content).toContain('slow response');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('polls a non-terminal ToolOperation until it completes', async () => {
     let getCalls = 0;
     const client = createClient({

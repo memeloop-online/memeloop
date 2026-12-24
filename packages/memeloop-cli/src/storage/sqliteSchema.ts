@@ -1,6 +1,5 @@
 import Database from 'better-sqlite3';
 import { MESSAGE_DISPLAY_DETAIL_TABLE_SQL } from 'memeloop/conversation';
-import { MESSAGE_DISPLAY_DETAIL_TABLE_SQL } from 'memeloop/conversation';
 
 import { PERMISSIONS_TABLE_DDL } from 'memeloop';
 
@@ -348,7 +347,6 @@ export function initializeCanonicalSchema(database: Database.Database, hooks: SQ
       sourceChannelJson TEXT
     );
   `).run();
-  database.exec(MESSAGE_DISPLAY_DETAIL_TABLE_SQL);
   database.exec(MESSAGE_DISPLAY_DETAIL_TABLE_SQL);
   database.prepare(`
     CREATE TABLE IF NOT EXISTS messages (

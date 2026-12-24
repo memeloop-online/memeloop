@@ -14,7 +14,8 @@ function limit(value: unknown, name: string, maximum: number): number | undefine
   return value;
 }
 
-export async function searchFiles(root: string, full: string, pattern: string, options: Record<string, unknown>): Promise<string[]> {
+export async function searchFiles(root: string, full: string, pattern: string, options: Record<string, unknown>, signal?: AbortSignal): Promise<string[]> {
+  signal?.throwIfAborted();
   const maxMatches = limit(options.maxMatches, 'maxMatches', searchLimits.matches);
   const maxColumns = limit(options.maxColumns, 'maxColumns', searchLimits.bytes);
   if (options.onlyMatching !== undefined && typeof options.onlyMatching !== 'boolean') throw new Error('onlyMatching must be a boolean.');
@@ -29,6 +30,7 @@ export async function searchFiles(root: string, full: string, pattern: string, o
   if (maxColumns) flags.push('--max-columns', String(maxColumns), '--max-columns-preview');
   if (maxMatches) flags.push('--line-buffered');
   flags.push('-e', pattern, '--', compressed ? '-' : stat.isDirectory() ? '.' : target);
+  signal?.throwIfAborted();
   const child = spawn('rg', flags, { cwd: stat.isDirectory() ? target : base, windowsHide: true });
   const closed = new Promise<number | null>((resolve, reject) => {
     child.once('error', reject);
@@ -81,7 +83,14 @@ export async function searchFiles(root: string, full: string, pattern: string, o
       }
     })
     : child.stdin.end();
-  const [code] = await Promise.all([closed, input]);
+  signal?.addEventListener('abort', stop, { once: true });
+  let code: number | null;
+  try {
+    [code] = await Promise.all([closed, input]);
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
+  signal?.throwIfAborted();
   if (failure) throw failure;
   if (!complete && code !== 0 && code !== 1) throw new Error(`rg exited ${code}: ${Buffer.concat(diagnostics).toString()}`);
   const text = Buffer.concat(output).toString().replace(/\r?\n$/u, '');

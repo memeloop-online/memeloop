@@ -12,6 +12,7 @@ import type {
   LocalDeviceIdentity,
   TrustedDeviceRecord,
 } from 'memeloop/device-network/portable';
+import type { WikiGitHost } from './wikiGit.js';
 
 export interface Libp2pDeviceNetworkServiceOptions {
   identity: LocalDeviceIdentity;
@@ -41,6 +42,8 @@ export interface Libp2pDeviceNetworkServiceOptions {
   orchestrationHandler?: DeviceOrchestrationStreamHandler;
   /** Optional host-local model sharing, independently authorized for each paired peer. */
   modelHandler?: DeviceModelStreamHandler;
+  /** Opt-in read-only Git service. Local pairing alone never grants repository access. */
+  wikiGit?: WikiGitHost;
   relayReservationVerification?: RelayReservationVerificationOptions;
   nodeFactory: Libp2pNodeFactory;
 }

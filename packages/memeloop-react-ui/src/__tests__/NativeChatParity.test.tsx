@@ -425,6 +425,44 @@ describe('native shared chat parity', () => {
     expect(screen.getByText('Final answer')).toBeInTheDocument();
   });
 
+  it.each([false, true])('keeps native presentations outside raw details (answered=%s)', answered => {
+    const question = message('question', 'tool', 'raw question', {
+      askQuestionAnswered: answered,
+      toolActivity: [{ kind: 'result', name: 'ask-question', input: 'raw arguments' }],
+    });
+    question.presentations = [{
+      kind: 'tool-result',
+      toolName: 'ask-question',
+      detailAvailable: false,
+      payload: { type: 'ask-question', question: 'Choose', questionId: 'q' },
+    }];
+    const f = fixture([message('user', 'user', 'Question'), message('other', 'tool', 'other result'), question]);
+    const select = vi.fn();
+    render(
+      <NativeAgentChatView
+        adapter={f.adapter}
+        resolveErrorPresentation={() => null}
+        genericErrorPresentation={{ title: 'Failed', message: 'Retry' }}
+        renderMessageContent={row =>
+          row.messageId === 'question'
+            ? <button disabled={row.metadata?.askQuestionAnswered === true} onClick={select}>Choose</button>
+            : <span>{row.content}</span>}
+      />,
+    );
+    const action = screen.getByRole('button', { name: 'Choose' });
+    expect(action).toBeVisible();
+    fireEvent.click(action);
+    expect(select).toHaveBeenCalledTimes(answered ? 0 : 1);
+    expect(screen.queryByText(/raw question|raw arguments/)).toBeNull();
+    const toggle = screen.getByRole('button', { name: 'ask-question' });
+    fireEvent.click(toggle);
+    expect(screen.getByText('raw arguments')).toBeVisible();
+    expect(screen.getByText('raw question')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Choose' })).toBe(action);
+    fireEvent.click(toggle);
+    expect(action).toBeVisible();
+  });
+
   it('keeps an isolated failure in its tool card', () => {
     const f = fixture([
       message('user', 'user', 'Question'),

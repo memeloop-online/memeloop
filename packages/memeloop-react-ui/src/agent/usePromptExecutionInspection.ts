@@ -88,5 +88,8 @@ export function usePromptExecutionInspection({ audit, controller }: PromptExecut
     }
   }, [audit, controller]);
 
-  return { page, detail, loading, error, loadPage, loadDetail, closeDetail };
+  const entries = page.items;
+  const shown = page.sampled || !entries.length ? entries.length : `${entries[0].entryIndex + 1}–${entries.at(-1)!.entryIndex + 1}`;
+  const pageLabel = page.hasMoreBefore || page.hasMoreAfter ? `${shown} / ${page.totalEntries}` : undefined;
+  return { page, pageLabel, detail, loading, error, loadPage, loadDetail, closeDetail };
 }

@@ -1,7 +1,7 @@
 interface PendingQuestion {
   resolve(answer: string): void;
   reject(error: Error): void;
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
   signal?: AbortSignal;
   abortListener?: () => void;
   settled: boolean;
@@ -32,12 +32,13 @@ export class QuestionWaitBroker {
 
   public waitForQuestionAnswer(
     questionId: string,
-    timeoutMs: number,
+    timeoutMs?: number,
     signal?: AbortSignal,
+    onReady?: () => void,
   ): Promise<string> {
     try {
       validateQuestionId(questionId);
-      validateTimeout(timeoutMs);
+      if (timeoutMs !== undefined) validateTimeout(timeoutMs);
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error('questionId is invalid'));
     }
@@ -52,7 +53,7 @@ export class QuestionWaitBroker {
         reject,
         settled: false,
         signal,
-        timer: setTimeout(() => {
+        timer: timeoutMs === undefined ? undefined : setTimeout(() => {
           this.settle(questionId, pending, () => {
             reject(new Error('askQuestion_timeout'));
           });
@@ -67,6 +68,14 @@ export class QuestionWaitBroker {
         signal.addEventListener('abort', pending.abortListener, { once: true });
       }
       this.pending.set(questionId, pending);
+      // A host can answer synchronously as part of the notification.
+      try {
+        onReady?.();
+      } catch (error) {
+        this.settle(questionId, pending, () => {
+          reject(error instanceof Error ? error : new Error('question_notification_failed', { cause: error }));
+        });
+      }
     });
   }
 
@@ -92,7 +101,7 @@ export class QuestionWaitBroker {
     if (pending.settled || this.pending.get(questionId) !== pending) return false;
     pending.settled = true;
     this.pending.delete(questionId);
-    clearTimeout(pending.timer);
+    if (pending.timer !== undefined) clearTimeout(pending.timer);
     if (pending.signal && pending.abortListener) {
       pending.signal.removeEventListener('abort', pending.abortListener);
     }

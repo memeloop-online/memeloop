@@ -4,19 +4,10 @@ import type { AgentOrchestrationClient } from '../../orchestration/index.js';
 import { loopRunConversationId } from '../../orchestration/loopRuntimeDriver.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY, truncateToolSummary } from '../structuredToolResult.js';
-import { collectAgentLoopText, localAgentRunner, waitForChildRun } from './agentLoopOutput.js';
+import { collectAgentLoopText, localAgentRunner, supportsAgentWorkload, waitForChildRun } from './agentLoopOutput.js';
 import { type BuiltinToolContext, type BuiltinToolImpl, requireBuiltinLocalNodeId } from './types.js';
 
 const TOOL_ID = 'spawnAgent';
-
-async function supportsAgentWorkload(client: AgentOrchestrationClient): Promise<boolean> {
-  try {
-    const caps = await client.getCapabilities();
-    return caps.operations.includes('apply') && caps.resourceKinds.includes('AgentWorkload');
-  } catch {
-    return false;
-  }
-}
 
 async function runSpawnAgentViaOrchestration(
   client: AgentOrchestrationClient,
@@ -33,7 +24,9 @@ async function runSpawnAgentViaOrchestration(
   const runName = workloadName + '-run';
   conversationId = loopRunConversationId(runName);
   await createSpawnMetadata(context, definitionId, message, conversationId);
+  signal?.throwIfAborted();
   await agents.createWorkload({
+    signal,
     name: workloadName,
     profileId: definitionId,
     promptReference: message,
@@ -43,7 +36,7 @@ async function runSpawnAgentViaOrchestration(
   // The existing workload controller owns its canonical run binding and creates this deterministic run.
   const result = await waitForChildRun(agents, runName, signal);
   signal?.throwIfAborted();
-  const finalRun = await agents.getRun(runName);
+  const finalRun = await agents.getRun(runName, undefined, signal);
   signal?.throwIfAborted();
   const { reference: conversationReference, summary: savedSummary } = await readSpawnReference(context, conversationId, message);
   const summary = savedSummary || finalRun?.status?.summary || '(no summary)';
@@ -77,6 +70,7 @@ async function runSpawnAgentLocally(
   signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   await createSpawnMetadata(context, definitionId, message, conversationId);
+  signal?.throwIfAborted();
   const fullSummary = await collectAgentLoopText(
     run({ conversationId, message, signal }),
     signal,
@@ -111,6 +105,7 @@ async function createSpawnMetadata(context: BuiltinToolContext, definitionId: st
     timestamp: Date.now(),
     patch: { definitionId, title, executionPeerId: requireBuiltinLocalNodeId(context.localNodeId), isUserInitiated: false },
   });
+  context.operationSignal?.throwIfAborted();
   void generateTaskConversationTitle(context, conversationId, message);
 }
 async function readSpawnReference(context: BuiltinToolContext, conversationId: string, task: string) {
@@ -144,7 +139,7 @@ export const spawnAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
   const conversationId = `spawn:${crypto.randomUUID()}`;
 
   try {
-    if (context.orchestration && (await supportsAgentWorkload(context.orchestration))) {
+    if (context.orchestration && (await supportsAgentWorkload(context.orchestration, context.operationSignal))) {
       context.operationSignal?.throwIfAborted();
       return await runSpawnAgentViaOrchestration(
         context.orchestration,
@@ -157,6 +152,7 @@ export const spawnAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
       );
     }
 
+    context.operationSignal?.throwIfAborted();
     const run = localAgentRunner(context, definitionId);
     if (!run) {
       return {

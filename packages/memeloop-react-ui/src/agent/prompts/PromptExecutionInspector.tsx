@@ -4,6 +4,7 @@ import {
   buildPromptInspectionFlat,
   buildPromptInspectionTree,
   defaultPromptExecutionInspectorLabels,
+  promptEntryLabel,
   type PromptExecutionInspectorProps,
   type PromptInspectionNode,
 } from '../promptInspection.js';
@@ -30,7 +31,7 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
     if (entry) {
       return (
         <Paper key={node.key} variant='outlined' sx={{ p: 1, my: 1 }} data-prompt-entry-id={entry.entryId}>
-          <Typography variant='caption'>{labels.role(entry.role)} · {labels.source(entry.source)}</Typography>
+          <Typography variant='caption'>{promptEntryLabel(entry, labels)}</Typography>
           <Button
             fullWidth
             data-testid='prompt-preview-entry'
@@ -45,24 +46,28 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
         </Paper>
       );
     }
+    const label = (
+      <>
+        {node.source ? labels.source(node.source) : node.caption}
+        {node.fieldPaths?.length && onFieldSelect
+          ? (
+            <Button
+              size='small'
+              onClick={event => {
+                event.preventDefault();
+                onFieldSelect(node.fieldPaths!);
+              }}
+            >
+              {labels.editSource}
+            </Button>
+          )
+          : null}
+      </>
+    );
+    if (!node.children.length) return <Box key={node.key} sx={{ pl: 1.5, py: 0.5, overflowWrap: 'anywhere' }}>{label}</Box>;
     return (
       <Box component='details' key={node.key} open sx={{ pl: 1.5, borderLeft: 1, borderColor: 'divider', mb: 1 }}>
-        <Box component='summary' sx={{ cursor: 'pointer', py: 0.5 }}>
-          {node.source ? labels.source(node.source) : node.caption}
-          {node.fieldPaths?.length && onFieldSelect
-            ? (
-              <Button
-                size='small'
-                onClick={event => {
-                  event.preventDefault();
-                  onFieldSelect(node.fieldPaths!);
-                }}
-              >
-                {labels.editSource}
-              </Button>
-            )
-            : null}
-        </Box>
+        <Box component='summary' sx={{ cursor: 'pointer', py: 0.5 }}>{label}</Box>
         {node.children.map(renderEntry)}
       </Box>
     );
@@ -122,13 +127,13 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
       <Box data-testid={`prompt-preview-${view}`} hidden={!!state.detail}>
         {nodes.map(renderEntry)}
         {entries.length === 0 && <Typography>{labels.empty}</Typography>}
-        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Button disabled={!state.page.hasMoreBefore || state.loading} onClick={() => void state.loadPage('before')}>{labels.earlier}</Button>
-          <Typography variant='caption'>
-            {state.page.sampled ? entries.length : entries.length ? `${entries[0].entryIndex + 1}–${entries.at(-1)!.entryIndex + 1}` : '0'} / {state.page.totalEntries}
-          </Typography>
-          <Button disabled={!state.page.hasMoreAfter || state.loading} onClick={() => void state.loadPage('after')}>{labels.later}</Button>
-        </Box>
+        {state.pageLabel && (
+          <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Button disabled={!state.page.hasMoreBefore || state.loading} onClick={() => void state.loadPage('before')}>{labels.earlier}</Button>
+            <Typography variant='caption'>{state.pageLabel}</Typography>
+            <Button disabled={!state.page.hasMoreAfter || state.loading} onClick={() => void state.loadPage('after')}>{labels.later}</Button>
+          </Box>
+        )}
       </Box>
       {state.error && <Typography role='alert' color='error'>{labels.error}</Typography>}
     </Box>

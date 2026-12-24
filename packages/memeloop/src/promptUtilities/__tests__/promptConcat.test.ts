@@ -8,9 +8,59 @@ import { LoopRegistryImpl } from '../../loopAPI/registry.js';
 import { defineTool } from '../../tools/defineTool.js';
 import type { PromptConcatTool } from '../../tools/types.js';
 import type { AgentFrameworkContext } from '../../types.js';
-import { collectPromptSourcePaths, findPromptById, flattenPrompts, promptConcatStream } from '../promptConcat.js';
+import { collectPromptSourcePaths, compilePromptTemplate, findPromptById, flattenPrompts, promptConcatStream } from '../promptConcat.js';
 
 describe('promptConcat', () => {
+  it('keeps inline contributions separate from message ancestry without changing text or order', async () => {
+    const compiled = await compilePromptTemplate(
+      {
+        agentFrameworkConfig: {
+          prompts: [{
+            id: 'root',
+            role: 'system',
+            text: 'A',
+            children: [
+              { id: 'group', children: [{ id: 'one', text: 'B', source: ['plugins', 'one'] }] },
+              { id: 'skip', enabled: false, text: 'hidden' },
+              { id: 'container', children: [{ id: 'other', role: 'user', text: 'D' }] },
+              { id: 'two', text: 'C', source: [] },
+            ],
+          }],
+          plugins: [],
+        },
+      },
+      [],
+      {} as AgentFrameworkContext,
+    );
+    expect(compiled.flatPrompts).toEqual([{ role: 'system', content: 'ABC' }, { role: 'user', content: 'D' }]);
+    expect(compiled.provenance[0]).toEqual({
+      source: 'prompt',
+      promptPath: [{ id: 'root', fieldPaths: ['prompts', 'root'] }],
+      inlineSources: [
+        { id: 'group', depth: 1, fieldPaths: ['prompts', 'root', 'group'] },
+        { id: 'one', depth: 2, fieldPaths: ['plugins', 'one'] },
+        { id: 'two', depth: 1, fieldPaths: [] },
+      ],
+    });
+    expect(compiled.provenance[1].promptPath?.map(node => node.id)).toEqual(['root', 'container', 'other']);
+    expect(compiled.provenance[1]).not.toHaveProperty('inlineSources');
+  });
+
+  it.each(['small', '界'.repeat(1_000)])('bounds inline metadata independently of message content', async caption => {
+    const children = Array.from({ length: 100 }, (_, index) => ({ id: String(index), caption, text: 'X', source: [] }));
+    const compiled = await compilePromptTemplate(
+      {
+        agentFrameworkConfig: { prompts: [{ id: 'parent', children }], plugins: [] },
+      },
+      [],
+      {} as AgentFrameworkContext,
+    );
+    const { inlineSources = [], omittedInlineSources } = compiled.provenance[0];
+    expect(inlineSources.length).toBe(caption === 'small' ? 32 : 0);
+    expect(omittedInlineSources).toBe(100 - inlineSources.length);
+    expect(compiled.flatPrompts).toEqual([{ role: 'system', content: 'X'.repeat(100) }]);
+  });
+
   it('collectPromptSourcePaths and findPromptById handle nested prompts', () => {
     const prompts: any[] = [{ id: 'a', children: [{ id: 'b' }] }, { id: 'c' }];
     const paths = collectPromptSourcePaths(prompts);
@@ -27,7 +77,6 @@ describe('promptConcat', () => {
     ] as any);
     expect(flat).toEqual([
       { role: 'system', content: 'S1' },
-      { role: 'system', content: '1' },
       { role: 'assistant', content: 'A1' },
     ]);
   });
@@ -120,7 +169,7 @@ describe('promptConcat', () => {
       [],
     );
 
-    expect(messages.map(message => message.content)).toEqual(['base:injected', 'injected']);
+    expect(messages.map(message => message.content)).toEqual(['base:injected']);
     expect(profile.agentFrameworkConfig?.prompts[0]?.children).toBeUndefined();
   });
 });

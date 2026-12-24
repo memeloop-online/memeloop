@@ -8,11 +8,54 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig, type IMPlatformType, normalizeProviderAccountConfig, type ProviderAccountConfig } from 'memeloop';
+import {
+  type AgentDefinition,
+  type AgentFrameworkConfig,
+  type AgentModelConfig,
+  assertAgentModelConfig,
+  findPromptById,
+  flattenPrompts,
+  type IMPlatformType,
+  normalizeProviderAccountConfig,
+  type ProviderAccountConfig,
+} from 'memeloop';
 import { resolveInputSecretPlaceholder } from './auth/authStore.js';
 
 /** YAML 中的 Agent 定义片段（缺省字段在 normalize 时补齐）。 */
-export type AgentDefinitionYaml = Partial<Omit<AgentDefinition, 'id'>> & { id: string };
+export type AgentDefinitionYaml = Partial<Omit<AgentDefinition, 'id' | 'agentFrameworkConfig'>> & {
+  id: string;
+  agentFrameworkConfig?: Partial<AgentFrameworkConfig>;
+};
+
+const PROJECT_MEMORY_ID = 'cli:project-memory';
+
+/** Import legacy text only when no template was supplied, including on partial framework overrides. */
+export function resolveAgentPrompts(
+  definition: Pick<AgentDefinitionYaml, 'systemPrompt' | 'agentFrameworkConfig'>,
+  projectMemory?: string,
+): Pick<AgentDefinition, 'systemPrompt' | 'agentFrameworkConfig'> {
+  const framework = definition.agentFrameworkConfig;
+  let prompts = framework?.prompts;
+  if (prompts === undefined) {
+    const legacy = definition.systemPrompt?.trim();
+    if (!legacy && !framework) return { systemPrompt: '', agentFrameworkConfig: undefined };
+    prompts = legacy ? [{ id: 'system', role: 'system', text: legacy }] : [];
+  }
+
+  // Keep the compatibility field a projection of the saved template, not host-local context.
+  const systemPrompt = flattenPrompts(prompts)
+    .filter(message => message.role === 'system')
+    .map(message => message.content)
+    .join('\n\n');
+  if (projectMemory && systemPrompt && !findPromptById(prompts, PROJECT_MEMORY_ID)) {
+    const text = `--- Project Memory ---\n${projectMemory}`;
+    // Older CLI versions may already have seeded this suffix into a legacy definition.
+    if (!systemPrompt.endsWith(text)) {
+      prompts = [...prompts, { id: PROJECT_MEMORY_ID, caption: 'Project Memory', role: 'system', text, source: [] }];
+    }
+  }
+  return { systemPrompt, agentFrameworkConfig: { ...framework, prompts, plugins: framework?.plugins ?? [] } };
+}
 
 export function normalizeAgentDefinition(raw: AgentDefinitionYaml): AgentDefinition {
   if (Object.hasOwn(raw, 'aiApiConfig')) {
@@ -23,14 +66,13 @@ export function normalizeAgentDefinition(raw: AgentDefinitionYaml): AgentDefinit
     id: raw.id,
     name: raw.name ?? raw.id,
     description: raw.description ?? '',
-    systemPrompt: raw.systemPrompt ?? '',
+    ...resolveAgentPrompts(raw),
     tools: Array.isArray(raw.tools) ? raw.tools : [],
     loopId: raw.loopId,
     scriptReference: raw.scriptReference,
     metadata: raw.metadata,
     modelConfig: raw.modelConfig,
     promptSchema: raw.promptSchema,
-    agentFrameworkConfig: raw.agentFrameworkConfig,
     version: raw.version ?? '1',
   };
 }
@@ -115,7 +157,7 @@ export interface NodeConfig {
   mcpServers?: McpServerEntry[];
   /** IM 平台 Webhook（/im/webhook/<channelId>） */
   im?: { channels?: ImChannelYaml[] };
-  /** `remoteAgent` 等待远端流式输出的超时（毫秒），默认 30000 */
+  /** 可选的 remoteAgent 总等待时限（毫秒）。默认等待远端终态或调用方取消。 */
   remoteAgentStreamTimeoutMs?: number;
   /** Trusted local JavaScript plugins. Disabled unless enabled with exact directory paths. */
   plugins?: {

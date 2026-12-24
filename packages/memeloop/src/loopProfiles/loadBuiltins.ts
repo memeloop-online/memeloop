@@ -9,6 +9,7 @@
 
 import type { LoopRegistry } from '../loopAPI/registry.js';
 import type { LoopProfile } from '../loopAPI/types.js';
+import { flattenPrompts } from '../promptUtilities/promptConcat.js';
 import { builtinProfileSources } from './builtinProfileSources.js';
 
 function loadProfile(name: string): LoopProfile {
@@ -16,7 +17,13 @@ function loadProfile(name: string): LoopProfile {
   if (!source) {
     throw new Error(`Builtin profile not found: ${name}`);
   }
-  return JSON.parse(source) as LoopProfile;
+  const profile = JSON.parse(source) as LoopProfile;
+  // Older hosts require a plain string. The template remains the only source.
+  profile.systemPrompt = flattenPrompts(profile.agentFrameworkConfig?.prompts ?? [])
+    .filter(message => message.role === 'system')
+    .map(message => message.content)
+    .join('\n\n');
+  return profile;
 }
 
 /** Get all built-in Loop Profiles. */

@@ -68,6 +68,32 @@ const chunk: PromptPreviewAuditDetailChunk = {
 };
 
 describe('native prompt inspection navigation', () => {
+  it('keeps read-only siblings visible when collapsing another inline source', () => {
+    const first = {
+      ...audit.initialPage.items[0],
+      inlineSources: [
+        { id: 'group', depth: 1, fieldPaths: [] },
+        { id: 'nested', depth: 2, fieldPaths: ['prompts', 'group', 'nested'] },
+        { id: 'sibling', depth: 1, fieldPaths: [] },
+      ],
+    };
+    const select = vi.fn();
+    render(
+      <NativePromptExecutionInspector
+        audit={{ ...audit, initialPage: { ...audit.initialPage, items: [first, audit.initialPage.items[1]] } }}
+        controller={{ getAuditPage: vi.fn(), getAuditDetail: vi.fn() }}
+        onFieldSelect={select}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Edit source' }));
+    expect(select).toHaveBeenCalledWith(['prompts', 'group', 'nested']);
+    fireEvent.click(screen.getByRole('button', { name: /group/ }));
+    expect(screen.queryByText('nested')).not.toBeInTheDocument();
+    expect(screen.getByText('sibling')).toBeVisible();
+    expect(screen.getByText('Instruction text')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Edit source' })).not.toBeInTheDocument();
+  });
+
   it('lets a host Modal consume Back for pending detail before closing, without a stale ref handler', async () => {
     const closeModal = vi.fn();
     let resolve!: (value: PromptPreviewAuditDetailChunk) => void;
@@ -144,6 +170,7 @@ describe('native prompt inspection navigation', () => {
       ),
     };
     render(<NativePromptExecutionInspector audit={audit} controller={controller} />);
+    expect(screen.queryByRole('button', { name: /^(Previous|Next)$/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Persona/ }));
     expect(screen.queryByText('Instruction text')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('prompt-entry-1'));

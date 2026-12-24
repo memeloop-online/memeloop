@@ -38,6 +38,7 @@ import {
   createMemeLoopRuntime,
   createModelEndpointRegistrar,
   createModelProviderDriverFromLLMProvider,
+  createPairedConversationToolsResolver,
   createPolicyDecisionAuthorizer,
   createScriptLoadGate,
   createWorkerEnrollmentManifest,
@@ -78,6 +79,7 @@ import {
   type ModelEndpointResource,
   type NetworkAttachmentNode,
   OrchestrationError,
+  type PairedConversationTools,
   PluginLoader,
   PluginRegistryManager,
   type PluginToolRegistry,
@@ -107,7 +109,7 @@ import {
 } from 'memeloop';
 import { getApiKey } from '../auth/authStore.js';
 import type { NodeConfig } from '../config.js';
-import { normalizeAgentDefinition } from '../config.js';
+import { normalizeAgentDefinition, resolveAgentPrompts } from '../config.js';
 import { type IWikiManager, TiddlyWikiWikiManager } from '../knowledge/wikiManager.js';
 import {
   createAdmittedExternalDriverRegistry,
@@ -284,6 +286,10 @@ export interface NodeRuntimeOptions {
   resolveDefaultModelConfig?: () => AgentModelConfig | undefined | Promise<AgentModelConfig | undefined>;
   /** Resolve an explicitly selected remote owner without adding it to the local provider registry. */
   resolvePeerModelRoute?: AgentFrameworkContext['resolvePeerModelRoute'];
+  /** Ordinary daemon only; never expose Wiki tools through worker or Cloud credentials. */
+  pairedConversationTools?: PairedConversationTools;
+  /** Optional executor-local request capture. Restricted and quarantine workers never opt in. */
+  onModelRequest?: AgentFrameworkContext['onModelRequest'];
   /**
    * Custom tool registry (e.g. simple Map-based). If omitted, a `ToolRegistry` is created with `config.tools` permissions.
    */
@@ -306,9 +312,9 @@ export interface NodeRuntimeOptions {
   /** Base directory for file.* tools (default cwd) */
   fileBaseDir?: string;
   /**
-   * Project memory content (e.g. from memeloop.md). Appended to all agent system prompts.
-   * If omitted, CLI auto-loads from `process.cwd()/memeloop.md` (Node-only).
-   * Electron embedders should inject this directly.
+   * Local context for active system templates. Set to '' to opt out.
+   * CLI defaults to `process.cwd()/memeloop.md`; hosts with their own
+   * definition resolver must supply their project context explicitly.
    */
   projectMemory?: string;
   /** Wiki base path; creates `FileWikiManager`. Ignored if `wikiManager` is set. */
@@ -961,9 +967,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     }),
   };
 
-  // Load project memory: prefer injected value, fallback to file (Node-only)
-  let projectMemory = options.projectMemory ?? '';
-  if (!projectMemory) {
+  let projectMemory = options.projectMemory?.trim();
+  if (projectMemory === undefined && !options.getAgentDefinition) {
     const memoryPath = path.join(process.cwd(), 'memeloop.md');
     try {
       projectMemory = fs.readFileSync(memoryPath, 'utf-8').trim();
@@ -985,7 +990,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   for (const d of builtinDefs) {
     definitionById.set(d.id, {
       ...d,
-      systemPrompt: d.systemPrompt ?? '',
+      ...resolveAgentPrompts(d),
       tools: d.tools ?? [],
       version: d.version ?? '1',
     });
@@ -994,17 +999,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     definitionById.set(d.id, d);
   }
 
-  // Append project memory to all agent system prompts
-  if (projectMemory) {
-    for (const [id, definition] of definitionById) {
-      if (definition.systemPrompt) {
-        definitionById.set(id, {
-          ...definition,
-          systemPrompt: `${definition.systemPrompt}\n\n--- Project Memory ---\n${projectMemory}`,
-        });
-      }
-    }
-  }
   const agentDefinitions: AgentDefinition[] = [];
   const rebuildAgentDefinitionsList = (): void => {
     agentDefinitions.length = 0;
@@ -1087,7 +1081,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     waitForTerminalSession: options.agentToolLoop?.waitForTerminalSession ??
       (terminalManager
         ? (sessionId) =>
-          new Promise((resolve) => {
+          new Promise((resolve, reject) => {
             const finish = (info: import('../terminal/types.js').TerminalSessionInfo) => {
               resolve({
                 exitCode: info.exitCode,
@@ -1095,7 +1089,11 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
               });
             };
             const current = terminalManager.get(sessionId);
-            if (current && current.status !== 'running') {
+            if (!current) {
+              reject(new Error(`Terminal session not found: ${sessionId}`));
+              return;
+            }
+            if (current.status !== 'running') {
               finish(current);
               return;
             }
@@ -1129,7 +1127,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   agentToolLoopConfig.toolPermissions = {
     default: 'allow',
     rules: [],
-    perAgent,
+    ...agentToolLoopOverrides.toolPermissions,
+    perAgent: { ...perAgent, ...agentToolLoopOverrides.toolPermissions?.perAgent },
   };
 
   const syncNodeId = (options.localNodeId ?? 'memeloop-local').trim() || 'memeloop-local';
@@ -1220,6 +1219,18 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       kind: 'controller',
     })
     : undefined;
+  const runStateStore = options.runStateStore ?? (isAgentRunStateStore(storage) ? storage : undefined);
+  if (!runStateStore) {
+    throw new Error(
+      'createNodeRuntime: storage must implement AgentRunStateStore or runStateStore must be injected',
+    );
+  }
+  // Mark only this dedicated resolver. A wrapper merging local tools must not
+  // copy the route by spreading properties, or change the registry's policy.
+  const pairedResolver = options.pairedConversationTools && workerTrustClass === 'trusted'
+    ? createPairedConversationToolsResolver(runStateStore, syncNodeId, options.pairedConversationTools)
+    : undefined;
+  if (pairedResolver) Object.defineProperty(pairedResolver, 'executionRoute', { value: 'paired-rpc' });
   const context: AgentFrameworkContext = {
     storage,
     llmProvider,
@@ -1228,6 +1239,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     preflightAgentRun: createProviderPreflight(providerRegistry),
     localNodeId: syncNodeId,
     tools: toolRegistry,
+    resolveConversationTools: pairedResolver,
+    resolveWorkflowHookHandlers: pairedResolver?.resolveHooks,
+    onModelRequest: workerTrustClass === 'trusted' ? options.onModelRequest : undefined,
     syncAdapters: [],
     network,
     hooks: hookRegistry,
@@ -1265,9 +1279,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       const definition = options.getAgentDefinition
         ? await options.getAgentDefinition(definitionId)
         : definitionById.get(definitionId) ?? await storage.getAgentDefinition(definitionId);
-      if (!definition || !resolution?.conversationId) return definition ?? null;
-      const conversation = await storage.getConversationMeta(resolution.conversationId);
-      resolution.signal?.throwIfAborted();
+      if (!definition) return null;
+      const conversation = resolution?.conversationId ? await storage.getConversationMeta(resolution.conversationId) : null;
+      resolution?.signal?.throwIfAborted();
       if (conversation?.lifecycle && conversation.lifecycle.state !== 'active') return null;
       // Creation resolves the definition before its first metadata event exists.
       // Once persisted, the conversation must retain its explicit identity.
@@ -1277,12 +1291,15 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       // resolver can observe host changes after the runtime was constructed.
       const modelConfig = delta?.modelConfig ?? definition.modelConfig;
       if (modelConfig !== undefined) assertAgentModelConfig(modelConfig);
+      // Only the resolved conversation sees project context. Never seed it in
+      // SQLite, the RPC definition list, or the next conversation's template.
+      const effective = delta?.agentFrameworkConfig
+        ? { ...definition, agentFrameworkConfig: { ...definition.agentFrameworkConfig, ...delta.agentFrameworkConfig } }
+        : definition;
       return {
         ...definition,
+        ...resolveAgentPrompts(effective, resolution?.conversationId ? projectMemory : undefined),
         ...(modelConfig ? { modelConfig } : {}),
-        ...(delta?.agentFrameworkConfig
-          ? { agentFrameworkConfig: { prompts: [], plugins: [], ...definition.agentFrameworkConfig, ...delta.agentFrameworkConfig } }
-          : {}),
       };
     },
   };
@@ -1290,10 +1307,10 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   const runLocalAgent = createAgentToolLoopRunner(context);
 
   const embedBuiltin = options.builtinToolContext ?? {};
+  // Leave the total wait unset unless the host explicitly limits remote turns.
   const streamTimeout = options.remoteAgentStreamTimeoutMs ??
     embedBuiltin.remoteAgentStreamTimeoutMs ??
-    config.remoteAgentStreamTimeoutMs ??
-    30_000;
+    config.remoteAgentStreamTimeoutMs;
 
   const builtinToolContext: BuiltinToolContext = {
     ...context,
@@ -1420,13 +1437,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
         },
       },
       options.plugins.projectRoot,
-    );
-  }
-
-  const runStateStore = options.runStateStore ?? (isAgentRunStateStore(storage) ? storage : undefined);
-  if (!runStateStore) {
-    throw new Error(
-      'createNodeRuntime: storage must implement AgentRunStateStore or runStateStore must be injected',
     );
   }
 
@@ -1606,9 +1616,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   // request route; all execution uses the canonical request construction path.
   if (options.resolvePeerModelRoute) {
     const resolvePeer = options.resolvePeerModelRoute;
-    context.resolvePeerModelRoute = async selection => {
+    context.resolvePeerModelRoute = async (selection, conversationId) => {
       if (!selection.ownerPeerId || selection.ownerPeerId === syncNodeId) return undefined;
-      const route = await resolvePeer(selection);
+      const route = await resolvePeer(selection, conversationId);
       if (!route?.remote || route.ownerPeerId !== selection.ownerPeerId || route.providerId !== selection.providerId || route.modelId !== selection.modelId) {
         throw new Error('peer_model_selection_mismatch');
       }

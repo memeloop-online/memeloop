@@ -60,6 +60,7 @@ async function execBash(
   command: string,
   timeout: number,
   cwd?: string,
+  signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }> {
   return new Promise((resolve) => {
     let timedOut = false;
@@ -69,6 +70,8 @@ async function execBash(
       ['-c', command],
       {
         cwd: cwd ?? process.cwd(),
+        signal,
+        killSignal: 'SIGKILL',
         timeout: 0, // we manage our own timeout
         maxBuffer: 10 * 1024 * 1024, // 10 MB
         env: { ...process.env, TERM: 'dumb' },
@@ -101,7 +104,8 @@ export const bashTool = {
   category: 'system',
   isReadOnly: () => false,
 
-  async execute(arguments_: BashArguments) {
+  async execute(arguments_: BashArguments, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const { command, timeout = DEFAULT_TIMEOUT, cwd } = arguments_;
 
     // Safety check
@@ -114,7 +118,8 @@ export const bashTool = {
     }
 
     const startTime = Date.now();
-    const result = await execBash(command, timeout, cwd);
+    const result = await execBash(command, timeout, cwd, signal);
+    signal?.throwIfAborted();
     const elapsed = Date.now() - startTime;
 
     const parts: string[] = [];

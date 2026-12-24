@@ -126,8 +126,8 @@ export {
   PromptPreviewAuditError,
 } from './PromptPreviewAudit.js';
 export type { PromptPreviewAuditErrorCode, PromptPreviewAuditPageAssertionOptions } from './PromptPreviewAudit.js';
-export { decodePromptPreviewAuditRequest, PromptPreviewAuditSessionStore } from './PromptPreviewAuditSessionStore.js';
-export type { CreatePromptPreviewAuditSessionInput, PromptPreviewAuditSessionStoreOptions } from './PromptPreviewAuditSessionStore.js';
+export { decodePromptPreviewAuditRequest, LatestModelRequests, PromptPreviewAuditSessionStore } from './PromptPreviewAuditSessionStore.js';
+export type { CreatePromptPreviewAuditSessionInput, PromptPreviewAuditSessionStoreOptions, SentModelRequest } from './PromptPreviewAuditSessionStore.js';
 
 // ── Controllers ────────────────────────────────────────────────────
 
@@ -146,7 +146,8 @@ export type {
 export { AgentCreationController } from './AgentCreationController.js';
 export type { AgentCreationControllerOptions, CreationStateListener } from './AgentCreationController.js';
 
-export { PromptPreviewController } from './PromptPreviewController.js';
+export { createPromptInspectionHost, type PromptInspectionOptions } from './promptInspectionHost.js';
+export { createDevicePromptPreviewEndpoint, PromptPreviewController, type PromptPreviewEndpoint } from './PromptPreviewController.js';
 export type { PreviewDialogListener, PromptPreviewAuditReadOptions, PromptPreviewControllerOptions } from './PromptPreviewController.js';
 
 export { previewScheduledTaskCron, ScheduledTaskExecutionCoordinator, withinActiveHours } from './ScheduledTaskExecutionCoordinator.js';

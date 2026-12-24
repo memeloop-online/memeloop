@@ -58,7 +58,31 @@ other trusted Node hosts.
 
 SSH bootstrap only installs/selects the CLI. It does not start a daemon,
 exchange PeerIds, or implicitly trust the SSH host. Configure the installed
-node and run `memeloop start` separately.
+node and run `memeloop start` separately, or use on-demand startup below.
+
+### On-demand startup over SSH (Unix)
+
+`memeloop remote ensure` runs **on the worker**. It returns the running
+node's PeerId and current addresses as JSON, starting one detached process
+if necessary. The standard layout is `~/.memeloop/node/` for the database,
+`memeloop-cli.yaml` and `daemon.log`, with `~/.memeloop/workspace/` as the
+default file tool root. Set `fileBaseDir` in the YAML for a project directory.
+
+For a paired node, use `memeloop remote ensure --peer <peerId>`. Recovery
+requires the existing identity and database. Concurrent logins share the
+same launch. A changed identity requires explicit pairing again.
+
+TidGi stores the SSH alias on the initiating desktop only. For an existing
+pairing, select the alias in device details once. Automatic sync, manual
+sync and remote calls try the existing device connection before SSH.
+SSH requires a known host key and non-interactive authentication; actual
+messages and sync use the paired libp2p connection.
+
+On Linux with a systemd user manager, `memeloop remote autostart enable`
+enables startup at the next user-manager start. Use `disable` to remove
+the managed service. Neither command restarts a running daemon. Starting
+before login depends on the administrator's user lingering policy.
+For containers without systemd, use on-demand startup.
 
 ## Configuration
 
@@ -124,6 +148,32 @@ Transfer the single JSON line through the QR/file invitation flow. The command
 signs it with the selected local device identity; never edit the payload after
 generation. Use `--identity <path>` when the node does not use the default
 identity file.
+
+To control an **already running** Unix daemon, run the CLI as the same OS
+user with the same home directory. Both commands accept `--identity <path>`
+(the effective identity file, including a worker mode suffix if applicable).
+Neither command starts a daemon or creates an identity.
+
+```sh
+memeloop device status
+memeloop device pair - < signed-invite.json
+```
+
+`status` writes one JSON line with `peerId`, absolute `dataDir` and `fileBaseDir`,
+and the current `multiaddrs` string array. `pair -` reads a signed UTF-8 invite
+from stdin through EOF (64 KiB maximum). Do not put it in argv or logs. Success
+writes only six ASCII digits plus LF; keep leading zeros. Local acceptance
+does not replace confirmation on the other device. Both commands exit 0 on
+success, 3 if no daemon is listening, and another nonzero code on failure
+(including bad permissions, unsupported platform, busy pairing or timeout).
+
+The private socket lives under `~/.memeloop/control` (directory 0700, socket
+0600); there is no TCP fallback. The home and `.memeloop` directories must
+belong to the user and not be writable by others. All processes of that user
+are inside the trust boundary. SQLite locks fence the identity path and PeerId
+per home. Lock files remain after shutdown but are not held after process
+exit. Normal shutdown removes the socket; a subsequent start can reclaim a
+refused socket under the lock. Windows retains `start --pair-with-invite-file`.
 
 For first-time incoming requests, run `memeloop start --interactive-pairing`
 in a terminal. Use a reachable WebSocket address printed at startup for the

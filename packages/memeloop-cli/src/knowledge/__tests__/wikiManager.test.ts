@@ -106,6 +106,7 @@ describe('wikiManager', () => {
 
     // getTiddler found / not found
     const t1 = await manager.getTiddler(wikiId, 't1');
+    expect(mock.instance.boot.argv).toEqual([wikiDir]);
     expect(t1?.title).toBe('t1');
 
     const missing = await manager.getTiddler(wikiId, 'missing');

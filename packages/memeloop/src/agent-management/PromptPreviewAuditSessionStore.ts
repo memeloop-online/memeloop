@@ -20,8 +20,9 @@ import type {
   PromptPreviewAuditReleaseRequest,
   PromptPreviewEntryProvenance,
   PromptPreviewPreparedExecution,
+  PromptPreviewPromptPathNode,
 } from './types.js';
-import { MAX_PROMPT_PREVIEW_AUDIT_ENTRY_PREVIEW_CODE_UNITS, MAX_PROMPT_PREVIEW_AUDIT_PAGE_ENTRIES } from './types.js';
+import { MAX_PROMPT_PREVIEW_AUDIT_ENTRY_PREVIEW_CODE_UNITS, MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES, MAX_PROMPT_PREVIEW_AUDIT_PAGE_ENTRIES } from './types.js';
 
 const MAX_AUDIT_REQUEST_BYTES = 64 * 1_024 * 1_024;
 const MAX_AUDIT_SESSIONS = 32;
@@ -44,6 +45,43 @@ export interface CreatePromptPreviewAuditSessionInput {
   sources?: readonly PromptPreviewAuditEntrySource[];
   /** Required when a host knows more than the source projection can express. */
   compactionSummaryCount?: number;
+}
+
+export interface SentModelRequest {
+  conversationId: string;
+  request: PortableLlmRequest;
+  provenance: readonly PromptPreviewEntryProvenance[];
+}
+
+/**
+ * Optional, executor-local capture. Keep a small number of recent conversations,
+ * not one snapshot per model step. Audit pages are built only on explicit inspection.
+ */
+export class LatestModelRequests {
+  private readonly recent = new Map<string, CreatePromptPreviewAuditSessionInput>();
+
+  constructor(private readonly capacity = 3) {
+    if (!Number.isSafeInteger(capacity) || capacity < 1 || capacity > MAX_AUDIT_SESSIONS) {
+      throw new TypeError('invalid recent model request capacity');
+    }
+  }
+
+  readonly capture = ({ conversationId, request, provenance }: SentModelRequest): void => {
+    const { signal: _signal, ...portable } = request;
+    this.recent.delete(conversationId);
+    if (this.recent.size === this.capacity) this.recent.delete(this.recent.keys().next().value!);
+    this.recent.set(conversationId, structuredClone({ request: portable, provenance }));
+  };
+
+  /** Main process only. Pass this straight to createSession, never over IPC. */
+  get(conversationId: string): CreatePromptPreviewAuditSessionInput | undefined {
+    return this.recent.get(conversationId);
+  }
+
+  clear(conversationId?: string): void {
+    if (conversationId === undefined) this.recent.clear();
+    else this.recent.delete(conversationId);
+  }
 }
 
 interface AuditSession {
@@ -125,6 +163,9 @@ export class PromptPreviewAuditSessionStore {
         },
         initialPage: this.createInitialPage(session),
       };
+      if (prepared.initialPage.items.some(item => item.inlineSources) && !fitsCanonicalPage(prepared, MAX_PROMPT_PREVIEW_AUDIT_PAGE_BYTES)) {
+        omitInlineSources(prepared.initialPage.items);
+      }
       assertPromptPreviewPreparedExecution(prepared);
       return prepared;
     } catch (error) {
@@ -258,7 +299,6 @@ export class PromptPreviewAuditSessionStore {
       hasMoreAfter: false,
       sampled: true,
     };
-    assertPromptPreviewAuditPage(page);
     return page;
   }
 
@@ -276,7 +316,12 @@ export class PromptPreviewAuditSessionStore {
     while (true) {
       const page = this.pageFromItems(session, summaries.slice(start - initialStart, end - initialStart), false);
       if (fitsCanonicalPage(page, maxBytes)) return page;
-      if (end - start <= 1) throw new PromptPreviewAuditError('invalid_response');
+      if (end - start <= 1) {
+        // A tight page budget must not make an otherwise readable entry unreachable.
+        omitInlineSources(page.items);
+        if (fitsCanonicalPage(page, maxBytes)) return page;
+        throw new PromptPreviewAuditError('invalid_response');
+      }
       if (focus === undefined) {
         // Keep the edge nearest the requesting cursor so cursor walking never
         // skips entries when a byte budget is tighter than the count budget.
@@ -407,6 +452,22 @@ function summarizeRange(session: AuditSession, start: number, end: number): Prom
   return Array.from({ length: end - start }, (_, index) => summarizeEntry(session, start + index));
 }
 
+function omitInlineSources(items: PromptPreviewAuditEntrySummary[]): void {
+  for (const item of items) {
+    if (!item.inlineSources) continue;
+    item.omittedInlineSources = (item.omittedInlineSources ?? 0) + item.inlineSources.length;
+    delete item.inlineSources;
+  }
+}
+
+function summarizeSource<T extends PromptPreviewPromptPathNode>(node: T): T {
+  return {
+    ...node,
+    ...(node.caption === undefined ? {} : { caption: boundedPlainText(node.caption) }),
+    ...(node.fieldPaths === undefined ? {} : { fieldPaths: [...node.fieldPaths] }),
+  };
+}
+
 function summarizeEntry(session: AuditSession, entryIndex: number): PromptPreviewAuditEntrySummary {
   const message = session.request.messages[entryIndex];
   const provenance = session.provenance?.[entryIndex];
@@ -415,12 +476,9 @@ function summarizeEntry(session: AuditSession, entryIndex: number): PromptPrevie
     entryIndex,
     role: message.role,
     source: session.sources[entryIndex],
-    ...(provenance?.promptPath === undefined ? {} : {
-      promptPath: provenance.promptPath.map(node => ({
-        ...node,
-        ...(node.caption === undefined ? {} : { caption: boundedPlainText(node.caption) }),
-      })),
-    }),
+    ...(provenance?.promptPath === undefined ? {} : { promptPath: provenance.promptPath.map(summarizeSource) }),
+    ...(provenance?.inlineSources === undefined ? {} : { inlineSources: provenance.inlineSources.map(summarizeSource) }),
+    ...(provenance?.omittedInlineSources === undefined ? {} : { omittedInlineSources: provenance.omittedInlineSources }),
     ...(provenance?.messageId === undefined ? {} : { messageId: provenance.messageId }),
     preview: previewMessage(message),
     canonicalBytes: encodeAuditValue(message).byteLength,
@@ -463,12 +521,12 @@ function selectPinnedIndices(indices: number[], maximum: number): number[] {
   return [indices[0], ...indices.slice(-(maximum - 1))];
 }
 
-function fitsCanonicalPage(page: PromptPreviewAuditPage, maxBytes: number): boolean {
+function fitsCanonicalPage(page: PromptPreviewAuditPage | PromptPreviewPreparedExecution, maxBytes: number): boolean {
   try {
     canonicalJsonBytes(page, {
       maxBytes,
       maxDepth: 16,
-      maxNodes: 10_000,
+      maxNodes: 100_000,
       maxStringBytes: maxBytes,
       maxStringCodeUnits: maxBytes,
     });

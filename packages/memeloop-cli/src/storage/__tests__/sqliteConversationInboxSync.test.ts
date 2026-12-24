@@ -29,7 +29,11 @@ function deferred() {
 function replica(directory: string, nodeId: string, previewChars: number, toolBoundary = false) {
   const storage = new SQLiteAgentStorage({ filename: join(directory, nodeId + '.sqlite') });
   const queue = new Database(join(directory, nodeId + '-inbox.sqlite'));
-  const store = createSqliteConversationInboxStore({ database: queue, transaction: work => queue.transaction(work)(), principalId: 'user' });
+  const store = createSqliteConversationInboxStore({
+    database: { exec: sql => queue.exec(sql), prepare: sql => queue.prepare(sql) },
+    transaction: work => queue.transaction(work)(),
+    principalId: 'user',
+  });
   vi.spyOn(storage, 'getAgentDefinition').mockResolvedValue({ id: 'test-agent', name: 'Test', description: '', systemPrompt: 'Stable policy', tools: [], version: '1' });
   const requests: PortableLlmRequest[] = [];
   const errors: unknown[] = [];

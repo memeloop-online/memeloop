@@ -9,7 +9,7 @@ Install MemeLoop to run JavaScript directly or orchestrate tasks in agent conver
 npm install memeloop
 ```
 
-Start with the [embedded agent walkthrough](./embed.md) to run a complete tool round trip, or see [Wiki UI extensions](./wiki.md) to customize an existing application.
+Start with the [embedded agent walkthrough](./embed.md) to run a complete tool round trip. For TiddlyWiki, [build a programmable Wiki client](./wiki.md) with a picnic board, chat layout, workflow and tools.
 
 | Caller | Entry point | Tools and results |
 | --- | --- | --- |

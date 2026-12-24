@@ -5,6 +5,7 @@ import {
   buildPromptInspectionFlat,
   buildPromptInspectionTree,
   defaultPromptExecutionInspectorLabels,
+  promptEntryLabel,
   type PromptExecutionInspectorLabels,
   type PromptExecutionInspectorProps,
   type PromptInspectionNode,
@@ -30,23 +31,27 @@ function TreeBranch({ node, labels, onEntry, onFieldSelect }: {
         }}
         style={{ padding: 12, marginVertical: 4, borderWidth: 1, borderRadius: 8, borderColor: colors.outline }}
       >
-        <Text style={{ color: colors.onSurface }}>{labels.role(node.entry.role)} · {labels.source(node.entry.source)}</Text>
+        <Text style={{ color: colors.onSurface }}>{promptEntryLabel(node.entry, labels)}</Text>
         <Text style={{ color: colors.onSurface }}>{node.entry.preview || labels.empty}</Text>
       </Pressable>
     );
   }
   return (
     <View style={{ paddingLeft: 12, borderLeftWidth: 1, borderColor: colors.outline }}>
-      <Pressable
-        accessibilityRole='button'
-        accessibilityState={{ expanded }}
-        onPress={() => {
-          setExpanded(!expanded);
-        }}
-        style={{ paddingVertical: 10 }}
-      >
-        <Text style={{ color: colors.onSurface }}>{expanded ? '▾ ' : '▸ '}{node.source ? labels.source(node.source) : node.caption}</Text>
-      </Pressable>
+      {node.children.length
+        ? (
+          <Pressable
+            accessibilityRole='button'
+            accessibilityState={{ expanded }}
+            onPress={() => {
+              setExpanded(!expanded);
+            }}
+            style={{ paddingVertical: 10 }}
+          >
+            <Text style={{ color: colors.onSurface }}>{expanded ? '▾ ' : '▸ '}{node.source ? labels.source(node.source) : node.caption}</Text>
+          </Pressable>
+        )
+        : <Text style={{ color: colors.onSurface }}>{node.caption}</Text>}
       {node.fieldPaths?.length && onFieldSelect
         ? (
           <Pressable
@@ -160,11 +165,13 @@ export const NativePromptExecutionInspector = forwardRef<NativePromptExecutionIn
           {(view === 'tree' ? buildPromptInspectionTree(state.page.items) : buildPromptInspectionFlat(state.page.items))
             .map(node => <TreeBranch key={node.key} node={node} labels={labels} onEntry={onEntry} onFieldSelect={props.onFieldSelect} />)}
           {state.page.items.length === 0 && <Text style={{ color: colors.onSurface }}>{labels.empty}</Text>}
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-            {action(labels.earlier, () => void state.loadPage('before'), !state.page.hasMoreBefore || state.loading)}
-            <Text style={{ color: colors.onSurface }}>{state.page.items.length} / {state.page.totalEntries}</Text>
-            {action(labels.later, () => void state.loadPage('after'), !state.page.hasMoreAfter || state.loading)}
-          </View>
+          {state.pageLabel && (
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+              {action(labels.earlier, () => void state.loadPage('before'), !state.page.hasMoreBefore || state.loading)}
+              <Text style={{ color: colors.onSurface }}>{state.pageLabel}</Text>
+              {action(labels.later, () => void state.loadPage('after'), !state.page.hasMoreAfter || state.loading)}
+            </View>
+          )}
         </View>
         {state.error && <Text accessibilityRole='alert' style={{ color: colors.error }}>{labels.error}</Text>}
       </View>

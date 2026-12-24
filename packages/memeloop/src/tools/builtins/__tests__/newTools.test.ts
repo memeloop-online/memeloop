@@ -50,7 +50,7 @@ vi.stubGlobal('crypto', {
 function createMinimalContext(overrides: Partial<BuiltinToolContext> = {}): BuiltinToolContext {
   const activeToolConversationId = Object.hasOwn(overrides, 'activeToolConversationId')
     ? overrides.activeToolConversationId
-    : overrides.agent?.id ?? 'conv-test-1';
+    : 'conv-test-1';
   const storage = createTestStorage();
   const llmProvider: ILLMProvider = {
     name: 'mock',
@@ -67,7 +67,10 @@ function createMinimalContext(overrides: Partial<BuiltinToolContext> = {}): Buil
   };
   const questionWaits = new QuestionWaitBroker();
   vi.spyOn(questionWaits, 'waitForQuestionAnswer').mockImplementation(
-    async (questionId, timeoutMs) => waitForQuestionAnswer(questionId, timeoutMs) as Promise<string>,
+    async (questionId, timeoutMs, _signal, notify) => {
+      notify?.();
+      return waitForQuestionAnswer(questionId, timeoutMs) as Promise<string>;
+    },
   );
   return {
     storage,
@@ -123,7 +126,7 @@ describe('askUserQuestionImpl', () => {
     const notifyAskQuestion = vi.fn();
     const ctx = createMinimalContext({
       notifyAskQuestion,
-      agent: { id: 'conv-1', messages: [] },
+      activeToolConversationId: 'conv-1',
     });
 
     const r = await askUserQuestionImpl({ question: 'Should I continue?' }, ctx);
@@ -136,7 +139,7 @@ describe('askUserQuestionImpl', () => {
         inputType: 'text',
       }),
     );
-    expect(waitForQuestionAnswer).toHaveBeenCalledWith('mock-uuid-123', 300_000);
+    expect(waitForQuestionAnswer).toHaveBeenCalledWith('mock-uuid-123', undefined);
     expect(r).toEqual({ result: 'yes, proceed' });
   });
 

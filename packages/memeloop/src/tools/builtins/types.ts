@@ -56,7 +56,7 @@ export interface BuiltinToolContext extends AgentFrameworkContext {
   ): Promise<unknown>;
 
   /**
-   * `remoteAgent` 等待远端流式输出的超时（毫秒）。默认 30000。
+   * `remoteAgent` 通过 RPC 等待远端运行的总时限（毫秒）。默认无总时限，单次 RPC 的传输限制不变。
    */
   remoteAgentStreamTimeoutMs?: number;
 

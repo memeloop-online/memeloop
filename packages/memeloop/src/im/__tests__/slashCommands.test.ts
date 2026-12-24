@@ -32,6 +32,7 @@ describe('tryHandleImSlashCommand', () => {
       sendMessage: vi.fn(),
     };
     const runtime: MemeLoopRuntime = {
+      preparePromptPreview: vi.fn(),
       createAgent: vi.fn(),
       continueConversation: vi.fn(),
       sendMessage: vi.fn(),

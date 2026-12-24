@@ -1,8 +1,49 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { TerminalSessionManager } from '../sessionManager.js';
 
 describe('TerminalSessionManager follow', () => {
+  it('cancels an owned session but not a background process being observed', async () => {
+    const manager = new TerminalSessionManager();
+    const owner = new AbortController();
+    const observer = new AbortController();
+    const { sessionId } = await manager.start({ command: process.execPath, args: ['-e', 'setTimeout(() => {}, 5000)'], mode: 'await', signal: owner.signal });
+    try {
+      const watching = manager.follow(sessionId, { untilExit: true, maxWaitMs: 0, signal: observer.signal });
+      observer.abort();
+      await expect(watching).rejects.toMatchObject({ name: 'AbortError' });
+      expect(manager.get(sessionId)?.status).toBe('running');
+      owner.abort();
+      expect(manager.get(sessionId)?.status).toBe('killed');
+    } finally {
+      await manager.cancel(sessionId);
+    }
+  });
+
+  it('keeps one pending prompt and aborts it on terminal cancellation', async () => {
+    const manager = new TerminalSessionManager();
+    const respond = vi.spyOn(manager, 'respond');
+    const askQuestion = vi.fn((_question: string, signal?: AbortSignal) =>
+      new Promise<string>(resolve => signal?.addEventListener('abort', () => { resolve('late'); }, { once: true }))
+    );
+    const { sessionId } = await manager.start({
+      command: process.execPath,
+      args: ['-e', 'console.log("Prompt:"); setTimeout(() => {}, 5000)'],
+      mode: 'interactive',
+      promptPatterns: [{ name: 'input', regex: /Prompt:/ }],
+      idleTimeoutMs: 80,
+      askQuestion,
+    });
+    try {
+      await manager.follow(sessionId, { untilExit: true, maxWaitMs: 500 });
+      expect(askQuestion).toHaveBeenCalledOnce();
+    } finally {
+      await manager.cancel(sessionId);
+    }
+    expect(askQuestion.mock.calls[0]?.[1]?.aborted).toBe(true);
+    expect(respond).not.toHaveBeenCalled();
+  });
+
   it('streams chunks with seq and supports follow from seq', async () => {
     const manager = new TerminalSessionManager({ maxChunksPerSession: 2000 });
     const { sessionId } = await manager.start({

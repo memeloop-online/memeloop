@@ -103,7 +103,7 @@ describe('createLocalDirectoryStorageDriver', () => {
       });
       expect(published.mountPath.startsWith(`${path.resolve(root)}${path.sep}`)).toBe(true);
       expect(fs.statSync(published.mountPath).isDirectory()).toBe(true);
-      expect(fs.statSync(published.mountPath).mode & 0o777).toBe(0o700);
+      if (process.platform !== 'win32') expect(fs.statSync(published.mountPath).mode & 0o777).toBe(0o700);
       expect(
         (await driver.publish({
           volume,

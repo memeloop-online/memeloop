@@ -9,7 +9,7 @@ import { type ToolHistory, useToolHistory } from '../chat/thread/toolHistory.js'
 import { defaultToolWorkLabels, toolCardTitle, type ToolWorkLabels } from '../chat/thread/toolWorkLabels.js';
 import { useToolConversationParticipant } from '../chat/thread/useToolConversationParticipant.js';
 import type { ToolConversationReference } from '../chat/thread/workDisclosureModel.js';
-import { toolContainsMessage, toolConversationReferences, type ToolEntry, toolNeedsReply, type ToolWorkNavigation, type WorkNode } from '../chat/thread/workDisclosureModel.js';
+import { toolContainsMessage, toolConversationReferences, type ToolEntry, type ToolWorkNavigation, type WorkNode } from '../chat/thread/workDisclosureModel.js';
 import { formatToolArgumentPreview } from '../chat/toolArguments.js';
 import type { NativeAgentChatLabels } from './agentChatLabels.js';
 import { NativeToolDetail } from './NativeToolDetail.js';
@@ -40,8 +40,16 @@ export function NativeWorkToggle({ label, expanded, onPress }: { label: string; 
   );
 }
 
+export function hasNativePresentation(message: ConversationMessageListProjection) {
+  return message.metadata?.originalRole !== 'error' && message.presentations?.some(item => !item.truncated && item.payload !== undefined) === true;
+}
+
+export function hasNativeToolResult(entry: ToolEntry): boolean {
+  return entry.results.some(({ row }) => hasNativePresentation(row.message)) || entry.children?.some(hasNativeToolResult) === true;
+}
+
 export function NativeToolCard(
-  { entry, labels, failureLabel, renderResult, onOpenToolConversation, revealMessageId, history, participants, loadMessageDetail }: ToolWorkNavigation & {
+  { entry, labels, failureLabel, renderResult, renderPresentation, onOpenToolConversation, revealMessageId, history, participants, loadMessageDetail }: ToolWorkNavigation & {
     entry: ToolEntry;
     history?: ToolHistory;
     loadMessageDetail?: MemeLoopMessageDetailLoader;
@@ -50,15 +58,15 @@ export function NativeToolCard(
     labels: NativeAgentChatLabels;
     failureLabel: string;
     renderResult: (message: ConversationMessageListProjection) => React.ReactNode;
+    renderPresentation?: (message: ConversationMessageListProjection) => React.ReactNode;
   },
 ) {
-  const [expanded, setExpanded] = useState<boolean>();
+  const [open, setExpanded] = useState(false);
   const { colors } = useTheme();
   const revealRequested = revealMessageId !== undefined && toolContainsMessage(entry, revealMessageId);
   useEffect(() => {
     if (revealRequested) setExpanded(true);
   }, [revealMessageId, revealRequested]);
-  const open = expanded ?? toolNeedsReply(entry);
   const failed = entry.results.some(({ row, activity }) => activity?.isError || row.message.metadata?.isError === true);
   const activity = entry.call?.activity ?? entry.results[0]?.activity;
   const inputMessage = entry.call?.row.message ?? entry.results[0]?.row.message;
@@ -67,6 +75,25 @@ export function NativeToolCard(
   const title = toolCardTitle(entry, workLabels, labels.toolResult);
   const count = entry.children?.length;
   const summary = count ? title + ' · ' + (history?.hasMoreBefore || history?.hasMoreAfter ? workLabels.loadedToolCalls(count) : workLabels.directToolCalls(count)) : title;
+  const children = (inline: boolean) =>
+    entry.children?.map(child =>
+      (!!renderPresentation && hasNativeToolResult(child)) === inline && (
+        <View key={child.key} style={{ paddingLeft: 12 }}>
+          <NativeToolCard
+            entry={child}
+            loadMessageDetail={loadMessageDetail}
+            history={history}
+            participants={participants}
+            labels={labels}
+            failureLabel={failureLabel}
+            renderResult={renderResult}
+            renderPresentation={renderPresentation}
+            onOpenToolConversation={onOpenToolConversation}
+            revealMessageId={revealMessageId}
+          />
+        </View>
+      )
+    );
 
   return (
     <View style={{ borderColor: colors.outline, borderWidth: 1, borderRadius: 8, overflow: 'hidden' }}>
@@ -99,21 +126,7 @@ export function NativeToolCard(
           {toolConversationReferences(entry).map(reference => (
             <NativeToolConversationIdentity key={JSON.stringify(reference)} reference={reference} participants={participants} onOpenToolConversation={onOpenToolConversation} />
           ))}
-          {entry.children?.map(child => (
-            <View key={child.key} style={{ paddingLeft: 12 }}>
-              <NativeToolCard
-                entry={child}
-                loadMessageDetail={loadMessageDetail}
-                history={history}
-                participants={participants}
-                labels={labels}
-                failureLabel={failureLabel}
-                renderResult={renderResult}
-                onOpenToolConversation={onOpenToolConversation}
-                revealMessageId={revealMessageId}
-              />
-            </View>
-          ))}
+          {children(false)}
           {entry.results.map(({ row }, index) => (
             <View key={`${row.message.messageId}:${index}`} style={{ gap: 4 }}>
               <Text style={{ color: colors.onSurfaceVariant, fontWeight: '600' }}>{labels.toolResult}</Text>
@@ -124,6 +137,9 @@ export function NativeToolCard(
           ))}
         </NativeToolHistoryControls>
       )}
+      {renderPresentation && children(true)}
+      {renderPresentation &&
+        entry.results.map(({ row }, index) => hasNativePresentation(row.message) && <View key={`${row.message.messageId}:${index}`}>{renderPresentation(row.message)}</View>)}
     </View>
   );
 }

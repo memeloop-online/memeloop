@@ -2,7 +2,7 @@ import type { Libp2p, PeerId, Stream } from '@libp2p/interface';
 import { peerIdFromString } from '@libp2p/peer-id';
 import { multiaddr } from '@multiformats/multiaddr';
 import type { Device, DeviceCapabilities, LocalPairingRequestOptions, PairingSession, TrustedDeviceRecord } from 'memeloop/device-network/portable';
-import { dialStages, groupRoutes } from './dialPeerRoutes.js';
+import { dialRoutes } from './dialPeerRoutes.js';
 import { strictPairingMultiaddrs } from './networkAddresses.js';
 import type { Libp2pDeviceNetworkServiceOptions } from './networkTypes.js';
 import {
@@ -96,7 +96,14 @@ export class PairingCoordinator {
       const target = this.pairingDialTarget(peerId, options);
       const node = this.host.requireNode();
       stream = Array.isArray(target)
-        ? await dialStages(node, groupRoutes(target, this.host.trustedDevices), PAIRING_PROTOCOL, signal)
+        ? await dialRoutes(
+          node,
+          peerIdFromString(peerId),
+          target,
+          this.host.trustedDevices,
+          signal,
+          (connection, budget) => connection.newStream(PAIRING_PROTOCOL, { runOnLimitedConnection: true, signal: budget }),
+        )
         : await node.dialProtocol(target, PAIRING_PROTOCOL, { runOnLimitedConnection: true, signal });
       if (signal) {
         const onAbort = (): void => {

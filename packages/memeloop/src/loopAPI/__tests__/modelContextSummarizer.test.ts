@@ -70,6 +70,32 @@ function route(provider: ILLMProvider): ResolvedAgentModelRoute {
 }
 
 describe('bounded model-context summarizer', () => {
+  it('lets a slow summary finish past two minutes and still forwards parent cancellation', async () => {
+    vi.useFakeTimers();
+    try {
+      let upstream: AbortSignal | undefined;
+      const slow = route({
+        name: 'slow',
+        async *chat(request) {
+          upstream = request.signal;
+          await new Promise(resolve => setTimeout(resolve, 180_000));
+          yield { type: 'text-delta' as const, id: 'output', text: 'continuation summary' };
+          yield { type: 'finish' as const, finishReason: 'stop' };
+        },
+      });
+      const stop = new AbortController();
+      const summary = summarizeModelContext(slow, [sourceMessage], stop.signal);
+      await vi.advanceTimersByTimeAsync(180_000);
+      await expect(summary).resolves.toBe('continuation summary');
+      const cancelled = summarizeModelContext(slow, [sourceMessage], stop.signal);
+      stop.abort(new Error('stop summary'));
+      await expect(cancelled).rejects.toThrow('stop summary');
+      expect(upstream?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('aborts and closes an upstream stream that exceeds the summary byte budget', async () => {
     const iteratorReturn = vi.fn(async () => ({ done: true as const, value: undefined }));
     const provider: ILLMProvider = {

@@ -1,4 +1,4 @@
-import type { ConversationMessageListProjection } from 'memeloop';
+import { type ConversationMessageListProjection, validateAskQuestionPresentationPayload } from 'memeloop';
 import React from 'react';
 
 import { getDisplayTruncation } from '../displayBounds.js';
@@ -65,7 +65,34 @@ export interface MessageContentProps {
   toolResultRenderers?: Readonly<Record<string, MessageContentToolRenderer>>;
 }
 
-export const MessageContent: React.FC<MessageContentProps> = ({ message, labels: labelOverrides, toolResultRenderers, compact }) => {
+function presentationRenderer(presentation: MessageContentPresentation, renderers: MessageContentProps['toolResultRenderers']) {
+  if (presentation.truncated) return;
+  const name = presentation.toolName;
+  if (renderers && Object.hasOwn(renderers, name)) return renderers[name];
+  if (name === 'ask-question' && validateAskQuestionPresentationPayload(presentation.payload)) return defaultToolResultRenderers[name];
+}
+
+export function hasToolPresentation(message: ConversationMessageListProjection, renderers: MessageContentProps['toolResultRenderers']) {
+  return getOriginalRole(message) !== 'error' && message.presentations?.some(item => presentationRenderer(item, renderers)) === true;
+}
+
+export function renderToolPresentation({ message, labels, toolResultRenderers }: MessageContentProps) {
+  if (getOriginalRole(message) === 'error') return null;
+  // Core orders presentations deterministically.  Give each explicitly
+  // registered renderer a chance in that order, then fall back to the bounded
+  // text projection.  Unknown/truncated presentations are intentionally not
+  // inspected or serialized by this generic surface.
+  for (const presentation of message.presentations ?? []) {
+    const renderer = presentationRenderer(presentation, toolResultRenderers);
+    const rendered = renderer?.(presentation, { message, labels: { ...defaultLabels, ...labels } });
+    if (rendered !== undefined && rendered !== null) return rendered;
+  }
+  return null;
+}
+
+export const MessageContent: React.FC<MessageContentProps> = (props) => renderToolPresentation(props) ?? <MessageText {...props} />;
+
+export function MessageText({ message, labels: labelOverrides, compact }: MessageContentProps) {
   const labels = { ...defaultLabels, ...labelOverrides };
   const displayRole = getOriginalRole(message);
   // Raw provider/error message bodies are diagnostic data, not user-facing
@@ -73,16 +100,6 @@ export const MessageContent: React.FC<MessageContentProps> = ({ message, labels:
   // this base renderer fails closed for hosts that use AgentChatView directly.
   if (displayRole === 'error') {
     return <span style={{ fontStyle: 'italic', opacity: 0.6 }}>{labels.error}</span>;
-  }
-  // Core orders presentations deterministically.  Give each explicitly
-  // registered renderer a chance in that order, then fall back to the bounded
-  // text projection.  Unknown/truncated presentations are intentionally not
-  // inspected or serialized by this generic surface.
-  for (const presentation of message.presentations ?? []) {
-    if (presentation.truncated) continue;
-    const renderer = toolResultRenderers?.[presentation.toolName] ?? defaultToolResultRenderers[presentation.toolName];
-    const rendered = renderer?.(presentation, { message, labels });
-    if (rendered !== undefined && rendered !== null) return rendered;
   }
   const text = getDisplayText(message);
   const truncation = getDisplayTruncation(message);
@@ -116,7 +133,7 @@ export const MessageContent: React.FC<MessageContentProps> = ({ message, labels:
       )}
     </>
   );
-};
+}
 
 const defaultToolResultRenderers: Readonly<Record<string, MessageContentToolRenderer>> = {
   'ask-question': (presentation, { message, labels }) =>

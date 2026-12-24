@@ -7,6 +7,7 @@ import { ping } from '@libp2p/ping';
 import { tcp } from '@libp2p/tcp';
 import { webSockets } from '@libp2p/websockets';
 import { createLibp2p } from 'libp2p';
+import { Buffer } from 'node:buffer';
 import { createServer, type Socket } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -38,6 +39,7 @@ import type {
   AttachmentReference,
   ChatMessage,
   ConversationEvent,
+  ConversationEventCursor,
   ConversationEventDraft,
   ConversationMeta,
   DetailReference,
@@ -52,6 +54,7 @@ import type {
   FullAgentStorage,
   ILLMProvider,
   IToolRegistry,
+  MessageVersionFrontierCursor,
   TrustedDeviceRecord,
 } from 'memeloop';
 
@@ -85,6 +88,21 @@ function createMemoryTrustStore(initial: TrustedDeviceRecord[] = []): DeviceTrus
       records.delete(peerId);
     }),
   };
+}
+
+// Sync storage must use the wire's UTF-8 byte order for both sorting and keyset pagination.
+function compareSyncId(left: string, right: string): number {
+  return Buffer.compare(Buffer.from(left), Buffer.from(right));
+}
+
+function compareFrontiers(left: MessageVersionFrontierCursor, right: MessageVersionFrontierCursor): number {
+  return compareSyncId(left.conversationId, right.conversationId) || compareSyncId(left.originNodeId, right.originNodeId);
+}
+
+function compareEvents(left: ConversationEventCursor, right: ConversationEventCursor): number {
+  return compareSyncId(left.originNodeId, right.originNodeId) ||
+    left.originSequence - right.originSequence ||
+    compareSyncId(left.eventId, right.eventId);
 }
 
 function createMemorySyncStorage(): FullAgentStorage & {
@@ -293,16 +311,6 @@ function createMemorySyncStorage(): FullAgentStorage & {
       ),
     getConversationEventPage: async (conversationId, options) => {
       const ranges = options.ranges;
-      const compare = (left: ConversationEvent, right: ConversationEvent): number =>
-        left.originNodeId.localeCompare(right.originNodeId) ||
-        left.originSequence - right.originSequence ||
-        left.eventId.localeCompare(right.eventId);
-      const cursorCompare = (event: ConversationEvent): number => {
-        if (!options.after) return 1;
-        return event.originNodeId.localeCompare(options.after.originNodeId) ||
-          event.originSequence - options.after.originSequence ||
-          event.eventId.localeCompare(options.after.eventId);
-      };
       const candidates = allEvents()
         .filter(event => event.conversationId === conversationId)
         .filter(event =>
@@ -312,8 +320,8 @@ function createMemorySyncStorage(): FullAgentStorage & {
             event.originSequence <= range.toInclusive
           )
         )
-        .filter(event => options.after === undefined || cursorCompare(event) > 0)
-        .sort(compare);
+        .filter(event => options.after === undefined || compareEvents(event, options.after) > 0)
+        .sort(compareEvents);
       const items = candidates.slice(0, options.limit);
       const cursor = items.at(-1);
       return {
@@ -370,17 +378,9 @@ function createMemorySyncStorage(): FullAgentStorage & {
               maxContiguousOriginSequence: frontier,
             }]
             : [];
-        }).sort((left, right) =>
-          left.conversationId.localeCompare(right.conversationId) ||
-          left.originNodeId.localeCompare(right.originNodeId)
-        );
+        }).sort(compareFrontiers);
       })();
-      const filtered = rows.filter(frontier =>
-        options.after === undefined ||
-        frontier.conversationId > options.after.conversationId ||
-        frontier.conversationId === options.after.conversationId &&
-          frontier.originNodeId > options.after.originNodeId
-      );
+      const filtered = rows.filter(frontier => options.after === undefined || compareFrontiers(frontier, options.after) > 0);
       const items = filtered.slice(0, options.limit);
       const last = items.at(-1);
       return {
@@ -804,6 +804,28 @@ async function startMockPeerServer(
     },
   };
 }
+
+it('pages sync frontiers and events in UTF-8 order across mixed-case origins', async () => {
+  const store = createMemorySyncStorage();
+  // Mixed case distinguishes locale collation; the last pair distinguishes UTF-16 order.
+  const origins = ['peer-Z', 'peer-a', 'peer-\uE000', 'peer-\u{10000}'];
+  for (const originNodeId of [...origins].reverse()) {
+    await store.appendLocalEvent({
+      kind: 'metadataPatch',
+      conversationId: 'main',
+      originNodeId,
+      eventId: `meta:${originNodeId}`,
+      timestamp: 1,
+      patch: { title: 'Main' },
+    });
+  }
+  const first = await store.getEventVersionFrontierPage({ limit: 3 });
+  const rest = await store.getEventVersionFrontierPage({ limit: 3, after: first.nextCursor });
+  expect([...first.items, ...rest.items].map(row => row.originNodeId)).toEqual(origins);
+  const events = await store.getConversationEventPage('main', { limit: 3 });
+  const remaining = await store.getConversationEventPage('main', { limit: 3, after: events.endCursor });
+  expect([...events.items, ...remaining.items].map(row => row.originNodeId)).toEqual(origins);
+});
 
 describe('local pairing e2e', () => {
   it('pairs with a mock peer server and persists trust on both devices', async () => {

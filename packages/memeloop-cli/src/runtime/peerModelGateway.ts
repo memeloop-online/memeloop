@@ -33,6 +33,11 @@ export function createPeerModelGateway(local: ModelGatewayExecutor) {
   function bind(route: ResolvedAgentModelRoute, gateway: NodeModelGateway, budget?: ModelAccessHandleBudget): ResolvedAgentModelRoute {
     const { ownerPeerId, providerId, modelId, wireModelId, apiMode } = route;
     if (!ownerPeerId || !route.remote) throw new Error('peer_model_owner_required');
+    const { bindRun, ...resolved } = route;
+    if (bindRun) {
+      // Install the actual run-bound transport *inside* the gateway, never bypass its budgets or cancellation.
+      return { ...route, bindRun: run => bind({ ...resolved, provider: bindRun(run) }, gateway, budget).provider };
+    }
     const fingerprint = createHash('sha256').update(JSON.stringify([ownerPeerId, providerId, modelId, wireModelId, apiMode])).digest('hex');
     const modelClassName = `peer-${fingerprint}`;
     const driver = createModelProviderDriverFromLLMProvider(route.provider, {

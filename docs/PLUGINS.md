@@ -1,5 +1,7 @@
 # Plugins
 
+For the target architecture and acceptance cases, see [Wiki contributions and workflow hooks](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki-contributions.md) ([中文](../website/docs/wiki-contributions.md)). The runtime and file loader below describe the current implementation.
+
 MemeLoop has two distinct extension systems:
 
 - **Runtime plugins** are trusted JavaScript modules loaded by a host. They register unloadable executable capabilities through a runtime-scoped `PluginLoader`: tools, lifecycle hooks, agent profiles, loop definitions/profiles/plugins, and model providers.

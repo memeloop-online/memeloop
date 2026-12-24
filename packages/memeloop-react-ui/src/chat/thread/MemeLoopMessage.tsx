@@ -777,6 +777,19 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
       </>
     );
 
+  const currentConversationId = conversationId ?? message.conversationId;
+  const identities = hasBody && resolveMessageParticipants(message, participants).map(participant => (
+    <ParticipantIdentity
+      key={JSON.stringify([currentConversationId, message.messageId, participant.id])}
+      conversationId={currentConversationId}
+      message={message}
+      participant={participant}
+      participants={participants}
+      onError={onOperationError}
+      onObserverError={onObserverError}
+    />
+  ));
+
   if (isUser) {
     return (
       <Root
@@ -791,16 +804,7 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
         <Box sx={{ minWidth: 0 }}>
           {expired ? <ExpiredRoot>{editableContent}</ExpiredRoot> : editableContent}
         </Box>
-        {hasBody && resolveMessageParticipants(message, participants).map(participant => (
-          <ParticipantIdentity
-            key={(conversationId ?? message.conversationId) + ':' + participant.id}
-            conversationId={conversationId ?? message.conversationId}
-            participant={participant}
-            participants={participants}
-            onError={onOperationError}
-            onObserverError={onObserverError}
-          />
-        ))}
+        {identities}
       </Root>
     );
   }
@@ -816,16 +820,7 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
       data-memeloop-message-id={message.messageId}
       data-memeloop-turn-id={message.turnId}
     >
-      {hasBody && resolveMessageParticipants(message, participants).map(participant => (
-        <ParticipantIdentity
-          key={(conversationId ?? message.conversationId) + ':' + participant.id}
-          conversationId={conversationId ?? message.conversationId}
-          participant={participant}
-          participants={participants}
-          onError={onOperationError}
-          onObserverError={onObserverError}
-        />
-      ))}
+      {identities}
       <AgentContainer
         $expired={expired}
         data-testid={incomingConversation ? 'incoming-conversation-message' : message.role === 'assistant' ? 'assistant-message' : undefined}

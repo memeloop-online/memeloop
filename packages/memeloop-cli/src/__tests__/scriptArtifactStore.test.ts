@@ -58,7 +58,7 @@ describe('createFileScriptArtifactStore', () => {
     expect(fs.readdirSync(store.artifactDirectory).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 
-  it('writes artifacts with owner-only permissions', async () => {
+  it.runIf(process.platform !== 'win32')('writes artifacts with owner-only POSIX permissions', async () => {
     const store = createFileScriptArtifactStore({ dataDir });
     const manifest = makeManifest(NORMALIZED);
     await store.putArtifact(manifest, NORMALIZED);

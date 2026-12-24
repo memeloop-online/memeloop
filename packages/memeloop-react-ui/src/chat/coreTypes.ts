@@ -23,7 +23,7 @@ export type {
 
 import type { ConversationMentionPort } from './conversationMentions.js';
 import type { MemeLoopParticipants } from './participants.js';
-export type { MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
+export type { MemeLoopMessageCopyRequest, MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
 
 import type { MemeLoopMessageDetailLoader } from './messageDetail.js';
 import type { MemeLoopMessageReasoningLoader } from './messageReasoning.js';

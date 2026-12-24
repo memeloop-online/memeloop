@@ -139,16 +139,14 @@ export interface ToolExecutionContext extends BaseToolContext {
   requestId?: string;
 }
 
-/**
- * Hook 槽：与 tapable AsyncSeriesHook 一致 — `tapAsync` 注册，`promise(ctx)` 串行触发。
- */
-export type TapAsyncHandler = {
-  bivarianceHack(context: unknown, callback: () => void): void;
+/** Call back to advance the series, or pass an error to stop it. */
+export type TapAsyncHandler<TContext = unknown> = {
+  bivarianceHack(context: TContext, callback: (error?: Error | null) => void): unknown;
 }['bivarianceHack'];
 
-export interface HookSlot {
-  tapAsync(name: string, function_: TapAsyncHandler): void;
-  promise(context: unknown): Promise<void>;
+export interface HookSlot<TContext = unknown> {
+  tapAsync(name: string, function_: TapAsyncHandler<TContext>): void;
+  promise(context: TContext): Promise<void>;
 }
 
 export interface PromptConcatHooks {

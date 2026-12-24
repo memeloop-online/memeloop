@@ -48,13 +48,15 @@ export function linkedTimeoutController(
 }
 
 export function raceWithAbortSignal<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {
     const onAbort = (): void => {
       signal.removeEventListener('abort', onAbort);
       reject(abortSignalError(signal));
     };
     signal.addEventListener('abort', onAbort, { once: true });
+    // An operation can synchronously trigger cancellation. Still observe its
+    // eventual rejection, even when the abort wins before listener attachment.
+    if (signal.aborted) onAbort();
     void operation.then(
       value => {
         signal.removeEventListener('abort', onAbort);
@@ -182,27 +184,40 @@ export async function writeStreamJson(
 
 export async function readStreamJson(
   stream: MemeLoopDuplexStream,
-  maxBytes: number = RPC_MESSAGE_MAX_BYTES,
-  idleTimeoutMs: number = RPC_IDLE_TIMEOUT_MS,
-  totalTimeoutMs: number = RPC_TOTAL_TIMEOUT_MS,
+  { signal, waitForExecution }: { signal?: AbortSignal; waitForExecution: boolean },
 ): Promise<unknown> {
-  const reader = createJsonFrameReader(stream.source, {
-    maxPayloadBytes: maxBytes,
-    idleTimeoutMs,
-    totalTimeoutMs,
-    abort: () => undefined,
-  })[Symbol.asyncIterator]();
+  signal?.throwIfAborted();
+  const chunks = stream.source[Symbol.asyncIterator]();
   try {
-    const result = await reader.next();
-    if (result.done) throw new Error('rpc_response_missing');
-    return result.value;
-  } catch (error) {
-    void stream.abort(
-      error instanceof Error ? error : new Error('rpc_response_read_failed', { cause: error }),
-    );
-    throw error;
+    // Execution time is not frame-transfer time. Replay the first chunk to the
+    // same bounded decoder, so even a single header byte starts its clocks.
+    let first: IteratorResult<Uint8Array> | undefined;
+    if (waitForExecution) {
+      const pending = chunks.next();
+      first = await (signal ? raceWithAbortSignal(pending, signal) : pending);
+    }
+    const source: AsyncIterable<Uint8Array> = {
+      [Symbol.asyncIterator]: () => ({
+        next() {
+          if (!first) return chunks.next();
+          const chunk = first;
+          first = undefined;
+          return Promise.resolve(chunk);
+        },
+      }),
+    };
+    for await (
+      const response of createJsonFrameReader(source, {
+        maxPayloadBytes: RPC_MESSAGE_MAX_BYTES,
+        idleTimeoutMs: RPC_IDLE_TIMEOUT_MS,
+        totalTimeoutMs: RPC_TOTAL_TIMEOUT_MS,
+        signal,
+      })
+    ) return response;
+    throw new Error('rpc_response_missing');
   } finally {
-    void reader.return?.();
+    // A cancelled transport may still have an outstanding next().
+    void chunks.return?.().catch(() => undefined);
   }
 }
 
@@ -235,22 +250,31 @@ export function wrapStream(stream: Stream, signal?: AbortSignal): MemeLoopDuplex
     };
     if (signal.aborted) onAbort();
   }
-  const source = streamSource(stream);
   return {
     signal: streamLifecycle.signal,
-    source: (async function* abortAwareSource() {
-      try {
-        yield* source;
-      } finally {
-        removeAbortListener();
-      }
-    })(),
+    // The requester half-closes after sending the request. Its EOF must not
+    // detach the stop signal while the provider is still producing the reply.
+    source: streamSource(stream),
     async sink(source) {
-      for await (const chunk of source) {
-        streamLifecycle.signal.throwIfAborted();
-        if (!stream.send(chunk)) await stream.onDrain({ signal: streamLifecycle.signal });
+      const lifetime = streamLifecycle.signal;
+      const iterator = source[Symbol.asyncIterator]();
+      let completed = false;
+      try {
+        for (;;) {
+          lifetime.throwIfAborted();
+          // A provider may be awaiting its next token when a peer resets.
+          const chunk = await raceWithAbortSignal(iterator.next(), lifetime);
+          lifetime.throwIfAborted();
+          if (chunk.done) {
+            completed = true;
+            break;
+          }
+          if (!stream.send(chunk.value)) await stream.onDrain({ signal: lifetime });
+        }
+      } finally {
+        if (!completed) void iterator.return?.().catch(() => undefined);
       }
-      await stream.close();
+      await stream.close({ signal: lifetime });
     },
     close: async () => {
       try {

@@ -51,26 +51,31 @@ export async function askQuestionImpl(
   }
   const { question, conversationId, timeoutMs, inputType, options, allowFreeform } = parsed.data;
   const questionId = crypto.randomUUID();
-  const timeout = timeoutMs ?? 300_000;
-  context.notifyAskQuestion?.({
-    questionId,
-    question,
-    conversationId,
-    inputType,
-    options,
-    allowFreeform,
-  });
+  return askAndWait(context, { questionId, question, conversationId, inputType, options, allowFreeform }, timeoutMs, 'askQuestion');
+}
+
+export async function askAndWait(
+  context: BuiltinToolContext,
+  payload: Parameters<NonNullable<BuiltinToolContext['notifyAskQuestion']>>[0],
+  timeoutMs: number | undefined,
+  tool: 'askQuestion' | 'askUserQuestion',
+): Promise<{ result: string } | { error: string }> {
+  context.operationSignal?.throwIfAborted();
   try {
     if (!context.questionWaits) {
-      throw new Error('askQuestion requires a runtime-scoped QuestionWaitBroker');
+      throw new Error(`${tool} requires a runtime-scoped QuestionWaitBroker`);
     }
+    if (!context.notifyAskQuestion) throw new Error(`${tool} requires notifyAskQuestion`);
     const answer = await context.questionWaits.waitForQuestionAnswer(
-      questionId,
-      timeout,
+      payload.questionId,
+      timeoutMs,
       context.operationSignal,
+      () => context.notifyAskQuestion?.(payload),
     );
+    context.operationSignal?.throwIfAborted();
     return { result: answer };
   } catch (error) {
-    return { error: safeErrorMessageFromUnknown(error, { fallback: 'askQuestion_failed' }) };
+    context.operationSignal?.throwIfAborted();
+    return { error: safeErrorMessageFromUnknown(error, { fallback: `${tool}_failed` }) };
   }
 }

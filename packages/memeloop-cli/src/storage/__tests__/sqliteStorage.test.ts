@@ -4,11 +4,20 @@ import { copyFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createMessageTextDetailLoader, MEMELOOP_MESSAGE_DETAIL_LIMIT, MEMELOOP_MESSAGE_DETAIL_MAX_BYTES } from '../../../../memeloop-react-ui/src/chat/messageDetail.js';
-import { buildWorkDisclosure, type ToolEntry, type WorkNode } from '../../../../memeloop-react-ui/src/chat/thread/workDisclosureModel.js';
 
 import { buildConversationTimelinePage, canonicalJsonString, ChatSyncEngine, isConversationEvent, messageToConversationEvent, versionVectorKey } from 'memeloop';
-import type { AgentDefinition, AgentRunRecord, AttachmentReference, ChatMessage, ChatSyncPeer, ConversationEvent, ConversationMeta, VersionRange } from 'memeloop';
+import type {
+  AgentDefinition,
+  AgentRunRecord,
+  AttachmentReference,
+  ChatMessage,
+  ChatSyncPeer,
+  ConversationEvent,
+  ConversationMessageListProjection,
+  ConversationMeta,
+  ConversationToolActivity,
+  VersionRange,
+} from 'memeloop';
 import { nextLamportClockForConversation } from 'memeloop/loop-api';
 
 import { CANONICAL_SQLITE_TABLE_COLUMNS, SQLITE_SCHEMA_VERSION } from '../sqliteSchema.js';
@@ -1472,7 +1481,7 @@ describe('SQLiteAgentStorage', () => {
     });
     if (window.reset) throw new Error('unexpected message window reset');
     expect(window.items.length).toBeLessThanOrEqual(5);
-    expect(window.items.map((item: ChatMessage) => item.turnId)).toContain('around-turn-4');
+    expect(window.items.map(item => item.turnId)).toContain('around-turn-4');
     expect(window.focus).toEqual({
       kind: 'message',
       messageId: 'around-turn-4',
@@ -2219,9 +2228,7 @@ describe('SQLiteAgentStorage', () => {
         messageId: eventId,
         turnId,
         role,
-        parts: role === 'tool'
-          ? [{ type: 'tool-result', toolName: 'test', result: eventId }]
-          : [{ type: 'text', text: eventId }],
+        parts: [{ type: 'text', text: eventId }],
         content: eventId,
       },
     });
@@ -2517,7 +2524,7 @@ describe('SQLiteAgentStorage', () => {
         messageId: 'local-1',
         turnId: 'local-1',
         role: 'user' as const,
-        parts: [{ type: 'text', text: 'one' }],
+        parts: [{ type: 'text' as const, text: 'one' }],
         content: 'one',
       },
     };
@@ -2612,7 +2619,7 @@ describe('SQLiteAgentStorage', () => {
         messageId: 'visible-turn',
         turnId: 'visible-turn',
         role: 'user' as const,
-        parts: [{ type: 'text', text: 'visible first' }],
+        parts: [{ type: 'text' as const, text: 'visible first' }],
         content: 'visible first',
       },
     };
@@ -2924,6 +2931,20 @@ it('keeps tool result and parameters out of a normal SQLite message page', async
 });
 
 it.each([24, 100])('preserves the 24th native call and reads its own input from %i persisted results', async count => {
+  // Exercise the real UI sources in Vitest without compiling the sibling package into CLI dist.
+  type Row = { message: ConversationMessageListProjection; index: number };
+  type ToolEntry = { call?: unknown; results: { row: Row; activity?: ConversationToolActivity }[] };
+  type WorkNode = { kind: 'tool'; entry: ToolEntry } | { kind: 'message' } | { kind: 'tools' | 'work'; children: WorkNode[] };
+  type ReadDetail = SQLiteAgentStorage['readMessageDetailPage'];
+  type DetailOptions = Omit<Parameters<ReadDetail>[0], 'identity'> & { limit: number; signal: AbortSignal };
+  const { buildWorkDisclosure } = await vi.importActual<{
+    buildWorkDisclosure(rows: Row[], options: { isRunning: boolean; hasMoreAfter: boolean }): WorkNode[];
+  }>('../../../../memeloop-react-ui/src/chat/thread/workDisclosureModel.ts');
+  const { createMessageTextDetailLoader, MEMELOOP_MESSAGE_DETAIL_LIMIT, MEMELOOP_MESSAGE_DETAIL_MAX_BYTES } = await vi.importActual<{
+    createMessageTextDetailLoader(read: ReadDetail): (message: Row['message'], options: DetailOptions) => Promise<{ text: string; nextCursor?: string } | null>;
+    MEMELOOP_MESSAGE_DETAIL_LIMIT: number;
+    MEMELOOP_MESSAGE_DETAIL_MAX_BYTES: number;
+  }>('../../../../memeloop-react-ui/src/chat/messageDetail.ts');
   const storage = new SQLiteAgentStorage();
   const calls = Array.from(
     { length: count },

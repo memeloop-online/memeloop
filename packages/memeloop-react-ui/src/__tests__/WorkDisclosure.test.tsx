@@ -23,7 +23,7 @@ function message(
 }
 const user = message('user', 'user', 'Find the answer');
 const process = message('process', 'assistant', 'I will inspect the wiki.');
-const tool = (id: string) => message(id, 'tool', `Result ${id}`, { metadata: { toolActivity: [{ kind: 'result', name: 'wiki-search', callId: id, input: '{"query":"test"}' }] } });
+const tool = (id: string, name = 'inspect') => message(id, 'tool', `Result ${id}`, { metadata: { toolActivity: [{ kind: 'result', name, callId: id, input: '{"query":"test"}' }] } });
 const final = message('final', 'assistant', 'Here is the final answer.');
 const messages = [user, process, tool('a'), tool('b'), final];
 const tree = (rows: readonly ConversationMessageListProjection[], running = false, more = false) =>
@@ -53,6 +53,14 @@ beforeAll(() => {
 afterAll(() => vi.unstubAllGlobals());
 
 describe('work disclosure', () => {
+  it('keeps a workflow reminder and the preliminary reply inside the work for that turn', () => {
+    const review = message('review', 'agent', 'Check the sources.', { metadata: { workflowInput: 'research.verify@1' } });
+    const result = tree([user, process, review, final]);
+    expect(result.map(node => node.kind)).toEqual(['message', 'work', 'message']);
+    expect(result[1]).toMatchObject({ steps: 2, children: [{ row: { message: process } }, { row: { message: review } }] });
+    expect(result[2]).toMatchObject({ row: { message: final } });
+  });
+
   it('folds process through the last tool, keeping all trailing summaries visible', () => {
     const result = tree([...messages, message('final2', 'assistant', 'More conclusions')]);
     expect(result.map(node => node.kind)).toEqual(['message', 'work', 'message', 'message']);
@@ -71,7 +79,7 @@ describe('work disclosure', () => {
   });
 
   it('counts command/result pairs once and separates groups at commentary', () => {
-    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'wiki-search', callId: 'a' }] } });
+    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'inspect', callId: 'a' }] } });
     expect(tree([user, call, tool('a'), final]).map(node => node.kind)).toEqual(['message', 'tool', 'message']);
     expect(tree([user, tool('a'), process, tool('b')], true).map(node => node.kind)).toEqual(['message', 'tool', 'message', 'tool']);
     const agent = { ...call, role: 'agent' as const, content: 'Inspecting the wiki' };
@@ -88,7 +96,7 @@ describe('work disclosure', () => {
   });
 
   it('pairs a result with its call across intervening commentary', () => {
-    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'wiki-search', callId: 'a' }] } });
+    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'inspect', callId: 'a' }] } });
     const result = tree([user, call, process, tool('a'), final]);
     expect(result[1]).toMatchObject({
       kind: 'work',
@@ -101,7 +109,7 @@ describe('work disclosure', () => {
   });
 
   it('keeps a projected question interactive when the raw tool output is paged', async () => {
-    const question = message('question', 'tool', '', {
+    const question = message('question', 'tool', 'bounded raw question', {
       presentations: [{
         kind: 'tool-result',
         toolName: 'ask-question',
@@ -109,6 +117,7 @@ describe('work disclosure', () => {
         payload: { type: 'ask-question', questionId: 'q', question: 'Choose', inputType: 'single-select', options: [{ label: 'Alpha' }, { label: 'Beta' }] },
       }],
       metadata: {
+        toolActivity: [{ kind: 'result', name: 'ask-question', callId: 'q', input: '{"query":"raw arguments"}' }],
         displayTruncation: {
           truncated: true,
           contentTruncated: true,
@@ -121,9 +130,87 @@ describe('work disclosure', () => {
       },
     });
     const loadMessageDetail = vi.fn(async () => ({ text: 'raw JSON', itemCount: 1, truncated: false }));
-    render(<AgentChatView adapter={{ ...adapter(false, [user, question]), loadMessageDetail }} />);
+    const resolveAskQuestion = vi.fn(async () => {});
+    render(<AgentChatView adapter={{ ...adapter(false, [user, tool('a'), question]), resolveAskQuestion, loadMessageDetail }} />);
     expect(await screen.findByTestId('ask-question-option-0')).toBeEnabled();
+    expect(screen.queryByText(/raw arguments|bounded raw question/)).toBeNull();
     expect(loadMessageDetail).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('ask-question'));
+    expect(await screen.findByText('raw JSON')).toBeVisible();
+    expect(screen.getByTestId('tool-call-input')).toHaveTextContent('raw arguments');
+    expect(screen.getAllByTestId('ask-question-container')).toHaveLength(1);
+    fireEvent.click(screen.getByText('ask-question'));
+    await waitFor(() => {
+      expect(screen.queryByText('raw JSON')).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
+    expect(await screen.findByText('Answered')).toBeVisible();
+    expect(resolveAskQuestion).toHaveBeenCalledWith('q', 'Alpha');
+    expect(screen.getByRole('button', { name: 'Beta' })).toBeDisabled();
+    expect(screen.queryByTestId('tool-call-input')).toBeNull();
+    expect(loadMessageDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a question visible when an answered projection arrives and on history reload', async () => {
+    const question = message('question', 'tool', 'raw question', {
+      presentations: [{
+        kind: 'tool-result',
+        toolName: 'ask-question',
+        detailAvailable: false,
+        payload: { type: 'ask-question', questionId: 'q', question: 'Explain', inputType: 'text' },
+      }],
+    });
+    const resolveAskQuestion = vi.fn();
+    const chat = (answered: boolean) => (
+      <AgentChatView adapter={{ ...adapter(false, [user, process, tool('a'), { ...question, metadata: { askQuestionAnswered: answered } }, final]), resolveAskQuestion }} />
+    );
+    const view = render(chat(false));
+    const input = await screen.findByRole('textbox', { name: '' });
+    fireEvent.change(input, { target: { value: 'draft' } });
+    fireEvent.click(screen.getByText('ask-question'));
+    expect(await screen.findByText('raw question')).toBeVisible();
+    fireEvent.click(screen.getByText('ask-question'));
+    await waitFor(() => {
+      expect(screen.queryByText('raw question')).toBeNull();
+    });
+    expect(input).toHaveValue('draft');
+    view.rerender(chat(true));
+    expect(await screen.findByText('Answered')).toBeVisible();
+    expect(input).toBeDisabled();
+    view.unmount();
+    render(chat(true));
+    expect(await screen.findByText('Explain')).toBeVisible();
+    expect(screen.getByText('Answered')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeDisabled();
+    expect(screen.queryByText('raw question')).toBeNull();
+    expect(resolveAskQuestion).not.toHaveBeenCalled();
+  });
+
+  it('keeps nested host presentations actionable across work and raw disclosure toggles', async () => {
+    const calls = message('call', 'assistant', '', {
+      metadata: {
+        toolActivity: [
+          { kind: 'call', name: 'script', callId: 'parent', input: '{"command":"private script"}' },
+          { kind: 'call', name: 'chart', callId: 'child', parentCallId: 'parent', input: '{"title":"private title"}' },
+        ],
+      },
+    });
+    const result = message('result', 'tool', 'raw points', {
+      metadata: { toolActivity: [{ kind: 'result', name: 'chart', callId: 'child' }] },
+      presentations: [{ kind: 'tool-result', toolName: 'chart', payload: { count: 2 }, detailAvailable: false }],
+    });
+    const action = vi.fn();
+    const renderers = { chart: () => <button onClick={action}>Inspect points</button> };
+    const chat = (running: boolean) => <AgentChatView adapter={adapter(running, [user, tool('a'), calls, result, final])} toolResultRenderers={renderers} />;
+    const view = render(chat(true));
+    expect(await screen.findByRole('button', { name: 'Inspect points' })).toBeVisible();
+    view.rerender(chat(false));
+    expect(screen.queryByText(/private title|private script|raw points/)).toBeNull();
+    fireEvent.click(screen.getByText('chart'));
+    expect(await screen.findByText('raw points')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect points' }));
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/private script/)).toBeNull();
   });
 
   it('shows live tool target identity while preserving the stored title and message anchor', async () => {
@@ -173,7 +260,7 @@ describe('work disclosure', () => {
         ],
       },
     });
-    const result = tree([user, call, tool('a'), final]);
+    const result = tree([user, call, { ...tool('a', 'wiki-search'), content: '**Result a**' }, final]);
     const node = result[1];
     expect(node.kind).toBe('tool');
     if (node.kind !== 'tool') throw new Error('Expected parent call');
@@ -182,21 +269,20 @@ describe('work disclosure', () => {
     const navigate = vi.fn();
     const loadMessageDetail = vi.fn();
     const view = render(<ToolCallCard entry={node.entry} isRunning={false} onOpenToolConversation={navigate} loadMessageDetail={loadMessageDetail} />);
-    expect(view.queryByText('wiki-search')).toBeNull();
+    expect(view.getByText('wiki-search')).toBeVisible();
+    expect(view.getByText('Result a')).toBeVisible();
     expect(loadMessageDetail).not.toHaveBeenCalled();
-    fireEvent.click(view.getByText('Run tool script'));
-    const child = await view.findByText('wiki-search');
-    expect(view.queryByText('Result a')).toBeNull();
-    fireEvent.click(child);
-    expect(await view.findByText('Result a')).toBeVisible();
-    fireEvent.click(view.getByRole('button', { name: 'Open Child chat' }));
+    fireEvent.click(await view.findByRole('button', { name: 'Open Child chat' }));
     await waitFor(() => {
       expect(navigate).toHaveBeenCalledWith({ conversationId: 'child-id', title: 'Child chat' });
     });
-    fireEvent.click(view.getByText('Run tool script'));
+    fireEvent.click(view.getByText('wiki-search'));
+    expect(await view.findByTestId('tool-call-result')).toHaveTextContent('**Result a**');
+    fireEvent.click(view.getByText('wiki-search'));
     await waitFor(() => {
-      expect(view.queryByText('Result a')).toBeNull();
+      expect(view.queryByTestId('tool-call-result')).toBeNull();
     });
+    expect(view.getByText('Result a')).toBeVisible();
     expect(loadMessageDetail).not.toHaveBeenCalled();
   });
 
@@ -234,7 +320,7 @@ describe('work disclosure', () => {
   });
 
   it('navigates to the question without creating extra markers for work in the same turn', async () => {
-    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'wiki-search', callId: 'b', input: '{"query":"second"}' }] } });
+    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'inspect', callId: 'b', input: '{"query":"second"}' }] } });
     const rows = [user, process, tool('a'), call, tool('b'), final];
     const items = rows.filter(row => row.role === 'user' || row.role === 'assistant').map((row, index) => ({
       kind: 'message' as const,
@@ -299,7 +385,7 @@ describe('work disclosure', () => {
   it('keeps the first question in a server-bounded page and pairs results from a batch in call order', async () => {
     const call = message('batch', 'assistant', '', {
       metadata: {
-        toolActivity: ['a', 'b'].map(id => ({ kind: 'call', name: 'wiki-search', callId: id, input: JSON.stringify({ query: id }) })),
+        toolActivity: ['a', 'b'].map(id => ({ kind: 'call', name: 'inspect', callId: id, input: JSON.stringify({ query: id }) })),
       },
     });
     const large = '\n'.repeat(950).concat('Preview of large output');

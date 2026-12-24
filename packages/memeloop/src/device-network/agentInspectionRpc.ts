@@ -16,8 +16,8 @@ import type {
   PromptPreviewPrepareRequest,
 } from '../agent-management/types.js';
 import { type AgentModelConfig, assertAgentModelConfig, sameModelSelection } from '../agent/types.js';
-import { isReasoningEffort } from '../llm/reasoningEffort.js';
 import { decodeBase64, encodeBase64 } from '../encoding/base64.js';
+import { isReasoningEffort } from '../llm/reasoningEffort.js';
 import type { WorkflowSendMode } from '../loopAPI/types.js';
 import { isWorkflowSendModes } from '../loopAPI/workflowCapabilities.js';
 import type { ModelCatalogModel } from '../modelCatalog/types.js';
@@ -114,8 +114,9 @@ export function assertAgentInspectionRpcRequest(method: AgentInspectionRpcMethod
   const { conversationId: _conversationId, ...payload } = request;
   switch (method) {
     case AGENT_INSPECTION_RPC_METHODS.preparePromptPreviewExecutionModelRequest:
-      keys(request, ['requestId', 'conversationId', 'inputText']);
+      keys(request, ['requestId', 'conversationId', 'inputText', 'source']);
       identifier(request.requestId);
+      if (request.source !== undefined && (request.source !== 'last-request' || request.inputText !== undefined)) invalid();
       if (request.inputText !== undefined && typeof request.inputText !== 'string') invalid();
       break;
     case AGENT_INSPECTION_RPC_METHODS.getPromptPreviewAuditPage:

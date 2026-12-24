@@ -4,7 +4,7 @@ import type { PortableLlmRequest } from '../../llm/request.js';
 import { streamLlm } from '../../loopAPI/agent-tool-loop/llmStream.js';
 import { AgentRunFailure, createAgentRunError } from '../../runState.js';
 import type { ILLMProvider } from '../../types.js';
-import { createDeviceModelProvider, createDeviceModelStreamHandler, DEVICE_MODEL_PROTOCOL, listDeviceModelAccounts } from '../deviceModel.js';
+import { createDeviceModelProvider, createDeviceModelStreamHandler, DEVICE_MODEL_PROTOCOL, listDeviceModelAccounts, requestConversationModel } from '../deviceModel.js';
 import { decodeModelRequest, encodeModelRequest } from '../deviceModelWire.js';
 import { createJsonFrameReader, encodeJsonFrames } from '../jsonFrame.js';
 import type { MemeLoopDuplexStream } from '../types.js';
@@ -79,6 +79,124 @@ function owner(provider: ILLMProvider) {
 }
 
 describe('device model protocol', () => {
+  it('allows 126s before the first frame and 15min between frames on both sides', async () => {
+    vi.useFakeTimers();
+    try {
+      async function* slowParts() {
+        for (const silence of [126_000, 900_000]) {
+          await new Promise(resolve => setTimeout(resolve, silence));
+          yield { type: 'text-delta' as const, id: 'a', text: 'part' };
+        }
+        yield finish;
+      }
+      const incoming = streamWith(operation);
+      incoming.stream.sink = async source => {
+        await collect(source);
+      };
+      const { handler } = owner({ name: 'host', chat: slowParts });
+      const serving = handler({ remotePeerId: 'permitted', stream: incoming.stream });
+      const outgoing = streamWith();
+      const provider = createDeviceModelProvider({
+        openStream: async () => ({ ...outgoing.stream, source: encodeJsonFrames(slowParts()) }),
+      }, 'owner', 'host');
+      const consuming = collect(streamLlm(provider, request));
+      await vi.advanceTimersByTimeAsync(1_026_001);
+      await serving;
+      expect(await consuming).toHaveLength(3);
+      expect(incoming.stream.abort).not.toHaveBeenCalled();
+      expect(outgoing.stream.abort).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['directory', 'partial header', 'partial payload', 'disconnect', 'cancel'])('ends a blocked %s read', async mode => {
+    vi.useFakeTimers();
+    try {
+      const peer = new AbortController();
+      const caller = new AbortController();
+      const { stream } = streamWith();
+      async function* blocked() {
+        if (mode === 'partial header') yield Uint8Array.of(0);
+        if (mode === 'partial payload') yield Uint8Array.of(0, 0, 0, 10, 123);
+        await new Promise<never>(() => {});
+      }
+      const network = { openStream: async () => ({ ...stream, source: blocked(), signal: peer.signal }) };
+      const pending = mode === 'directory'
+        ? listDeviceModelAccounts(network, 'owner')
+        : collect(streamLlm(createDeviceModelProvider(network, 'owner', 'host'), { ...request, signal: caller.signal }));
+      const failed = expect(pending).rejects.toThrow(mode === 'cancel' ? 'stopped' : 'device_model_unavailable');
+      await vi.advanceTimersByTimeAsync(mode === 'directory' ? 10_001 : mode.startsWith('partial') ? 90_001 : 900_000);
+      if (mode === 'disconnect') peer.abort(new Error('reset'));
+      if (mode === 'cancel') caller.abort(new Error('stopped'));
+      await failed;
+      expect(stream.abort).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  const privateId = `wiki-local-${'a'.repeat(64)}`;
+  const selection = { conversationId: 'wiki', providerId: privateId, modelId: model.modelId };
+
+  it('never advertises or serves scoped providers through ordinary account sharing', async () => {
+    const resolveLocal = vi.fn();
+    const handler = createDeviceModelStreamHandler({
+      isSharedWith: () => true,
+      listAccounts: async () => [{ ...account, providerId: privateId }],
+      resolveLocal,
+    });
+    const directory = streamWith({ operation: 'list' });
+    await handler({ remotePeerId: 'peer', stream: directory.stream });
+    expect(directory.sent).toEqual([[]]);
+    const generic = streamWith({ operation: 'chat', request: { ...request, providerId: privateId } });
+    await expect(handler({ remotePeerId: 'peer', stream: generic.stream })).rejects.toThrow('device_model_unavailable');
+    expect(resolveLocal).not.toHaveBeenCalled();
+  });
+
+  it('preflights just one route, never accepts private fields or substitutes another conversation', async () => {
+    const response = { ...selection, ...model };
+    const stream = streamWith(response);
+    expect(await requestConversationModel({ openStream: async () => stream.stream }, 'owner', selection)).toEqual(model);
+    expect(stream.sent).toEqual([{ operation: 'resolve-conversation', ...selection }]);
+    for (const fields of [{ conversationId: 'other' }, { modelId: 'other' }, { baseUrl: 'private' }, { secretRef: 'private' }]) {
+      const openStream = async () => streamWith({ ...response, ...fields }).stream;
+      await expect(requestConversationModel({ openStream }, 'owner', selection)).rejects.toThrow('device_model_unavailable');
+    }
+  });
+
+  it('requires a pairing, matching conversation cache, run and local route before scoped inference', async () => {
+    const chat = vi.fn(async function*(_input: PortableLlmRequest) {
+      yield finish;
+    });
+    const route = { ...model, providerId: privateId, provider: { name: privateId, chat }, parameters: {} };
+    const resolve = vi.fn(async () => ({ ...route, remote: false }));
+    const listAccounts = vi.fn(async () => []);
+    const handler = createDeviceModelStreamHandler({
+      isSharedWith: () => false,
+      conversation: { isPaired: id => id === 'executor', resolve },
+      listAccounts,
+      resolveLocal: vi.fn(),
+    });
+    const scoped = { ...request, providerId: privateId, conversationId: 'wiki' };
+    const frame = { operation: 'chat-conversation', conversationId: 'wiki', runId: 'run', request: encodeModelRequest(scoped) };
+    const handle = (value: unknown, remotePeerId = 'executor') => handler({ remotePeerId, stream: streamWith(value).stream });
+    await expect(handle(frame, 'unknown')).rejects.toThrow();
+    await expect(handle({ ...frame, runId: '' })).rejects.toThrow();
+    await expect(handle({ ...frame, conversationId: 'other' })).rejects.toThrow();
+    await expect(handle({ ...frame, requestPeerId: 'owner' })).rejects.toThrow();
+    await expect(handle({ ...frame, request: encodeModelRequest({ ...scoped, providerId: 'normal' }) })).rejects.toThrow();
+    expect(resolve).not.toHaveBeenCalled();
+    resolve.mockResolvedValueOnce({ ...route, remote: true });
+    await expect(handle(frame)).rejects.toThrow();
+    await expect(handle({ ...frame, request: encodeModelRequest({ ...scoped, wireModelId: 'wrong' }) })).rejects.toThrow();
+    expect(chat).not.toHaveBeenCalled();
+    await handle(frame);
+    expect(resolve).toHaveBeenLastCalledWith(expect.objectContaining({ ...selection, remotePeerId: 'executor', runId: 'run' }));
+    expect(chat).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'wiki' }));
+    expect(listAccounts).not.toHaveBeenCalled();
+  });
+
   it('discloses only enabled local route metadata and capabilities, on both sides', async () => {
     const { stream, sent } = streamWith({ operation: 'list' });
     const { handler, resolveLocal } = owner({ name: 'host', chat: vi.fn() });

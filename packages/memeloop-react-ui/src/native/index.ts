@@ -1,6 +1,6 @@
 export type { ConversationMentionPort, MentionableConversation } from '../chat/conversationMentions.js';
 export { readMessageConversationSources } from '../chat/participants.js';
-export type { MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from '../chat/participants.js';
+export type { MemeLoopMessageCopyRequest, MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from '../chat/participants.js';
 export { useConversationParticipantTargets } from '../chat/useConversationParticipantTargets.js';
 export { type ConversationPresentationOptions, useConversationPresentation } from '../chat/useConversationPresentation.js';
 /**

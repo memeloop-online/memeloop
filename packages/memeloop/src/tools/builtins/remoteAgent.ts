@@ -1,10 +1,12 @@
 import { type AgentDeviceRpcPullAgentRunLogRequest, type AgentDeviceRpcRunLogMessage } from '../../device-network/agentDeviceRpc.js';
 import { type AgentDeviceRpcClient, createAgentDeviceRpcClient } from '../../device-network/agentDeviceRpcClient.js';
 import { canonicalJsonBytes } from '../../encoding/canonicalJson.js';
+import { waitForAbortable } from '../../loopAPI/agent-tool-loop/llmStream.js';
 import { createAgentClient } from '../../orchestration/index.js';
 import type { AgentOrchestrationClient } from '../../orchestration/index.js';
 import { safeErrorFromUnknown, safeErrorMessageFromUnknown } from '../../safeError.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY, truncateToolSummary } from '../structuredToolResult.js';
+import { supportsAgentWorkload, waitForChildRun } from './agentLoopOutput.js';
 import { type BuiltinToolContext, type BuiltinToolImpl, requireBuiltinLocalNodeId } from './types.js';
 
 const TOOL_ID = 'remoteAgent';
@@ -75,7 +77,8 @@ async function collectRemoteConversationSummary(
       maxBytes: MAX_REMOTE_LOG_RESIDENT_BYTES,
       ...(cursor ? { cursor } : {}),
     };
-    const response = await client.pullAgentRunLog(request, { signal });
+    const response = await waitForAbortable(client.pullAgentRunLog(request, { signal }), signal);
+    signal?.throwIfAborted();
     const newMessages = response.messages;
     if (response.hasMoreAfter && newMessages.length === 0) {
       throw new Error('remote_agent_log_page_made_no_progress');
@@ -193,15 +196,6 @@ function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<voi
   });
 }
 
-async function supportsAgentWorkload(client: AgentOrchestrationClient): Promise<boolean> {
-  try {
-    const caps = await client.getCapabilities();
-    return caps.operations.includes('apply') && caps.resourceKinds.includes('AgentWorkload');
-  } catch {
-    return false;
-  }
-}
-
 async function runRemoteAgentViaOrchestration(
   client: AgentOrchestrationClient,
   nodeId: string,
@@ -215,6 +209,7 @@ async function runRemoteAgentViaOrchestration(
   const conversationId = `remote:${nodeId}:${definitionId}:${timestamp}`;
   const agents = createAgentClient(client);
   const workload = await agents.createWorkload({
+    signal,
     name: conversationId,
     profileId: definitionId,
     promptReference: message,
@@ -223,18 +218,15 @@ async function runRemoteAgentViaOrchestration(
   });
   signal?.throwIfAborted();
   const run = await agents.createRun({
+    signal,
     name: `${conversationId}-run`,
     workloadName: workload.metadata.name,
     promptReference: message,
   });
   signal?.throwIfAborted();
-  const result = await agents.waitForRunCondition(
-    run.metadata.name,
-    { type: 'Completed', status: 'True' },
-    { timeout: 30_000, interval: 1000, signal },
-  );
+  const result = await waitForChildRun(agents, run.metadata.name, signal);
   signal?.throwIfAborted();
-  const finalRun = await agents.getRun(run.metadata.name);
+  const finalRun = await agents.getRun(run.metadata.name, undefined, signal);
   signal?.throwIfAborted();
   const summary = finalRun?.status?.summary ?? '(no summary)';
   const shortSummary = truncateToolSummary(summary);
@@ -271,7 +263,7 @@ export const remoteAgentListImpl: BuiltinToolImpl = async (_arguments, context) 
   context.operationSignal?.throwIfAborted();
   if (context.orchestration) {
     try {
-      const caps = await context.orchestration.getCapabilities();
+      const caps = await context.orchestration.getCapabilities({ signal: context.operationSignal });
       context.operationSignal?.throwIfAborted();
       const targets = caps.resourceKinds.map((kind) => ({
         kind,
@@ -309,7 +301,7 @@ export const remoteAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
   }
 
   try {
-    if (context.orchestration && (await supportsAgentWorkload(context.orchestration))) {
+    if (context.orchestration && (await supportsAgentWorkload(context.orchestration, context.operationSignal))) {
       context.operationSignal?.throwIfAborted();
       return await runRemoteAgentViaOrchestration(
         context.orchestration,
@@ -326,6 +318,7 @@ export const remoteAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
     return { error: `remoteAgent failed: ${errorMessage}` };
   }
 
+  context.operationSignal?.throwIfAborted();
   if (!context.sendRpcToNode) {
     return {
       error: 'Remote node RPC not configured (no sendRpcToNode). Connect to peer nodes first.',
@@ -345,6 +338,7 @@ export const remoteAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
       definitionId,
     }, { signal: context.operationSignal });
     const { conversationId } = createResult;
+    context.operationSignal?.throwIfAborted();
 
     const subscribeStream = (
       context as BuiltinToolContext & {
@@ -355,7 +349,7 @@ export const remoteAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
         ) => () => void;
       }
     ).subscribeRemoteStream;
-    const streamWaitMs = context.remoteAgentStreamTimeoutMs ?? 30_000;
+    const streamWaitMs = context.remoteAgentStreamTimeoutMs ?? Infinity;
     const chunks: string[] = [];
     let chunkBytes = 0;
     const unsubscribe = subscribeStream?.(nodeId, conversationId, (chunk) => {
@@ -375,6 +369,7 @@ export const remoteAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
     });
     let runId: string | undefined;
     try {
+      context.operationSignal?.throwIfAborted();
       const prepared = client.prepareStartTurn({
         kind: 'send',
         request: { conversationId, message },
@@ -412,7 +407,8 @@ export const remoteAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
     } catch (error) {
       const message = safeErrorMessageFromUnknown(error, { fallback: 'Remote agent failed' });
       if (runId && (context.operationSignal?.aborted || message === 'remote_agent_run_timeout')) {
-        await client.cancel({ runId }).catch(() => undefined);
+        // The cancelled caller cannot wait on an unresponsive peer's acknowledgement.
+        void client.cancel({ runId }).catch(() => undefined);
       }
       throw error;
     } finally {

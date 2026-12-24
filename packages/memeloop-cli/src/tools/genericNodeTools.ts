@@ -31,13 +31,13 @@ export function registerGenericNodeTools(registry: OwnedToolRegistry): () => voi
   try {
     cleanups.push(registry.registerOwnedTool(
       'git',
-      async (arguments_: Record<string, unknown>) => gitImpl(arguments_),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => gitImpl(arguments_, invocation?.signal),
       gitSchema,
       'execute',
     ));
     cleanups.push(registry.registerOwnedTool(
       'webFetch',
-      async (arguments_: Record<string, unknown>) => webFetchImpl(arguments_),
+      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => webFetchImpl(arguments_, invocation?.signal),
       webFetchSchema,
       'read',
     ));
@@ -82,7 +82,8 @@ function truncateOutput(text: string, max: number): string {
   return text.slice(0, half) + '\n\n... [truncated] ...\n\n' + text.slice(-half);
 }
 
-async function gitImpl(arguments_: Record<string, unknown>): Promise<unknown> {
+async function gitImpl(arguments_: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  signal?.throwIfAborted();
   const subcommand = ((arguments_.subcommand as string) ?? 'status').trim();
   const extraArguments = Array.isArray(arguments_.args) ? arguments_.args.filter((a): a is string => typeof a === 'string') : [];
   const cwd = typeof arguments_.cwd === 'string' ? arguments_.cwd : process.cwd();
@@ -120,7 +121,7 @@ async function gitImpl(arguments_: Record<string, unknown>): Promise<unknown> {
     const { stdout, stderr } = await execFileAsync(
       'git',
       [subcommand, ...extraArguments],
-      { cwd, timeout, maxBuffer: 10 * 1024 * 1024, env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' } },
+      { cwd, timeout, signal, maxBuffer: 10 * 1024 * 1024, env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' } },
     );
     const parts: string[] = [];
     if (stdout) parts.push(truncateOutput(stdout.trimEnd(), MAX_OUTPUT_LENGTH));
@@ -131,6 +132,7 @@ async function gitImpl(arguments_: Record<string, unknown>): Promise<unknown> {
       subcommand,
     };
   } catch (error: unknown) {
+    signal?.throwIfAborted();
     const execError = error as { stdout?: string; stderr?: string; code?: number };
     const parts: string[] = [];
     if (execError.stdout) parts.push(truncateOutput(execError.stdout.trimEnd(), MAX_OUTPUT_LENGTH));
@@ -183,7 +185,8 @@ function htmlToMarkdown(html: string): string {
     .replace(/\n{3,}/g, '\n\n').trim();
 }
 
-async function webFetchImpl(arguments_: Record<string, unknown>): Promise<unknown> {
+async function webFetchImpl(arguments_: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  signal?.throwIfAborted();
   const url = typeof arguments_.url === 'string' ? arguments_.url.trim() : '';
   if (!url) return { error: "Missing 'url'" };
 
@@ -194,6 +197,7 @@ async function webFetchImpl(arguments_: Record<string, unknown>): Promise<unknow
 
   try {
     const { response, text: html } = await fetchBoundedText(url, {
+      signal,
       headers: { 'User-Agent': 'MemeLoop/1.0 (WebFetch)' },
       redirect: 'follow',
     }, {
@@ -224,6 +228,7 @@ async function webFetchImpl(arguments_: Record<string, unknown>): Promise<unknow
       text: `Fetched: ${url}\nStatus: ${response.status}\nContent-Type: ${contentType}\n\n${truncated}`,
     };
   } catch (error) {
+    signal?.throwIfAborted();
     const message = error instanceof Error ? error.message : String(error);
     if ((error as Error).name === 'AbortError') {
       return { error: `Web fetch timed out for ${url}` };

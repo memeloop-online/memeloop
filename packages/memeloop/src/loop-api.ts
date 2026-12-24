@@ -35,12 +35,15 @@ export type {
   AgentInstanceModel,
   AgentInstanceState,
   AgentToolLoopOptions,
+  ConversationTool,
   FullAgentStorage,
   IChatSyncAdapter,
   ILLMProvider,
   INetworkService,
   IToolRegistry,
   MemeLoopLogger,
+  ScriptTools,
+  ToolInvocationContext,
 } from './types.js';
 
 // LLM provider registry

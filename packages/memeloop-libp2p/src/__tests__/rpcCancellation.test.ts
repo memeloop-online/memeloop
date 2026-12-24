@@ -1,4 +1,6 @@
 import type { Stream } from '@libp2p/interface';
+import { peerIdFromString } from '@libp2p/peer-id';
+import type { Multiaddr } from '@multiformats/multiaddr';
 import { describe, expect, it, vi } from 'vitest';
 import { handleRpcStream } from '../network/rpcStreamHandler.js';
 
@@ -124,7 +126,7 @@ describe('libp2p RPC cancellation', () => {
         return { next: () => pendingRead };
       },
     };
-    const dialProtocol = vi.fn(async (_targets: unknown) => stream);
+    const dial = async ([remoteAddr]: Multiaddr[]) => ({ remoteAddr, remotePeer: peerIdFromString(remoteIdentity.peerId), newStream: async () => stream });
     const service = new PortableLibp2pDeviceNetworkService({
       identity: localIdentity,
       authorizer: { canOpenProtocol: async () => true },
@@ -134,7 +136,7 @@ describe('libp2p RPC cancellation', () => {
         throw new Error('node factory must not run');
       },
     });
-    Reflect.set(service, 'libp2p', { dialProtocol, getConnections: () => [], peerStore: { merge: vi.fn(async () => ({ addresses: [] })) } });
+    Reflect.set(service, 'libp2p', { dial, getConnections: () => [], peerStore: { merge: vi.fn(async () => ({ addresses: [] })) } });
     service.upsertDiscoveredDevice({
       peerId: remoteIdentity.peerId,
       displayName: 'remote',
@@ -179,7 +181,7 @@ describe('libp2p RPC cancellation', () => {
       abort: vi.fn(),
       async *[Symbol.asyncIterator]() {},
     };
-    const dialProtocol = vi.fn(async (_targets: unknown) => stream);
+    const dial = vi.fn(async ([remoteAddr]: Multiaddr[]) => ({ remoteAddr, remotePeer: peerIdFromString(remoteIdentity.peerId), newStream: async () => stream }));
     const service = new PortableLibp2pDeviceNetworkService({
       identity: localIdentity,
       authorizer: { canOpenProtocol: async () => true },
@@ -190,7 +192,7 @@ describe('libp2p RPC cancellation', () => {
       },
     });
     const merge = vi.fn(async (_peer: unknown, _options: { multiaddrs: Array<{ toString(): string }> }) => ({ addresses: [] }));
-    Reflect.set(service, 'libp2p', { dialProtocol, getConnections: () => [], peerStore: { merge } });
+    Reflect.set(service, 'libp2p', { dial, getConnections: () => [], peerStore: { merge } });
     const address = `/ip4/127.0.0.1/tcp/43123/ws/p2p/${remoteIdentity.peerId}`;
     service.setCloudDeviceAddresses(remoteIdentity.peerId, [address]);
     service.upsertCloudDiscoveredDevice({
@@ -211,12 +213,10 @@ describe('libp2p RPC cancellation', () => {
 
     await service.openStream(remoteIdentity.peerId, '/memeloop/rpc/2.0.0');
 
-    expect(dialProtocol).toHaveBeenCalledOnce();
-    const dialTarget = dialProtocol.mock.calls[0]?.[0] as { toString(): string };
-    expect(Array.isArray(dialTarget)).toBe(false);
-    expect(dialTarget.toString()).toBe(remoteIdentity.peerId);
+    expect(dial).toHaveBeenCalledOnce();
+    expect(dial.mock.calls[0][0].map(item => item.toString())).toEqual([address]);
     expect(merge).toHaveBeenCalledOnce();
-    expect(merge.mock.calls[0]?.[0]).toBe(dialTarget);
+    expect(String(merge.mock.calls[0]?.[0])).toBe(remoteIdentity.peerId);
     expect(merge.mock.calls[0]?.[1].multiaddrs.map(item => item.toString())).toEqual([address]);
   });
 

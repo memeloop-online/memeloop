@@ -1,4 +1,4 @@
-import { Avatar, Box, ButtonBase, Menu, MenuItem, Typography, useTheme } from '@mui/material';
+import { Avatar, Box, ButtonBase, Divider, Menu, MenuItem, Typography, useTheme } from '@mui/material';
 import React, { useState } from 'react';
 import { createParticipantIdenticon } from '../participantIdenticon.js';
 import { defaultParticipantLabels } from '../participants.js';
@@ -8,12 +8,17 @@ export function ParticipantIdentity(props: ParticipantIdentityProps) {
   const { participant, participants } = props;
   const theme = useTheme();
   const card = props.variant === 'card';
-  const { busy, run } = useParticipantActions(props);
+  const { busy, run, copy } = useParticipantActions(props);
   const labels = { ...defaultParticipantLabels, ...participants?.labels };
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const identicon = createParticipantIdenticon((participant.conversationId ?? props.conversationId) + ':' + participant.id, theme.palette.mode === 'dark');
   const canEdit = participant.editableAvatar !== false && Boolean(participants?.uploadAvatar || participants?.generateAvatar);
-  const hasMenu = canEdit || Boolean(participants?.onOpen);
+  const canOpen = Boolean(participants?.onOpen && (card || participants.canOpen?.(participant) !== false));
+  const hasAvatarActions = canEdit || canOpen;
+  const hasMenu = hasAvatarActions || Boolean(copy);
+  // Keep the original edit-only trigger, but don't turn a context menu into a new left-click action.
+  const hasPrimaryAction = canOpen || (canEdit && !participants?.onOpen);
+  const contextOnly = hasMenu && !hasPrimaryAction;
   const identity = (
     <>
       <Avatar
@@ -45,30 +50,45 @@ export function ParticipantIdentity(props: ParticipantIdentityProps) {
   );
   return (
     <Box
+      role={contextOnly ? 'group' : undefined}
+      tabIndex={contextOnly ? 0 : undefined}
+      aria-label={contextOnly ? participant.name : undefined}
+      aria-haspopup={contextOnly ? 'menu' : undefined}
+      aria-expanded={contextOnly ? Boolean(anchor) : undefined}
       onContextMenu={event => {
-        if (hasMenu) {
+        if (hasMenu && !busy) {
           event.preventDefault();
           setAnchor(event.currentTarget);
         }
       }}
       onKeyDown={event => {
-        if (hasMenu && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+        const activate = contextOnly && event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ');
+        if (hasMenu && !busy && (activate || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
           event.preventDefault();
           setAnchor(event.currentTarget);
         }
       }}
       data-testid='message-participant'
-      sx={{ display: 'flex', flexDirection: card ? 'row' : 'column', alignItems: 'center', flexShrink: 0, gap: card ? 1 : 0.25, maxWidth: card ? '100%' : 96, minWidth: 0 }}
+      sx={{
+        display: 'flex',
+        flexDirection: card ? 'row' : 'column',
+        alignItems: 'center',
+        flexShrink: 0,
+        gap: card ? 1 : 0.25,
+        maxWidth: card ? '100%' : 96,
+        minWidth: 0,
+        cursor: 'default',
+      }}
     >
-      {(participants?.onOpen || hasMenu)
+      {hasPrimaryAction
         ? (
           <ButtonBase
-            aria-label={participants?.onOpen ? labels.openProfile(participant.name) : labels.avatarActions(participant.name)}
+            aria-label={canOpen ? labels.openProfile(participant.name) : labels.avatarActions(participant.name)}
             aria-haspopup={hasMenu ? 'menu' : undefined}
             aria-expanded={hasMenu ? Boolean(anchor) : undefined}
             disabled={busy}
             onClick={event => {
-              if (participants?.onOpen) run('onOpen');
+              if (canOpen) run('onOpen');
               else setAnchor(event.currentTarget);
             }}
             sx={{
@@ -96,7 +116,7 @@ export function ParticipantIdentity(props: ParticipantIdentityProps) {
               setAnchor(null);
             }}
           >
-            {participants?.onOpen && (
+            {canOpen && (
               <MenuItem
                 disabled={busy}
                 onClick={() => {
@@ -129,6 +149,24 @@ export function ParticipantIdentity(props: ParticipantIdentityProps) {
                 {labels.generateAvatar}
               </MenuItem>
             )}
+            {copy && hasAvatarActions && <Divider />}
+            {copy && ([
+              ['copy-conversation-link', labels.copyConversationLink],
+              ['copy-message-link', labels.copyMessageLink],
+              ['copy-message', labels.copyMessage],
+              ['copy-name', labels.copyName],
+            ] as const).map(([action, label]) => (
+              <MenuItem
+                key={action}
+                disabled={busy}
+                onClick={() => {
+                  setAnchor(null);
+                  copy(action);
+                }}
+              >
+                {label}
+              </MenuItem>
+            ))}
           </Menu>
         </>
       )}

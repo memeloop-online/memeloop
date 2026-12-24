@@ -1,14 +1,16 @@
 import { readMessageConversationSources } from '../chat/participants.js';
 import '@testing-library/jest-dom/vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import type { ConversationMessageListProjection } from 'memeloop';
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import { boundMessageForDisplay } from '../chat/displayBounds.js';
 import { createParticipantIdenticon } from '../chat/participantIdenticon.js';
 import { resolveMessageParticipant, resolveMessageParticipants } from '../chat/participants.js';
-import type { MemeLoopParticipantActionContext, MemeLoopParticipants } from '../chat/participants.js';
+import type { MemeLoopMessageCopyRequest, MemeLoopParticipantActionContext, MemeLoopParticipants } from '../chat/participants.js';
 import { MemeLoopMessage } from '../chat/thread/MemeLoopMessage.js';
 import { ParticipantIdentity } from '../chat/thread/ParticipantIdentity.js';
+import { useConversationPresentation } from '../chat/useConversationPresentation.js';
 import { NativeParticipantIdentity } from '../native/ParticipantIdentity.js';
 
 vi.mock('react-native', () => ({
@@ -173,6 +175,150 @@ it('opens web actions with right-click', () => {
   render(<ParticipantIdentity conversationId='chat' participant={participant} participants={{ generateAvatar: vi.fn() }} />);
   fireEvent.contextMenu(screen.getByTestId('message-participant'));
   expect(screen.getByRole('menuitem', { name: 'Generate avatar' })).toBeInTheDocument();
+});
+
+describe('web message avatar copy actions', () => {
+  const labels = { copyConversationLink: '复制当前会话深度链接', copyMessageLink: '复制这句话的深度链接', copyMessage: '复制这句话', copyName: '复制名字' };
+  function presentation() {
+    const onCopyMessageAction = vi.fn<(request: MemeLoopMessageCopyRequest) => void>();
+    const openConversation = vi.fn(async () => {});
+    const { result } = renderHook(() =>
+      useConversationPresentation({
+        conversationId: 'chat',
+        title: 'Astra',
+        userLabel: 'Me',
+        createId: () => 'draft',
+        labels,
+        onCopyMessageAction,
+        openConversation,
+        uploadAvatar: vi.fn(async () => {}),
+        onError: vi.fn(),
+      })
+    );
+    return { participants: result.current.participants, openConversation, onCopyMessageAction };
+  }
+
+  it('keeps the current assistant passive and separates localized copy actions from avatar editing', async () => {
+    const { participants, openConversation, onCopyMessageAction } = presentation();
+    render(<MemeLoopMessage message={message} participants={participants} />);
+    const avatar = screen.getByRole('group', { name: 'Astra' });
+    expect(avatar).toHaveStyle({ cursor: 'default' });
+    expect(avatar).toHaveAttribute('tabindex', '0');
+    fireEvent.click(screen.getByText('Astra'));
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    fireEvent.contextMenu(avatar);
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Upload avatar', 'Generate avatar', ...Object.values(labels)]);
+    expect(screen.getByRole('separator').nextElementSibling).toHaveTextContent(labels.copyConversationLink);
+    expect(onCopyMessageAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('menuitem', { name: labels.copyConversationLink }));
+    await waitFor(() => {
+      expect(onCopyMessageAction).toHaveBeenCalledWith({ action: 'copy-conversation-link', conversationId: 'chat', messageId: 'm', signal: expect.any(AbortSignal) });
+    });
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
+  it('opens the local user menu by keyboard and copies exactly one row, including whitespace', async () => {
+    const { participants, openConversation, onCopyMessageAction } = presentation();
+    const content = '  Markdown **source**\n';
+    render(<MemeLoopMessage message={{ ...message, role: 'user', content }} participants={participants} />);
+    const avatar = screen.getByRole('group', { name: 'Me' });
+    expect(avatar).toHaveStyle({ cursor: 'default' });
+    avatar.focus();
+    fireEvent.keyDown(avatar, { key: 'ContextMenu' });
+    expect(screen.queryByRole('separator')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('menuitem').map(item => item.textContent)).toEqual(Object.values(labels));
+    fireEvent.click(screen.getByRole('menuitem', { name: labels.copyMessage }));
+    await waitFor(() => {
+      expect(onCopyMessageAction).toHaveBeenCalledWith({ action: 'copy-message', conversationId: 'chat', messageId: 'm', text: content, signal: expect.any(AbortSignal) });
+    });
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
+  it('opens the inbox source but copies the displayed conversation and delivery ID', async () => {
+    const { participants, openConversation, onCopyMessageAction } = presentation();
+    const metadata = { conversationInbox: { references: [{ sourceConversationId: 'other', sourceTitle: 'Scout', messages: [{ messageId: 'source-id' }] }] } };
+    render(<MemeLoopMessage conversationId='chat' message={{ ...message, role: 'user', messageId: 'delivery', metadata }} participants={participants} />);
+    const avatar = screen.getByRole('button', { name: 'Open Scout' });
+    expect(avatar).toHaveStyle({ cursor: 'pointer' });
+    fireEvent.click(avatar);
+    await waitFor(() => {
+      expect(openConversation).toHaveBeenCalledWith('other', 'source-id', expect.any(AbortSignal));
+      expect(avatar).toBeEnabled();
+    });
+    fireEvent.keyDown(avatar, { key: 'F10', shiftKey: true });
+    fireEvent.click(screen.getByRole('menuitem', { name: labels.copyMessageLink }));
+    await waitFor(() => {
+      expect(onCopyMessageAction).toHaveBeenCalledWith({ action: 'copy-message-link', conversationId: 'chat', messageId: 'delivery', signal: expect.any(AbortSignal) });
+    });
+    expect(openConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('copies the selected inbox sender’s visible name instead of a snapshot title or message text', async () => {
+    const { participants, openConversation, onCopyMessageAction } = presentation();
+    const references = [
+      { sourceConversationId: 'first', sourceTitle: 'Scout' },
+      { sourceConversationId: 'second', sourceTitle: 'Old title', messages: [{ messageId: 'source-id' }] },
+    ];
+    const metadata = { conversationInbox: { references } };
+    render(
+      <MemeLoopMessage
+        message={{ ...message, role: 'user', messageId: 'delivery', metadata }}
+        participants={{ ...participants, byConversationId: { second: { id: 'second', name: '小柚' } } }}
+      />,
+    );
+    fireEvent.contextMenu(screen.getByText('小柚'));
+    fireEvent.click(screen.getByRole('menuitem', { name: labels.copyName }));
+    await waitFor(() => {
+      expect(onCopyMessageAction).toHaveBeenCalledWith({ action: 'copy-name', conversationId: 'chat', messageId: 'delivery', text: '小柚', signal: expect.any(AbortSignal) });
+    });
+    expect(openConversation).not.toHaveBeenCalled();
+  });
+
+  it.each(
+    [
+      ['missing', { ...message, role: 'user', content: '' }],
+      ['truncated', boundMessageForDisplay({ ...message, content: 'preview'.repeat(200) }, 1_024)],
+    ] as const,
+  )('delegates %s content to the host only on selection and reports failures', async (_kind, row) => {
+    const failure = new Error('read failed');
+    const onCopyMessageAction = vi.fn().mockRejectedValue(failure);
+    const onError = vi.fn();
+    render(<MemeLoopMessage message={row} participants={{ onCopyMessageAction }} onOperationError={onError} />);
+    const avatar = screen.getByTestId('message-participant');
+    fireEvent.click(avatar);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    fireEvent.keyDown(avatar, { key: 'Enter' });
+    expect(onCopyMessageAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy this message' }));
+    await waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(failure, 'copy-message');
+    });
+    expect(onCopyMessageAction).toHaveBeenCalledWith({ action: 'copy-message', conversationId: 'chat', messageId: 'm', signal: expect.any(AbortSignal) });
+  });
+
+  it('cancels pending host reads when the displayed message changes', async () => {
+    let rejectRead: (error: Error) => void = () => {};
+    const onCopyMessageAction = vi.fn((_request: MemeLoopMessageCopyRequest) =>
+      new Promise<void>((_resolve, reject) => {
+        rejectRead = reject;
+      })
+    );
+    const participants = { onCopyMessageAction };
+    const onError = vi.fn();
+    const row = { ...message, role: 'user' as const, content: '' };
+    const view = render(<MemeLoopMessage message={row} participants={participants} onOperationError={onError} />);
+    fireEvent.contextMenu(screen.getByTestId('message-participant'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy this message' }));
+    await waitFor(() => {
+      expect(onCopyMessageAction).toHaveBeenCalledTimes(1);
+    });
+    view.rerender(<MemeLoopMessage message={{ ...row, messageId: 'next' }} participants={participants} onOperationError={onError} />);
+    expect(onCopyMessageAction.mock.calls[0][0].signal.aborted).toBe(true);
+    await act(async () => {
+      rejectRead(new Error('late read failure'));
+    });
+    expect(onError).not.toHaveBeenCalled();
+  });
 });
 it('opens native actions with long-press', () => {
   render(<NativeParticipantIdentity conversationId='chat' participant={participant} participants={{ generateAvatar: vi.fn() }} />);

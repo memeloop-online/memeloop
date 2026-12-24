@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { IToolRegistry } from 'memeloop';
+import * as core from 'memeloop';
 
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
 import { createNodeRuntime } from '../nodeRuntime.js';
@@ -19,6 +20,28 @@ function mkLLMProvider() {
 }
 
 describe('createNodeRuntime branch coverage', () => {
+  it.each([undefined, 42_000])('passes only an explicit remote turn limit to Core (%s)', async remoteAgentStreamTimeoutMs => {
+    const register = vi.spyOn(core, 'registerBuiltinTools');
+    const storage = new SQLiteAgentStorage({ filename: ':memory:' });
+    try {
+      const runtime = await createNodeRuntime({
+        storage,
+        llmProvider: mkLLMProvider() as never,
+        includeVscodeCli: false,
+        localNodeId: 'remote-limit-test',
+        config: { providers: [], remoteAgentStreamTimeoutMs },
+      });
+      try {
+        expect(register).toHaveBeenCalledWith(runtime.toolRegistry, expect.objectContaining({ remoteAgentStreamTimeoutMs }));
+      } finally {
+        await runtime.stop();
+      }
+    } finally {
+      register.mockRestore();
+      storage.close();
+    }
+  });
+
   it('throws when neither storage nor dataDir is provided', async () => {
     await expect(createNodeRuntime({} as any)).rejects.toThrow(/provide `dataDir`/);
   });

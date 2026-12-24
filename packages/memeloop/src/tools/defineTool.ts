@@ -154,7 +154,8 @@ export function defineTool<
               }
 
               const schemas = options.toolSchemas ?? (llmToolSchemas ? Object.values(llmToolSchemas) : []);
-              const toolContent = schemas.map((schema) => schemaToToolContent(schema)).join('\n\n');
+              const protocol = agentFrameworkContext.agentToolLoop?.textToolCallProtocolEnabled === true ? 'text' : 'native';
+              const toolContent = schemas.map(schema => schemaToToolContent(schema, protocol)).join('\n\n');
 
               const pluginIndex = (context as PromptConcatHookContext).pluginIndex;
               const source = pluginIndex !== undefined ? ['plugins', toolConfig.id] : undefined;

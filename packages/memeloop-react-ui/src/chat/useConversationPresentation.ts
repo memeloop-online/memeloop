@@ -15,6 +15,7 @@ export interface ConversationPresentationOptions {
     subscribeToUpdates: (id: string, listener: (update: { name?: string; shortName?: string; avatarUrl?: string }) => void) => () => void;
   };
   uploadAvatar?: (conversationId: string, signal: AbortSignal) => Promise<void>;
+  onCopyMessageAction?: MemeLoopParticipants['onCopyMessageAction'];
   userLabel: string;
   userId?: string;
   labels?: Partial<MemeLoopParticipantLabels>;
@@ -100,6 +101,8 @@ export function useConversationPresentation(input: ConversationPresentationOptio
         const references = readMessageConversationSources(message);
         return references.length ? [[message.messageId, references.map(reference => ({ ...reference, ...byConversationId[reference.id], messageId: reference.messageId }))]] : [];
       })),
+      onCopyMessageAction: input.onCopyMessageAction,
+      canOpen: participant => Boolean(participant.conversationId && (participant.conversationId !== input.conversationId || participant.messageId)),
       onOpen: async (participant, context) => {
         context.signal.throwIfAborted();
         if (participant.conversationId) await input.openConversation(participant.conversationId, participant.messageId, context.signal);
@@ -130,6 +133,7 @@ export function useConversationPresentation(input: ConversationPresentationOptio
     input.labels,
     input.messages,
     input.openConversation,
+    input.onCopyMessageAction,
     input.uploadAvatar,
     input.createId,
     input.avatarPrompt,

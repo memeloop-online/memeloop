@@ -15,8 +15,10 @@ import type { Server } from 'node:http';
 
 import {
   type ControlStore,
-  createAgentRuntimeDeviceRpcHandler,
+  CONVERSATION_TOOLS_RPC_REGISTRATIONS,
+  type createAgentRuntimeDeviceRpcHandler,
   createAuditRecordAuthorizer,
+  createPairedConversationToolsBridge,
   createPolicyDecisionAuthorizer,
   createScheduledTaskRpcHandler,
   DEVICE_PAIRING_INVITE_TTL_MS,
@@ -35,9 +37,11 @@ import {
 import { createDeviceModelStreamHandler, listExecutionModelAccounts, resolvePeerModelRoute } from 'memeloop/device-network';
 import { parseBoundedIntegerOption } from './cliOptionParsing.js';
 import { getDefaultConfigPath, loadConfig } from './config.js';
+import { createDaemonAgentRpcHandler, createDaemonPromptInspection } from './deviceNetwork/daemonAgentRpc.js';
+import { runDeviceControl } from './deviceNetwork/daemonControl.js';
+import { withDaemonControl } from './deviceNetwork/daemonControlServer.js';
 import { startDaemonPairing } from './deviceNetwork/daemonPairing.js';
 import {
-  authorizeAgentRuntimeRpcWithDeviceAuthorizer,
   CliCloudConnection,
   CloudDeviceAuthorizer,
   createCliDeviceNetworkService,
@@ -156,9 +160,23 @@ program
 
 // ─── device invite — Print a signed pairing QR payload ──────────────
 
-program
+const deviceCommand = program
   .command('device')
-  .description('Manage the local MemeLoop device identity')
+  .description('Manage the local MemeLoop device identity');
+
+deviceCommand
+  .command('status')
+  .description('Print the running Unix daemon status as JSON')
+  .option('-i, --identity <path>', 'Device identity path', getDefaultDeviceIdentityPath())
+  .action(async (options: { identity: string }) => runDeviceControl('status', options.identity));
+
+deviceCommand
+  .command('pair <source>')
+  .description('Pair a running Unix daemon with a signed invite from stdin (-)')
+  .option('-i, --identity <path>', 'Device identity path', getDefaultDeviceIdentityPath())
+  .action(async (source: string, options: { identity: string }) => runDeviceControl('pair', options.identity, source));
+
+deviceCommand
   .command('invite')
   .description('Create and print an identity-bound signed pairing invitation')
   .option('-i, --identity <path>', 'Device identity path', getDefaultDeviceIdentityPath())
@@ -199,6 +217,37 @@ const remoteCommand = program
   .command('remote')
   .description('Manage remote MemeLoop compute nodes')
   .enablePositionalOptions();
+
+remoteCommand
+  .command('ensure')
+  .description('Start or reuse the local compute node and print its authenticated device addresses')
+  .option('--peer <peerId>', 'Require this existing device identity before starting')
+  .action(async ({ peer }: { peer?: string }) => {
+    const { ensureRemoteNode } = await import('./remote/ensure.js');
+    const status = await ensureRemoteNode(getDefaultDeviceIdentityPath(), peer);
+    process.stdout.write(`${JSON.stringify(status)}\n`);
+  });
+
+remoteCommand
+  .command('autostart <action>')
+  .description('Enable or disable the Linux systemd user service for this node')
+  .option('--data-dir <directory>')
+  .option('--file-base-dir <directory>')
+  .option('--config <path>')
+  .action(async (action: string, options: { dataDir?: string; fileBaseDir?: string; config?: string }) => {
+    const { configureRemoteAutostart } = await import('./remote/autostart.js');
+    const { resolveRemoteFileBase } = await import('./remote/ensure.js');
+    const path = await import('node:path');
+    if (action !== 'enable' && action !== 'disable') throw new Error('Expected enable or disable');
+    const dataDirectory = path.resolve(options.dataDir ?? path.join(path.dirname(getDefaultDeviceIdentityPath()), 'node'));
+    const config = path.resolve(options.config ?? getDefaultConfigPath(dataDirectory));
+    const result = configureRemoteAutostart(action === 'disable' ? { action } : {
+      action, nodePath: process.execPath, cliPath: path.resolve(process.argv[1]), dataDir: dataDirectory,
+      fileBaseDir: options.fileBaseDir ? path.resolve(options.fileBaseDir) : resolveRemoteFileBase(dataDirectory, config),
+      config,
+    });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  });
 
 remoteCommand
   .command('bootstrap <target>')
@@ -303,7 +352,7 @@ program
   .option('--etcd-client-cert <path>', 'PEM client certificate for etcd mTLS')
   .option('--etcd-client-key <path>', 'PEM client private key for etcd mTLS')
   .action(
-    async (options: {
+    withDaemonControl(async (options: {
       config: string;
       identity: string;
       dataDir: string;
@@ -325,7 +374,7 @@ program
       etcdCaCert?: string;
       etcdClientCert?: string;
       etcdClientKey?: string;
-    }) => {
+    }, reserve) => {
       const config = loadConfig(options.config);
       const pathMod = await import('node:path');
       const { resolveWorkerModeConfig, trustClassForWorkerMode } = await import('./runtime/workerMode.js');
@@ -346,10 +395,12 @@ program
       const { TerminalSessionManager } = await import('./terminal/index.js');
       const terminalManager = new TerminalSessionManager();
       const wikiBasePath = config.wikiPath ? pathMod.resolve(config.wikiPath) : undefined;
+      const control = await reserve(workerMode.identityPath);
       const identity = await loadOrCreateDeviceIdentity(
         workerMode.identityPath,
         config.name ?? 'memeloop-cli',
       );
+      control?.claimPeer(identity.peerId);
       const trustClass = trustClassForWorkerMode(workerMode.mode);
       const sharedPeers = new Set(options.shareModelsWith);
       if (sharedPeers.size && workerMode.mode !== 'ordinary') throw new Error('Model sharing requires ordinary mode');
@@ -474,6 +525,13 @@ program
         authorizer.resetDelegate(signal);
         cloudGrantVerificationPublicKeyMultibase = undefined;
       };
+      const pairedConversationTools = workerMode.mode === 'ordinary'
+        ? createPairedConversationToolsBridge({
+          getTrustedDevice: peerId => trustStore.getTrustedDevice(peerId),
+          sendRpc: (peerId, method, parameters, options) => deviceNetwork.sendRpc(peerId, method, parameters, options),
+        })
+        : undefined;
+      const inspection = createDaemonPromptInspection(workerMode.mode, () => nodeRuntime);
       const nodeRuntime = await createNodeRuntime({
         config,
         dataDir: dataDirectory,
@@ -482,12 +540,16 @@ program
         wikiBasePath,
         localNodeId: identity.peerId,
         trustClass,
+        onModelRequest: inspection?.capture,
         plugins: {
           enabled: workerMode.enableOrdinaryPlugins,
           projectRoot: process.cwd(),
           allowedPluginPaths: workerMode.allowedPluginPaths,
         },
-        resolvePeerModelRoute: selection => resolvePeerModelRoute(deviceNetwork, selection),
+        resolvePeerModelRoute: (selection, conversationId) => resolvePeerModelRoute(deviceNetwork, selection, conversationId),
+        // The run's authenticated requester is the only possible Wiki owner.
+        // Do not use the generic peer enumeration or Cloud grant resolver here.
+        pairedConversationTools,
         ...(configuredControlStore ? { controlStore: configuredControlStore } : {}),
         ...(options.workerGatewayPublicUrl
           ? {
@@ -630,6 +692,7 @@ program
         },
       });
       daemonStorage.onConversationInactive = id => {
+        inspection?.forget(id);
         scheduledTaskCoordinator.cancelConversation(id);
         void nodeRuntime.runtime.cancelAgent(id).catch((error: unknown) => {
           console.warn('[memeloop-cli] stop conversation:', getErrorMessage(error));
@@ -713,14 +776,16 @@ program
         trustStore,
         authorizer,
         syncStorage: nodeRuntime.storage,
-        rpcHandler: createAgentRuntimeDeviceRpcHandler({
+        rpcMethods: pairedConversationTools ? CONVERSATION_TOOLS_RPC_REGISTRATIONS : undefined,
+        conversationToolChildRpc: pairedConversationTools?.childRpc,
+        rpcHandler: createDaemonAgentRpcHandler(nodeRuntime.context, authorizer, {
           runtime: nodeRuntime.runtime,
           storage: rpcStorage,
+          promptPreview: inspection?.promptPreview,
           scheduledTaskHandler,
           getAgentDefinitions: () => nodeRuntime.agentDefinitions,
           listExecutionModels: (remotePeerId, signal) => listExecutionModelAccounts(deviceNetwork, remotePeerId, localModelSharing, signal),
           localNodeId: identity.peerId,
-          authorize: authorizeAgentRuntimeRpcWithDeviceAuthorizer(authorizer),
           retryTurn: (request, requestPeerId) =>
             retryRuntime.retryTurn({
               ...request,
@@ -808,7 +873,11 @@ program
           console.warn('[memeloop-cli] initial Cloud connection failed:', getErrorMessage(error));
         }
       }
+      let stopping = false;
       const shutdown = async (): Promise<void> => {
+        if (stopping) return;
+        stopping = true;
+        await control?.stopAccepting();
         stopPairing();
         for (const peerId of sharedPeers) trustStore.onRevoke?.(peerId);
         scheduledTaskCoordinator.stopAll();
@@ -820,13 +889,24 @@ program
             })
           );
         }
-        await nodeRuntime.stop();
+        try {
+          await nodeRuntime.stop();
+        } finally {
+          inspection?.dispose();
+        }
         await deviceNetwork.stop();
         await configuredControlStore?.close();
+        await control?.close();
         process.exit(0);
       };
       process.once('SIGINT', () => void shutdown());
       process.once('SIGTERM', () => void shutdown());
+      await control?.listen(deviceNetwork, () => ({
+        peerId: identity.peerId,
+        dataDir: dataDirectory,
+        fileBaseDir: nodeRuntime.fileBaseDirResolved,
+        multiaddrs: deviceNetwork.getMultiaddrs(),
+      }));
       console.log(
         'Device network started | PeerId:',
         identity.peerId,
@@ -852,7 +932,7 @@ program
       if (process.env.NODE_ENV !== 'test') {
         await new Promise(() => {});
       }
-    },
+    }),
   );
 
 // ─── Default — Interactive chat TUI ──────────────────────────────────

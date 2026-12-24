@@ -1,19 +1,49 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync, type SpawnOptions } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { bootstrapRemoteCli, MEMELOOP_CLI_VERSION } from '../bootstrap.js';
 
 const temporaryDirectories: string[] = [];
 
+// Windows CreateProcess cannot launch a shebang script. Only adapt the fake
+// executable; keep the real pipes, SSH arguments and remote shell script.
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return {
+    ...actual,
+    spawn(command: string, args: string[], options: SpawnOptions) {
+      if (process.platform === 'win32' && command.endsWith('\\ssh.mjs')) {
+        return actual.spawn(process.execPath, [command, ...args], options);
+      }
+      return actual.spawn(command, args, options);
+    },
+  };
+});
+
+function remoteShell(): string {
+  if (process.platform !== 'win32') return 'sh';
+  const gitExec = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
+  return path.resolve(gitExec, '../../../bin/sh.exe');
+}
+
+// Git for Windows otherwise copies the file instead of creating a symlink.
+// MSYS system links need no Windows developer privileges; read them via MSYS too.
+const shellEnvironment = process.platform === 'win32' ? { MSYS: 'winsymlinks:sys' } : {};
+
+async function readRemoteLink(link: string): Promise<string> {
+  if (process.platform !== 'win32') return readlink(link);
+  return execFileSync(
+    remoteShell(),
+    ['-c', 'target=$(readlink "$1") && cygpath -w "$target"', 'sh', link.replaceAll('\\', '/')],
+    { encoding: 'utf8', env: { ...process.env, ...shellEnvironment } },
+  ).trim();
+}
+
 afterEach(async () => {
-  delete process.env.MEMELOOP_TEST_SSH_ARGUMENTS;
-  delete process.env.MEMELOOP_TEST_REMOTE_HOME;
-  delete process.env.MEMELOOP_TEST_NPM_LAYOUT;
-  delete process.env.MEMELOOP_TEST_REMOTE_PATH;
   await Promise.all(
     temporaryDirectories
       .splice(0)
@@ -21,15 +51,36 @@ afterEach(async () => {
   );
 });
 
-async function fakeSsh(): Promise<{
-  directory: string;
+async function fakeSsh(platform: 'linux' | 'win32' = 'linux'): Promise<{
   executable: string;
   argumentsPath: string;
+  remoteHome: string;
+  fakeNpmSource: string;
 }> {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'memeloop-bootstrap-test-'));
   temporaryDirectories.push(directory);
-  const executable = path.join(directory, 'ssh');
+  const executable = path.join(directory, 'ssh.mjs');
   const argumentsPath = path.join(directory, 'arguments.json');
+  const remoteBin = path.join(directory, 'remote-bin');
+  const remoteHome = path.join(directory, 'remote-home');
+  const fakeNpmSource = path.join(directory, 'make-fake-npm.mjs');
+  await mkdir(remoteBin);
+  await writeFile(
+    path.join(remoteBin, 'npm'),
+    '#!/bin/sh\nexec "$MEMELOOP_TEST_NODE" "$MEMELOOP_TEST_NPM" "$@"\n',
+    { mode: 0o700 },
+  );
+  await writeFile(
+    path.join(remoteBin, 'node'),
+    `#!/bin/sh
+if [ "$1" = "-p" ] && [ "$2" = "process.platform" ]; then
+  printf '%s\\n' ${platform}
+else
+  exec "$MEMELOOP_TEST_NODE" "$@"
+fi
+`,
+    { mode: 0o700 },
+  );
   await writeFile(
     executable,
     `#!/usr/bin/env node
@@ -38,18 +89,17 @@ import { writeFile } from "node:fs/promises";
 let source = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) source += chunk;
-await writeFile(process.env.MEMELOOP_TEST_SSH_ARGUMENTS, JSON.stringify(process.argv.slice(2)));
+await writeFile(${JSON.stringify(argumentsPath)}, JSON.stringify(process.argv.slice(2)));
 const separator = process.argv.indexOf("--");
 const remoteArguments = process.argv.slice(separator + 5);
-const child = spawn("sh", ["-s", "--", ...remoteArguments], {
+const child = spawn(${JSON.stringify(remoteShell())}, ["-s", "--", ...remoteArguments], {
   env: {
     ...process.env,
-    ...(process.env.MEMELOOP_TEST_REMOTE_HOME
-      ? { HOME: process.env.MEMELOOP_TEST_REMOTE_HOME }
-      : {}),
-    ...(process.env.MEMELOOP_TEST_REMOTE_PATH
-      ? { PATH: process.env.MEMELOOP_TEST_REMOTE_PATH + ":" + process.env.PATH }
-      : {})
+    ...${JSON.stringify(shellEnvironment)},
+    HOME: ${JSON.stringify(remoteHome.replaceAll('\\', '/'))},
+    PATH: ${JSON.stringify(remoteBin + path.delimiter)} + process.env.PATH,
+    MEMELOOP_TEST_NODE: process.execPath.replaceAll("\\\\", "/"),
+    MEMELOOP_TEST_NPM: ${JSON.stringify(fakeNpmSource.replaceAll('\\', '/'))}
   },
   stdio: ["pipe", "inherit", "inherit"]
 });
@@ -61,7 +111,7 @@ process.exitCode = await new Promise((resolve, reject) => {
 `,
     { mode: 0o700 },
   );
-  return { directory, executable, argumentsPath };
+  return { executable, argumentsPath, remoteHome, fakeNpmSource };
 }
 
 describe('bootstrapRemoteCli', () => {
@@ -75,7 +125,6 @@ describe('bootstrapRemoteCli', () => {
     expect(MEMELOOP_CLI_VERSION).toBe(packageJson.version);
 
     const fake = await fakeSsh();
-    process.env.MEMELOOP_TEST_SSH_ARGUMENTS = fake.argumentsPath;
     const evidence = await bootstrapRemoteCli({
       target: 'worker.example',
       dryRun: true,
@@ -89,7 +138,6 @@ describe('bootstrapRemoteCli', () => {
 
   it('runs the bounded remote probe and returns privacy-safe evidence', async () => {
     const fake = await fakeSsh();
-    process.env.MEMELOOP_TEST_SSH_ARGUMENTS = fake.argumentsPath;
     const evidence = await bootstrapRemoteCli({
       target: 'operator@worker.example',
       port: 2222,
@@ -106,7 +154,7 @@ describe('bootstrapRemoteCli', () => {
       dryRun: true,
     });
     expect(Number(evidence.nodeVersion.split('.')[0])).toBeGreaterThanOrEqual(24);
-    expect(evidence.executable).toContain(`/memeloop/cli/${MEMELOOP_CLI_VERSION}/bin/memeloop`);
+    expect(evidence.executable.replaceAll('\\', '/')).toContain(`/memeloop/cli/${MEMELOOP_CLI_VERSION}/bin/memeloop`);
 
     const arguments_ = JSON.parse(await readFile(fake.argumentsPath, 'utf8')) as string[];
     expect(arguments_).toContain('StrictHostKeyChecking=accept-new');
@@ -149,10 +197,7 @@ describe('bootstrapRemoteCli', () => {
 
   it('installs into a versioned user prefix and adopts it idempotently', async () => {
     const fake = await fakeSsh();
-    const remoteHome = path.join(fake.directory, 'remote-home');
-    const remoteBin = path.join(fake.directory, 'remote-bin');
-    const fakeNpmSource = path.join(fake.directory, 'make-fake-npm.mjs');
-    await mkdir(remoteBin, { recursive: true });
+    const { remoteHome, fakeNpmSource } = fake;
     await writeFile(
       fakeNpmSource,
       `import { mkdir, writeFile } from "node:fs/promises";
@@ -171,16 +216,6 @@ await writeFile(
 );
 `,
     );
-    await writeFile(
-      path.join(remoteBin, 'npm'),
-      `#!/bin/sh
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeNpmSource)} "$@"
-`,
-      { mode: 0o700 },
-    );
-    process.env.MEMELOOP_TEST_SSH_ARGUMENTS = fake.argumentsPath;
-    process.env.MEMELOOP_TEST_REMOTE_HOME = remoteHome;
-    process.env.MEMELOOP_TEST_REMOTE_PATH = remoteBin;
     const options = {
       target: 'worker.example',
       version: MEMELOOP_CLI_VERSION,
@@ -192,17 +227,14 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeNpmSource)} "$@"
 
     expect(first.changed).toBe(true);
     expect(second.changed).toBe(false);
-    expect(await readlink(path.join(remoteHome, '.local/bin/memeloop'))).toBe(
+    expect(await readRemoteLink(path.join(remoteHome, '.local/bin/memeloop'))).toBe(
       path.join(remoteHome, '.local/share/memeloop/cli', MEMELOOP_CLI_VERSION, 'bin/memeloop'),
     );
   });
 
   it('supports the Windows npm global-prefix layout through Git for Windows sh', async () => {
-    const fake = await fakeSsh();
-    const remoteHome = path.join(fake.directory, 'remote-home');
-    const remoteBin = path.join(fake.directory, 'remote-bin');
-    const fakeNpmSource = path.join(fake.directory, 'make-fake-windows-npm.mjs');
-    await mkdir(remoteBin, { recursive: true });
+    const fake = await fakeSsh('win32');
+    const { remoteHome, fakeNpmSource } = fake;
     await writeFile(
       fakeNpmSource,
       `import { mkdir, writeFile } from "node:fs/promises";
@@ -221,27 +253,6 @@ await writeFile(
 );
 `,
     );
-    await writeFile(
-      path.join(remoteBin, 'node'),
-      `#!/bin/sh
-if [ "$1" = "-p" ] && [ "$2" = "process.platform" ]; then
-  printf '%s\\n' win32
-else
-  exec ${JSON.stringify(process.execPath)} "$@"
-fi
-`,
-      { mode: 0o700 },
-    );
-    await writeFile(
-      path.join(remoteBin, 'npm'),
-      `#!/bin/sh
-exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeNpmSource)} "$@"
-`,
-      { mode: 0o700 },
-    );
-    process.env.MEMELOOP_TEST_SSH_ARGUMENTS = fake.argumentsPath;
-    process.env.MEMELOOP_TEST_REMOTE_HOME = remoteHome;
-    process.env.MEMELOOP_TEST_REMOTE_PATH = remoteBin;
     const options = {
       target: 'windows-worker.example',
       version: MEMELOOP_CLI_VERSION,
@@ -251,7 +262,7 @@ exec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeNpmSource)} "$@"
     const first = await bootstrapRemoteCli(options);
     const second = await bootstrapRemoteCli(options);
 
-    expect(first).toMatchObject({
+    expect({ ...first, executable: path.normalize(first.executable) }).toMatchObject({
       changed: true,
       executable: path.join(
         remoteHome,

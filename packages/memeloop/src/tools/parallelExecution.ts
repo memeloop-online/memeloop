@@ -5,9 +5,6 @@ import type { ToolCallingMatch } from '../promptUtilities/responsePatternUtility
 import { safeErrorMessageFromUnknown } from '../safeError.js';
 import type { ToolExecutionResult } from './defineToolTypes.js';
 
-const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
-const DEFAULT_BATCH_TIMEOUT_MS = 120_000;
-
 export interface ToolCallEntry {
   call: ToolCallingMatch & { found: true };
   executor: (
@@ -28,7 +25,7 @@ async function executeWithTimeout(
   entry: ToolCallEntry,
   batchSignal?: AbortSignal,
 ): Promise<ToolCallResult> {
-  const timeoutMs = entry.timeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
+  const timeoutMs = entry.timeoutMs ?? 0;
   const controller = new AbortController();
   const abortFromBatch = () => {
     controller.abort(batchSignal?.reason);
@@ -68,25 +65,18 @@ async function executeWithTimeout(
       : undefined;
 
     controller.signal.addEventListener('abort', onAbort, { once: true });
-    if (controller.signal.aborted) onAbort();
+    if (controller.signal.aborted) { onAbort(); return; }
 
-    entry
-      .executor(entry.call.parameters ?? {}, controller.signal)
-      .then((result) => {
+    const run = async () => {
+      try {
+        const result = await entry.executor(entry.call.parameters ?? {}, controller.signal);
         finish({ call: entry.call, status: 'fulfilled', result });
-      })
-      .catch((error: unknown) => {
+      } catch (error) {
         const message = safeErrorMessageFromUnknown(error, { fallback: 'Tool execution failed' });
-        finish({
-          call: entry.call,
-          status: 'rejected',
-          result: {
-            success: false,
-            error: message,
-          },
-          error: message,
-        });
-      });
+        finish({ call: entry.call, status: 'rejected', result: { success: false, error: message }, error: message });
+      }
+    };
+    void run();
   });
 }
 
@@ -102,11 +92,11 @@ function hasOwnTimeoutErrorName(value: unknown): boolean {
 
 export async function executeToolCallsParallel(
   entries: ToolCallEntry[],
-  batchTimeoutMs: number = DEFAULT_BATCH_TIMEOUT_MS,
+  batchTimeoutMs = 0,
   signal?: AbortSignal,
 ): Promise<ToolCallResult[]> {
   if (entries.length === 0) return [];
-  if (entries.length === 1) {
+  if (entries.length === 1 && batchTimeoutMs <= 0) {
     return [await executeWithTimeout(entries[0], signal)];
   }
 

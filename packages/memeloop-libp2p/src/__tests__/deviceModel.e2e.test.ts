@@ -89,7 +89,7 @@ it.each([true, false])('requires explicit owner permission and streams only publ
   }
 });
 
-it.each(['caller cancellation', 'owner revocation', 'unpairing'])('interrupts the provider on %s', async action => {
+it.each(['caller cancellation', 'owner revocation', 'unpairing', 'caller shutdown', 'owner shutdown'])('interrupts the provider on %s', async action => {
   let providerSignal: AbortSignal | undefined;
   const f = await fixture(async function*(request) {
     providerSignal = request.signal;
@@ -110,6 +110,8 @@ it.each(['caller cancellation', 'owner revocation', 'unpairing'])('interrupts th
     const pending = expect(iterator.next()).rejects.toThrow();
     if (action === 'caller cancellation') controller.abort();
     else if (action === 'owner revocation') f.handler.revoke(f.caller.peerId);
+    else if (action === 'caller shutdown') await f.client.stop();
+    else if (action === 'owner shutdown') await f.server.stop();
     else await f.server.removeTrustedDevice(f.caller.peerId);
     await pending;
     await vi.waitFor(() => {

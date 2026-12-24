@@ -1,10 +1,12 @@
 const halfSweep = 48 * Math.PI / 180;
 const labelMargin = 8;
 const closeButtonWidth = 32;
+export const compactPickerWidth = 600;
 
 /** Keep the vertical span shared so the model column retains all visible stops. */
 export function pickerGeometry(count: number, viewportWidth: number, viewportHeight: number) {
   const available = viewportWidth - 34;
+  const compact = viewportWidth <= compactPickerWidth;
   const maxHalfChord = Math.max(80, Math.min(340, (viewportHeight - 148) / 2 - 26));
   // The arc bows left by the sagitta. Reserve that space only once, not once per column.
   const maxBow = Math.max(38, Math.min(available * 0.22, available - count * 52 - labelMargin - closeButtonWidth));
@@ -12,7 +14,8 @@ export function pickerGeometry(count: number, viewportWidth: number, viewportHei
   const bow = halfChord * Math.tan(halfSweep / 2);
   const left = Math.ceil(bow) + labelMargin;
   const right = Math.min(left, Math.max(closeButtonWidth, Math.floor(available / 6) - 32));
-  const pitch = Math.max(52, Math.min(192, Math.floor((available - left - right) / count)));
+  // A fifth stage (reasoning effort) may need less than the desktop minimum on phones.
+  const pitch = Math.max(compact ? 1 : 52, Math.min(192, Math.floor((available - left - right) / count)));
   const firstX = left + pitch / 2;
   const lastX = firstX + (count - 1) * pitch;
   const width = left + pitch * count + right;
@@ -20,7 +23,7 @@ export function pickerGeometry(count: number, viewportWidth: number, viewportHei
   const slots = Math.max(1, Math.floor(halfChord / 50));
   const fieldPitch = (width - 2 * closeButtonWidth) / count;
   const bowStep = count > 1 ? Math.min(bow * 0.32 / (count - 1), pitch * 0.15) : 0;
-  return { pitch, fieldPitch, firstX, lastX, centerY, width, height: 2 * centerY, halfChord, bow, bowStep, count, slots };
+  return { compact, pitch, fieldPitch, firstX, lastX, centerY, width, height: 2 * centerY, halfChord, bow, bowStep, count, slots };
 }
 
 export type PickerGeometry = ReturnType<typeof pickerGeometry>;
@@ -44,7 +47,10 @@ export function arcGeometry(layout: PickerGeometry, column: number) {
   const hitArea = `M${start.x - halfWidth} ${start.y} A${radius} ${radius} 0 0 1 ${end.x - halfWidth} ${end.y}
     h${halfWidth * 2} A${radius} ${radius} 0 0 0 ${start.x + halfWidth} ${start.y} Z`;
   const stride = angle / slots;
-  const fieldWidth = pitch < 128 ? layout.fieldPitch : pitch;
-  const fieldLeft = pitch < 128 ? closeButtonWidth + column * fieldWidth : firstX + column * pitch - pitch / 2;
+  // Shift the same row of inputs left to reserve 48px for the touch close button.
+  const inset = layout.compact ? 16 : closeButtonWidth;
+  const evenFields = layout.compact || pitch < 128;
+  const fieldWidth = evenFields ? layout.fieldPitch : pitch;
+  const fieldLeft = evenFields ? inset + column * fieldWidth : firstX + column * pitch - pitch / 2;
   return { angle, radius, centerX, path, hitArea, halfWidth, fieldLeft, fieldWidth, point, slots, stride };
 }

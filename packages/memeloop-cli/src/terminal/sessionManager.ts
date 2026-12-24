@@ -6,6 +6,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import type { MemeLoopLogger } from 'memeloop';
 
@@ -15,6 +16,8 @@ export type TerminalSessionMode = 'await' | 'background' | 'interactive' | 'serv
 
 export interface StartSessionOptions {
   command: string;
+  /** Only for sessions whose lifetime belongs to the invoking turn. */
+  signal?: AbortSignal;
   args?: string[];
   cwd?: string;
   env?: Record<string, string>;
@@ -29,7 +32,7 @@ export interface StartSessionOptions {
   /**
    * When `mode === 'interactive'`, matched prompts call this (plan: bypass Agent, same as askQuestion).
    */
-  askQuestion?: (question: string) => Promise<string>;
+  askQuestion?: (question: string, signal?: AbortSignal) => Promise<string>;
   /** Rolling buffer cap for `getOutputText` / await completion (default 100KB). */
   maxRollingChars?: number;
 }
@@ -45,7 +48,7 @@ export interface ITerminalSessionManager {
   getOutputText(sessionId: string, options?: { tailLines?: number; tailChars?: number }): string;
   follow(
     sessionId: string,
-    options?: { fromSeq?: number; untilExit?: boolean; maxWaitMs?: number },
+    options?: { fromSeq?: number; untilExit?: boolean; maxWaitMs?: number; signal?: AbortSignal },
   ): Promise<TerminalFollowResult>;
   /** Buffered output chunks for `memeloop.chat.pullTerminalSession` (in-memory sessions). */
   getChunksSince(sessionId: string, fromSeq?: number): TerminalOutputChunk[];
@@ -127,6 +130,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
   }
 
   async start(options: StartSessionOptions): Promise<{ sessionId: string }> {
+    options.signal?.throwIfAborted();
     const sessionId = crypto.randomUUID();
     const cwd = options.cwd ?? process.cwd();
     const arguments_ = options.args ?? [];
@@ -162,23 +166,44 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       nextSeq: 1,
     };
     this.sessions.set(sessionId, state);
+    const owner = options.signal;
+    if (owner) {
+      const cancel = () => {
+        void this.cancel(sessionId).catch((error: unknown) => {
+          this.logger?.warn?.('Failed to stop terminal session', error);
+        });
+      };
+      owner.addEventListener('abort', cancel, { once: true });
+      const release = () => { owner.removeEventListener('abort', cancel); };
+      proc.once('exit', release);
+      proc.once('error', release);
+    }
 
     if (options.mode === 'interactive' && typeof options.askQuestion === 'function') {
       const aq = options.askQuestion;
+      const interaction = new AbortController();
+      let asking = false;
       const off = this.onInteractionPrompt((pr) => {
-        if (pr.sessionId !== sessionId) return;
+        if (pr.sessionId !== sessionId || asking) return;
+        asking = true;
         void (async () => {
           try {
-            const line = await aq(`终端 [${sessionId}] 等待输入:\n${pr.promptText}`);
+            const line = await aq(`终端 [${sessionId}] 等待输入:\n${pr.promptText}`, interaction.signal);
+            interaction.signal.throwIfAborted();
             await this.respond(sessionId, line);
           } catch (error) {
             if (!isInteractiveCancellation(error)) {
               this.logger?.warn?.(`interactive terminal input failed for session '${sessionId}'`, error);
             }
+          } finally {
+            asking = false;
           }
         })();
       });
-      state.cleanupInteractive = off;
+      state.cleanupInteractive = () => {
+        off();
+        interaction.abort();
+      };
     }
 
     proc.stdout?.on('data', (data: Buffer) => {
@@ -213,6 +238,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       const s = this.sessions.get(sessionId);
       if (s) {
         s.status = 'failed';
+        if (s.idleTimer) clearTimeout(s.idleTimer);
         s.cleanupInteractive?.();
         s.cleanupInteractive = undefined;
         const out = this.truncateOutput(s.rollingOutput, 8000);
@@ -254,7 +280,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       state.idleTimer = undefined;
     }
 
-    state.buffer += text;
+    state.buffer = appendRollingTail(state.buffer, text, state.maxRollingChars);
     state.rollingOutput = appendRollingTail(state.rollingOutput, text, state.maxRollingChars);
     if (state.promptPatterns?.length) {
       for (const { name, regex } of state.promptPatterns) {
@@ -364,7 +390,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
 
   async cancel(sessionId: string): Promise<void> {
     const s = this.sessions.get(sessionId);
-    if (!s) return;
+    if (!s || s.status !== 'running') return;
     if (s.idleTimer) {
       clearTimeout(s.idleTimer);
       s.idleTimer = undefined;
@@ -386,7 +412,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
 
   async follow(
     sessionId: string,
-    options?: { fromSeq?: number; untilExit?: boolean; maxWaitMs?: number },
+    options?: { fromSeq?: number; untilExit?: boolean; maxWaitMs?: number; signal?: AbortSignal },
   ): Promise<TerminalFollowResult> {
     const fromSeq = Math.max(1, options?.fromSeq ?? 1);
     const untilExit = options?.untilExit === true;
@@ -394,6 +420,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
     const maxUntil = maxWaitMs > 0 ? Date.now() + maxWaitMs : Number.POSITIVE_INFINITY;
 
     while (true) {
+      options?.signal?.throwIfAborted();
       const state = this.sessions.get(sessionId);
       if (!state) {
         throw new Error(`Session not found: ${sessionId}`);
@@ -414,7 +441,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
         };
       }
 
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await delay(Math.min(200, Math.max(1, maxUntil - Date.now())), undefined, { signal: options?.signal });
     }
   }
 

@@ -8,7 +8,7 @@ import { ToolConversationIdentity } from './ToolConversationIdentity.js';
 import { defaultToolWorkLabels, toolCardTitle } from './toolWorkLabels.js';
 
 import { MarkdownMessage } from '../content/MarkdownMessage.js';
-import { MessageContent } from '../content/MessageContent.js';
+import { hasToolPresentation, MessageText, renderToolPresentation } from '../content/MessageContent.js';
 import { getDisplayTruncation } from '../displayBounds.js';
 import { formatToolArgumentPreview, formatToolArguments, formatToolResultDetail } from '../toolArguments.js';
 import type { MemeLoopMessageProps } from '../types.js';
@@ -16,7 +16,7 @@ import { DetailReferencePanel } from './DetailReferencePanel.js';
 import { defaultLabels, type MemeLoopMessageLabels } from './MemeLoopMessage.js';
 import type { ToolHistory } from './toolHistory.js';
 import { ToolHistoryControls } from './ToolHistoryControls.js';
-import { toolConversationReferences, type ToolEntry, toolNeedsReply, type ToolWorkNavigation } from './workDisclosureModel.js';
+import { toolConversationReferences, type ToolEntry, type ToolWorkNavigation } from './workDisclosureModel.js';
 
 const Card = styled('details')(({ theme }) => ({
   minWidth: 0,
@@ -68,6 +68,17 @@ type CardProps =
     isRunning: boolean;
   };
 
+function isWikiResult(entry: ToolEntry, { row, activity }: ToolEntry['results'][number]) {
+  return entry.name === 'wiki-search' && !activity?.isError && row.message.metadata?.isError !== true &&
+    row.message.metadata?.originalRole !== 'error' && row.message.content.trim() !== '';
+}
+
+/** Keep presentations reachable through both work groups and nested script calls. */
+export function hasInlineToolResult(entry: ToolEntry, renderers: CardProps['toolResultRenderers']): boolean {
+  return entry.results.some(result => hasToolPresentation(result.row.message, renderers) || isWikiResult(entry, result)) ||
+    entry.children?.some(child => hasInlineToolResult(child, renderers)) === true;
+}
+
 export function ToolCallCard({
   entry,
   labels: overrides,
@@ -85,8 +96,8 @@ export function ToolCallCard({
   const labels = { ...defaultToolWorkLabels, ...defaultLabels, ...overrides };
   const call = entry.call;
   const input = call?.activity ?? entry.results[0]?.activity;
-  const [manualOpen, setManualOpen] = useState<boolean>();
-  const open = manualOpen ?? toolNeedsReply(entry);
+  const [open, setOpen] = useState(false);
+  const inline = hasInlineToolResult(entry, toolResultRenderers);
   const formattedInput = open && (input?.input !== undefined
     ? formatToolArgumentPreview(input.input)
     : formatToolArguments(entry.results[0]?.row.message.metadata?.toolParameters));
@@ -101,8 +112,39 @@ export function ToolCallCard({
   const inputPreview = formattedInput ? <TextPane sx={{ fontFamily: 'monospace', fontSize: '0.8125rem' }} data-testid='tool-call-input'>{formattedInput}</TextPane> : null;
   const firstResult = entry.results[0]?.row.message;
   const inputMessage = call?.row.message ?? firstResult;
+  const references = (inline || open) && toolConversationReferences(entry).map(reference => (
+    <ToolConversationIdentity
+      key={JSON.stringify(reference)}
+      reference={reference}
+      participants={participants}
+      onOpenToolConversation={onOpenToolConversation}
+      onError={onOperationError}
+      onObserverError={onObserverError}
+    />
+  ));
+  const children = (visible: boolean) =>
+    entry.children?.map(child =>
+      hasInlineToolResult(child, toolResultRenderers) === visible && (
+        <Box key={child.key} sx={{ paddingInlineStart: 2, paddingBlock: 0.5 }}>
+          <ToolCallCard
+            entry={child}
+            history={history}
+            participants={participants}
+            labels={labels}
+            isRunning={isRunning}
+            loadMessageDetail={loadMessageDetail}
+            toolResultRenderers={toolResultRenderers}
+            onOperationError={onOperationError}
+            onObserverError={onObserverError}
+            onActivateDetailDisplay={onActivateDetailDisplay}
+            activeDetailMessageId={activeDetailMessageId}
+            onOpenToolConversation={onOpenToolConversation}
+          />
+        </Box>
+      )
+    );
 
-  return (
+  const details = (
     <Card
       data-testid='tool-disclosure'
       data-memeloop-history-anchor={entry.key}
@@ -111,8 +153,7 @@ export function ToolCallCard({
       data-memeloop-turn-id={firstResult?.turnId ?? call?.row.message.turnId}
       open={open}
       onToggle={event => {
-        const expanded = event.currentTarget.open;
-        if (expanded !== open) setManualOpen(expanded);
+        setOpen(event.currentTarget.open);
       }}
       tabIndex={-1}
     >
@@ -122,6 +163,8 @@ export function ToolCallCard({
         <Typography component='span' variant='caption' color='text.secondary' sx={{ flex: 1 }} noWrap>
           {entry.children?.length
             ? '· ' + (history?.hasMoreBefore || history?.hasMoreAfter ? labels.loadedToolCalls(entry.children.length) : labels.directToolCalls(entry.children.length))
+            : inline
+            ? (open ? labels.hideDetails : labels.showDetails)
             : toolInputSummary(input?.input)}
         </Typography>
         {status}
@@ -147,53 +190,14 @@ export function ToolCallCard({
                 : inputPreview}
             </Box>
           )}
-          {toolConversationReferences(entry).map(reference => (
-            <ToolConversationIdentity
-              key={JSON.stringify(reference)}
-              reference={reference}
-              participants={participants}
-              onOpenToolConversation={onOpenToolConversation}
-              onError={onOperationError}
-              onObserverError={onObserverError}
-            />
-          ))}
-          {entry.children?.map(child => (
-            <Box key={child.key} sx={{ paddingInlineStart: 2, paddingBlock: 0.5 }}>
-              <ToolCallCard
-                entry={child}
-                history={history}
-                participants={participants}
-                labels={labels}
-                isRunning={isRunning}
-                loadMessageDetail={loadMessageDetail}
-                toolResultRenderers={toolResultRenderers}
-                onOperationError={onOperationError}
-                onObserverError={onObserverError}
-                onActivateDetailDisplay={onActivateDetailDisplay}
-                activeDetailMessageId={activeDetailMessageId}
-                onOpenToolConversation={onOpenToolConversation}
-              />
-            </Box>
-          ))}
-          {entry.results.map(({ row, activity }, resultIndex) => {
+          {!inline && references}
+          {children(false)}
+          {entry.results.map(({ row }, resultIndex) => {
             const message = row.message;
             const truncation = getDisplayTruncation(message);
-            // A complete presentation owns the interaction even when its raw JSON is paged.
-            const hasPresentation = message.presentations?.some(item =>
-              !item.truncated && item.payload !== undefined && (item.toolName === 'ask-question' || toolResultRenderers?.[item.toolName])
-            );
-            const renderResult = entry.name === 'wiki-search' && !activity?.isError && message.metadata?.isError !== true
-              ? (body: string) => (
-                <Box sx={{ whiteSpace: 'normal' }}>
-                  <MarkdownMessage text={body} streaming={false} />
-                </Box>
-              )
-              : undefined;
             const preview = (
               <TextPane data-testid='tool-call-result'>
-                {renderResult
-                  ? renderResult(message.content)
-                  : <MessageContent message={message} toolResultRenderers={toolResultRenderers} labels={labels} compact />}
+                <MessageText message={message} labels={labels} compact />
               </TextPane>
             );
             return (
@@ -202,9 +206,9 @@ export function ToolCallCard({
                 <DetailReferencePanel
                   message={message}
                   labels={labels}
-                  loadMessageDetail={truncation?.contentTruncated && !hasPresentation ? loadMessageDetail : undefined}
+                  loadMessageDetail={truncation?.contentTruncated ? loadMessageDetail : undefined}
                   toolResult
-                  renderDetail={renderResult ?? formatToolResultDetail}
+                  renderDetail={formatToolResultDetail}
                   preview={preview}
                   autoLoad
                   onOperationError={onOperationError}
@@ -216,5 +220,26 @@ export function ToolCallCard({
         </ToolHistoryControls>
       )}
     </Card>
+  );
+  if (!inline) return details;
+  // The raw disclosure may mount/unmount paged readers, never the form or its draft.
+  return (
+    <Box sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+      {details}
+      {references}
+      {children(true)}
+      {entry.results.map((result, index) => {
+        const message = result.row.message;
+        const visual = renderToolPresentation({ message, toolResultRenderers, labels }) ??
+          (isWikiResult(entry, result)
+            ? (
+              <TextPane sx={{ whiteSpace: 'normal' }}>
+                <MarkdownMessage text={message.content} streaming={false} />
+              </TextPane>
+            )
+            : null);
+        return visual != null && <Box key={`${message.messageId}:${index}`} sx={{ minWidth: 0 }}>{visual}</Box>;
+      })}
+    </Box>
   );
 }
