@@ -20,7 +20,7 @@ export type {
 export { MEMELOOP_REASONING_PAGE_MAX_BYTES, messageReasoningProjection, validateMessageReasoningPage } from './messageReasoning.js';
 export type { MemeLoopMessageReasoningLoader, MemeLoopMessageReasoningPage, MemeLoopMessageReasoningRequest } from './messageReasoning.js';
 export { readMessageConversationSources } from './participants.js';
-export type { MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
+export type { MemeLoopMessageCopyRequest, MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
 export { formatToolArguments } from './toolArguments.js';
 export type {
   AgentExecutionTarget,

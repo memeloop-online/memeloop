@@ -45,7 +45,9 @@ function toolGroupKey(row: WorkRow, boundary = 'tail'): string {
   return `tools:${row.message.conversationId}:${row.message.turnId}:${boundary}`;
 }
 
-function groupTools(rows: readonly WorkRow[], collapseRuns = true): WorkNode[] {
+type InlineTool = (entry: ToolEntry) => boolean;
+
+function groupTools(rows: readonly WorkRow[], inline: InlineTool, completedTurn?: WorkRow): WorkNode[] {
   const activityByRow = new Map(rows.map(row => [row, readConversationToolActivity(row.message.metadata?.toolActivity)]));
   const entriesByRow = new Map<WorkRow, ToolEntry[]>();
   const byCallId = new Map<string, ToolEntry>();
@@ -120,11 +122,15 @@ function groupTools(rows: readonly WorkRow[], collapseRuns = true): WorkNode[] {
     (parent.children ??= []).push(entry);
     nested.add(entry);
   }
+  // Pair once, then decide whether this turn can be hidden as a unit. Inline
+  // results split ordinary tool runs without exposing every other call.
+  const inlineRoots = new Set(allEntries.filter(entry => !nested.has(entry) && inline(entry)));
+  const collapseRuns = !completedTurn || inlineRoots.size > 0;
   const nodes: WorkNode[] = [];
   let pending: ToolEntry[] = [];
   const flush = (boundary = 'tail') => {
     const children = pending.map(entry => ({ kind: 'tool', key: entry.key, entry } as const));
-    if (collapseRuns && pending.length > 1 && !pending.some(toolNeedsReply)) {
+    if (collapseRuns && pending.length > 1) {
       const firstRow = pending[0].call?.row ?? pending[0].results[0]?.row;
       nodes.push({ kind: 'tools', key: firstRow ? toolGroupKey(firstRow, boundary) : `tools:${pending[0].key}`, steps: pending.length, children });
     } else nodes.push(...children);
@@ -137,12 +143,26 @@ function groupTools(rows: readonly WorkRow[], collapseRuns = true): WorkNode[] {
       flush(rowIndex < lastToolRowIndex ? message.messageId : 'tail');
       nodes.push(messageNode(row));
     }
-    pending.push(...(entriesByRow.get(row) ?? []).filter(entry => !nested.has(entry)));
+    for (const entry of entriesByRow.get(row) ?? []) {
+      if (nested.has(entry)) continue;
+      if (inlineRoots.has(entry)) {
+        flush(entry.key);
+        nodes.push({ kind: 'tool', key: entry.key, entry });
+      } else pending.push(entry);
+    }
     if (isToolMessage(message) && !isToolResult(message) && !entriesByRow.has(row) && !message.content.trim() && !message.reasoning) {
       pending.push({ key: message.messageId, results: [] });
     }
   }
   flush();
+  if (completedTurn && !collapseRuns && !(nodes.length === 1 && nodes[0].kind === 'tool')) {
+    return [{
+      kind: 'work',
+      key: nodes.every(child => child.kind === 'tool') ? toolGroupKey(completedTurn) : `work:${completedTurn.message.messageId}`,
+      steps: nodes.length,
+      children: nodes,
+    }];
+  }
   return nodes;
 }
 
@@ -171,9 +191,10 @@ export function workGroupLabel(
 
 export function buildWorkDisclosure(
   rows: readonly WorkRow[],
-  options: { isRunning: boolean; hasMoreBefore?: boolean; hasMoreAfter: boolean },
+  options: { isRunning: boolean; hasMoreBefore?: boolean; hasMoreAfter: boolean; inlineTool?: InlineTool },
 ): WorkNode[] {
   const nodes: WorkNode[] = [];
+  const inline = options.inlineTool ?? toolNeedsReply;
   let start = 0;
   while (start < rows.length) {
     let end = start + 1;
@@ -188,22 +209,11 @@ export function buildWorkDisclosure(
       lastStep -= 1;
     }
     const process = turn.slice(1, lastStep + 1);
-    if (complete && lastStep > 0 && !process.some(({ message }) => message.role === 'error' || needsReply(message))) {
-      const children = groupTools(process, false);
+    if (complete && lastStep > 0 && !process.some(({ message }) => message.role === 'error')) {
       nodes.push(messageNode(turn[0]));
-      if (children.length === 1 && children[0].kind === 'tool') nodes.push(children[0]);
-      else {
-        nodes.push({
-          kind: 'work',
-          key: children.every(child => child.kind === 'tool')
-            ? toolGroupKey(turn[0])
-            : `work:${turn[0].message.messageId}`,
-          steps: children.length,
-          children,
-        });
-      }
-      nodes.push(...groupTools(turn.slice(lastStep + 1)));
-    } else nodes.push(...groupTools(turn));
+      nodes.push(...groupTools(process, inline, turn[0]));
+      nodes.push(...groupTools(turn.slice(lastStep + 1), inline));
+    } else nodes.push(...groupTools(turn, inline));
     start = end;
   }
   const first = nodes[0];

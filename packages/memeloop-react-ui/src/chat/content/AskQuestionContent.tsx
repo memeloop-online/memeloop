@@ -10,6 +10,7 @@ import React, { memo, useCallback, useState } from 'react';
 import { useMemeLoopChatContext } from '../runtime/MemeLoopChatContext.js';
 
 const QuestionContainer = styled(Paper)`
+  box-sizing: border-box;
   width: 100%;
   padding: 12px;
   background: ${(props) => props.theme.palette.action.hover};
@@ -80,8 +81,8 @@ function parseAskQuestionData(message: AskQuestionMessage): AskQuestionData | nu
     if (payload) return payload;
     return null;
   }
-  const presentation = message.presentations?.find(candidate => candidate.kind === 'tool-result' && candidate.toolName === 'ask-question' && !candidate.truncated);
-  if (presentation) {
+  for (const presentation of message.presentations ?? []) {
+    if (presentation.kind !== 'tool-result' || presentation.toolName !== 'ask-question' || presentation.truncated) continue;
     const payload = validateAskQuestionPresentationPayload(presentation.payload);
     if (payload) return payload;
   }
@@ -121,206 +122,183 @@ const defaultLabels: AskQuestionContentLabels = {
 };
 
 export const AskQuestionContent: React.FC<AskQuestionContentProps> = memo(
-  ({ message, agentId: _agentId, labels: labelOverrides }) => {
-    const labels = { ...defaultLabels, ...labelOverrides };
-    const { adapter, reportOperationError } = useMemeLoopChatContext();
-    const [freeformText, setFreeformText] = useState('');
-    const [checkedOptions, setCheckedOptions] = useState(new Set<string>());
-    const [answered, setAnswered] = useState(() => {
-      return !!message.metadata?.askQuestionAnswered;
-    });
-
+  ({ message, labels }) => {
     const data = parseAskQuestionData(message);
-    const inputType = data?.inputType ?? 'single-select';
-    const questionId = data?.questionId;
-
-    const submitAnswer = useCallback(
-      (answer: string) => {
-        if (questionId && adapter.resolveAskQuestion) {
-          try {
-            void Promise.resolve(adapter.resolveAskQuestion(questionId, answer)).catch((error: unknown) => {
-              setAnswered(false);
-              reportOperationError(error, 'resolve-question');
-            });
-          } catch (error) {
-            setAnswered(false);
-            reportOperationError(error, 'resolve-question');
-          }
-        }
-      },
-      [questionId, adapter, reportOperationError],
-    );
-
-    const markAnswered = useCallback(() => {
-      setAnswered(true);
-      if (adapter.updateMessage && isCanonicalChatMessage(message)) {
-        try {
-          void Promise.resolve(adapter.updateMessage({
-            ...message,
-            metadata: { ...message.metadata, askQuestionAnswered: true },
-          })).catch((error: unknown) => {
-            setAnswered(false);
-            reportOperationError(error, 'update-message');
-          });
-        } catch (error) {
-          setAnswered(false);
-          reportOperationError(error, 'update-message');
-        }
-      }
-    }, [adapter, message, reportOperationError]);
-
-    const handleOptionClick = useCallback(
-      (label: string) => {
-        if (answered) return;
-        markAnswered();
-        submitAnswer(label);
-      },
-      [answered, markAnswered, submitAnswer],
-    );
-
-    const handleToggleOption = useCallback((label: string) => {
-      setCheckedOptions((previous) => {
-        const next = new Set(previous);
-        if (next.has(label)) {
-          next.delete(label);
-        } else {
-          next.add(label);
-        }
-        return next;
-      });
-    }, []);
-
-    const handleMultiSelectSubmit = useCallback(() => {
-      if (answered) return;
-      const parts: string[] = [...checkedOptions];
-      if (freeformText.trim()) parts.push(freeformText.trim());
-      if (parts.length === 0) return;
-      markAnswered();
-      submitAnswer(parts.join(', '));
-    }, [answered, checkedOptions, freeformText, markAnswered, submitAnswer]);
-
-    const handleFreeformSubmit = useCallback(() => {
-      if (!freeformText.trim() || answered) return;
-      markAnswered();
-      submitAnswer(freeformText.trim());
-    }, [freeformText, answered, markAnswered, submitAnswer]);
-
     if (!data) return null;
-
-    return (
-      <QuestionContainer elevation={0} data-testid='ask-question-container'>
-        <QuestionHeader>
-          <QuestionMarkIcon color='info' fontSize='small' />
-          <Typography variant='subtitle2'>{data.question}</Typography>
-        </QuestionHeader>
-
-        {data.options && data.options.length > 0 && inputType !== 'text' && (
-          <OptionsStack>
-            {data.options.map((option, index) => (
-              <OptionWithTooltip key={option.label} description={option.description}>
-                {inputType === 'single-select'
-                  ? (
-                    <OptionButton
-                      data-testid={answered ? undefined : `ask-question-option-${index}`}
-                      disabled={answered}
-                      onClick={() => {
-                        handleOptionClick(option.label);
-                      }}
-                    >
-                      <Typography variant='body2'>{option.label}</Typography>
-                    </OptionButton>
-                  )
-                  : (
-                    <OptionButton
-                      data-testid={answered ? undefined : `ask-question-option-${index}`}
-                      disabled={answered}
-                      onClick={() => {
-                        handleToggleOption(option.label);
-                      }}
-                    >
-                      <FormGroup>
-                        <Checkbox
-                          disabled={answered}
-                          checked={checkedOptions.has(option.label)}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                          }}
-                          onChange={() => {
-                            handleToggleOption(option.label);
-                          }}
-                        />
-                        <Typography variant='body2'>{option.label}</Typography>
-                      </FormGroup>
-                    </OptionButton>
-                  )}
-              </OptionWithTooltip>
-            ))}
-          </OptionsStack>
-        )}
-
-        {(data.allowFreeform || inputType === 'text') && (
-          <FreeformContainer>
-            <TextField
-              data-testid={answered ? undefined : 'ask-question-text-input'}
-              fullWidth
-              multiline
-              maxRows={4}
-              size='small'
-              disabled={answered}
-              value={freeformText}
-              onChange={(event) => {
-                setFreeformText(event.target.value);
-              }}
-              placeholder={labels.answerPlaceholder}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey) {
-                  event.preventDefault();
-                  if (inputType === 'multi-select') {
-                    handleMultiSelectSubmit();
-                  } else {
-                    handleFreeformSubmit();
-                  }
-                }
-              }}
-            />
-            <Button
-              data-testid={answered ? undefined : 'ask-question-submit'}
-              variant='contained'
-              size='small'
-              disabled={answered || !freeformText.trim()}
-              onClick={inputType === 'multi-select' ? handleMultiSelectSubmit : handleFreeformSubmit}
-              endIcon={<SendIcon />}
-            >
-              {labels.submit}
-            </Button>
-          </FreeformContainer>
-        )}
-
-        {inputType === 'multi-select' && data.options && data.options.length > 0 && (
-          <Box sx={{ mt: 1 }}>
-            <Button
-              data-testid={answered ? undefined : 'ask-question-multiselect-submit'}
-              size='small'
-              disabled={answered || checkedOptions.size === 0}
-              onClick={handleMultiSelectSubmit}
-              endIcon={<CheckCircleOutlineIcon />}
-            >
-              {labels.confirmSelection}
-            </Button>
-          </Box>
-        )}
-
-        {answered && (
-          <Box sx={{ mt: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
-            <CheckCircleOutlineIcon color='success' fontSize='small' />
-            <Typography variant='caption' color='success.main'>
-              {labels.answered}
-            </Typography>
-          </Box>
-        )}
-      </QuestionContainer>
-    );
+    return <QuestionForm key={JSON.stringify([message.conversationId, message.messageId, data.questionId])} message={message} data={data} labels={labels} />;
   },
 );
+
+function QuestionForm({ message, data, labels: labelOverrides }: AskQuestionContentProps & { data: AskQuestionData }) {
+  const labels = { ...defaultLabels, ...labelOverrides };
+  const { adapter, reportOperationError } = useMemeLoopChatContext();
+  const [freeformText, setFreeformText] = useState('');
+  const [checkedOptions, setCheckedOptions] = useState(new Set<string>());
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedAnswer, setSubmittedAnswer] = useState<string>();
+  const { questionId, inputType = 'single-select' } = data;
+  // Hosts with immutable history persist the answer as a user turn. Its
+  // existence, not the outcome of the subsequent model run, confirms receipt.
+  const answerTurnId = questionId && `ask-question:${questionId}:turn`;
+  const answered = message.metadata?.askQuestionAnswered === true || submittedAnswer !== undefined ||
+    Boolean(answerTurnId && adapter.messages.some(row =>
+      row.role === 'user' && row.conversationId === message.conversationId && row.turnId === answerTurnId
+    ));
+  const disabled = answered || submitting || !questionId || !adapter.resolveAskQuestion;
+
+  const submitAnswer = async (answer: string) => {
+    if (disabled || !answer || !questionId || !adapter.resolveAskQuestion) return;
+    setSubmitting(true);
+    try {
+      await adapter.resolveAskQuestion(questionId, answer);
+      setSubmittedAnswer(answer);
+    } catch (error) {
+      reportOperationError(error, 'resolve-question');
+      return;
+    } finally {
+      setSubmitting(false);
+    }
+    // The answer was accepted. A metadata write failure must not enable a second submission.
+    if (adapter.updateMessage && isCanonicalChatMessage(message)) {
+      try {
+        await adapter.updateMessage({
+          ...message,
+          metadata: { ...message.metadata, askQuestionAnswered: true },
+        });
+      } catch (error) {
+        reportOperationError(error, 'update-message');
+      }
+    }
+  };
+
+  const handleToggleOption = useCallback((label: string) => {
+    setCheckedOptions((previous) => {
+      const next = new Set(previous);
+      if (next.has(label)) {
+        next.delete(label);
+      } else {
+        next.add(label);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleSubmit = () => {
+    const text = freeformText.trim();
+    void submitAnswer(inputType === 'multi-select' ? [...checkedOptions, ...(text ? [text] : [])].join(', ') : text);
+  };
+
+  return (
+    <QuestionContainer elevation={0} data-testid='ask-question-container' aria-busy={submitting}>
+      <QuestionHeader>
+        <QuestionMarkIcon color='info' fontSize='small' />
+        <Typography variant='subtitle2'>{data.question}</Typography>
+      </QuestionHeader>
+
+      {data.options && data.options.length > 0 && inputType !== 'text' && (
+        <OptionsStack>
+          {data.options.map((option, index) => (
+            <OptionWithTooltip key={option.label} description={option.description}>
+              {inputType === 'single-select'
+                ? (
+                  <OptionButton
+                    data-testid={answered ? undefined : `ask-question-option-${index}`}
+                    disabled={disabled}
+                    $selected={submittedAnswer === option.label}
+                    onClick={() => {
+                      void submitAnswer(option.label);
+                    }}
+                  >
+                    <Typography variant='body2'>{option.label}</Typography>
+                  </OptionButton>
+                )
+                : (
+                  <OptionButton
+                    data-testid={answered ? undefined : `ask-question-option-${index}`}
+                    disabled={disabled}
+                    onClick={() => {
+                      handleToggleOption(option.label);
+                    }}
+                  >
+                    <FormGroup>
+                      <Checkbox
+                        disabled={disabled}
+                        checked={checkedOptions.has(option.label)}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                        }}
+                        onChange={() => {
+                          handleToggleOption(option.label);
+                        }}
+                      />
+                      <Typography variant='body2'>{option.label}</Typography>
+                    </FormGroup>
+                  </OptionButton>
+                )}
+            </OptionWithTooltip>
+          ))}
+        </OptionsStack>
+      )}
+
+      {(data.allowFreeform || inputType === 'text') && (
+        <FreeformContainer>
+          <TextField
+            data-testid={answered ? undefined : 'ask-question-text-input'}
+            fullWidth
+            multiline
+            maxRows={4}
+            size='small'
+            disabled={disabled}
+            value={freeformText}
+            onChange={(event) => {
+              setFreeformText(event.target.value);
+            }}
+            placeholder={labels.answerPlaceholder}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                handleSubmit();
+              }
+            }}
+          />
+          <Button
+            data-testid={answered ? undefined : 'ask-question-submit'}
+            variant='contained'
+            size='small'
+            disabled={disabled || !freeformText.trim()}
+            onClick={handleSubmit}
+            endIcon={<SendIcon />}
+          >
+            {labels.submit}
+          </Button>
+        </FreeformContainer>
+      )}
+
+      {inputType === 'multi-select' && data.options && data.options.length > 0 && (
+        <Box sx={{ mt: 1 }}>
+          <Button
+            data-testid={answered ? undefined : 'ask-question-multiselect-submit'}
+            size='small'
+            disabled={disabled || checkedOptions.size === 0}
+            onClick={handleSubmit}
+            endIcon={<CheckCircleOutlineIcon />}
+          >
+            {labels.confirmSelection}
+          </Button>
+        </Box>
+      )}
+
+      {answered && (
+        <Box sx={{ mt: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
+          <CheckCircleOutlineIcon color='success' fontSize='small' />
+          <Typography variant='caption' color='success.main' role='status'>
+            {labels.answered}
+          </Typography>
+          {submittedAnswer && <Typography variant='body2'>{submittedAnswer}</Typography>}
+        </Box>
+      )}
+    </QuestionContainer>
+  );
+}
 
 AskQuestionContent.displayName = 'AskQuestionContent';

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { ChatMessage } from 'memeloop';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,6 +18,7 @@ const mockAdapter = {
   retryTurn: vi.fn(),
   resolveAskQuestion: vi.fn(),
   updateMessage: vi.fn(),
+  onError: vi.fn(),
 };
 
 function makeMessage(data: Record<string, unknown>): ChatMessage {
@@ -64,7 +65,7 @@ describe('AskQuestionContent', () => {
       expect(screen.getByText('Wiki B')).toBeInTheDocument();
     });
 
-    it('calls resolveAskQuestion with option label when clicked', () => {
+    it('calls resolveAskQuestion with option label when clicked', async () => {
       const message = makeMessage({
         type: 'ask-question',
         questionId: 'q-1',
@@ -74,9 +75,16 @@ describe('AskQuestionContent', () => {
       renderWithProvider(<AskQuestionContent message={message} agentId='agent-1' />);
       fireEvent.click(screen.getByText('Option 1'));
       expect(mockAdapter.resolveAskQuestion).toHaveBeenCalledWith('q-1', 'Option 1');
+      expect(await screen.findByText('Answered')).toBeVisible();
     });
 
-    it('marks question as answered after selecting an option', () => {
+    it('locks pending submissions and persists only after acceptance', async () => {
+      let accept!: () => void;
+      mockAdapter.resolveAskQuestion.mockReturnValueOnce(
+        new Promise<void>(resolve => {
+          accept = resolve;
+        }),
+      );
       const message = makeMessage({
         type: 'ask-question',
         questionId: 'q-1',
@@ -84,8 +92,18 @@ describe('AskQuestionContent', () => {
         options: [{ label: 'A' }],
       });
       renderWithProvider(<AskQuestionContent message={message} agentId='agent-1' />);
-      fireEvent.click(screen.getByText('A'));
-      expect(screen.getByText('Answered')).toBeInTheDocument();
+      const option = screen.getByRole('button', { name: 'A' });
+      fireEvent.click(option);
+      expect(option).toBeDisabled();
+      fireEvent.click(option);
+      expect(mockAdapter.resolveAskQuestion).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Answered')).toBeNull();
+      expect(mockAdapter.updateMessage).not.toHaveBeenCalled();
+      await act(async () => {
+        accept();
+      });
+      expect(screen.getByText('Answered')).toBeVisible();
+      expect(option).toBeDisabled();
       expect(mockAdapter.updateMessage).toHaveBeenCalledWith(
         expect.objectContaining({
           metadata: expect.objectContaining({ askQuestionAnswered: true }),
@@ -130,7 +148,7 @@ describe('AskQuestionContent', () => {
       expect(screen.getByText('Confirm selection')).toBeInTheDocument();
     });
 
-    it('submits comma-separated values when confirmed', () => {
+    it('submits comma-separated values when confirmed', async () => {
       const message = makeMessage({
         type: 'ask-question',
         questionId: 'q-2',
@@ -144,6 +162,7 @@ describe('AskQuestionContent', () => {
       fireEvent.click(checkboxes[2]);
       fireEvent.click(screen.getByText('Confirm selection'));
       expect(mockAdapter.resolveAskQuestion).toHaveBeenCalledWith('q-2', 'journal, todo');
+      expect(await screen.findByText('journal, todo')).toBeVisible();
     });
   });
 
@@ -159,7 +178,9 @@ describe('AskQuestionContent', () => {
       expect(screen.queryByText('Confirm selection')).not.toBeInTheDocument();
     });
 
-    it('submits freeform text', () => {
+    it('retains the draft after failure and retries without prematurely marking the answer', async () => {
+      const failure = new Error('Could not send');
+      mockAdapter.resolveAskQuestion.mockRejectedValueOnce(failure);
       const message = makeMessage({
         type: 'ask-question',
         questionId: 'q-3',
@@ -172,10 +193,55 @@ describe('AskQuestionContent', () => {
       });
       fireEvent.click(screen.getByText('Submit'));
       expect(mockAdapter.resolveAskQuestion).toHaveBeenCalledWith('q-3', 'my answer');
+      await waitFor(() => {
+        expect(mockAdapter.onError).toHaveBeenCalledWith(failure, 'resolve-question');
+      });
+      expect(screen.getByPlaceholderText('Your answer...')).toHaveValue('my answer');
+      expect(mockAdapter.updateMessage).not.toHaveBeenCalled();
+      expect(screen.queryByText('Answered')).toBeNull();
+      fireEvent.click(screen.getByText('Submit'));
+      expect(await screen.findByText('Answered')).toBeVisible();
+      expect(mockAdapter.resolveAskQuestion).toHaveBeenCalledTimes(2);
+      expect(mockAdapter.updateMessage).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('answered state persistence', () => {
+    it('recognizes a durable answer after reopening even when the following model request failed', () => {
+      const message = makeMessage({ type: 'ask-question', questionId: 'old', question: 'Which?', options: [{ label: 'A' }] });
+      const answer = {
+        conversationId: message.conversationId,
+        timestamp: message.timestamp + 1,
+        originNodeId: 'test',
+        originSequence: 2,
+        lamportClock: 2,
+        role: 'user' as const,
+        messageId: 'reply',
+        turnId: 'ask-question:old:turn',
+        content: 'A',
+      };
+      render(
+        <MemeLoopRuntimeProvider adapter={{ ...mockAdapter, messages: [answer] }}>
+          <AskQuestionContent message={message} />
+        </MemeLoopRuntimeProvider>,
+      );
+      expect(screen.getByText('Answered')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'A' })).toBeDisabled();
+    });
+
+    it('keeps accepted answers read-only if the subsequent metadata update fails', async () => {
+      const failure = new Error('Could not persist metadata');
+      mockAdapter.updateMessage.mockRejectedValueOnce(failure);
+      const message = makeMessage({ type: 'ask-question', questionId: 'q', question: 'Pick one', options: [{ label: 'A' }] });
+      renderWithProvider(<AskQuestionContent message={message} />);
+      fireEvent.click(screen.getByRole('button', { name: 'A' }));
+      await waitFor(() => {
+        expect(mockAdapter.onError).toHaveBeenCalledWith(failure, 'update-message');
+      });
+      expect(screen.getByText('Answered')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'A' })).toBeDisabled();
+    });
+
     it('initializes answered=true from metadata', () => {
       const message = makeMessage({
         type: 'ask-question',

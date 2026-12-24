@@ -46,7 +46,7 @@ function renderWithProvider(node: React.ReactNode, overrides: Partial<WebMemeLoo
 }
 
 describe('MessageContent presentation registry', () => {
-  it('renders the first registered presentation in Core order and resolves an answer', () => {
+  it('renders the first registered presentation in Core order and resolves an answer', async () => {
     const resolveAskQuestion = vi.fn().mockResolvedValue(undefined);
     const message = projection({
       presentations: [
@@ -70,6 +70,7 @@ describe('MessageContent presentation registry', () => {
     expect(screen.getByTestId('ask-question-container')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Wiki A'));
     expect(resolveAskQuestion).toHaveBeenCalledWith('question-1', 'Wiki A');
+    expect(await screen.findByText('Answered')).toBeVisible();
   });
 
   it('falls back to bounded content for unknown or truncated presentations', () => {

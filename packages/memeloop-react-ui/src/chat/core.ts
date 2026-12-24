@@ -1,5 +1,5 @@
 export { readMessageConversationSources } from './participants.js';
-export type { MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
+export type { MemeLoopMessageCopyRequest, MemeLoopParticipant, MemeLoopParticipantActionContext, MemeLoopParticipantLabels, MemeLoopParticipants } from './participants.js';
 export { useConversationParticipantTargets } from './useConversationParticipantTargets.js';
 export { type ConversationPresentationOptions, useConversationPresentation } from './useConversationPresentation.js';
 /**

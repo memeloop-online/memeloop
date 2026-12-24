@@ -49,7 +49,7 @@ import { subscribeVisibleAttachmentHydration } from '../chat/visibleAttachmentHy
 import { type NativeAgentChatLabels, resolveNativeAgentChatLabels, resolveNativeTimelineLabels } from './agentChatLabels.js';
 import { NativeMessageActions, NativeMessageEditor } from './MessageEditor.js';
 import { NativeParticipantIdentity } from './ParticipantIdentity.js';
-import { NativeToolCard, NativeWorkToggle, visibleWorkNodes, workNodeTimestamp } from './workDisclosure.js';
+import { hasNativePresentation, hasNativeToolResult, NativeToolCard, NativeWorkToggle, visibleWorkNodes, workNodeTimestamp } from './workDisclosure.js';
 
 export interface NativeAgentChatViewProps {
   adapter: NativeMemeLoopChatAdapter;
@@ -268,7 +268,8 @@ export function NativeAgentChatView({
       isRunning: adapter.isRunning,
       hasMoreBefore: adapter.hasMoreBefore,
       hasMoreAfter: adapter.hasMoreAfter ?? false,
-    }), [residentMessages, adapter.isRunning, adapter.hasMoreBefore, adapter.hasMoreAfter]);
+      inlineTool: renderMessageContent ? hasNativeToolResult : undefined,
+    }), [residentMessages, adapter.isRunning, adapter.hasMoreBefore, adapter.hasMoreAfter, renderMessageContent]);
   const visibleNodes = useMemo(() => visibleWorkNodes(workNodes, expandedWork), [workNodes, expandedWork]);
   const groupById = useMemo(() => new Map(visibleNodes.filter(node => node.kind !== 'message').map(node => [node.key, node])), [visibleNodes]);
   const messages = useMemo(() =>
@@ -965,9 +966,12 @@ export function NativeAgentChatView({
           onOpenToolConversation={adapter.onOpenToolConversation}
           labels={labels}
           failureLabel={genericErrorPresentation.title}
+          renderPresentation={renderMessageContent ? message => renderMessageContent(message, false) : undefined}
           renderResult={message => (
             <>
-              {renderMessageContent ? renderMessageContent(message, false) : <Text selectable style={{ color: colors.onSurface }}>{message.content}</Text>}
+              {renderMessageContent && !hasNativePresentation(message)
+                ? renderMessageContent(message, false)
+                : <Text selectable style={{ color: colors.onSurface }}>{message.content}</Text>}
               {resolveDisplayTruncationAction(message, { detail: adapter.loadMessageDetail !== undefined, export: adapter.exportMessage !== undefined }) === 'export' &&
                 renderFooter({ currentMessage: toGiftedMessage(message, labels) })}
             </>

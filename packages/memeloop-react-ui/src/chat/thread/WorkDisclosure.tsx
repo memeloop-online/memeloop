@@ -6,9 +6,9 @@ import React from 'react';
 import { useMemeLoopChatContext } from '../runtime/MemeLoopChatContext.js';
 import type { MemeLoopMessageProps } from '../types.js';
 import type { MemeLoopMessageLabels } from './MemeLoopMessage.js';
-import { ToolCallCard } from './ToolCallCard.js';
+import { hasInlineToolResult, ToolCallCard } from './ToolCallCard.js';
 import { defaultToolWorkLabels } from './toolWorkLabels.js';
-import { buildWorkDisclosure, workGroupLabel, type ToolWorkNavigation, type WorkNode } from './workDisclosureModel.js';
+import { buildWorkDisclosure, type ToolWorkNavigation, workGroupLabel, type WorkNode } from './workDisclosureModel.js';
 
 const StyledDetails = styled('details')(({ theme }) => ({
   minWidth: 0,
@@ -48,8 +48,13 @@ export function WorkDisclosureMessages({ children, labels, activeDetailMessageId
       const projected = message.metadata?.custom?.memeloop as ConversationMessageListProjection | undefined;
       return projected ? [{ message: projected, index }] : [];
     });
-    return buildWorkDisclosure(rows, { isRunning, hasMoreBefore: adapter.hasMoreBefore, hasMoreAfter });
-  }, [messages, isRunning, adapter.hasMoreBefore, hasMoreAfter]);
+    return buildWorkDisclosure(rows, {
+      isRunning,
+      hasMoreBefore: adapter.hasMoreBefore,
+      hasMoreAfter,
+      inlineTool: entry => hasInlineToolResult(entry, toolProps.toolResultRenderers),
+    });
+  }, [messages, isRunning, adapter.hasMoreBefore, hasMoreAfter, toolProps.toolResultRenderers]);
   const renderNode = (node: WorkNode): React.ReactNode =>
     node.kind === 'message'
       ? <ThreadPrimitive.MessageByIndex key={node.key} index={node.row.index} components={messageComponents} />
@@ -91,8 +96,12 @@ function LazyWorkGroup({ node, labels, renderNode }: {
           setOpen(current => !current);
         }}
       >
-        {workGroupLabel(node, labels?.toolSteps ?? (count => `${count} tool calls`), labels?.workSteps ?? (count => `Worked ${count} steps`),
-          labels?.loadedToolCalls ?? defaultToolWorkLabels.loadedToolCalls)}
+        {workGroupLabel(
+          node,
+          labels?.toolSteps ?? (count => `${count} tool calls`),
+          labels?.workSteps ?? (count => `Worked ${count} steps`),
+          labels?.loadedToolCalls ?? defaultToolWorkLabels.loadedToolCalls,
+        )}
       </summary>
       {open && <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>{node.children.map(renderNode)}</Box>}
     </StyledDetails>
