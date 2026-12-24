@@ -1,21 +1,14 @@
 import { Box, Button, CircularProgress, Paper, Tab, Tabs, Typography } from '@mui/material';
 import React, { useMemo, useRef, useState } from 'react';
-import {
-  buildPromptInspectionFlat,
-  buildPromptInspectionTree,
-  defaultPromptExecutionInspectorLabels,
-  promptEntryLabel,
-  type PromptExecutionInspectorProps,
-  type PromptInspectionNode,
-} from '../promptInspection.js';
+import { buildPromptInspectionFlat, buildPromptInspectionTree, promptEntryLabel, type PromptExecutionInspectorProps, type PromptInspectionNode } from '../promptInspection.js';
 import { usePromptExecutionInspection } from '../usePromptExecutionInspection.js';
 
 export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
   const { audit, onFieldSelect } = props;
-  const labels = { ...defaultPromptExecutionInspectorLabels, ...props.labels };
   const [localView, setLocalView] = useState<'tree' | 'flat'>('tree');
   const view = props.view ?? localView;
   const state = usePromptExecutionInspection(props);
+  const { labels, comparison } = state;
   const returnFocus = useRef<HTMLButtonElement | null>(null);
   const back = () => {
     state.closeDetail();
@@ -95,6 +88,22 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
           {labels.request}
         </Button>
       </Box>
+      {comparison && !state.detail && (
+        <Box sx={{ mb: 1 }}>
+          <Button data-testid='prompt-preview-compare' onClick={() => void comparison.toggle()}>{comparison.action}</Button>
+          {comparison.text && (
+            <Typography
+              data-testid='prompt-preview-comparison'
+              variant='body2'
+              role={comparison.error ? 'alert' : 'status'}
+              color={comparison.error ? 'error' : 'text.secondary'}
+              sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+            >
+              {comparison.text}
+            </Typography>
+          )}
+        </Box>
+      )}
       <Tabs
         value={view}
         onChange={(_, next: 'tree' | 'flat') => {

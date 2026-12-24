@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import { buildLlmMessages } from '../../loopAPI/agent-tool-loop/modelMessages.js';
-import { registerBuiltinPromptPlugins } from '../../promptUtilities/builtinPromptPlugins.js';
 import type { AgentFrameworkContext } from '../../types.js';
 import { builtinProfileSources } from '../builtinProfileSources.js';
 import { getBuiltinLoopProfile, getBuiltinLoopProfiles } from '../loadBuiltins.js';
@@ -42,10 +41,9 @@ describe('getBuiltinLoopProfiles', () => {
       tools: { registerTool: () => {}, getTool: () => undefined, listTools: () => [] },
       promptPlugins: new Map(),
     };
-    registerBuiltinPromptPlugins(context.promptPlugins!);
     const profile = getBuiltinLoopProfile('memeloop:code-assistant')!;
     const original = structuredClone(profile);
-    const definition = { ...profile, systemPrompt: profile.systemPrompt!, tools: profile.tools!, version: profile.version! };
+    const definition = { ...profile, systemPrompt: profile.systemPrompt!, tools: profile.tools ?? [], version: profile.version! };
     const { prompts } = definition.agentFrameworkConfig!;
     const messages = () => buildLlmMessages(context, definition, []);
 

@@ -39,6 +39,7 @@ export const builtinAgentToolLoopSources: Readonly<Record<string, string>> = {
     '',
     "/** @satisfies {import('../../loopAPI/types.js').LoopScriptCapabilities} */",
     'export const capabilities = {',
+    "  toolDisclosure: 'script',",
     "  promptTemplate: ['profile', 'toolGuides'],",
     '  inbox: true,',
     '  goal: true,',

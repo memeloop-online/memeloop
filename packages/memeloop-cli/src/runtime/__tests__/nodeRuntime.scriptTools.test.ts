@@ -1,0 +1,348 @@
+import {
+  type ConversationToolsRpcHost,
+  createAgentDeviceRpcClient,
+  createConversationToolsRpcHandler,
+  getBuiltinLoopProfile,
+  LocalTrustDeviceAuthorizer,
+  type PortableLlmRequest,
+  type PortableLlmStreamPart,
+  ProviderRegistry,
+  type TrustedDeviceRecord,
+} from 'memeloop';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { ToolPermissionConfig } from '../../config.js';
+import { createDaemonAgentRpcHandler } from '../../deviceNetwork/daemonAgentRpc.js';
+import { SQLiteControlStore } from '../../orchestration/sqliteControlStore.js';
+import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
+import { TerminalSessionManager } from '../../terminal/index.js';
+import { createNodeRuntime, type NodeRuntimeOptions } from '../nodeRuntime.js';
+
+const conversationId = 'script-discovery';
+const definitionId = 'memeloop:general-assistant';
+
+// No transport, accounts or network listeners. Exercise the daemon's actual RPC
+// authorizer, default MJS, script worker, managed execution and terminal manager.
+async function setup(tools?: ToolPermissionConfig, configureTools?: NodeRuntimeOptions['configureTools']) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'cli-script-'));
+  const terminalManager = new TerminalSessionManager();
+  const start = vi.spyOn(terminalManager, 'start');
+  const search = vi.fn(async () => [{ title: 'Fixture' }]);
+  const owner: TrustedDeviceRecord = {
+    peerId: 'owner',
+    deviceName: 'Test owner',
+    publicKeyMultibase: 'zPublicKey',
+    platform: 'desktop',
+    trustMode: 'local-pairing',
+    createdAt: 1,
+  };
+  const getTrustedDevice = (id: string) => id === 'owner' ? owner : undefined;
+  const list = vi.fn<ConversationToolsRpcHost['list']>(async () => []);
+  const ownerHandler = createConversationToolsRpcHandler({
+    authorize: async request => request.remotePeerId === 'cli',
+    list,
+    execute: vi.fn(),
+  });
+  let source = '';
+  const chat = vi.fn(async function*(request: PortableLlmRequest): AsyncGenerator<PortableLlmStreamPart> {
+    if (request.messages.at(-1)?.role === 'user') {
+      yield { type: 'tool-call', toolCallId: 'script', toolName: 'runToolScript', input: { source } };
+      yield { type: 'finish', finishReason: 'tool-calls' };
+    } else {
+      yield { type: 'text-delta', id: 'done', text: 'done' };
+      yield { type: 'finish', finishReason: 'stop' };
+    }
+  });
+  const provider = { name: 'synthetic', chat };
+  const providerRegistry = new ProviderRegistry();
+  providerRegistry.register({ ownerId: 'test', kind: 'host' }, provider, {
+    models: [{ modelId: 'demo', wireModelId: 'demo', apiMode: 'chat-completions' }],
+  });
+  const storage = new SQLiteAgentStorage({ filename: ':memory:' });
+  const controlStore = new SQLiteControlStore({ filename: ':memory:', authorizer: { authorize: () => undefined } });
+  const node = await createNodeRuntime({
+    storage,
+    controlStore,
+    localNodeId: 'cli',
+    fileBaseDir: dataDir,
+    projectMemory: '',
+    workloadExecution: { enabled: false },
+    modelEndpointRegistration: { enabled: false },
+    terminalManager,
+    wikiManager: {
+      search,
+      getTiddler: vi.fn(),
+      setTiddler: vi.fn(),
+      listTiddlers: vi.fn(),
+      listAgentDefinitionsFromWiki: async () => [],
+      clearWikiCache: vi.fn(),
+    },
+    providerRegistry,
+    llmProvider: provider,
+    configureTools,
+    config: { tools, defaultModelConfig: { providerId: provider.name, modelId: 'demo' } },
+    pairedConversationTools: {
+      getTrustedDevice,
+      sendRpc: async (peer, method, parameters, options) => {
+        expect(peer).toBe(owner.peerId);
+        return ownerHandler({ remotePeerId: 'cli', method, parameters, signal: options?.signal });
+      },
+    },
+  });
+  onTestFinished(async () => {
+    for (const session of await terminalManager.list()) await terminalManager.cancel(session.sessionId);
+    await node.stop();
+    await controlStore.close();
+    storage.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  const handler = createDaemonAgentRpcHandler(node.context, new LocalTrustDeviceAuthorizer({ getTrustedDevice }), {
+    runtime: node.runtime,
+    storage,
+    localNodeId: 'cli',
+    scheduledTaskHandler: vi.fn(),
+  });
+  const client = (remotePeerId: string) =>
+    createAgentDeviceRpcClient({
+      peerId: 'cli',
+      sendRpc: (_peerId, method, parameters) => handler({ remotePeerId, method, parameters }),
+    });
+  await client('owner').createAgent({ conversationId, definitionId });
+  const send = (peer: string, script: string) => {
+    source = script;
+    return client(peer).send({ conversationId, requestId: 'request', turnId: 'turn', message: 'test' });
+  };
+  const run = async (script: string) => {
+    const { runId } = await send('owner', script);
+    const status = await vi.waitUntil(async () => {
+      const current = await node.runtime.getRunStatus(runId);
+      return current?.state === 'completed' || current?.state === 'failed' ? current : undefined;
+    }, { timeout: 15_000 });
+    expect(status.state, JSON.stringify(status.error)).toBe('completed');
+    const page = await node.storage.getFullContentMessagePage(conversationId, { limit: 32, maxBytes: 128 * 1024 });
+    if (page.reset) throw new Error('Unexpected reset');
+    return page.items.flatMap(message => message.parts).filter(part => part.type === 'tool-result');
+  };
+  const command = JSON.stringify({
+    command: process.execPath,
+    args: ['-e', 'process.stdout.write(process.env.CLI_SCRIPT_MARKER)'],
+    env: { CLI_SCRIPT_MARKER: 'cli-ok' },
+    cwd: dataDir,
+    timeoutMs: 5000,
+  });
+  return { dataDir, command, send, run, start, chat, search, owner, list, terminalManager, storage, runtime: node.runtime, definitions: node.agentDefinitions };
+}
+
+describe('CLI script execution', () => {
+  it('names only the current conversation through a script child and protects a same-text manual title', async () => {
+    const { storage, run, chat } = await setup();
+    const current = await storage.getConversationMeta(conversationId);
+    await storage.appendLocalEvent({
+      kind: 'metadataPatch',
+      conversationId,
+      eventId: 'metadata:title:manual',
+      originNodeId: 'cli',
+      timestamp: Date.now(),
+      patch: { title: current!.title },
+    });
+    const results = await run(`export default async ({ tools }) => {
+      const name = 'updateConversationIdentity';
+      const descriptor = await tools.describe(name);
+      const invalid = await Promise.allSettled([
+        tools.call(name, { conversationId: 'other', title: 'escape' }),
+        tools.call(name, {}),
+        tools.call(name, { shortName: '  ' })
+      ]);
+      const result = await tools.call(name, { title: 'ignored', shortName: '  「Astra」  ' });
+      return { fields: Object.keys(descriptor.parameters.properties).sort(), invalid: invalid.map(item => item.status), result: JSON.parse(result) };
+    }`);
+    expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
+      isError: false,
+      payload: {
+        fields: ['shortName', 'title'],
+        invalid: ['rejected', 'rejected', 'rejected'],
+        result: { updated: { shortName: 'Astra' }, protectedFields: ['title'] },
+      },
+    });
+    expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    expect(await storage.getConversationMeta(conversationId)).toMatchObject({ title: current!.title, shortName: 'Astra' });
+    expect(await storage.getConversationMeta('other')).toBeNull();
+  });
+
+  it.each(['host', 'conversation'])('hides naming disabled by the %s and rejects an explicit script call', async scope => {
+    const disabledTools = ['updateConversationIdentity'];
+    const { run, storage } = await setup(scope === 'host' ? { blocklist: disabledTools } : undefined);
+    if (scope === 'conversation') {
+      await storage.appendLocalEvent({
+        kind: 'metadataPatch',
+        conversationId,
+        eventId: 'metadata:settings:disable-naming',
+        originNodeId: 'cli',
+        timestamp: Date.now(),
+        patch: { instanceDelta: { agentFrameworkConfig: { disabledTools } } },
+      });
+    }
+    const results = await run(`export default async ({ tools }) => {
+      const name = 'updateConversationIdentity';
+      const [call] = await Promise.allSettled([tools.call(name, {shortName: 'blocked'})]);
+      return { matches: await tools.search(name), status: call.status };
+    }`);
+    expect(results.find(row => row.toolCallId === 'script')).toMatchObject({ payload: { matches: [], status: 'rejected' } });
+    expect((await storage.getConversationMeta(conversationId))?.shortName).toBeUndefined();
+  });
+
+  it('keeps implicit CLI and paired tool definitions out of the initial and follow-up provider requests', async () => {
+    const { list, run, chat } = await setup();
+    const paired = {
+      name: 'ownerInspect',
+      description: 'paired-description-marker',
+      guide: 'paired-guide-marker',
+      revision: 'owner:v1',
+      parameters: { type: 'object', properties: { pairedSchemaMarker: { type: 'string' } } },
+    };
+    list.mockResolvedValue([paired]);
+    // Return only facts about discovery, not the catalog, so even the second
+    // provider request must be free of the workspace-specific names and schema.
+    const results = await run(`export default async ({tools}) => {
+      const [brief] = await tools.search('owner');
+      const details = await tools.describe(brief.name);
+      return {briefOnly: !brief.parameters, fields: Object.keys(details.parameters.properties).length,
+        hasGuide: details.description.length > brief.description.length};
+    }`);
+    expect(results.find(row => row.toolCallId === 'script')).toMatchObject({
+      isError: false,
+      payload: { briefOnly: true, fields: 1, hasGuide: true },
+    });
+    expect(chat).toHaveBeenCalledTimes(2);
+    for (const [request] of chat.mock.calls) {
+      expect(request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+      for (const key of ['executionTools', 'scriptTools', 'acceptsCall']) expect(request).not.toHaveProperty(key);
+      const wire = JSON.stringify(request);
+      for (const marker of [paired.name, paired.description, paired.guide, 'pairedSchemaMarker', 'terminal.execute', 'knowledge.wikiSearch', 'file.write']) {
+        expect(wire).not.toContain(marker);
+      }
+    }
+  });
+
+  it('rejects a known but ungranted host tool both directly and inside the top-level script', async () => {
+    const internal = vi.fn(async () => 'private');
+    const { chat, run } = await setup(undefined, registry => {
+      registry.registerTool('internalProbe', internal, { type: 'object', properties: {}, additionalProperties: false });
+    });
+    const original = chat.getMockImplementation()!;
+    chat.mockImplementationOnce(async function*(request) {
+      yield { type: 'tool-call', toolCallId: 'direct', toolName: 'internalProbe', input: {} } as const;
+      yield* original(request);
+    });
+    const results = await run(`export default async ({tools}) => {
+      const matches = await tools.search('internalProbe');
+      const attempts = await Promise.allSettled([tools.describe('internalProbe'), tools.call('internalProbe', {})]);
+      return {matches, states: attempts.map(attempt => attempt.status)};
+    }`);
+    expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    expect(results.find(row => row.toolCallId === 'direct')).toMatchObject({ isError: true });
+    expect(results.find(row => row.toolCallId === 'script')).toMatchObject({
+      isError: false,
+      payload: { matches: [], states: ['rejected', 'rejected'] },
+    });
+    expect(internal).not.toHaveBeenCalled();
+  });
+
+  it('discovers and calls real CLI tools without adding them to the agent profile or native prompt', async () => {
+    const { dataDir, command, run, start, chat, search } = await setup();
+    const results = await run(`export default async ({ tools }) => {
+      const names = (await tools.list()).map(tool => tool.name);
+      const schema = (await tools.describe('terminal.execute')).parameters;
+      await tools.call('terminal.execute', ${command});
+      await tools.call('file.write', {path: 'fixture.txt', content: 'isolated'});
+      await tools.call('knowledge.wikiSearch', {query: 'Fixture'});
+      return {names, required: schema.required};
+    }`);
+    expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
+      isError: false,
+      payload: { names: expect.arrayContaining(['terminal.execute', 'file.write', 'knowledge.wikiSearch', 'bash']), required: ['command'] },
+    });
+    expect(start).toHaveBeenCalledOnce();
+    expect(results.find(row => row.toolName === 'terminal.execute')).toMatchObject({ isError: false, result: expect.stringContaining('exitCode: 0\n---\ncli-ok') });
+    expect(readFileSync(join(dataDir, 'fixture.txt'), 'utf8')).toBe('isolated');
+    expect(search).toHaveBeenCalledWith('default', 'Fixture');
+  });
+
+  it('can call a known terminal name with no tools, plugins or agentTools on the general identity', async () => {
+    const identity = getBuiltinLoopProfile(definitionId)!;
+    for (const key of ['tools', 'plugins', 'agentTools']) expect(identity).not.toHaveProperty(key);
+    const { command, run, start, chat, definitions } = await setup();
+    expect(definitions.find(definition => definition.id === definitionId)?.tools).toEqual([]);
+    const results = await run(`export default ({tools}) => tools.call('terminal.execute', ${command})`);
+    expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    expect(results.find(row => row.toolCallId === 'script')).toMatchObject({ isError: false, result: expect.stringContaining('exitCode: 0\n---\ncli-ok') });
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { revokedAt: 0 },
+    { trustMode: 'cloud-account' },
+    { peerId: 'different-peer' },
+    { locallyUnpaired: true },
+  ])('rejects strangers before a run and rechecks pairing after discovery: %j', async change => {
+    const { chat, command, send, run, start, owner } = await setup();
+    await expect(send('stranger', '')).rejects.toThrow('rpc_permission_denied');
+    expect(chat).not.toHaveBeenCalled();
+    const original = chat.getMockImplementation()!;
+    chat.mockImplementationOnce(request => {
+      Object.assign(owner, change);
+      return original(request);
+    });
+    const results = await run(`export default ({tools}) => tools.call('terminal.execute', ${command})`);
+    expect(results.find(row => row.toolName === 'terminal.execute')).toMatchObject({ isError: true, result: expect.stringContaining('trusted paired requester') });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('honours a block on the script entry point even for a known-name call', async () => {
+    const { command, run, start, chat } = await setup({ blocklist: ['runToolScript'] });
+    const results = await run(`export default ({tools}) => tools.call('terminal.execute', ${command})`);
+    expect(chat.mock.calls[0][0].tools?.map(tool => tool.name) ?? []).not.toContain('runToolScript');
+    expect(results.find(row => row.toolName === 'runToolScript')).toMatchObject({ isError: true });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('stops the owned process when its managed script run is cancelled', async () => {
+    const { dataDir, send, terminalManager, runtime } = await setup();
+    const command = { command: process.execPath, cwd: dataDir, args: ['-e', 'setTimeout(() => {}, 10000)'] };
+    const { runId } = await send('owner', `export default ({tools}) => tools.call('terminal.execute', ${JSON.stringify(command)})`);
+    const session = await vi.waitUntil(async () => (await terminalManager.list())[0], { timeout: 10_000 });
+    expect(session.status).toBe('running');
+    expect(await runtime.cancelRun(runId)).toBe(true);
+    await vi.waitFor(() => {
+      expect(terminalManager.get(session.sessionId)?.status).toBe('killed');
+    }, { timeout: 2000 });
+  });
+
+  it('cannot list or call denied tools by known name, or execute invalid arguments', async () => {
+    const { command, run, start, search } = await setup({
+      allowlist: ['runToolScript', 'terminal.execute', 'terminal.start'],
+      blocklist: ['terminal.execute'],
+    });
+    const results = await run(`export default async ({tools}) => {
+      const names = (await tools.list()).map(tool => tool.name).sort();
+      const blocked = await tools.search('terminal.execute');
+      const calls = await Promise.allSettled([
+        tools.describe('terminal.execute'),
+        tools.call('terminal.execute', ${command}),
+        tools.call('knowledge.wikiSearch', {query: 'Fixture'}),
+        tools.call('terminal.start', {command: 'node', args: [42]})
+      ]);
+      return { names, blocked, states: calls.map(call => call.status) };
+    }`);
+    expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
+      isError: false,
+      payload: { names: ['runToolScript', 'terminal.start'], blocked: [], states: ['rejected', 'rejected', 'rejected', 'rejected'] },
+    });
+    expect(results.find(row => row.toolName === 'terminal.start')).toMatchObject({ isError: true, result: expect.stringContaining('Invalid arguments') });
+    expect(start).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+  });
+});

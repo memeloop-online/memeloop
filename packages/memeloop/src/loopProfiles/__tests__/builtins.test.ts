@@ -1,26 +1,23 @@
 import { describe, expect, it } from 'vitest';
 
-import { getBuiltinLoopProfiles } from '../loadBuiltins.js';
+import { createTestStorage } from '../../__tests__/testStorage.js';
+import { resolveAgentLoopCapabilities } from '../../loopAPI/profileRunner.js';
+import { getBuiltinLoopProfile, getBuiltinLoopProfiles } from '../loadBuiltins.js';
 
 describe('built-in loop profile tool configuration', () => {
-  it('ships the default assistant with explicit host agentTools', () => {
-    const defaultProfile = getBuiltinLoopProfiles().find(
-      (p) => p.id === 'memeloop:general-assistant',
-    );
-    expect(defaultProfile?.plugins?.map((plugin) => plugin.id)).toEqual([
-      'builtin:mcp-client',
-      'builtin:mcp-forward',
-      'builtin:spawn-agent',
-      'builtin:ask-question',
-      'builtin:conversation-send',
-      'builtin:conversation-inbox-read',
-    ]);
-    expect(defaultProfile?.agentTools?.map((tool) => tool.toolId)).toEqual([
-      'mcpClient',
-      'spawnAgent',
-      'ask-question',
-    ]);
+  it.each(getBuiltinLoopProfiles())('$id delegates tool disclosure to the default MJS', async profile => {
+    expect(profile.loopId).toBe('agent-tool-loop');
+    expect(profile.scriptReference).toEqual({ kind: 'builtin', id: 'builtin:agent-tool-loop/default' });
+    expect(profile).not.toHaveProperty('tools');
+    expect(profile).not.toHaveProperty('agentTools');
+    expect(profile).not.toHaveProperty('plugins');
+    expect(profile.agentFrameworkConfig?.plugins).toEqual([]);
+    const capabilities = await resolveAgentLoopCapabilities({ storage: createTestStorage() }, { definitionId: profile.id });
+    expect(capabilities.toolDisclosure).toBe('script');
+  });
 
+  it('keeps the general assistant operating contract in its editable system prompt', () => {
+    const defaultProfile = getBuiltinLoopProfile('memeloop:general-assistant');
     expect(defaultProfile?.systemPrompt).toContain(
       'Treat the user request as the active goal',
     );
@@ -30,75 +27,29 @@ describe('built-in loop profile tool configuration', () => {
     );
     expect(defaultProfile?.systemPrompt).toContain("provider's native tool-calling interface");
     expect(defaultProfile?.systemPrompt).not.toContain('<tool_use');
-    expect(defaultProfile?.version).toBe('1.3.0');
+    expect(defaultProfile?.version).toBe('1.4.0');
+    expect(defaultProfile?.systemPrompt).toContain('await tools.describe(name)');
+    expect(defaultProfile?.systemPrompt).toContain('updateConversationIdentity');
     expect(defaultProfile?.systemPrompt).toContain('When the executor offers a local TiddlyWiki for memory');
     expect(defaultProfile?.systemPrompt).toContain('[[links]]');
     expect(defaultProfile?.systemPrompt).toContain("conversation workspace's board tool");
-    expect(defaultProfile?.tools).not.toEqual(
-      expect.arrayContaining(['workspacesList', 'wikiSearch', 'wikiOperation']),
-    );
     expect(defaultProfile?.systemPrompt).not.toContain('wiki-search');
     expect(
       defaultProfile?.agentFrameworkConfig?.prompts?.find(
         (prompt) => prompt.id === 'builtin-system',
       )?.text,
     ).toBe(defaultProfile?.systemPrompt);
-
-    const mcpTool = defaultProfile?.agentTools?.find(
-      (tool) => tool.toolId === 'mcpClient',
-    );
-    expect(mcpTool?.parameters?.mcpClientParam).toMatchObject({
-      useHostServer: true,
-      toolListPosition: { targetId: 'builtin-system', position: 'after' },
-    });
-    expect(
-      defaultProfile?.agentTools?.find(tool => tool.toolId === 'ask-question')?.parameters,
-    ).toEqual({
-      'ask-questionParam': {
-        toolListPosition: { targetId: 'builtin-system', position: 'after' },
-      },
-    });
   });
 
-  it('keeps code assistant tools explicit instead of relying on runtime global injection', () => {
-    const codeProfile = getBuiltinLoopProfiles().find((p) => p.id === 'memeloop:code-assistant');
-    expect(codeProfile?.plugins?.map((plugin) => plugin.id)).toEqual(
-      expect.arrayContaining([
-        'builtin:mcp-client',
-        'builtin:mcp-forward',
-        'builtin:spawn-agent',
-        'builtin:ask-question',
-      ]),
-    );
-    expect(codeProfile?.agentTools?.map((tool) => tool.toolId)).toEqual([
-      'workspacesList',
-      'mcpClient',
-      'spawnAgent',
-      'ask-question',
-      'getErrors',
-      'webFetch',
-    ]);
-  });
-
-  it('uses canonical builtin tool ids and matching configuration keys in every profile', () => {
-    for (const profile of getBuiltinLoopProfiles()) {
-      expect(profile.tools).not.toEqual(
-        expect.arrayContaining(['modelContextProtocol', 'askQuestion']),
-      );
-      for (const tool of profile.agentTools ?? []) {
-        expect(tool.toolId).not.toMatch(/^(modelContextProtocol|askQuestion)$/);
-        expect(Object.keys(tool.parameters ?? {})).toEqual([`${tool.toolId}Param`]);
-      }
-      for (const plugin of profile.plugins ?? []) {
-        const providedToolIds: Record<string, string> = {
-          'builtin:mcp-client': 'mcpClient',
-          'builtin:mcp-forward': 'mcpForward',
-          'builtin:spawn-agent': 'spawnAgent',
-          'builtin:ask-question': 'ask-question',
-        };
-        const providedToolId = providedToolIds[plugin.id];
-        if (providedToolId) expect(profile.tools).toContain(providedToolId);
-      }
-    }
+  it.each([
+    ['code-assistant', '代码助手', 'senior software engineer'],
+    ['frontend-ui-ux', 'Frontend UI/UX', 'designer-turned-developer'],
+    ['git-master', 'Git Master', 'Git Safety Protocol'],
+    ['playwright', 'Playwright', 'browser automation with Playwright'],
+  ])('preserves the %s specialty without assuming a specific host tool catalog', (id, name, specialty) => {
+    const profile = getBuiltinLoopProfile(`memeloop:${id}`);
+    expect(profile?.name).toBe(name);
+    expect(profile?.systemPrompt).toContain(specialty);
+    expect(profile?.systemPrompt).not.toMatch(/file\.read|file\.search|terminal\.execute|browser_navigate|Available Playwright MCP Tools/);
   });
 });

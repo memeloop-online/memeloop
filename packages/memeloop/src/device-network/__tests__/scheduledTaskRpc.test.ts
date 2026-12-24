@@ -17,6 +17,7 @@ import {
   type ScheduledAgentTaskStore,
   type ScheduledTaskRpcCall,
   type ScheduledTaskRpcCallOptions,
+  type ScheduledTaskRpcClient,
   type ScheduledTaskRpcCreateInput,
   type ScheduledTaskRpcCreateRequest,
   type ScheduledTaskRpcCronPreviewRequest,
@@ -70,6 +71,21 @@ function scopedTaskRequest() {
     agentDefinitionId: 'definition-1',
     executionNodeId: 'node-1',
   };
+}
+
+function editorRpc() {
+  return {
+    ...createScheduledTaskRpcClient({
+      call: async () => {
+        throw new Error('Unexpected editor RPC');
+      },
+    }),
+    list: vi.fn(async () => ({ items: [task()], hasMoreAfter: false })),
+    create: vi.fn(async () => task()),
+    update: vi.fn(async () => task({ activeHoursStart: undefined })),
+    delete: vi.fn(async () => ({ deleted: true as const, taskId: 'task-1' })),
+    cronPreview: vi.fn<ScheduledTaskRpcClient['cronPreview']>(async () => ['2026-08-25T01:00:00.000Z']),
+  } satisfies ScheduledTaskRpcClient;
 }
 
 describe('scheduled task RPC client types', () => {
@@ -518,13 +534,7 @@ describe('scheduled task RPC contract', () => {
   });
 
   it('adapts the editor contract without authorizing a bare task id', async () => {
-    const rpc = {
-      list: vi.fn(async () => ({ items: [task()], hasMoreAfter: false })),
-      create: vi.fn(async () => task()),
-      update: vi.fn(async () => task({ activeHoursStart: undefined })),
-      delete: vi.fn(async () => ({ deleted: true as const, taskId: 'task-1' })),
-      cronPreview: vi.fn(async () => ['2026-08-25T01:00:00.000Z']),
-    } as unknown as ReturnType<typeof createScheduledTaskRpcClient>;
+    const rpc = editorRpc();
     const editorClient = createScheduledTaskClientFromRpc({
       rpc,
       executionNodeId: 'node-1',
@@ -601,6 +611,7 @@ describe('scheduled task RPC contract', () => {
   it('bounds the task records retained for task-scoped writes', async () => {
     let page = 0;
     const rpc = {
+      ...editorRpc(),
       list: vi.fn(async () => {
         const pageIndex = page++;
         const firstTask = pageIndex * SCHEDULED_TASK_RPC_LIMITS.listPage;
@@ -615,10 +626,7 @@ describe('scheduled task RPC contract', () => {
         };
       }),
       update: vi.fn(async ({ taskId }: { taskId: string }) => task({ id: taskId })),
-      create: vi.fn(async () => task()),
-      delete: vi.fn(async () => ({ deleted: true as const, taskId: 'task-1' })),
-      cronPreview: vi.fn(async () => ['2026-08-25T01:00:00.000Z']),
-    } as unknown as ReturnType<typeof createScheduledTaskRpcClient>;
+    } satisfies ScheduledTaskRpcClient;
     const editorClient = createScheduledTaskClientFromRpc({
       rpc,
       executionNodeId: 'node-1',

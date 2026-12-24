@@ -121,7 +121,6 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       network: { start: vi.fn(), stop: vi.fn() },
       agentToolLoop: {
         textToolCallProtocolEnabled: true,
-        isCancelled: (cid) => conversationCancellation.has(cid),
       },
       conversationCancellation,
       localNodeId: 'pipeline-node',
@@ -381,7 +380,6 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
         agentFrameworkConfig: {
           prompts: [{ id: 'system', role: 'system', text: 'Use profile tools when needed.' }],
           plugins: [],
-          response: [],
         },
         version: '1.0.0',
       })),

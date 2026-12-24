@@ -6,7 +6,7 @@ import { resolveWorkflowSettings } from '../workflowCapabilities.js';
 import { createWorkflowHooks, type WorkflowContributionPoints } from '../workflowHooks.js';
 import type { AgentToolLoopContext, AgentToolLoopScript, AgentToolLoopScriptContext } from './contracts.js';
 import { bindConversationTools } from './conversationTools.js';
-import { defaultContributionPoints, defaultWorkflowScript, legacyWorkflowCapabilities } from './defaultWorkflow.js';
+import { defaultContributionPoints, defaultWorkflowCapabilities, defaultWorkflowScript } from './defaultWorkflow.js';
 import { freezeConversationInbox } from './inboxProjection.js';
 import { waitForAbortable } from './llmStream.js';
 import { appendLocalMessageEvent, type ToolActivity, turnToolActivity } from './localMessageEvent.js';
@@ -24,7 +24,7 @@ export function createAgentToolLoopRunner(
   return input =>
     runWorkflow(defaultWorkflowScript, input, {
       ...context,
-      workflowCapabilities: { ...context.workflowCapabilities, ...legacyWorkflowCapabilities },
+      workflowCapabilities: context.workflowCapabilities ?? defaultWorkflowCapabilities,
     }, defaultContributionPoints);
 }
 

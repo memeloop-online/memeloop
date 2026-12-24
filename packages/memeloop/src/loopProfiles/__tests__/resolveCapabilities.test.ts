@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { LoopRegistryImpl } from '../../loopAPI/registry.js';
-import { registerBuiltinLoopProfiles } from '../loadBuiltins.js';
+import { getBuiltinLoopProfiles, registerBuiltinLoopProfiles } from '../loadBuiltins.js';
 import { LOOP_PROFILE_TOOL_CAPABILITY_MISSING, MissingLoopProfileToolCapabilityError, resolveLoopProfileCapabilities } from '../resolveCapabilities.js';
 
 function capabilities(toolIds: readonly string[]) {
@@ -13,37 +13,30 @@ function capabilities(toolIds: readonly string[]) {
 }
 
 describe('resolveLoopProfileCapabilities', () => {
-  it('resolves the neutral general assistant after its exact tools are registered', () => {
+  it('resolves every bundled persona without any host tools', () => {
     const loopRegistry = new LoopRegistryImpl();
     registerBuiltinLoopProfiles(loopRegistry);
 
-    const profile = resolveLoopProfileCapabilities({
-      profileId: 'memeloop:general-assistant',
-      loopRegistry,
-      toolRegistry: capabilities([
-        'mcpClient',
-        'mcpForward',
-        'spawnAgent',
-        'ask-question',
-        'conversation_send',
-        'conversation_readMessages',
-      ]),
-    });
-
-    expect(profile.id).toBe('memeloop:general-assistant');
-    expect(profile.tools).not.toContain('generateImage');
-    expect(profile.tools).not.toContain('updateAvatar');
-    expect(profile.systemPrompt).toContain('Treat every host capability as optional');
-    expect(profile.tools?.filter(id => id.startsWith('knowledge.'))).toEqual([]);
+    for (const { id, systemPrompt } of getBuiltinLoopProfiles()) {
+      const profile = resolveLoopProfileCapabilities({ profileId: id, loopRegistry, toolRegistry: capabilities([]) });
+      expect(profile.id).toBe(id);
+      expect(profile.systemPrompt).toBe(systemPrompt);
+      expect(profile.tools).toBeUndefined();
+    }
   });
 
   it('fails closed with a typed error listing exact missing capabilities', () => {
     const loopRegistry = new LoopRegistryImpl();
-    registerBuiltinLoopProfiles(loopRegistry);
+    loopRegistry.registerProfile({
+      id: 'required-tools',
+      name: 'Required tools',
+      description: '',
+      tools: ['ask-question', 'conversation_readMessages', 'conversation_send', 'mcpForward'],
+    });
 
     expect(() =>
       resolveLoopProfileCapabilities({
-        profileId: 'memeloop:general-assistant',
+        profileId: 'required-tools',
         loopRegistry,
         toolRegistry: capabilities(['mcpClient', 'spawnAgent']),
       })
@@ -54,7 +47,7 @@ describe('resolveLoopProfileCapabilities', () => {
 
     try {
       resolveLoopProfileCapabilities({
-        profileId: 'memeloop:general-assistant',
+        profileId: 'required-tools',
         loopRegistry,
         toolRegistry: capabilities(['mcpClient', 'spawnAgent']),
       });
@@ -80,10 +73,10 @@ describe('resolveLoopProfileCapabilities', () => {
     });
 
     expect(Object.isFrozen(profile)).toBe(true);
-    expect(Object.isFrozen(profile.agentTools)).toBe(true);
-    expect(Object.isFrozen(profile.agentTools?.[0]?.parameters)).toBe(true);
-    expect(() => profile.agentTools?.push({ toolId: 'wikiSearch' })).toThrow();
-    expect(loopRegistry.getProfile(profile.id)?.agentTools).toHaveLength(3);
+    expect(Object.isFrozen(profile.agentFrameworkConfig?.prompts)).toBe(true);
+    expect(Object.isFrozen(profile.agentFrameworkConfig?.prompts[0])).toBe(true);
+    expect(() => profile.agentFrameworkConfig?.prompts.push({ id: 'extra' })).toThrow();
+    expect(loopRegistry.getProfile(profile.id)?.agentFrameworkConfig?.prompts).toHaveLength(1);
   });
 
   it('does not invoke accessors returned by a third-party loop registry', () => {

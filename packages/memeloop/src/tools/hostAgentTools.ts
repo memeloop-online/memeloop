@@ -15,8 +15,8 @@ export function mergeAgentToolsIntoFrameworkConfig(
   frameworkConfig: AgentFrameworkConfig | undefined,
   agentTools: AgentDefinitionToolConfig[] | undefined,
 ): AgentFrameworkConfig {
-  const { response, ...baseConfig }: Partial<AgentFrameworkConfig> = frameworkConfig ?? {};
-  const rawPlugins = Array.isArray(baseConfig.plugins) ? baseConfig.plugins : [];
+  const { plugins, prompts, disabledTools, workflowInputs } = frameworkConfig ?? {};
+  const rawPlugins = Array.isArray(plugins) ? plugins : [];
   const pluginByToolId = new Map<string, Record<string, unknown>>();
   const pluginWithoutToolId: unknown[] = [];
 
@@ -39,9 +39,9 @@ export function mergeAgentToolsIntoFrameworkConfig(
   }
 
   return {
-    ...baseConfig,
-    prompts: Array.isArray(baseConfig.prompts) ? baseConfig.prompts : [],
-    ...(Array.isArray(response) ? { response } : {}),
+    prompts: Array.isArray(prompts) ? prompts : [],
+    ...(disabledTools === undefined ? {} : { disabledTools }),
+    ...(workflowInputs === undefined ? {} : { workflowInputs }),
     plugins: [...pluginWithoutToolId, ...pluginByToolId.values()] as PromptPluginConfig[],
   };
 }

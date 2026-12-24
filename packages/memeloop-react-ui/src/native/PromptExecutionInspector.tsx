@@ -4,7 +4,6 @@ import { useTheme } from 'react-native-paper';
 import {
   buildPromptInspectionFlat,
   buildPromptInspectionTree,
-  defaultPromptExecutionInspectorLabels,
   promptEntryLabel,
   type PromptExecutionInspectorLabels,
   type PromptExecutionInspectorProps,
@@ -76,11 +75,11 @@ export interface NativePromptExecutionInspectorHandle {
 
 export const NativePromptExecutionInspector = forwardRef<NativePromptExecutionInspectorHandle, PromptExecutionInspectorProps>(
   function NativePromptExecutionInspector(props, reference) {
-    const labels = { ...defaultPromptExecutionInspectorLabels, ...props.labels };
     const { colors } = useTheme();
     const [localView, setLocalView] = useState<'tree' | 'flat'>('tree');
     const view = props.view ?? localView;
     const state = usePromptExecutionInspection(props);
+    const { labels, comparison } = state;
     const detailOpen = state.detail !== undefined;
     const handleBack = useCallback(() => {
       if (!detailOpen) return false;
@@ -133,6 +132,21 @@ export const NativePromptExecutionInspector = forwardRef<NativePromptExecutionIn
           () => void state.loadDetail({ kind: 'request' }),
           false,
           'prompt-preview-model-request-detail',
+        )}
+        {comparison && !detailOpen && (
+          <View>
+            {action(comparison.action, () => void comparison.toggle(), false, 'prompt-preview-compare')}
+            {comparison.text && (
+              <Text
+                testID='prompt-preview-comparison'
+                accessibilityLiveRegion='polite'
+                accessibilityRole={comparison.error ? 'alert' : undefined}
+                style={{ color: comparison.error ? colors.error : colors.onSurface }}
+              >
+                {comparison.text}
+              </Text>
+            )}
+          </View>
         )}
         <View style={{ flexDirection: 'row' }}>
           {(['tree', 'flat'] as const).map(next => (

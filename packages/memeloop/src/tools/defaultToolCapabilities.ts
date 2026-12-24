@@ -1,5 +1,6 @@
 import type { AgentDefinition } from '../agent/types.js';
 import type { LoopProfile, LoopScriptCapabilities } from '../loopAPI/types.js';
+import type { AgentFrameworkContext } from '../types.js';
 import { CONVERSATION_READ_TOOL_ID, CONVERSATION_SEND_TOOL_ID } from './builtins/conversationInbox.js';
 import { GENERATE_IMAGE_TOOL_ID, UPDATE_AVATAR_TOOL_ID } from './builtins/imageTools.js';
 
@@ -22,9 +23,15 @@ const optionalTools = new Map([
   [UPDATE_AVATAR_TOOL_ID, 'builtin:update-avatar'],
 ]);
 
+/** Optional adapters are selected by workflow policy, never by catalog enumeration. */
+export function isOptionalHostTool(id: string): boolean {
+  return optionalTools.has(id);
+}
+
 /** Explicit saved choices win over bundled defaults, including choices made in the prompt editor. */
 export function disabledBuiltinToolIds(definition: ToolSelection): Set<string> {
-  const disabled = new Set((definition.agentTools ?? []).filter(tool => tool.enabled === false).map(tool => tool.toolId));
+  const disabled = new Set(definition.agentFrameworkConfig?.disabledTools);
+  for (const tool of definition.agentTools ?? []) if (tool.enabled === false) disabled.add(tool.toolId);
   const plugins = [...(definition.plugins ?? []), ...(definition.agentFrameworkConfig?.plugins ?? [])];
   for (const plugin of plugins) {
     if (plugin.enabled !== false) continue;
@@ -53,4 +60,16 @@ export function optionalHostToolIds(host: { conversationInbox?: unknown; imageTo
 export function isConversationInboxDisabled(definition: ToolSelection): boolean {
   const disabled = disabledBuiltinToolIds(definition);
   return disabled.has(CONVERSATION_SEND_TOOL_ID) && disabled.has(CONVERSATION_READ_TOOL_ID);
+}
+
+/** The optional adapter, not the prompt compiler, owns capability checks. */
+export async function unavailableHostTools(context: AgentFrameworkContext, requested: ReadonlySet<string>): Promise<Set<string>> {
+  const unavailable = new Set<string>();
+  if (!context.conversationInbox) for (const name of inboxTools) unavailable.add(name);
+  if (!context.imageTools) {
+    for (const name of imageTools) unavailable.add(name);
+  } else if (requested.has(GENERATE_IMAGE_TOOL_ID) && await context.imageTools.canGenerateImage?.() === false) {
+    unavailable.add(GENERATE_IMAGE_TOOL_ID);
+  }
+  return unavailable;
 }

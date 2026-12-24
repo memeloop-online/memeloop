@@ -16,6 +16,7 @@ import {
 import { createPairedConversationToolsResolver } from 'memeloop/device-network';
 import { describe, expect, it, vi } from 'vitest';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
+import { TerminalSessionManager } from '../../terminal/index.js';
 import { createNodeRuntime } from '../nodeRuntime.js';
 
 const scope = { conversationId: 'chat', runId: 'run' };
@@ -82,6 +83,7 @@ describe('ordinary paired conversation tools', () => {
       storage,
       localNodeId: 'executor',
       trustClass,
+      terminalManager: new TerminalSessionManager(),
       includeVscodeCli: false,
       llmProvider: provider,
       providerRegistry: registry,
@@ -92,6 +94,10 @@ describe('ordinary paired conversation tools', () => {
       pairedConversationTools: { getTrustedDevice: f.getTrustedDevice, sendRpc: f.sendRpc },
     });
     try {
+      for (const name of ['terminal.execute', 'bash', 'file.read']) {
+        expect(runtime.toolRegistry.getTool(name)).toBeTypeOf('function');
+        expect(runtime.toolRegistry.canCallFromScript?.(name)).toBe(trustClass === 'trusted');
+      }
       if (trustClass === 'trusted') {
         expect(runtime.context.resolveWorkflowHookHandlers).toBeTypeOf('function');
         await runtime.runtime.createAgent({ conversationId: 'chat', definitionId: 'agent' });
@@ -102,7 +108,9 @@ describe('ordinary paired conversation tools', () => {
         expect(f.list).toHaveBeenCalledOnce();
         expect(f.execute).toHaveBeenCalledWith(expect.objectContaining({ ...call, runId, signal: expect.any(AbortSignal) }));
         expect(chat).toHaveBeenCalledTimes(2);
-        expect(chat.mock.calls[0][0].tools).toContainEqual(expect.objectContaining({ name: descriptor.name, inputSchema: descriptor.parameters }));
+        // Known-name calls still route to the paired owner without advertising
+        // its conversation-specific schema as a native provider tool.
+        expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
         expect(await runtime.context.resolveConversationTools!('chat', runId)).toEqual([]);
         expect(await runtime.context.resolveWorkflowHookHandlers!({ conversationId: 'chat', runId, points: ['test.before@1'] })).toEqual([]);
         expect(runtime.toolRegistry.getTool(descriptor.name)).toBeUndefined();

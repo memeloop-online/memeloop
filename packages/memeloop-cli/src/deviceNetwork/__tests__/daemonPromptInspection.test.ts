@@ -85,8 +85,8 @@ async function setup(
   return { node, storage, inspection, client, owner: client('owner'), conversationId, last, chat, send };
 }
 
-it('previews the workflow tools before any capability query or first turn', async () => {
-  const { owner, conversationId, chat, send } = await setup('ordinary', {
+it('previews only the default script entry point even with optional host tools installed', async () => {
+  const { node, owner, conversationId, chat, send } = await setup('ordinary', {
     scriptReference: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
     imageTools: { canGenerateImage: () => false, generateImage: vi.fn(), updateAvatar: vi.fn() },
   });
@@ -103,7 +103,8 @@ it('previews the workflow tools before any capability query or first turn', asyn
   expect(chat).not.toHaveBeenCalled();
   await send(inputText);
   const { signal: _signal, ...sent } = chat.mock.calls[0][0];
-  expect(sent.tools?.map(tool => tool.name)).toContain('updateAvatar');
+  expect(node.toolRegistry.canCallFromScript?.('updateAvatar')).toBe(true);
+  expect(sent.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
   expect(decodePromptPreviewAuditRequest(chunk.canonicalUtf8)).toEqual(sent);
 });
 

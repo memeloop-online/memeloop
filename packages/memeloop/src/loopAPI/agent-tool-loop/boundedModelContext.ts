@@ -303,15 +303,16 @@ function createWorkTracker(
 export async function compactModelContextPrefix(
   options: LoadBoundedModelContextOptions,
   prefix: readonly ChatMessage[],
-  firstRetained: ChatMessage,
+  /** Omit only for an idle, whole-conversation handoff; recheck the entire tail before commit. */
+  firstRetained?: ChatMessage,
 ): Promise<ChatMessage> {
   assertOptions(options);
   if (!prefix.length || prefix.length > BOUNDED_MODEL_CONTEXT_LIMITS.maximumContextMessages) {
     throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
   }
-  const beforeDisplayCursor = messageCursor(firstRetained);
+  const beforeDisplayCursor = firstRetained && messageCursor(firstRetained);
   const readBoundary = async () => {
-    if (options.storage.getMessageById) {
+    if (firstRetained && options.storage.getMessageById) {
       const retainedRoot = await options.storage.getMessageById(options.conversationId, firstRetained.messageId);
       options.signal.throwIfAborted();
       if (!retainedRoot || retainedRoot.originSequence !== firstRetained.originSequence || retainedRoot.originNodeId !== firstRetained.originNodeId) {
@@ -329,7 +330,7 @@ export async function compactModelContextPrefix(
       consumeWorkPageOrPend(options, work);
       const page = await options.storage.getCompactionCandidatePage(options.conversationId, {
         afterCoveredVersion: coverage.coveredVersion,
-        beforeDisplayCursor,
+        ...(beforeDisplayCursor ? { beforeDisplayCursor } : {}),
         maxMessages: BOUNDED_MODEL_CONTEXT_LIMITS.candidateMessages,
         maxBytes: BOUNDED_MODEL_CONTEXT_LIMITS.candidateBytes,
       }, { signal: options.signal });

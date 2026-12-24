@@ -333,6 +333,7 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
         pendingRound: {
           requestId: `goal:${current.id}:${round}:request`,
           turnId: `goal:${current.id}:${round}:turn`,
+          instructions: policy.systemPrompt,
           message: policy.continuationMessage.replace(/\{(objective|round)\}/g, token => token === '{round}' ? String(round) : current.objective),
         },
         nextWakeAt: undefined,
@@ -351,6 +352,7 @@ export class GoalCoordinator implements GoalClient, GoalToolHost {
         requestId: pending.requestId,
         turnId: pending.turnId,
         message: pending.message,
+        ...(pending.instructions && { userMessage: { metadata: { workflowGoalInstructions: pending.instructions } } }),
       });
       this.acceptedRuns.set(conversationId, handle.runId);
       if (signal.aborted) {

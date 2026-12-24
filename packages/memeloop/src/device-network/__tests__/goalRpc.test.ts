@@ -23,9 +23,9 @@ function fixture(goalClient?: GoalClient) {
   const goals: GoalClient = goalClient ?? {
     get: vi.fn(async () => null),
     start: vi.fn(async () => goal),
-    pause: vi.fn(async () => ({ ...goal, status: 'paused', revision: 2 })),
+    pause: vi.fn<GoalClient['pause']>(async () => ({ ...goal, status: 'paused', revision: 2 })),
     resume: vi.fn(async () => ({ ...goal, revision: 3 })),
-    complete: vi.fn(async () => ({ ...goal, status: 'completed', revision: 4, evidence: 'Verified' })),
+    complete: vi.fn<GoalClient['complete']>(async () => ({ ...goal, status: 'completed', revision: 4, evidence: 'Verified' })),
   };
   const storage = createTestStorage();
   storage.state.conversations.set('chat', {

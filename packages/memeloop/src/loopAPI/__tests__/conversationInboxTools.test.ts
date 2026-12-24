@@ -22,6 +22,7 @@ it('enables the default tools while respecting custom selection and absent host 
   registry.register({ ownerId: 'host', kind: 'host' }, provider, { models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'chat-completions' }] });
   const route = resolveAgentModelRoute(registry, { providerId: 'test', modelId: 'model' });
   const context: AgentFrameworkContext = {
+    workflowCapabilities: { toolDisclosure: 'native' },
     storage: fixture.storage,
     conversationInbox: fixture.inbox,
     llmProvider: provider,
@@ -35,7 +36,7 @@ it('enables the default tools while respecting custom selection and absent host 
     network: { start: async () => {}, stop: async () => {} },
   };
   const profile = getBuiltinLoopProfiles().find(item => item.id === 'memeloop:general-assistant')!;
-  expect(profile.tools).toEqual(expect.arrayContaining(['conversation_send', 'conversation_readMessages']));
+  expect(profile.tools).toBeUndefined();
   const definition = { id: 'custom', name: 'Custom', description: '', systemPrompt: 'Policy', tools: ['conversation_send'], version: '1' };
   const options = { route, conversationId: 'source', stream: true };
   expect((await prepareAgentModelRequest(context, definition, [], options)).request.tools?.map(tool => tool.name)).toEqual(['conversation_send']);
@@ -92,17 +93,33 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
     return scopedContext!.tools;
   };
   await scope(definition);
-  const request = async (selected = definition) => (await prepareAgentModelRequest(scopedContext!, selected, [], options)).request;
+  const prepare = async (selected = definition) => prepareAgentModelRequest(scopedContext!, selected, [], options);
+  const request = async (selected = definition) => (await prepare(selected)).request;
   const first = await request();
-  expect(first.tools?.map(tool => tool.name)).toEqual(['conversation_send', 'conversation_readMessages', 'updateAvatar', 'runToolScript']);
-  expect(first.tools?.find(tool => tool.name === 'updateAvatar')?.inputSchema).toMatchObject({ required: ['contentHash'] });
-  expect(first.tools?.find(tool => tool.name === 'conversation_send')?.inputSchema).toMatchObject({ required: ['conversationId', 'deliveryId'] });
+  expect(first.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+  const noThreads = vi.spyOn(process, 'getBuiltinModule').mockReturnValue(undefined);
+  try {
+    const fallback = await prepare();
+    expect(fallback.request.tools?.map(tool => tool.name)).toContain('updateAvatar');
+    expect(fallback.acceptsCall('runToolScript')).toBe(false);
+    const createScriptWorker = vi.fn();
+    const injected = await prepareAgentModelRequest({ ...scopedContext!, createScriptWorker }, definition, [], options);
+    expect(injected.request.tools).toEqual(first.tools);
+    expect(createScriptWorker).not.toHaveBeenCalled();
+  } finally {
+    noThreads.mockRestore();
+  }
+  const initial = (await prepare()).executionTools;
+  expect(initial.find(tool => tool.name === 'updateAvatar')?.inputSchema).toMatchObject({ required: ['contentHash'] });
+  expect(initial.find(tool => tool.name === 'conversation_send')?.inputSchema).toMatchObject({ required: ['conversationId', 'deliveryId'] });
+  expect(initial.some(tool => tool.name === 'generateImage')).toBe(false);
   imagesAvailable = true;
-  expect((await request()).tools?.map(tool => tool.name)).toContain('generateImage');
+  expect((await prepare()).executionTools.map(tool => tool.name)).toContain('generateImage');
+  expect(await request()).toEqual(first);
   const disabled: AgentDefinition = {
     ...definition,
     agentFrameworkConfig: {
-      prompts: [],
+      prompts: [{ id: 'system', role: 'system', text: definition.systemPrompt }],
       plugins: [
         { id: 'builtin:conversation-send', toolId: 'conversation_send', enabled: false },
         { id: 'builtin:conversation-inbox-read', toolId: 'conversation_readMessages', enabled: false },
@@ -111,14 +128,10 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
       ],
     },
   };
-  expect((await request(disabled)).tools).toBeUndefined();
-  expect((await request({ ...definition, id: 'custom' })).tools?.map(tool => tool.name)).toEqual([
-    'conversation_send',
-    'conversation_readMessages',
-    'generateImage',
-    'updateAvatar',
-    'runToolScript',
-  ]);
+  expect(await request(disabled)).toEqual(first);
+  const disabledNames = (await prepare(disabled)).executionTools.map(tool => tool.name);
+  for (const tool of disabled.agentFrameworkConfig!.plugins) expect(disabledNames).not.toContain(tool.toolId);
+  expect(await request({ ...definition, id: 'custom' })).toEqual(first);
   const workflow = (defaultTools: string[]): AgentDefinition => ({
     ...definition,
     id: 'custom',
@@ -137,6 +150,21 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
   expect(avatarOnly.getTool('conversation_send')).toBeUndefined();
   expect((await scope(disabled)).getTool('updateAvatar')).toBeUndefined();
   expect((await scope(workflow([]))).getTool('generateImage')).toBeUndefined();
+  const restrictedScript: AgentDefinition = {
+    ...definition,
+    scriptReference: {
+      kind: 'source',
+      source: `export const capabilities = { toolDisclosure: "script", defaultTools: ["updateAvatar"] }; export default () => {}`,
+    },
+  };
+  const restricted = await scope(restrictedScript);
+  expect(restricted.getTool('conversation_send')).toBeUndefined();
+  expect(restricted.getTool('generateImage')).toBeUndefined();
+  expect(restricted.getTool('updateAvatar')).toBeDefined();
+  const restrictedRequest = await prepare(restrictedScript);
+  expect(restrictedRequest.request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+  expect(restrictedRequest.acceptsCall('generateImage')).toBe(false);
+  expect(restrictedRequest.acceptsCall('updateAvatar')).toBe(true);
   expect((await scope({ ...definition, id: 'another-profile' })).getTool('generateImage')).toBeDefined();
   expect(definition).toEqual(original);
   for (const cleanup of dispose.reverse()) cleanup?.();
@@ -215,6 +243,10 @@ export default async function* run(ctx) {
   if (optedIn && !disabled) {
     expect(requests).toHaveLength(2);
     for (const request of requests) {
+      if (kind === 'other builtin profile') {
+        expect(request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+        continue;
+      }
       expect(request.tools?.map(tool => tool.name)).toEqual(['conversation_send', 'conversation_readMessages', 'runToolScript']);
       expect(request.tools?.find(tool => tool.name === 'conversation_readMessages')?.inputSchema).toMatchObject({ required: ['conversationId'] });
     }

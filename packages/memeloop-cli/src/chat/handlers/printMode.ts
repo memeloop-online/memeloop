@@ -3,6 +3,7 @@ import { createNodeRuntime } from '../../runtime/nodeRuntime.js';
 import type { ChatHooks } from '../hooks.js';
 import { createCliAgentRunner } from '../types.js';
 import type { ChatHookContext } from '../types.js';
+import { chatRuntimeOptions } from './runtimeInit.js';
 
 export function registerPrintModeHandler(hooks: ChatHooks) {
   hooks.runPrintMode.tapAsync('default', (context, callback) => {
@@ -23,11 +24,7 @@ async function runPrintMode(context: ChatHookContext): Promise<void> {
   }
 
   mkdirSync(context.dataDir, { recursive: true });
-  const runtime = await createNodeRuntime({
-    localNodeId: context.options.localNodeId ?? 'memeloop-cli-print',
-    dataDir: context.dataDir,
-    config: context.options.config,
-  });
+  const runtime = await createNodeRuntime(chatRuntimeOptions(context));
 
   const conversationId = `cli-print-${Date.now().toString(36)}`;
   const runAgent = await createCliAgentRunner(runtime, conversationId);

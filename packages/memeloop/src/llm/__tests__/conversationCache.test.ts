@@ -32,7 +32,7 @@ it('keeps a shared conversation key across mobile, desktop and Responses wire re
   };
   const openai = createOpenAI(sdk);
   const astra = createFetchLLMProvider({ name: request.providerId, apiMode: 'responses', createModel: id => openai.responses(id!) });
-  for (const reasoningEffort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+  for (const reasoningEffort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
     await astra.chat({ ...request, wireModelId: 'account/gpt-6.3-astra', apiMode: 'responses', reasoningEffort });
     expect(bodies.pop()).toMatchObject({ reasoning: { effort: reasoningEffort }, prompt_cache_key: expect.any(String) });
   }

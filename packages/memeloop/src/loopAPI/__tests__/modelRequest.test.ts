@@ -94,7 +94,12 @@ describe('prepareModelRequest', () => {
         storage: createTestStorage(),
         llmProvider: provider,
         promptPlugins: new Map(),
-        tools: { registerTool: vi.fn(), hasTool: () => registered, getTool: () => registered ? vi.fn() : undefined, listTools: () => registered ? ['goal'] : [] },
+        tools: {
+          registerTool: vi.fn(),
+          hasTool: name => registered && name === 'goal',
+          getTool: name => registered && name === 'goal' ? vi.fn() : undefined,
+          listTools: () => registered ? ['goal'] : [],
+        },
         syncAdapters: [],
         network: { start: async () => {}, stop: async () => {} },
         goals: {

@@ -80,7 +80,7 @@ describe('config', () => {
 
   it('imports legacy instructions only when the YAML template is missing', () => {
     const legacy = { id: 'custom', systemPrompt: 'Legacy instructions' };
-    const plugins = [{ id: 'replacement', toolId: 'fullReplacement' }];
+    const plugins = [{ id: 'custom-modifier', toolId: 'customModifier' }];
     expect(normalizeAgentDefinition({ ...legacy, agentFrameworkConfig: { plugins } }).agentFrameworkConfig).toEqual({
       plugins,
       prompts: [{ id: 'system', role: 'system', text: legacy.systemPrompt }],

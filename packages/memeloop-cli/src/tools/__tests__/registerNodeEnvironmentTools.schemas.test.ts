@@ -1,5 +1,5 @@
 import { createManagedToolDescriptors, toolSchemaToJsonSchema } from 'memeloop';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ToolRegistry } from '../../runtime/toolRegistry.js';
 import { registerNodeEnvironmentTools } from '../registerNodeEnvironmentTools.js';
@@ -7,7 +7,7 @@ import { registerNodeEnvironmentTools } from '../registerNodeEnvironmentTools.js
 describe('default Node environment managed-tool catalog', () => {
   it('registers a portable schema for every model-visible host tool', async () => {
     const registry = new ToolRegistry();
-    registerNodeEnvironmentTools(registry, {
+    const dispose = registerNodeEnvironmentTools(registry, {
       terminalManager: {} as never,
       wikiManager: {} as never,
       includeVscodeCli: true,
@@ -24,11 +24,26 @@ describe('default Node environment managed-tool catalog', () => {
     expect(missingSchemas).toEqual([]);
 
     for (const toolId of toolIds) {
+      expect(registry.canCallFromScript(toolId), toolId).toBe(true);
       const schema = toolSchemaToJsonSchema(
         registry.getToolParameterSchema(toolId),
       );
-      expect(schema, toolId).toMatchObject({ type: 'object' });
+      expect(schema, toolId).toMatchObject({ type: 'object', properties: expect.any(Object) });
     }
+    const schema = (id: string) => toolSchemaToJsonSchema(registry.getToolParameterSchema(id));
+    expect(schema('terminal.execute')).toMatchObject({
+      required: ['command'],
+      properties: {
+        args: { type: 'array', items: { type: 'string' } },
+        env: { type: 'object', additionalProperties: { type: 'string' } },
+        waitMode: { enum: ['until-exit', 'until-timeout', 'detached'] },
+      },
+    });
+    expect(schema('terminal.start')).toMatchObject({ dependencies: { parentConversationId: ['parentTurnId'] } });
+    expect(schema('knowledge.wikiSearch')).toMatchObject({ required: ['query'] });
+    expect(schema('knowledge.editTiddler')).toMatchObject({ required: ['title'] });
+    expect(schema('file.write')).toMatchObject({ required: ['path', 'content'] });
+    expect(schema('git')).toMatchObject({ properties: { subcommand: { enum: expect.arrayContaining(['status', 'diff']) } } });
 
     const descriptors = await createManagedToolDescriptors(
       registry,
@@ -50,6 +65,43 @@ describe('default Node environment managed-tool catalog', () => {
     expect(
       descriptors.find((descriptor) => descriptor.name === 'bash')?.effect,
     ).toBe('execute');
+    dispose();
+    expect(toolIds.some(id => registry.canCallFromScript(id))).toBe(false);
+  });
+
+  it('grants only the current, permitted environment registrations', () => {
+    const registry = new ToolRegistry({
+      allowlist: ['plugin', 'terminal.execute', 'terminal.list', 'file.read', 'knowledge.wikiSearch'],
+      blocklist: ['terminal.list', 'file.read'],
+    });
+    registry.registerOwnedTool('plugin', vi.fn(), { type: 'object' });
+    const dispose = registerNodeEnvironmentTools(registry, {
+      nodeId: 'cli',
+      terminalManager: {} as never,
+      wikiManager: {} as never,
+    });
+    expect(registry.listTools().filter(id => registry.canCallFromScript(id)).sort()).toEqual(['knowledge.wikiSearch', 'terminal.execute']);
+    for (const id of ['terminal.list', 'file.read', 'knowledge.editTiddler', 'bash']) {
+      expect(registry.hasTool(id)).toBe(true);
+      expect(registry.getTool(id)).toBeUndefined();
+      expect(registry.canCallFromScript(id)).toBe(false);
+    }
+    const replacement = vi.fn();
+    registry.replaceTool('terminal.execute', replacement, { type: 'object' });
+    expect(registry.canCallFromScript('terminal.execute')).toBe(false);
+    dispose();
+    expect(registry.getTool('terminal.execute')).toBe(replacement);
+  });
+
+  it('rolls back the grant and registration together on failure', () => {
+    const registry = new ToolRegistry();
+    const grant = registry.setToolScriptAccess.bind(registry);
+    vi.spyOn(registry, 'setToolScriptAccess').mockImplementation((id, allowed) => {
+      grant(id, allowed);
+      if (id === 'terminal.list') throw new Error('failed grant');
+    });
+    expect(() => registerNodeEnvironmentTools(registry, { nodeId: 'cli', terminalManager: {} as never })).toThrow('failed grant');
+    expect(registry.listTools()).toEqual([]);
   });
 
   it('does not invent a schema for a schema-less host registration', async () => {

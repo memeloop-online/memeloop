@@ -3415,6 +3415,63 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     return prepared;
   }
 
+  /** Recheck each metadata winner in the same transaction that appends the tool patch. */
+  updateConversationIdentityFromTool(
+    conversationId: string,
+    originNodeId: string,
+    input: { title?: string; shortName?: string },
+    signal?: AbortSignal,
+  ) {
+    signal?.throwIfAborted();
+    this.assertWriter();
+    return this.db.transaction(() => {
+      const conversation = this.db.prepare(`
+        SELECT title FROM conversations WHERE conversationId = ? AND NOT EXISTS (
+          SELECT 1 FROM conversation_metadata_fields
+          WHERE conversationId = conversations.conversationId AND field = 'lifecycle' AND json_extract(valueJson, '$.state') IS NOT 'active'
+        )
+      `).get(conversationId) as { title: string } | undefined;
+      if (!conversation) throw new Error('Conversation is unavailable for naming');
+      const winners = this.db.prepare(`
+        SELECT field, eventId, valueJson FROM conversation_metadata_fields
+        WHERE conversationId = ? AND field IN ('title', 'shortName')
+      `).all(conversationId) as Array<{ field: string; eventId: string; valueJson: string }>;
+      const toolPrefix = 'metadata:identity-tool:';
+      const updated: typeof input = {};
+      const protectedFields: Array<keyof typeof input> = [];
+      for (const field of ['title', 'shortName'] as const) {
+        const value = input[field];
+        if (value === undefined) continue;
+        const winner = winners.find(row => row.field === field);
+        // Legacy generated titles and manual edits can share the same event prefix.
+        // Unknown provenance, even a same-text manual rename, is user-owned.
+        const replaceable = winner
+          ? winner.eventId === `metadata:create:${conversationId}` || winner.eventId.startsWith(toolPrefix)
+          : field === 'shortName';
+        if (!replaceable || (field === 'title' && winner?.valueJson !== canonicalJson(conversation.title))) {
+          protectedFields.push(field);
+        } else if (winner?.valueJson !== canonicalJson(value)) {
+          updated[field] = value;
+        }
+      }
+      signal?.throwIfAborted();
+      if (Object.keys(updated).length) {
+        const [event] = this.prepareLocalEventsInTransaction([{
+          kind: 'metadataPatch',
+          eventId: toolPrefix + randomUUID(),
+          conversationId,
+          originNodeId,
+          timestamp: Date.now(),
+          patch: updated,
+        }]);
+        // Metadata projection already updates the title and shortName. A rename
+        // changes the conversation list, not message counts or timeline order.
+        if (this.insertAndProjectConversationEvent(event)) this.bumpConversationListRevision();
+      }
+      return { updated, protectedFields };
+    })();
+  }
+
   async setConversationTitleIfUnchanged(input: {
     conversationId: string;
     expectedTitle: string;

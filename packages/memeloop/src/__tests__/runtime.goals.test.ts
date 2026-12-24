@@ -428,7 +428,12 @@ describe('durable goal execution', () => {
       async *chat(request) {
         requests.push(request);
         if (requests.length === 1) {
-          yield { type: 'tool-call', toolCallId: 'complete-goal', toolName: 'goal', input: { action: 'complete', evidence: 'Saved note read back exactly.' } };
+          yield {
+            type: 'tool-call',
+            toolCallId: 'complete-goal',
+            toolName: 'runToolScript',
+            input: { source: `export default async ({tools}) => tools.call('goal',{action:'complete',evidence:'Saved note read back exactly.'})` },
+          };
         } else {
           yield { type: 'text-delta', id: 'final', text: 'Verified and saved.' };
         }
@@ -457,13 +462,21 @@ describe('durable goal execution', () => {
         expect((await coordinator.get(conversationId))?.status).toBe('completed');
         expect(storage.state.messages.some(message => message.content === 'Verified and saved.')).toBe(true);
       }, { timeout: 5000 });
-      expect(requests[0].tools).toEqual(expect.arrayContaining([
-        expect.objectContaining({ name: 'goal', inputSchema: expect.objectContaining({ required: ['action'] }) }),
-      ]));
-      expect(requests[0].messages).toContainEqual({ role: 'system', content: GOAL_SYSTEM_PROMPT });
+      expect(requests[0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+      expect(requests[0].messages).not.toContainEqual({ role: 'system', content: GOAL_SYSTEM_PROMPT });
+      expect(requests[0].messages.at(-1)).toEqual({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Save and verify the note.' },
+          { type: 'text', text: `\n\n${GOAL_SYSTEM_PROMPT}` },
+        ],
+      });
       expect((await coordinator.get(conversationId))?.evidence).toBe('Saved note read back exactly.');
       expect(storage.state.messages.flatMap(message => message.parts).filter(part => part.type === 'tool-result'))
-        .toEqual([expect.objectContaining({ toolName: 'goal', isError: false })]);
+        .toEqual([
+          expect.objectContaining({ toolName: 'goal', isError: false, parentCallId: 'complete-goal' }),
+          expect.objectContaining({ toolName: 'runToolScript', isError: false }),
+        ]);
       expect(definition.tools).toEqual([]);
       expect(storage.state.messages.filter(message => message.role === 'user')).toHaveLength(1);
       expect(storage.state.messages.find(message => message.role === 'user')?.content).toBe('Save and verify the note.');
@@ -472,6 +485,7 @@ describe('durable goal execution', () => {
         expect((await runtime.getRunStatus(manual.runId))?.state).toBe('completed');
       });
       expect(requests.at(-1)?.tools?.some(tool => tool.name === 'goal') ?? false).toBe(false);
+      expect(requests.at(-1)?.messages.slice(0, requests[0].messages.length)).toEqual(requests[0].messages);
       expect(requests.at(-1)?.messages.some(message => message.content === GOAL_SYSTEM_PROMPT)).toBe(false);
     } finally {
       coordinator.dispose();

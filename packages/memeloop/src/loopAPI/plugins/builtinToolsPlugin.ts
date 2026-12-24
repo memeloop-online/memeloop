@@ -42,7 +42,7 @@ import { getRemoteAgentToolId, remoteAgentConfigSchema, remoteAgentImpl } from '
 import { getSpawnAgentToolId, spawnAgentConfigSchema, spawnAgentImpl } from '../../tools/builtins/spawnAgent.js';
 import { getTaskToolId, taskToolConfigSchema, taskToolImpl } from '../../tools/builtins/task.js';
 import type { BuiltinToolContext, BuiltinToolImpl } from '../../tools/builtins/types.js';
-import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
+import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 
 // ─── Plugin id constants ───────────────────────────────────────────
 
@@ -257,6 +257,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_MCP_CLIENT,
+    scriptCallable: true,
     toolId: getMcpClientToolId(),
     schema: mcpClientConfigSchema,
     metadata: {
@@ -267,6 +268,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_MCP_FORWARD,
+    scriptCallable: true,
     toolId: getMcpForwardToolId(),
     schema: mcpForwardConfigSchema,
     metadata: {
@@ -308,6 +310,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_ASK_QUESTION,
+    scriptCallable: true,
     toolId: ASK_QUESTION_TOOL_ID,
     schema: askQuestionConfigSchema,
     metadata: {
@@ -320,12 +323,13 @@ const builtinToolPlugins: LoopPlugin[] = [
     id: PLUGIN_TOOL_SCRIPT,
     toolId: RUN_TOOL_SCRIPT_ID,
     schema: runToolScriptSchema,
-    metadata: { displayName: 'Run tool script', description: 'Run JavaScript using the active application tools, returning one concise result.' },
+    metadata: { displayName: 'Run tool script', description: RUN_TOOL_SCRIPT_DESCRIPTION },
     implementation: async () => ({ error: 'runToolScript requires an active agent tool-loop turn' }),
     effect: 'execute',
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_GOAL,
+    scriptCallable: true,
     toolId: GOAL_TOOL_ID,
     effect: 'update',
     schema: goalConfigSchema,
@@ -337,6 +341,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_ASK_USER_QUESTION,
+    scriptCallable: true,
     toolId: ASK_USER_QUESTION_TOOL_ID,
     schema: askUserQuestionConfigSchema,
     metadata: {

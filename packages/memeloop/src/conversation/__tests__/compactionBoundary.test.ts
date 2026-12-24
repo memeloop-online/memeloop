@@ -10,6 +10,7 @@ function originHistory(originNodeId: string, count: number, fromSequence = 1): C
     const originSequence = fromSequence + offset;
     const role = offset % 2 === 0 ? 'user' as const : 'assistant' as const;
     const messageId = `${originNodeId}-m-${originSequence}`;
+    const content = `${role} ${originSequence}`;
     if (role === 'user') turnId = messageId;
     messages.push({
       messageId,
@@ -20,7 +21,8 @@ function originHistory(originNodeId: string, count: number, fromSequence = 1): C
       timestamp: originSequence,
       lamportClock: originSequence,
       role,
-      content: `${role} ${originSequence}`,
+      content,
+      parts: [{ type: 'text', text: content }],
     });
   }
   return messages;
@@ -33,6 +35,7 @@ function summary(
 ): ChatMessage {
   const boundary = createContextCompactionBoundary(dropped);
   if (!boundary) throw new Error('test summary requires coverage');
+  const content = `summary ${messageId}`;
   return {
     messageId,
     turnId: messageId,
@@ -42,7 +45,8 @@ function summary(
     timestamp: 10_000 + originSequence,
     lamportClock: 10_000 + originSequence,
     role: 'assistant',
-    content: `summary ${messageId}`,
+    content,
+    parts: [{ type: 'text', text: content }],
     metadata: { contextCompaction: boundary },
   };
 }

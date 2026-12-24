@@ -12,6 +12,9 @@ export type ScriptWorkerFactory = (
 ) => ScriptWorker;
 
 export type ScriptMessage =
+  | { type: 'list'; id: number }
+  | { type: 'search'; id: number; query: string }
+  | { type: 'describe'; id: number; name: string }
   | { type: 'call'; id: number; name: string; args: Record<string, unknown> }
   | { type: 'result'; value: unknown }
   | { type: 'error'; message: string };
@@ -33,26 +36,29 @@ export function scriptProgram(source: string) {
   return `"use strict";
 const pending = new Map();
 let sequence = 0;
+function request(message) {
+  const id = ++sequence;
+  return new Promise((resolve, reject) => {
+    postMessage({...message, id});
+    pending.set(id, {resolve, reject});
+  });
+}
 globalThis.onmessage = async ({data}) => {
   if (data.type === 'reply') {
-    const request = pending.get(data.id);
+    const operation = pending.get(data.id);
+    if (!operation) return;
     pending.delete(data.id);
-    if (data.error !== undefined) request.reject(new Error(data.error));
-    else request.resolve(data.value);
+    if (data.error !== undefined) operation.reject(new Error(data.error));
+    else operation.resolve(data.value);
     return;
   }
   try {
     const run = await (async () => { ${moduleBody(source)}\n })();
     const tools = {
-      list: () => data.catalog,
-      call(name, args = {}) {
-        const id = ++sequence;
-        const promise = new Promise((resolve, reject) => {
-          postMessage({type: 'call', id, name, args});
-          pending.set(id, {resolve, reject});
-        });
-        return promise;
-      }
+      list: () => request({type: 'list'}),
+      search: query => request({type: 'search', query}),
+      describe: name => request({type: 'describe', name}),
+      call: (name, args = {}) => request({type: 'call', name, args})
     };
     const value = await run({input: data.input, tools});
     postMessage({type: 'result', value});
@@ -62,8 +68,18 @@ globalThis.onmessage = async ({data}) => {
 };`;
 }
 
+function hasWebWorker(): boolean {
+  return typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+}
+
+/** Compiling or previewing a request must never start a worker. */
+export function hasScriptWorker(factory?: ScriptWorkerFactory): boolean {
+  return typeof factory === 'function' || hasWebWorker() ||
+    (typeof process !== 'undefined' && Boolean(process.getBuiltinModule?.('worker_threads')));
+}
+
 export const createScriptWorker: ScriptWorkerFactory = (program, receive, fail) => {
-  if (typeof Worker !== 'undefined') {
+  if (hasWebWorker()) {
     const url = URL.createObjectURL(new Blob([program], { type: 'text/javascript' }));
     try {
       const worker = new Worker(url);

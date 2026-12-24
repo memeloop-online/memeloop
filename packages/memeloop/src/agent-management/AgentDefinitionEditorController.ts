@@ -97,7 +97,7 @@ export class AgentDefinitionEditorController {
       }
 
       let promptSchema: Record<string, unknown> | null = null;
-      const loopId = definition.loopId ?? definition.agentFrameworkID;
+      const loopId = definition.loopId;
       if (loopId) {
         try {
           promptSchema = await this.options.agentInstanceClient.getFrameworkConfigSchema(

@@ -65,7 +65,9 @@ export class RuntimeToolRegistry implements IToolRegistry {
   }
 
   getToolCallNames(id: string): readonly string[] {
-    return this.tools.has(id) ? [] : this.host.getToolCallNames?.(id) ?? [];
+    // The local implementation owns the canonical id, but a desktop adapter
+    // may also publish aliases (e.g. spawn-agent). Group toggles cover both.
+    return this.host.getToolCallNames?.(id) ?? [];
   }
 
   canCallFromScript(id: string, parameters?: Record<string, unknown>): boolean {

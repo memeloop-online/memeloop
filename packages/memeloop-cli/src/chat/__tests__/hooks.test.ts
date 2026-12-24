@@ -1,7 +1,10 @@
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
+import { TerminalSessionManager } from '../../terminal/index.js';
 import { createTUIDispatcher } from '../../tui/TUIApp.js';
 import { registerAgentRunnerHandler } from '../handlers/agentRunner.js';
+import { chatRuntimeOptions } from '../handlers/runtimeInit.js';
 import { createChatHooks } from '../hooks.js';
 import type { ChatHookContext } from '../types.js';
 
@@ -18,6 +21,21 @@ function chatContext(): ChatHookContext {
 }
 
 describe('chat hooks', () => {
+  it.each([false, true])('passes the configured tools, wiki and terminal to local chat (print=%s)', print => {
+    const context = chatContext();
+    const config = { tools: { blocklist: ['bash'] }, wikiPath: 'fixture-wikis', wikiAgentDefinitionWikiIds: ['work'] };
+    context.options = { print, config };
+    expect(chatRuntimeOptions(context)).toMatchObject({
+      localNodeId: print ? 'memeloop-cli-print' : 'memeloop-cli',
+      config,
+      terminalManager: expect.any(TerminalSessionManager),
+      wikiBasePath: path.resolve('fixture-wikis'),
+      wikiAgentDefinitionWikiIds: ['work'],
+    });
+    context.options = { print, config: {} };
+    expect(chatRuntimeOptions(context).wikiBasePath).toBeUndefined();
+  });
+
   it('propagates a permission failure forwarded by the default agent step callback', async () => {
     const hooks = createChatHooks();
     registerAgentRunnerHandler(hooks);

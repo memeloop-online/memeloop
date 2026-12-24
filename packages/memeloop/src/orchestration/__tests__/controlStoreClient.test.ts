@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ControlStoreActor } from '../controlStore.js';
+import type { ControlStore, ControlStoreActor } from '../controlStore.js';
 import { createControlStoreOrchestrationClient } from '../controlStoreClient.js';
 import { QuorumControlStore } from '../stores/quorumControlStore.js';
 
@@ -193,9 +193,9 @@ describe('createControlStoreOrchestrationClient', () => {
   });
 
   it('cancels an in-flight ControlStore apply without publishing a late result', async () => {
-    const store = new QuorumControlStore({ memberId: 'n1', voters: ['n1'] });
+    const store: ControlStore = new QuorumControlStore({ memberId: 'n1', voters: ['n1'] });
     const get = vi.spyOn(store, 'get').mockImplementation(async (_reference, options) => {
-      return await new Promise((resolve) => {
+      return await new Promise<null>((resolve) => {
         options?.signal?.addEventListener('abort', () => {
           resolve(null);
         }, { once: true });

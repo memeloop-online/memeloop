@@ -249,13 +249,12 @@ function assertPromptFlatModelMessage(value: unknown): void {
 
 function assertPromptNode(value: unknown, depth: number): void {
   if (depth > 64) throw new Error();
-  assertRecordKeys(value, ['id', 'text', 'caption', 'role', 'enabled', 'children', 'source', 'dynamicPosition']);
+  assertRecordKeys(value, ['id', 'text', 'caption', 'role', 'enabled', 'children', 'source']);
   assertBoundedText(value.id, 512);
   if (value.text !== undefined) assertBoundedText(value.text, 1_000_000, true, true);
   if (value.caption !== undefined) assertBoundedText(value.caption, 16_384, true);
   if (value.role !== undefined && !['system', 'user', 'assistant', 'tool'].includes(value.role as string)) throw new Error();
   if (value.enabled !== undefined && typeof value.enabled !== 'boolean') throw new Error();
-  if (value.dynamicPosition !== undefined && value.dynamicPosition !== 'deferToEnd') throw new Error();
   if (value.children !== undefined) {
     if (!Array.isArray(value.children)) throw new Error();
     for (const child of value.children) assertPromptNode(child, depth + 1);

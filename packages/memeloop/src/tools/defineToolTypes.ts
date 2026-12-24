@@ -5,7 +5,7 @@ import type { PortableLlmJsonValue } from '../llm/request.js';
 import type { findPromptById } from '../promptUtilities/promptConcat.js';
 import type { ToolCallingMatch } from '../promptUtilities/responsePatternUtility.js';
 import type { IPrompt } from '../promptUtilities/types.js';
-import type { AIResponseContext, DefineToolAgentFrameworkContext, PostProcessContext, PromptConcatHookContext, PromptConcatHooks, PromptConcatTool } from './types.js';
+import type { AIResponseContext, DefineToolAgentFrameworkContext, PromptConcatHookContext, PromptConcatHooks, PromptConcatTool } from './types.js';
 
 /**
  * Structural parser contract used at the public tool boundary.
@@ -100,14 +100,8 @@ export interface ResponseHandlerContext<
   requestId?: string;
 }
 
-export interface PostProcessHandlerContext<TConfigSchema extends ToolSchema> extends
-  Omit<
-    ToolHandlerContext<TConfigSchema>,
-    never
-  >
-{
+export interface PostProcessHandlerContext<TConfigSchema extends ToolSchema> extends ToolHandlerContext<TConfigSchema> {
   llmResponse: string;
-  responses: PostProcessContext['responses'];
 }
 
 export interface InjectToolListOptions {

@@ -110,28 +110,20 @@ export class ToolRegistry implements IToolRegistry {
   }
 
   getTool(id: string): unknown {
-    if (this.permission) {
-      if (this.permission.blocklist?.includes(id)) return undefined;
-      if (
-        this.permission.allowlist &&
-        this.permission.allowlist.length > 0 &&
-        !this.permission.allowlist.includes(id)
-      ) {
-        return undefined;
-      }
-    }
-    return this.tools.get(id);
+    return this.permits(id) ? this.tools.get(id) : undefined;
   }
 
   listTools(): string[] {
-    const list = Array.from(this.tools.keys());
-    if (!this.permission) return list;
-    const blocklist = this.permission.blocklist ?? [];
-    const allowlist = this.permission.allowlist ?? [];
-    return list.filter(
-      (id) =>
-        !blocklist.includes(id) &&
-        (allowlist.length === 0 || allowlist.includes(id)),
-    );
+    return [...this.tools.keys()].filter(id => this.permits(id));
+  }
+
+  /** Include special loop executors (e.g. runToolScript) that can dispatch without getTool(). */
+  deniedToolIds(): string[] {
+    return this.permission ? [...this.tools.keys()].filter(id => !this.permits(id)) : [];
+  }
+
+  private permits(id: string): boolean {
+    const { allowlist, blocklist } = this.permission ?? {};
+    return !blocklist?.includes(id) && (!allowlist?.length || allowlist.includes(id));
   }
 }

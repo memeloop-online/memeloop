@@ -1296,9 +1296,15 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       const effective = delta?.agentFrameworkConfig
         ? { ...definition, agentFrameworkConfig: { ...definition.agentFrameworkConfig, ...delta.agentFrameworkConfig } }
         : definition;
+      const prompts = resolveAgentPrompts(effective, resolution?.conversationId ? projectMemory : undefined);
+      const denied = toolRegistry instanceof ToolRegistry ? toolRegistry.deniedToolIds() : [];
+      if (denied.length) {
+        const framework = prompts.agentFrameworkConfig ?? { prompts: [], plugins: [] };
+        prompts.agentFrameworkConfig = { ...framework, disabledTools: [...new Set([...framework.disabledTools ?? [], ...denied])] };
+      }
       return {
         ...definition,
-        ...resolveAgentPrompts(effective, resolution?.conversationId ? projectMemory : undefined),
+        ...prompts,
         ...(modelConfig ? { modelConfig } : {}),
       };
     },
@@ -1378,6 +1384,43 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   let disposeNodeEnvironmentTools: () => void;
   try {
     disposeNodeEnvironmentTools = registerNodeEnvironmentTools(toolRegistry, {
+      scriptAccess: workerTrustClass === 'trusted' ? undefined : 'disabled',
+      async invoke(invocation, execute) {
+        invocation?.signal?.throwIfAborted();
+        // Standalone chat/print and local SDK calls do not create a durable run.
+        // The ordinary daemon always supplies the pairing port and a run identity.
+        if (!invocation?.runId) {
+          if (options.pairedConversationTools) throw new Error('Environment tool requires an active run');
+          return execute(invocation);
+        }
+        const { runId, conversationId } = invocation;
+        // Managed operations have a separate controller signal. Subscribe before
+        // reading the run so cancellation cannot slip between lookup and launch.
+        const lifetime = new AbortController();
+        const signal = invocation.signal ? AbortSignal.any([invocation.signal, lifetime.signal]) : lifetime.signal;
+        const unsubscribe = runtime.subscribeToUpdates(conversationId, update => {
+          if (update.type === 'cancelled' && (!update.runId || update.runId === runId)) lifetime.abort();
+        });
+        try {
+          const run = await runStateStore.get(runId);
+          signal.throwIfAborted();
+          if (
+            !run || run.runId !== runId || run.conversationId !== conversationId ||
+            run.state !== 'running' || run.cancelRequestedAt !== undefined || run.finishedAt !== undefined || !run.requestPeerId
+          ) throw new Error('Environment tool requires an active run');
+          // Transport grants are not local pairing. Recheck after managed approval.
+          if (run.requestPeerId !== syncNodeId) {
+            const peer = options.pairedConversationTools?.getTrustedDevice(run.requestPeerId);
+            if (
+              workerTrustClass !== 'trusted' || peer?.trustMode !== 'local-pairing' ||
+              peer.peerId !== run.requestPeerId || peer.revokedAt !== undefined || peer.locallyUnpaired
+            ) throw new Error('Environment tool requires a trusted paired requester');
+          }
+          return await execute({ ...invocation, signal });
+        } finally {
+          unsubscribe();
+        }
+      },
       terminalManager: options.terminalManager,
       fileBaseDir: fileBaseResolved,
       wikiManager,

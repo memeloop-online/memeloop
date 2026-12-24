@@ -17,7 +17,9 @@ import { AgentProfileRegistry } from './agent/agentProfileRegistry.js';
 import { type AgentModelConfig, resolveAgentModelConfig } from './agent/types.js';
 import { prepareAgentExecutionModelRequest, type PreparedAgentExecutionModelRequest } from './loopAPI/agent-tool-loop/executionModelContext.js';
 import { appendLocalMessageEvent, requireLocalNodeId } from './loopAPI/agent-tool-loop/localMessageEvent.js';
+import { conversationToolGroups } from './loopAPI/agent-tool-loop/modelMessages.js';
 import { AgentRunInterrupted } from './loopAPI/agent-tool-loop/toolCallRunner.js';
+import { compactBeforeEdit } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 import { HookRegistry } from './loopAPI/hooks/registry.js';
 import { registerBuiltinLoops } from './loopAPI/plugins/builtinLoopsPlugin.js';
 import { registerBuiltinToolPlugins } from './loopAPI/plugins/builtinToolsPlugin.js';
@@ -34,7 +36,6 @@ import { createScriptMessagePersistence } from './loopAPI/scriptMessagePersisten
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep, LoopProfile, LoopScriptCheckpoint, WorkflowSettings } from './loopAPI/types.js';
 import { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
 import type { ControlLeaseIdentity } from './orchestration/controlStore.js';
-import { registerBuiltinPromptPlugins } from './promptUtilities/builtinPromptPlugins.js';
 import { agentRunErrorFromUnknown, AgentRunFailure, AgentRunRequestConflictError, MemoryAgentRunStateStore } from './runState.js';
 import type { AgentRunError, AgentRunExecutionLease, AgentRunRecord, AgentRunState, AgentRunStateStore } from './runState.js';
 import { safeErrorMessageFromUnknown } from './safeError.js';
@@ -178,6 +179,9 @@ export class MemeLoopRuntimeShutdownError extends Error {
 export interface MemeLoopRuntime {
   /** Compile with this runtime's installed tools and workflow, without sending or starting a turn. */
   preparePromptPreview(options: { conversationId: string; signal: AbortSignal; inputText?: string }): Promise<PreparedAgentExecutionModelRequest>;
+  getConversationToolGroups(conversationId: string): Promise<string[]>;
+  /** Serialize an idle handoff and the host configuration write against new sends. */
+  compactBeforeEdit(options: { conversationId: string; definitionId: string; apply: () => Promise<void> }): Promise<void>;
   createAgent(options: CreateAgentOptions): Promise<{ conversationId: string }>;
   sendMessage(options: SendMessageOptions): Promise<MemeLoopRunHandle>;
   /** Continue the latest persisted turn without appending a synthetic user message. */
@@ -420,6 +424,7 @@ export function createMemeLoopRuntime(
   let shuttingDown = false;
   let disposePromise: Promise<void> | undefined;
   let activeOperations = 0;
+  const pendingEdits = new Map<string, AbortController>();
   const operationDrainWaiters = new Set<() => void>();
   const configuredRunStateStore = options.runStateStore ?? context.runStateStore ??
     (options.allowEphemeralRunState ? new MemoryAgentRunStateStore() : undefined);
@@ -493,7 +498,6 @@ export function createMemeLoopRuntime(
   context.runChildAgent ??= runChildAgent;
   registerBuiltinLoops(localLoopRegistry);
   registerBuiltinToolPlugins(localLoopRegistry);
-  registerBuiltinPromptPlugins(context.promptPlugins);
   const runtimePluginTarget: { [key: string]: unknown } = {
     ...context,
     toolRegistry: runtimeTools,
@@ -2110,6 +2114,28 @@ export function createMemeLoopRuntime(
     preparePromptPreview({ conversationId, signal, inputText }) {
       return withActiveOperation(() => prepareAgentExecutionModelRequest(context, { conversationId, signal, inputText, stream: true }));
     },
+    getConversationToolGroups(conversationId) {
+      return withActiveOperation(() => conversationToolGroups(context, conversationId));
+    },
+    compactBeforeEdit({ conversationId, definitionId, apply }) {
+      return withActiveOperation(() =>
+        conversationRunQueues.admit(conversationId, async () => {
+          await recovery;
+          if (shuttingDown || (await runStateStore.listActive()).some(run => run.conversationId === conversationId)) {
+            throw new Error('Conversation is busy');
+          }
+          const controller = new AbortController();
+          pendingEdits.set(conversationId, controller);
+          try {
+            await compactBeforeEdit(context, { conversationId, definitionId, signal: controller.signal });
+            controller.signal.throwIfAborted();
+            await apply();
+          } finally {
+            pendingEdits.delete(conversationId);
+          }
+        })
+      );
+    },
     createAgent(options) {
       return withActiveOperation(() => createAgentImpl(options));
     },
@@ -2143,6 +2169,7 @@ export function createMemeLoopRuntime(
     },
     cancelAgent(conversationId) {
       return withActiveOperation(async () => {
+        pendingEdits.get(conversationId)?.abort();
         await recovery;
         const active = await runStateStore.listActive();
         const matching = active.filter(run =>
@@ -2176,6 +2203,7 @@ export function createMemeLoopRuntime(
     dispose() {
       if (disposePromise) return disposePromise;
       shuttingDown = true;
+      for (const controller of pendingEdits.values()) controller.abort();
       disposePromise = (async () => {
         const deadline = Date.now() + disposeTimeoutMs;
         let shutdownFailure: MemeLoopRuntimeShutdownError | undefined;

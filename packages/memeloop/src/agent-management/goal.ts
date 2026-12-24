@@ -28,6 +28,8 @@ export interface AgentGoal {
     requestId: string;
     turnId: string;
     message: string;
+    /** Workflow instructions frozen with the round, not a mutable system prefix. */
+    instructions?: string;
     runId?: string;
   };
   nextWakeAt?: string;

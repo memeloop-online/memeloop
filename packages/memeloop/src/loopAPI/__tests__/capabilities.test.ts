@@ -25,7 +25,16 @@ function context(): AgentFrameworkContext {
   };
 }
 function definition(source: string, loopId = 'agent-tool-loop'): AgentDefinition {
-  return { id: 'custom', name: 'Custom', description: 'A workflow', loopId, scriptReference: { kind: 'source', source } };
+  return {
+    id: 'custom',
+    name: 'Custom',
+    description: 'A workflow',
+    systemPrompt: '',
+    tools: [],
+    version: '1',
+    loopId,
+    scriptReference: { kind: 'source', source },
+  };
 }
 
 describe('selected MJS workflow capabilities', () => {
@@ -57,7 +66,7 @@ describe('selected MJS workflow capabilities', () => {
     const resolve = vi.fn(async () => selected);
     ctx.resolveAgentDefinition = resolve;
     const options = { definitionId: 'custom', conversationId: 'chat' };
-    await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toMatchObject({ goal: true, composerActions: [{ handler: 'goal' }] });
+    await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({ goal: true });
     expect(resolve).toHaveBeenCalledWith('custom', { conversationId: 'chat' });
     selected = definition('export default () => "ordinary";', loopId);
     await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({});
@@ -83,10 +92,18 @@ describe('selected MJS workflow capabilities', () => {
     expect(custom.recovery('wiki/name/rev')).toContain('wiki/name/rev');
   });
 
-  it('preserves only inbox for a legacy tool loop without an explicit script', async () => {
+  it('uses the statically bundled MJS capabilities when no script is selected', async () => {
     const ctx = context();
-    ctx.resolveAgentDefinition = async () => ({ id: 'custom', name: 'Plain', description: 'Plain', loopId: 'agent-tool-loop' });
-    await expect(resolveAgentLoopCapabilities(ctx, { definitionId: 'custom' })).resolves.toEqual({ inbox: true });
+    ctx.resolveAgentDefinition = async () => ({
+      id: 'custom',
+      name: 'Plain',
+      description: 'Plain',
+      systemPrompt: '',
+      tools: [],
+      version: '1',
+      loopId: 'agent-tool-loop',
+    });
+    await expect(resolveAgentLoopCapabilities(ctx, { definitionId: 'custom' })).resolves.toMatchObject({ inbox: true, goal: true, toolDisclosure: 'script' });
   });
 
   it('uses the same specifier declarations at lookup and execution without creating checkpoint metadata', async () => {

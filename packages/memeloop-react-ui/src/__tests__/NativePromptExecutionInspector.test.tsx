@@ -4,6 +4,7 @@ import type { PromptPreviewAuditDetailChunk, PromptPreviewPreparedExecution } fr
 import React, { useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { NativePromptExecutionInspector, type NativePromptExecutionInspectorHandle } from '../native/PromptExecutionInspector.js';
+import { comparisonSnapshot } from './fixtures/promptComparison.js';
 
 const native = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, os: 'android', remove: vi.fn() }));
 vi.mock('react-native', () => ({
@@ -68,6 +69,51 @@ const chunk: PromptPreviewAuditDetailChunk = {
 };
 
 describe('native prompt inspection navigation', () => {
+  it('orders tools before messages even when comparing from the historical view', async () => {
+    const tools = [{ name: 'read', inputSchema: {} }, { name: 'search', inputSchema: {} }];
+    const previous = comparisonSnapshot('last', { tools, messages: [{ role: 'user', content: 'before' }] });
+    const next = comparisonSnapshot('next', { tools: tools.slice(0, 1), messages: [{ role: 'user', content: 'after' }] });
+    const loadOther = vi.fn(async () => next);
+    render(<NativePromptExecutionInspector {...previous} comparison={{ current: 'last-request', loadOther }} />);
+    expect(loadOther).not.toHaveBeenCalled();
+    expect(previous.controller.getAuditDetail).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Compare last actual request with next preview' }));
+    const summary = await screen.findByText(/First change: tool definition #2 \(removed\)/);
+    expect(summary).toHaveTextContent('search');
+    expect(summary).not.toHaveTextContent('Next preview:');
+    expect(summary).toHaveTextContent(/Common prefix: 1 tool definition.*0 message/);
+    expect(summary).toHaveTextContent('does not indicate a provider cache hit');
+    expect(next.release).toHaveBeenCalledOnce();
+    expect(previous.release).not.toHaveBeenCalled();
+    expect(previous.controller.getAuditPage).not.toHaveBeenCalled();
+    expect(next.controller.getAuditPage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
+    expect(summary).toBeVisible();
+    expect(loadOther).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a pending comparison and releases a late snapshot without reading it', async () => {
+    const other = comparisonSnapshot('last', { messages: [] });
+    let resolve!: (snapshot: typeof other) => void;
+    const loadOther = vi.fn((_signal: AbortSignal) =>
+      new Promise<typeof other>(done => {
+        resolve = done;
+      })
+    );
+    const controller = { getAuditPage: vi.fn(), getAuditDetail: vi.fn() };
+    render(<NativePromptExecutionInspector audit={audit} controller={controller} locale='zh' comparison={{ current: 'next', loadOther }} />);
+    fireEvent.click(screen.getByTestId('prompt-preview-compare'));
+    fireEvent.click(screen.getByRole('button', { name: '取消比较' }));
+    expect(loadOther.mock.calls[0][0].aborted).toBe(true);
+    await act(async () => {
+      resolve(other);
+    });
+    expect(other.release).toHaveBeenCalledOnce();
+    expect(other.controller.getAuditDetail).not.toHaveBeenCalled();
+    expect(controller.getAuditDetail).not.toHaveBeenCalled();
+    expect(screen.queryByText(/正在比较|比较失败/)).not.toBeInTheDocument();
+  });
+
   it('keeps read-only siblings visible when collapsing another inline source', () => {
     const first = {
       ...audit.initialPage.items[0],

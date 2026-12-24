@@ -6,7 +6,6 @@ import { assertAgentModelConfig } from '../agent/types.js';
 import { domainSeparatedCanonicalJsonBytes } from '../encoding/canonicalJson.js';
 import { getBuiltinLoopProfile } from '../loopProfiles/loadBuiltins.js';
 import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
-import { registerBuiltinPromptPlugins } from '../promptUtilities/builtinPromptPlugins.js';
 import { portableSha256Hex } from '../storage/atomicAgentRetry.js';
 import { ToolApprovalBroker } from '../tools/approval.js';
 import { QuestionWaitBroker } from '../tools/builtins/questionWaitRegistry.js';
@@ -113,12 +112,7 @@ function normalizeResolvedLoopProfile(value: unknown): LoopProfile {
   if (loopId !== undefined && (typeof loopId !== 'string' || loopId.trim().length === 0)) {
     throw new Error(`Invalid loopId in resolved loop profile ${String(definition.id)}`);
   }
-  const plugins = normalizeLoopProfilePlugins(definition.plugins, String(definition.id), 'plugins');
-  const hookPlugins = normalizeLoopProfilePlugins(
-    definition.hookPlugins,
-    String(definition.id),
-    'hookPlugins',
-  );
+  const plugins = normalizeLoopProfilePlugins(definition.plugins, String(definition.id));
   const scriptReference = normalizeLoopScriptReference(
     definition.scriptReference,
     String(definition.id),
@@ -158,7 +152,6 @@ function normalizeResolvedLoopProfile(value: unknown): LoopProfile {
     ...(typeof definition.version === 'string' ? { version: definition.version } : {}),
     ...(typeof loopId === 'string' ? { loopId } : {}),
     ...(plugins ? { plugins } : {}),
-    ...(hookPlugins ? { hookPlugins } : {}),
     ...(metadata ? { metadata } : {}),
   };
 }
@@ -194,28 +187,27 @@ function normalizeLoopScriptReference(
 function normalizeLoopProfilePlugins(
   value: unknown,
   definitionId: string,
-  field: 'plugins' | 'hookPlugins',
 ): LoopProfile['plugins'] | undefined {
   if (value === undefined) return undefined;
-  if (!Array.isArray(value)) throw new Error(`Invalid ${field} in agent definition ${definitionId}`);
+  if (!Array.isArray(value)) throw new Error(`Invalid plugins in agent definition ${definitionId}`);
   return value.map((entry) => {
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new Error(`Invalid ${field} entry in agent definition ${definitionId}`);
+      throw new Error(`Invalid plugins entry in agent definition ${definitionId}`);
     }
     const item = Object.fromEntries(
       Object.entries(entry as Record<string, unknown>),
     ) as Record<string, unknown>;
     if (typeof item.id !== 'string' || item.id.trim().length === 0) {
-      throw new Error(`Invalid ${field} id in agent definition ${definitionId}`);
+      throw new Error(`Invalid plugins id in agent definition ${definitionId}`);
     }
     if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
-      throw new Error(`Invalid ${field} enabled flag in agent definition ${definitionId}`);
+      throw new Error(`Invalid plugins enabled flag in agent definition ${definitionId}`);
     }
     if (
       item.config !== undefined &&
       (item.config === null || typeof item.config !== 'object' || Array.isArray(item.config))
     ) {
-      throw new Error(`Invalid ${field} config in agent definition ${definitionId}`);
+      throw new Error(`Invalid plugins config in agent definition ${definitionId}`);
     }
     return {
       id: item.id,
@@ -290,7 +282,7 @@ export function installRuntimePlugins(
 
 /**
  * Create a loop runner for an already-resolved profile. Registers builtin
- * loops/tools/prompts and threads the host script policy through, exactly
+ * loops/tools and threads the host script policy through, exactly
  * like the definition-based path.
  */
 export async function createAgentProfileRunner(
@@ -314,8 +306,6 @@ export async function createAgentProfileRunner(
   registerBuiltinLoops(loopRegistry);
   registerBuiltinToolPlugins(loopRegistry);
   if (preparedRuntime) {
-    const promptPlugins = context.promptPlugins ?? context.tools.getPromptPlugins?.();
-    if (promptPlugins) registerBuiltinPromptPlugins(promptPlugins);
     return loopRegistry.createRunnerForProfile(profile, {
       ...context,
       runtime,
@@ -334,7 +324,6 @@ export async function createAgentProfileRunner(
     const promptPlugins = new Map(
       context.promptPlugins ?? context.tools.getPromptPlugins?.() ?? [],
     );
-    registerBuiltinPromptPlugins(promptPlugins);
     const tools = new RuntimeToolRegistry(context.tools, promptPlugins, toolSchemas);
     const runtimeId = context.runtimeId ??
       `${context.localNodeId ?? 'standalone'}:runner:${globalThis.crypto.randomUUID()}`;
@@ -505,15 +494,13 @@ export async function resolveAgentLoopCapabilities(
   options: CreateAgentLoopRunnerOptions,
   resolvedProfile?: LoopProfile,
 ): Promise<LoopScriptCapabilities> {
-  const profile = resolvedProfile ?? await resolveLoopProfile(context, options.definitionId, options.conversationId === undefined ? undefined : { conversationId: options.conversationId });
+  const profile = resolvedProfile ??
+    await resolveLoopProfile(context, options.definitionId, options.conversationId === undefined ? undefined : { conversationId: options.conversationId });
   if (!profile) return {};
   const registry = context.loopRegistry ?? new LoopRegistryImpl();
   registerBuiltinLoops(registry);
   const loop = registry.getLoop(profile.loopId ?? 'agent-tool-loop');
-  const capabilities = await loop?.resolveCapabilities?.({ profile, scriptPolicy: context.loopScriptPolicy }) ?? {};
-  return capabilities.goal && capabilities.composerActions === undefined
-    ? { ...capabilities, composerActions: [{ id: 'goal', kind: 'text', label: 'Goal', handler: 'goal' }] }
-    : capabilities;
+  return await loop?.resolveCapabilities?.({ profile, scriptPolicy: context.loopScriptPolicy }) ?? {};
 }
 
 export async function createAgentLoopRunner(

@@ -5,9 +5,85 @@ import {
   type PromptPreviewAuditDetailTarget,
 } from 'memeloop';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { PromptExecutionInspectorProps } from './promptInspection.js';
+import { type PromptExecutionInspectorProps, promptInspectorLabels } from './promptInspection.js';
+import { comparePromptRequests, type PromptRequestComparison } from './promptRequestComparison.js';
 
-export function usePromptExecutionInspection({ audit, controller }: PromptExecutionInspectorProps) {
+function useRequestComparison({ audit, controller, comparison }: PromptExecutionInspectorProps, labels: ReturnType<typeof promptInspectorLabels>) {
+  const [result, setResult] = useState<'pending' | 'error' | 'unavailable' | PromptRequestComparison>();
+  const active = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    setResult(undefined);
+    return () => {
+      active.current?.abort();
+      active.current = undefined;
+    };
+  }, [audit, comparison?.current]);
+
+  if (!comparison) return undefined;
+  const toggle = async () => {
+    if (active.current) {
+      active.current.abort();
+      active.current = undefined;
+      setResult(undefined);
+      return;
+    }
+    const operation = new AbortController();
+    const { signal } = operation;
+    active.current = operation;
+    setResult('pending');
+    try {
+      const other = await comparison.loadOther(signal);
+      if (!other) {
+        if (!signal.aborted) setResult('unavailable');
+        return;
+      }
+      // A remote read may settle long after cancellation. Don't keep the
+      // temporary session alive while waiting for its reply.
+      const release = () => {
+        other.release();
+      };
+      if (signal.aborted) {
+        release();
+        return;
+      }
+      signal.addEventListener('abort', release, { once: true });
+      try {
+        const current = { audit, controller };
+        const summary = comparison.current === 'next'
+          ? await comparePromptRequests(other, current, signal)
+          : await comparePromptRequests(current, other, signal);
+        if (!signal.aborted) setResult(summary);
+      } finally {
+        signal.removeEventListener('abort', release);
+        if (!signal.aborted) release();
+      }
+    } catch {
+      if (!signal.aborted) setResult('error');
+    } finally {
+      if (active.current === operation) active.current = undefined;
+    }
+  };
+
+  return {
+    toggle,
+    action: result === 'pending' ? labels.cancelComparison : labels.compare,
+    error: result === 'error',
+    text: typeof result === 'object'
+      ? labels.comparisonSummary(result)
+      : result === 'pending'
+      ? labels.comparing
+      : result === 'unavailable'
+      ? labels.unavailable
+      : result === 'error'
+      ? labels.comparisonError
+      : undefined,
+  };
+}
+
+export function usePromptExecutionInspection(props: PromptExecutionInspectorProps) {
+  const { audit, controller } = props;
+  const labels = promptInspectorLabels(props);
+  const comparison = useRequestComparison(props, labels);
   const [page, setPage] = useState(audit.initialPage);
   const [detail, setDetail] = useState<{
     target: PromptPreviewAuditDetailTarget;
@@ -91,5 +167,5 @@ export function usePromptExecutionInspection({ audit, controller }: PromptExecut
   const entries = page.items;
   const shown = page.sampled || !entries.length ? entries.length : `${entries[0].entryIndex + 1}–${entries.at(-1)!.entryIndex + 1}`;
   const pageLabel = page.hasMoreBefore || page.hasMoreAfter ? `${shown} / ${page.totalEntries}` : undefined;
-  return { page, pageLabel, detail, loading, error, loadPage, loadDetail, closeDetail };
+  return { labels, comparison, page, pageLabel, detail, loading, error, loadPage, loadDetail, closeDetail };
 }

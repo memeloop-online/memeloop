@@ -5,6 +5,8 @@
  * Based on: Claude Code BashTool + OpenCode bash tool
  */
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { z } from 'zod';
 
 export const BASH_TOOL_ID = 'bash' as const;
@@ -56,42 +58,75 @@ function truncateOutput(text: string, max: number): string {
   return text.slice(0, half) + '\n\n... [truncated] ...\n\n' + text.slice(-half);
 }
 
+function resolveBash(): string | undefined {
+  if (process.platform !== 'win32') return '/bin/bash';
+
+  // Git for Windows typically adds only Git\cmd to PATH. Run the actual
+  // MSYS shell, not the WSL launcher in System32 or a wrapper in Git\bin.
+  const candidates: string[] = [];
+  for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
+    const directory = entry.replace(/^"|"$/g, '');
+    if (!path.isAbsolute(directory)) continue;
+    const name = path.basename(directory).toLowerCase();
+    if ((name === 'cmd' || name === 'bin') && existsSync(path.join(directory, 'git.exe'))) {
+      candidates.push(path.resolve(directory, '../usr/bin/bash.exe'));
+    }
+    if (name === 'bin') candidates.push(path.join(directory, 'bash.exe'));
+  }
+  const installRoots = [
+    process.env.ProgramFiles,
+    process.env['ProgramFiles(x86)'],
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs'),
+  ];
+  for (const root of installRoots) {
+    if (root && path.isAbsolute(root)) candidates.push(path.join(root, 'Git', 'usr', 'bin', 'bash.exe'));
+  }
+  return candidates.find(candidate => existsSync(candidate));
+}
+
 async function execBash(
   command: string,
   timeout: number,
   cwd?: string,
   signal?: AbortSignal,
 ): Promise<{ stdout: string; stderr: string; exitCode: number; timedOut: boolean }> {
+  const executable = resolveBash();
+  if (!executable) {
+    return {
+      stdout: '',
+      stderr: 'Bash not found. Install Git for Windows or add a Bash bin directory to PATH.',
+      exitCode: 127,
+      timedOut: false,
+    };
+  }
   return new Promise((resolve) => {
-    let timedOut = false;
-
-    const proc = execFile(
-      '/bin/bash',
+    execFile(
+      executable,
       ['-c', command],
       {
         cwd: cwd ?? process.cwd(),
         signal,
         killSignal: 'SIGKILL',
-        timeout: 0, // we manage our own timeout
+        // Node also closes the output pipes on timeout, even if a utility
+        // launched by Bash inherited them.
+        timeout,
         maxBuffer: 10 * 1024 * 1024, // 10 MB
-        env: { ...process.env, TERM: 'dumb' },
+        env: {
+          ...process.env,
+          ...(process.platform === 'win32' ? { PATH: `${path.dirname(executable)};${process.env.PATH ?? ''}` } : {}),
+          TERM: 'dumb',
+        },
         windowsHide: true,
       },
       (error, stdout, stderr) => {
-        clearTimeout(timer);
         resolve({
           stdout: stdout ?? '',
-          stderr: stderr ?? '',
-          exitCode: error && 'code' in error ? (error.code as number) : (error ? 1 : 0),
-          timedOut,
+          stderr: stderr || (typeof error?.code === 'string' ? error.message : ''),
+          exitCode: typeof error?.code === 'number' ? error.code : (error ? 1 : 0),
+          timedOut: error?.killed === true && error.signal === 'SIGKILL',
         });
       },
     );
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      proc.kill('SIGKILL');
-    }, timeout);
   });
 }
 

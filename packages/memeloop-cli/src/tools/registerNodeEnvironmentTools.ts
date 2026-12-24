@@ -1,14 +1,17 @@
 import type { FullAgentStorage, IToolRegistry } from 'memeloop';
 
 import type { IWikiManager } from '../knowledge/wikiManager.js';
+import { ToolRegistry } from '../runtime/toolRegistry.js';
+import type { SQLiteAgentStorage } from '../storage/sqliteStorage.js';
 import type { ITerminalSessionManager } from '../terminal/index.js';
 import { registerDemoTools } from './demo.js';
 import { registerFileTools } from './fileSystem.js';
 import { registerGenericNodeTools } from './genericNodeTools.js';
-import { requireOwnedToolRegistry } from './ownedToolRegistry.js';
+import { type InvokeEnvironmentTool, requireOwnedToolRegistry } from './ownedToolRegistry.js';
 import { registerCoreNodeTools } from './registerCoreNodeTools.js';
 import { registerScreenshotTool } from './screenshot.js';
 import { registerTerminalTools } from './terminal.js';
+import { registerConversationIdentityTool } from './updateConversationIdentity.js';
 import { registerVscodeTools } from './vscodeCli.js';
 import { registerWikiTools } from './wikiTools.js';
 
@@ -19,6 +22,10 @@ import { registerWikiTools } from './wikiTools.js';
 export interface RegisterNodeEnvironmentToolsOptions {
   /** Stable, globally unique identity for every cross-device resource reference. */
   nodeId: string;
+  /** CLI registries opt in their own environment tools. Embedders keep their existing grants. */
+  scriptAccess?: 'trusted' | 'disabled' | 'host';
+  /** Bind dispatch to the current requester and run lifetime, including managed ToolOperations. */
+  invoke?: InvokeEnvironmentTool;
   /** When set, registers `terminal.*` tools. */
   terminalManager?: ITerminalSessionManager;
   /** Root for `file.*` tools; defaults to `process.cwd()`. */
@@ -32,8 +39,8 @@ export interface RegisterNodeEnvironmentToolsOptions {
    * @default true
    */
   includeVscodeCli?: boolean;
-  /** When set with `terminalManager`, terminal output is persisted under `terminal:<sessionId>`. */
-  storage?: FullAgentStorage;
+  /** Terminal persistence and, only when supported, atomic current-conversation naming. */
+  storage?: FullAgentStorage & Partial<Pick<SQLiteAgentStorage, 'updateConversationIdentityFromTool'>>;
   /** For `terminal.start` interactive mode (host UI / IM bridge). */
   terminalAskQuestion?: (question: string, signal?: AbortSignal) => Promise<string>;
 }
@@ -45,7 +52,11 @@ export function registerNodeEnvironmentTools(
   if (!options.nodeId.trim()) {
     throw new Error('registerNodeEnvironmentTools requires a stable nodeId');
   }
-  const ownedRegistry = requireOwnedToolRegistry(registry);
+  const ownedRegistry = requireOwnedToolRegistry(
+    registry,
+    options.scriptAccess ?? (registry instanceof ToolRegistry ? 'trusted' : 'host'),
+    options.invoke,
+  );
   const additionalCleanup: Array<() => void> = [];
   let cleaned = false;
   const disposeRegistrations = (): void => {
@@ -67,6 +78,9 @@ export function registerNodeEnvironmentTools(
     // Core Node tools (bash, file*, grep, glob, webSearch, lsp) — from memeloop builtins
     additionalCleanup.push(registerCoreNodeTools(ownedRegistry));
 
+    if (options.storage?.updateConversationIdentityFromTool) {
+      additionalCleanup.push(registerConversationIdentityTool(ownedRegistry, options.nodeId, options.storage.updateConversationIdentityFromTool.bind(options.storage)));
+    }
     if (options.terminalManager) {
       additionalCleanup.push(registerTerminalTools(ownedRegistry, options.terminalManager, {
         storage: options.storage,

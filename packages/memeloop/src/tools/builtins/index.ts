@@ -8,7 +8,6 @@ export {
   updateAvatarImpl,
 } from './imageTools.js';
 import { BUILTIN_TOOL_PLUGIN_IDS, registerBuiltinToolPlugins } from '../../loopAPI/plugins/builtinToolsPlugin.js';
-import { registerBuiltinPromptPlugins } from '../../promptUtilities/builtinPromptPlugins.js';
 import type { IToolRegistry } from '../../types.js';
 import type { BuiltinToolContext } from './types.js';
 
@@ -36,12 +35,6 @@ export function registerBuiltinTools(registry: IToolRegistry, context: BuiltinTo
   if (!context.loopRegistry) {
     throw new Error('registerBuiltinTools requires a runtime-scoped LoopRegistry');
   }
-  const promptDestination = context.promptPlugins ?? registry.getPromptPlugins?.();
-  if (!promptDestination) {
-    throw new Error('registerBuiltinTools requires a runtime-scoped prompt plugin registry');
-  }
-  registerBuiltinPromptPlugins(promptDestination);
-
   registerBuiltinToolPlugins(context.loopRegistry);
   context.loopRegistry.installPluginsForLoop('*', { ...context, toolRegistry: registry }, [
     ...BUILTIN_TOOL_PLUGIN_IDS,
