@@ -1,4 +1,4 @@
-import { isExecutionPeerId } from '../conversation/events.js';
+import { isConversationDisabledTools, isExecutionPeerId } from '../conversation/events.js';
 import type { ConversationEvent, ConversationEventCursor } from '../conversation/index.js';
 import { type ConversationLifecycle, isConversationLifecycle } from '../conversation/lifecycle.js';
 import type { AttachmentReference } from '../conversation/types.js';
@@ -50,6 +50,8 @@ export interface ConversationMeta {
   /** Lamport clock of the origin metadata event; never substitute messageCount. */
   originClock: number;
   definitionId: string;
+  /** Synced field winner, independent of instanceDelta. Absent means use local defaults. */
+  disabledTools?: string[];
   instanceDelta?: Record<string, unknown>;
   isUserInitiated: boolean;
   sourceChannel?: {
@@ -66,6 +68,7 @@ export function isConversationMeta(value: unknown): value is ConversationMeta {
     typeof o.conversationId === 'string' &&
     (o.lifecycle === undefined || isConversationLifecycle(o.lifecycle)) &&
     (o.executionPeerId === undefined || isExecutionPeerId(o.executionPeerId)) &&
+    (o.disabledTools === undefined || isConversationDisabledTools(o.disabledTools)) &&
     typeof o.title === 'string' &&
     (o.shortName === undefined || (typeof o.shortName === 'string' && o.shortName.length <= 256)) &&
     typeof o.originNodeId === 'string' &&

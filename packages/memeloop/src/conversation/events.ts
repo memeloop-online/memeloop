@@ -20,6 +20,9 @@ export const CONVERSATION_EVENT_LIMITS = Object.freeze(
     metadataDepth: 16,
     metadataKeysPerObject: 256,
     metadataArrayItems: 4_096,
+    disabledTools: 256,
+    /** Canonical JSON, including quotes and escapes, must fit one host metadata field. */
+    disabledToolsBytes: 48 * 1_024,
     loopCheckpointResultBytes: 4 * 1_024 * 1_024,
     messageParts: 2_048,
     toolCalls: 256,
@@ -106,6 +109,8 @@ export interface ConversationMetadataPatchFields {
   /** Portable image reference; binary data and device-local URLs stay in the host. */
   avatar?: AttachmentReference | null;
   definitionId?: string;
+  /** Independent LWW selection. An empty list clears it; omission leaves it unchanged. */
+  disabledTools?: string[];
   instanceDelta?: Record<string, unknown>;
   isUserInitiated?: boolean;
   sourceChannel?: {
@@ -490,6 +495,7 @@ function normalizeMetadataPatch(value: unknown): unknown {
       'executionPeerId',
       'avatar',
       'definitionId',
+      'disabledTools',
       'instanceDelta',
       'isUserInitiated',
       'sourceChannel',
@@ -597,7 +603,7 @@ function isMetadataPatch(value: unknown): value is ConversationMetadataPatchFiel
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const patch = value as Record<string, unknown>;
   if (patch.lifecycle !== undefined) return Object.keys(patch).length === 1 && isConversationLifecycle(patch.lifecycle);
-  const allowed = new Set(['title', 'executionPeerId', 'shortName', 'avatar', 'definitionId', 'instanceDelta', 'isUserInitiated', 'sourceChannel']);
+  const allowed = new Set(['title', 'executionPeerId', 'shortName', 'avatar', 'definitionId', 'disabledTools', 'instanceDelta', 'isUserInitiated', 'sourceChannel']);
   if (Object.keys(patch).length === 0 || Object.keys(patch).some(key => !allowed.has(key))) return false;
   if (
     patch.title !== undefined &&
@@ -607,6 +613,7 @@ function isMetadataPatch(value: unknown): value is ConversationMetadataPatchFiel
   if (patch.avatar !== undefined && patch.avatar !== null && !isAttachmentReference(patch.avatar)) return false;
   if (patch.definitionId !== undefined && !isIdentifier(patch.definitionId)) return false;
   if (patch.executionPeerId !== undefined && !isExecutionPeerId(patch.executionPeerId)) return false;
+  if (patch.disabledTools !== undefined && !isConversationDisabledTools(patch.disabledTools)) return false;
   if (patch.instanceDelta !== undefined && !isBoundedJsonRecord(patch.instanceDelta)) return false;
   if (patch.isUserInitiated !== undefined && typeof patch.isUserInitiated !== 'boolean') return false;
   if (patch.sourceChannel !== undefined && patch.sourceChannel !== null) {
@@ -800,6 +807,24 @@ function isCompactionBoundaryWithinEventLimits(boundary: ContextCompactionBounda
 
 export function isExecutionPeerId(value: unknown): value is string {
   return isIdentifier(value) && value.trim() === value;
+}
+
+/** Validate the entire selection without silently trimming, dropping or renaming IDs. */
+export function isConversationDisabledTools(value: unknown): value is string[] {
+  if (!Array.isArray(value) || value.length > CONVERSATION_EVENT_LIMITS.disabledTools) return false;
+  try {
+    canonicalJsonBytes(value, {
+      maxDepth: 1,
+      maxNodes: CONVERSATION_EVENT_LIMITS.disabledTools + 1,
+      maxStringCodeUnits: CONVERSATION_EVENT_LIMITS.identifierBytes,
+      maxStringBytes: CONVERSATION_EVENT_LIMITS.identifierBytes,
+      maxBytes: CONVERSATION_EVENT_LIMITS.disabledToolsBytes,
+    });
+  } catch {
+    return false;
+  }
+  return value.every(id => typeof id === 'string' && id.length > 0 && id.trim() === id && !hasAsciiControl(id)) &&
+    new Set(value).size === value.length;
 }
 
 function isIdentifier(value: unknown): value is string {

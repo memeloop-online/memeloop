@@ -31,6 +31,7 @@ import {
   erasedConversationEvent,
   eraseEventPayloadsSql,
   isContextCompactionSummary,
+  isConversationDisabledTools,
   lifecycleConversationIds,
   MAX_CONVERSATION_EVENT_BYTES,
   MAX_CONVERSATION_MESSAGE_WINDOW_BYTES,
@@ -127,6 +128,7 @@ interface ConversationRow {
   avatarJson?: string | null;
   shortNameJson?: string | null;
   executionPeerIdJson?: string | null;
+  disabledToolsJson?: string | null;
   lifecycleJson?: string | null;
   instanceDeltaBytes?: number | null;
   sourceChannelBytes?: number | null;
@@ -479,6 +481,8 @@ const CONVERSATION_COLUMNS = `
    WHERE avatar.conversationId = conversations.conversationId AND avatar.field = 'avatar') AS avatarJson,
   (SELECT host.valueJson FROM conversation_metadata_fields AS host
    WHERE host.conversationId = conversations.conversationId AND host.field = 'executionPeerId') AS executionPeerIdJson,
+  (SELECT tools.valueJson FROM conversation_metadata_fields AS tools
+   WHERE tools.conversationId = conversations.conversationId AND tools.field = 'disabledTools') AS disabledToolsJson,
   (SELECT valueJson FROM conversation_metadata_fields
    WHERE conversationId = conversations.conversationId AND field = 'lifecycle') AS lifecycleJson,
   (SELECT identity.valueJson FROM conversation_metadata_fields AS identity
@@ -1026,6 +1030,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       title: row.title,
       ...(row.shortNameJson ? { shortName: JSON.parse(row.shortNameJson) as string } : {}),
       ...(row.executionPeerIdJson ? { executionPeerId: JSON.parse(row.executionPeerIdJson) as string } : {}),
+      ...(row.disabledToolsJson != null ? { disabledTools: JSON.parse(row.disabledToolsJson) as string[] } : {}),
       ...(row.lifecycleJson ? { lifecycle: JSON.parse(row.lifecycleJson) as ConversationMeta['lifecycle'] } : {}),
       ...(row.avatarJson ? { avatar: JSON.parse(row.avatarJson) as ConversationMeta['avatar'] } : {}),
       lastMessagePreview: row.lastMessagePreview,
@@ -3670,6 +3675,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
 
   async upsertConversationMetadata(meta: ConversationMeta): Promise<void> {
     this.assertWriter();
+    if (meta.disabledTools !== undefined && !isConversationDisabledTools(meta.disabledTools)) {
+      throw new OrchestrationError({ code: 'INVALID', message: 'invalid conversation disabledTools', retryable: false });
+    }
     if (
       typeof meta.definitionId !== 'string' || meta.definitionId.length === 0 ||
       Buffer.byteLength(meta.definitionId, 'utf8') > 512
@@ -3713,6 +3721,18 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         meta.isUserInitiated ? 1 : 0,
         meta.sourceChannel ? JSON.stringify(meta.sourceChannel) : null,
       );
+      if (meta.disabledTools !== undefined && !this.isPurged.get(meta.conversationId)) {
+        // Directory snapshots have no per-field event identity. Seed only a
+        // fallback at clock zero; every canonical event has a positive clock.
+        // An IM retag or stale snapshot must never supersede a synced choice.
+        this.db.prepare(`
+          INSERT INTO conversation_metadata_fields (conversationId, field, valueJson, lamportClock, originNodeId, eventId)
+          VALUES (?, 'disabledTools', ?, 0, ?, '')
+          ON CONFLICT(conversationId, field) DO UPDATE SET
+            valueJson = excluded.valueJson, originNodeId = excluded.originNodeId
+          WHERE conversation_metadata_fields.lamportClock = 0
+        `).run(meta.conversationId, canonicalJson(meta.disabledTools), meta.originNodeId);
+      }
       this.bumpConversationListRevision();
     })();
   }
@@ -3949,6 +3969,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         patch: {
           definitionId: parent.definitionId,
           ...(parent.executionPeerId === undefined ? {} : { executionPeerId: parent.executionPeerId }),
+          ...(parent.disabledTools === undefined ? {} : { disabledTools: parent.disabledTools }),
           title: parent.title,
           ...(parent.avatar === undefined ? {} : { avatar: parent.avatar }),
           ...(parent.instanceDelta === undefined ? {} : { instanceDelta: parent.instanceDelta }),

@@ -1,6 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
-import { computeMissingVersionRanges, parseVersionVectorKey, versionVectorKey } from '../protocol.js';
+import type { AgentRuntimeView } from '../../agent-management/types.js';
+import type { ConversationMetadataPatchFields } from '../../conversation/events.js';
+import { computeMissingVersionRanges, type ConversationMeta, isConversationMeta, parseVersionVectorKey, versionVectorKey } from '../protocol.js';
+
+describe('conversation tool selection contract', () => {
+  it('exposes the same optional top-level field on the patch, synced metadata and runtime view', () => {
+    expectTypeOf<Pick<ConversationMetadataPatchFields, 'disabledTools'>>().toEqualTypeOf<{ disabledTools?: string[] }>();
+    expectTypeOf<Pick<ConversationMeta, 'disabledTools'>>().toEqualTypeOf<{ disabledTools?: string[] }>();
+    expectTypeOf<Pick<AgentRuntimeView, 'disabledTools'>>().toEqualTypeOf<{ disabledTools?: string[] }>();
+    const meta: ConversationMeta = {
+      conversationId: 'chat', definitionId: 'assistant', title: 'Chat', lastMessagePreview: '', lastMessageTimestamp: 0,
+      messageCount: 0, originNodeId: 'desktop', originClock: 1, isUserInitiated: true,
+    };
+    expect(isConversationMeta(meta)).toBe(true);
+    expect(isConversationMeta({ ...meta, disabledTools: [] })).toBe(true);
+    expect(isConversationMeta({ ...meta, disabledTools: ['wiki-search'] })).toBe(true);
+    for (const disabledTools of [null, 'wiki-search', [false], ['x'.repeat(513)]]) {
+      expect(isConversationMeta({ ...meta, disabledTools })).toBe(false);
+    }
+  });
+});
 
 describe('computeMissingVersionRanges', () => {
   it('computes the missing ranges independently in both directions', () => {

@@ -96,7 +96,8 @@ export interface AgentRuntimeRpcRetryTurnResult {
 }
 
 export interface AgentRuntimeDeviceRpcHandlerOptions {
-  runtime: Pick<MemeLoopRuntime, 'createAgent' | 'sendMessage' | 'continueConversation' | 'getRunStatus' | 'cancelRun'>;
+  runtime: Pick<MemeLoopRuntime, 'createAgent' | 'sendMessage' | 'continueConversation' | 'getRunStatus' | 'cancelRun'> &
+    Partial<Pick<MemeLoopRuntime, 'getConversationToolGroups'>>;
   storage: AgentRuntimeRpcStorage;
   /** Existing durable edit store; fork publication must be atomic and idempotent. */
   conversationEditing?: ConversationEditingPort;
@@ -192,6 +193,7 @@ const RPC_METHOD_PERMISSION: Readonly<Record<string, AgentRuntimeRpcPermission>>
   [AGENT_DEVICE_RPC_METHODS.releasePromptPreviewAuditSession]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.cancelPromptPreview]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.getConversationWorkflowCapabilities]: 'agent.read',
+  [AGENT_DEVICE_RPC_METHODS.getConversationToolGroups]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.getConversationModelParameters]: 'agent.read',
   [AGENT_DEVICE_RPC_METHODS.setConversationModelParameters]: 'agent.execute',
   [AGENT_DEVICE_RPC_METHODS.listTurns]: 'agent.read',
@@ -405,6 +407,13 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         const result = await port.get(request.conversationId);
         signal?.throwIfAborted();
         return validatedResponse(method, result, request);
+      }
+      case AGENT_DEVICE_RPC_METHODS.getConversationToolGroups: {
+        const request = parameters as AgentDeviceRpcRequest<typeof method>;
+        if (!options.runtime.getConversationToolGroups) throw new Error('rpc_handler_not_configured');
+        const groups = await options.runtime.getConversationToolGroups(request.conversationId);
+        signal?.throwIfAborted();
+        return validatedResponse(method, { groups }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.getConversationModelParameters: {
         const request = parameters as AgentDeviceRpcRequest<typeof method>;
@@ -992,6 +1001,12 @@ async function resolveAuthorizationResources(
   if (claimed.definitionId !== undefined && claimed.definitionId !== metadata.definitionId) {
     throw new Error('rpc_resource_not_found');
   }
+  if (
+    method === AGENT_DEVICE_RPC_METHODS.getConversationToolGroups &&
+    (metadata.conversationId !== claimed.conversationId || !metadata.definitionId ||
+      (metadata.lifecycle && metadata.lifecycle.state !== 'active') ||
+      (metadata.executionPeerId && options.localNodeId && metadata.executionPeerId !== options.localNodeId))
+  ) throw new Error('rpc_resource_not_found');
   return { conversationId: claimed.conversationId, definitionId: metadata.definitionId };
 }
 

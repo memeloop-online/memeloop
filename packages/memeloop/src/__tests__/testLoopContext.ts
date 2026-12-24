@@ -37,6 +37,7 @@ export function configureLoopTestContext(
       originNodeId: existing?.originNodeId ?? context.localNodeId ?? 'test-node',
       originClock: existing?.originClock ?? 0,
       definitionId,
+      ...(existing?.disabledTools !== undefined && { disabledTools: existing.disabledTools }),
       instanceDelta: existing?.instanceDelta,
       isUserInitiated: existing?.isUserInitiated ?? true,
       sourceChannel: existing?.sourceChannel,

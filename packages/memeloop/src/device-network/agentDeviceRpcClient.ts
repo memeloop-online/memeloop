@@ -175,6 +175,20 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
       throw error;
     }
   };
+  /** Older peers have no extra runtime groups. Never turn authorization or transport failures into an empty catalog. */
+  const getConversationToolGroups = async (
+    parameters: AgentDeviceRpcRequest<typeof AGENT_DEVICE_RPC_METHODS.getConversationToolGroups>,
+    callOptions?: AgentDeviceRpcCallOptions,
+  ): Promise<AgentDeviceRpcResponse<typeof AGENT_DEVICE_RPC_METHODS.getConversationToolGroups>> => {
+    const method = AGENT_DEVICE_RPC_METHODS.getConversationToolGroups;
+    try {
+      return await request(method, parameters, callOptions);
+    } catch (error) {
+      callOptions?.signal?.throwIfAborted();
+      if (error instanceof Error && (error.message === 'rpc_method_not_found' || error.message === `rpc_method_not_found:${method}`)) return { groups: [] };
+      throw error;
+    }
+  };
   const getConversationModelParameters = bind(AGENT_DEVICE_RPC_METHODS.getConversationModelParameters);
   const setConversationModelParameters = bind(AGENT_DEVICE_RPC_METHODS.setConversationModelParameters);
   const listTurns = bindNormalized(AGENT_DEVICE_RPC_METHODS.listTurns, parameters => ({
@@ -310,6 +324,7 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
     releasePromptPreviewAuditSession,
     cancelPromptPreview,
     getConversationWorkflowCapabilities,
+    getConversationToolGroups,
     getConversationModelParameters,
     setConversationModelParameters,
     getConversationMeta,

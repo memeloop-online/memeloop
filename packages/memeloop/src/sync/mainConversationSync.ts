@@ -1,4 +1,4 @@
-import type { ConversationEvent, ConversationMetadataPatchFields } from '../conversation/events.js';
+import { assertCanonicalConversationEvent, type ConversationEvent, type ConversationMetadataPatchFields } from '../conversation/events.js';
 import { erasedConversationEvent } from '../conversation/lifecycle.js';
 import { projectChatMessageParts } from '../conversation/parts.js';
 import type { FullAgentStorage } from '../storage/ports.js';
@@ -10,11 +10,14 @@ export function mainConversationEvent(event: ConversationEvent): ConversationEve
   const base = { eventId, conversationId, originNodeId, originSequence, lamportClock, timestamp };
   if (event.kind === 'tombstone') return event;
   if (event.kind === 'metadataPatch') {
+    // Validate before projecting: never acknowledge a malformed patch as an omitted event.
+    assertCanonicalConversationEvent(event);
     if (event.patch.lifecycle) return event;
     const patch: ConversationMetadataPatchFields = {};
     for (const key of ['title', 'shortName', 'executionPeerId', 'definitionId'] as const) {
       if (event.patch[key] !== undefined) patch[key] = event.patch[key];
     }
+    if (event.patch.disabledTools !== undefined) patch.disabledTools = [...event.patch.disabledTools];
     if (event.patch.isUserInitiated === true) patch.isUserInitiated = true;
     if (Object.keys(patch).length) return { ...base, kind: 'metadataPatch', patch };
   }
@@ -87,7 +90,11 @@ export function mainConversationSyncStorage(storage: FullAgentStorage): ChatSync
         if (meta?.isUserInitiated === false) throw new Error('sync_main_conversation_required');
         if (meta?.lifecycle?.state === 'purged') erased.add(id);
       }
-      await storage.insertEventsIfAbsent(events.map(event => erased.has(event.conversationId) ? erasedConversationEvent(event) : mainConversationEvent(event)));
+      await storage.insertEventsIfAbsent(events.map(event => {
+        if (!erased.has(event.conversationId)) return mainConversationEvent(event);
+        if (event.kind === 'metadataPatch') assertCanonicalConversationEvent(event);
+        return erasedConversationEvent(event);
+      }));
     },
     getAttachment: async () => null,
     conversationReferencesAttachment: async () => false,

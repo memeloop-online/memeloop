@@ -105,6 +105,14 @@ describe('SQLite canonical conversation editing', () => {
   it('atomically retains full prefix and configuration; stages replacement only once', async () => {
     const value = storage();
     await seed(value);
+    await value.appendLocalEvent({
+      kind: 'metadataPatch',
+      eventId: 'tools',
+      conversationId: 'source',
+      originNodeId: 'source-node',
+      timestamp: 50,
+      patch: { disabledTools: ['terminal.execute'] },
+    });
     const input = await request(value);
     expect(await value.forkConversation(input, 'editing-node')).toBe('branch');
     expect(await value.forkConversation(input, 'editing-node')).toBe('branch');
@@ -125,6 +133,7 @@ describe('SQLite canonical conversation editing', () => {
     });
     expect(await value.getPendingConversationBranchReplacement('source')).toBeNull();
     expect((await value.getConversationMeta('branch'))?.instanceDelta).toEqual((await value.getConversationMeta('source'))?.instanceDelta);
+    expect((await value.getConversationMeta('branch'))?.disabledTools).toEqual(['terminal.execute']);
     expect((await value.getMessageById('source', 'later'))?.content).toBe('later turn');
   });
 
