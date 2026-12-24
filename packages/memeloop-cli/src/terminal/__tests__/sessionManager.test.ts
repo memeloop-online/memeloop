@@ -24,7 +24,7 @@ describe('TerminalSessionManager follow', () => {
     const manager = new TerminalSessionManager();
     const respond = vi.spyOn(manager, 'respond');
     const askQuestion = vi.fn((_question: string, signal?: AbortSignal) =>
-      new Promise<string>(resolve => signal?.addEventListener('abort', () => resolve('late'), { once: true }))
+      new Promise<string>(resolve => signal?.addEventListener('abort', () => { resolve('late'); }, { once: true }))
     );
     const { sessionId } = await manager.start({
       command: process.execPath,

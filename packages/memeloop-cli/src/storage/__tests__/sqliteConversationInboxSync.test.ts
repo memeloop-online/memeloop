@@ -30,7 +30,7 @@ function replica(directory: string, nodeId: string, previewChars: number, toolBo
   const storage = new SQLiteAgentStorage({ filename: join(directory, nodeId + '.sqlite') });
   const queue = new Database(join(directory, nodeId + '-inbox.sqlite'));
   const store = createSqliteConversationInboxStore({
-    database: { exec: sql => queue.exec(sql), prepare: sql => queue.prepare<unknown[]>(sql) },
+    database: { exec: sql => queue.exec(sql), prepare: sql => queue.prepare(sql) },
     transaction: work => queue.transaction(work)(),
     principalId: 'user',
   });

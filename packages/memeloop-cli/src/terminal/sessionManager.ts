@@ -169,10 +169,12 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
     const owner = options.signal;
     if (owner) {
       const cancel = () => {
-        void this.cancel(sessionId).catch(error => this.logger?.warn?.('Failed to stop terminal session', error));
+        void this.cancel(sessionId).catch((error: unknown) => {
+          this.logger?.warn?.('Failed to stop terminal session', error);
+        });
       };
       owner.addEventListener('abort', cancel, { once: true });
-      const release = () => owner.removeEventListener('abort', cancel);
+      const release = () => { owner.removeEventListener('abort', cancel); };
       proc.once('exit', release);
       proc.once('error', release);
     }

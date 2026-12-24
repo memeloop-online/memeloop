@@ -65,7 +65,7 @@ async function executeWithTimeout(
       : undefined;
 
     controller.signal.addEventListener('abort', onAbort, { once: true });
-    if (controller.signal.aborted) return onAbort();
+    if (controller.signal.aborted) { onAbort(); return; }
 
     const run = async () => {
       try {

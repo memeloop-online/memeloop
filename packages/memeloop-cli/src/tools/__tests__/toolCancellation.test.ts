@@ -36,7 +36,7 @@ describe('Node tool cancellation', () => {
     vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
       received = init.signal ?? undefined;
       return new Promise<Response>((_resolve, reject) => {
-        received?.addEventListener('abort', () => reject(new Error('network interrupted')), { once: true });
+        received?.addEventListener('abort', () => { reject(new Error('network interrupted')); }, { once: true });
       });
     });
     const pending = lookup(name)({ query: 'test', url: 'https://example.test' }, { signal: controller.signal });

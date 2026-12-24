@@ -27,7 +27,7 @@ export interface RemoteAutostartResult {
 }
 
 function argument(name: string, value: string): string {
-  if (typeof value !== 'string' || !path.posix.isAbsolute(value) || /[\x00-\x1f\x7f]/u.test(value)) {
+  if (typeof value !== 'string' || !path.posix.isAbsolute(value) || /\p{Cc}/u.test(value)) {
     throw new Error(`${name} must be an absolute Linux path without control characters`);
   }
   // systemd.exec quoting, not shell quoting. ':' on ExecStart suppresses $ expansion;
@@ -58,8 +58,8 @@ WantedBy=default.target
 `;
 }
 
-function systemctl(...args: string[]): void {
-  childProcess.execFileSync('systemctl', ['--user', ...args], {
+function systemctl(...arguments_: string[]): void {
+  childProcess.execFileSync('systemctl', ['--user', ...arguments_], {
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 15_000,
   });

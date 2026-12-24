@@ -442,7 +442,7 @@ describe('AgentToolLoop ToolOperation routing', () => {
           // Drain the real tool loop, including persistence.
         }
       })();
-      await vi.waitFor(() => expect(deadlines.length).toBeGreaterThan(0));
+      await vi.waitFor(() => { expect(deadlines.length).toBeGreaterThan(0); });
       await vi.advanceTimersByTimeAsync(126_000);
       await run;
       expect(apply.mock.calls[0][0].spec).not.toHaveProperty('timeoutMs');

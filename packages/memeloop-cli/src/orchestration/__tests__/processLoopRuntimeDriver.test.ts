@@ -648,7 +648,7 @@ describe('createProcessLoopRuntimeDriver (Phase 4.2)', () => {
       async runChildAgent({ signal }) {
         if (!signal) throw new Error('worker did not provide a cancellation signal');
         started(signal);
-        await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        await new Promise<void>(resolve => { signal.addEventListener('abort', () => { resolve(); }, { once: true }); });
       },
     });
     const handle = await driver.start(request(`w-child-${reason}`, { scriptReference: digestOf(source), runtimeClass: 'test-process' }, source));

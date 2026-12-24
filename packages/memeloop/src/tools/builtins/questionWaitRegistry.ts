@@ -72,7 +72,9 @@ export class QuestionWaitBroker {
       try {
         onReady?.();
       } catch (error) {
-        this.settle(questionId, pending, () => reject(error));
+        this.settle(questionId, pending, () => {
+          reject(error instanceof Error ? error : new Error('question_notification_failed', { cause: error }));
+        });
       }
     });
   }
