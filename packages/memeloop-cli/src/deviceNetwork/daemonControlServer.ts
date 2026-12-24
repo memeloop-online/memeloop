@@ -104,7 +104,10 @@ export async function reserveDaemonControl(identityPath: string) {
           clearTimeout(timer);
           connections.delete(socket);
         });
-        void readBounded(socket, MAXIMUM_INVITE_FILE_BYTES + 5).then(async command => {
+        // Request EOF is only a half-close. Node 24.24's default async iterator
+        // destroys the duplex socket at EOF, before we can send the reply.
+        const request = socket.iterator({ destroyOnReturn: false });
+        void readBounded(request, MAXIMUM_INVITE_FILE_BYTES + 5).then(async command => {
           if (socket.destroyed || closing) return;
           clearTimeout(timer);
           socket.setTimeout(65_000, () => socket.destroy());

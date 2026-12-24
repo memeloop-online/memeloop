@@ -8,7 +8,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { controlEndpoint, DaemonOfflineError, getDaemonStatus, pairWithRunningDaemon, readBounded } from '../daemonControl.js';
+import { connectControl, controlEndpoint, DaemonOfflineError, getDaemonStatus, pairWithRunningDaemon, readBounded } from '../daemonControl.js';
 import { createControlHandler, reserveDaemonControl, withDaemonControl } from '../daemonControlServer.js';
 
 async function fixture() {
@@ -110,6 +110,30 @@ describe.skipIf(process.platform === 'win32')('private daemon Unix socket', () =
     expect(fs.existsSync(endpoint)).toBe(false);
     const next = await reserve();
     next.claimPeer(status.peerId);
+  });
+
+  it('keeps the reply side open after request EOF while pairing awaits confirmation', async () => {
+    const { network, invite, status } = await fixture();
+    const control = await reserve();
+    control.claimPeer(status.peerId);
+    let confirm!: () => void;
+    const pending = new Promise<void>(resolve => {
+      confirm = resolve;
+    });
+    network.acceptPairing.mockReturnValueOnce(pending);
+    await control.listen(network, () => status);
+    const socket = await connectControl(controlEndpoint(identityPath, false));
+    try {
+      socket.write('pair\n');
+      socket.end(invite);
+      await vi.waitFor(() => expect(network.acceptPairing).toHaveBeenCalledWith('session'));
+      expect(await getDaemonStatus()).toEqual(status);
+      confirm();
+      expect(await readBounded(socket, 6)).toBe('001234');
+    } finally {
+      confirm();
+      socket.destroy();
+    }
   });
 
   it('reclaims a refused socket after startup failure, never a file, symlink or unsafe directory', async () => {

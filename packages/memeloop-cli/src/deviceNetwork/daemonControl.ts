@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import { createConnection, type Socket } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
 
 import { getDefaultDeviceIdentityPath } from './identity.js';
 import { MAXIMUM_INVITE_FILE_BYTES } from './pairingInviteFile.js';
@@ -58,10 +57,10 @@ export function checkSocket(endpoint: string): void {
   }
 }
 
-export async function readBounded(stream: Readable, limit: number): Promise<string> {
+export async function readBounded(stream: AsyncIterable<Uint8Array>, limit: number): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
-  for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+  for await (const chunk of stream) {
     const bytes = Buffer.from(chunk);
     size += bytes.length;
     if (size > limit) throw new Error('Daemon input too large');
