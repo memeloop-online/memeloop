@@ -107,14 +107,20 @@ interface FrameworkPluginToolConfig {
 
 ### Minimal Plugin Config
 
+This example selects the `contentInjector` registered below. Its `targetPromptId` refers to a node in the persona's prompt template.
+
 ```json
 {
   "agentFrameworkConfig": {
+    "prompts": [{ "id": "system", "role": "system", "text": "You are a custom agent." }],
     "plugins": [
       {
-        "id": "compactor-1",
-        "toolId": "fullReplacement",
-        "enabled": true
+        "id": "injector-1",
+        "toolId": "contentInjector",
+        "contentInjectorParam": {
+          "targetPromptId": "system",
+          "injectText": "Remember to use TypeScript strict mode."
+        }
       }
     ]
   }
@@ -128,8 +134,7 @@ interface FrameworkPluginToolConfig {
 The `defineTool` API is the recommended way to create plugins. It handles hook registration, config parsing, and context injection.
 
 ```typescript
-import { defineTool } from "memeloop/tools/defineTool";
-import type { PromptConcatTool } from "memeloop/tools/types";
+import { defineTool, type PromptConcatTool } from "memeloop";
 import { z } from "zod";
 
 const promptPlugins = new Map<string, PromptConcatTool>();
@@ -157,19 +162,6 @@ defineTool(
         caption: "Injected by contentInjector",
       });
     },
-
-    // Called after the LLM responds
-    async onResponseComplete(ctx) {
-      if (ctx.toolCall?.toolId === "contentInjector") {
-        ctx.addToolResult({
-          toolName: "contentInjector",
-          parameters: ctx.toolCall.parameters,
-          result: "Content injected successfully",
-          isError: false,
-        });
-        ctx.yieldToSelf();
-      }
-    },
   },
   { pluginRegistry: promptPlugins },
 );
@@ -180,7 +172,7 @@ defineTool(
 For simpler cases, you can register a `PromptConcatTool` directly:
 
 ```typescript
-import type { PromptConcatTool, PromptConcatHooks } from "memeloop/tools/types";
+import type { PromptConcatTool, PromptConcatHooks } from "memeloop";
 
 const myPlugin: PromptConcatTool = (hooks: PromptConcatHooks) => {
   hooks.processPrompts.tapAsync("myPlugin-process", (ctx, callback) => {
@@ -203,20 +195,20 @@ promptPlugins.set("myPlugin", myPlugin);
 ### Step 3: Configuring Plugins in Agent Definitions
 
 ```typescript
+import type { AgentDefinition } from "memeloop";
+
 const agentDefinition: AgentDefinition = {
   id: "myteam:custom",
   name: "Custom Agent",
   description: "Agent with plugins",
-  systemPrompt: "You are a custom agent.",
+  loopId: "agent-tool-loop",
+  scriptReference: { kind: "builtin", id: "builtin:agent-tool-loop/default" },
+  systemPrompt: "",
   tools: [],
   version: "1.0.0",
   agentFrameworkConfig: {
+    prompts: [{ id: "system", role: "system", text: "You are a custom agent." }],
     plugins: [
-      {
-        id: "compactor-1",
-        toolId: "fullReplacement",
-        enabled: true,
-      },
       {
         id: "injector-1",
         toolId: "contentInjector",
@@ -231,56 +223,13 @@ const agentDefinition: AgentDefinition = {
 };
 ```
 
-## Built-in Plugins Reference
+## Prompt order and history
 
-### `fullReplacement`
-
-Truncates message history by a character budget to prevent context overflow.
-
-**Behavior:**
-
-- Iterates messages from newest to oldest
-- Keeps messages until `maxChars` exceeded
-- Reverses the kept slice to maintain order
-
-**Configuration (env):**
-
-```bash
-export MEMELOOP_FULL_REPLACEMENT_MAX_CHARS=48000
-```
-
-**Registration:**
-
-```typescript
-import { registerBuiltinPromptPlugins } from "memeloop/prompt/builtinPromptPlugins";
-
-const promptPlugins = new Map();
-registerBuiltinPromptPlugins(promptPlugins);
-```
-
-### `dynamicPosition`
-
-Defers prompts marked with `dynamicPosition: "deferToEnd"` to the end of the prompt list after 2+ user turns.
-
-**Use case:** Move reminder prompts or policy updates to the end of the context window after the conversation has started.
-
-**Prompt node configuration:**
-
-```typescript
-const promptNode = {
-  id: "reminder",
-  text: "Remember to ask for clarification if requirements are ambiguous.",
-  enabled: true,
-  dynamicPosition: "deferToEnd", // Moved to end after 2 user turns
-};
-```
-
-**Registration:**
-
-```typescript
-import { registerBuiltinPromptPlugins } from "memeloop/prompt/builtinPromptPlugins";
-registerBuiltinPromptPlugins(promptPlugins);
-```
+Keep persona prompts in `agentFrameworkConfig.prompts` in the desired order.
+The [workflow MJS](AGENT_LOOPS.md) controls `capabilities.promptTemplate` and
+[long-conversation compaction](#long-conversation-compaction). Neither needs a
+prompt plugin. In script mode, workspace guides are available on demand through
+`await tools.describe(name)` rather than inserted into the request prefix.
 
 ## Plugin Installation and Management
 
@@ -293,17 +242,17 @@ Prompt-plugin maps are also explicit runtime dependencies; there is no ambient p
 ### Creating Hooks with Plugins
 
 ```typescript
-import { createHooksWithPlugins } from "memeloop/tools/pluginRegistry";
+import { createHooksWithPlugins } from "memeloop";
 
 const { hooks, pluginConfigs } = await createHooksWithPlugins(
   {
     plugins: [
-      { toolId: "fullReplacement", id: "compactor" },
       {
         toolId: "contentInjector",
-        id: "injector",
+        id: "injector-1",
         contentInjectorParam: {
-          /* ... */
+          targetPromptId: "system",
+          injectText: "Remember to use TypeScript strict mode.",
         },
       },
     ],
@@ -338,7 +287,7 @@ const pluginConfig: FrameworkPluginToolConfig = {
 Approval evaluation:
 
 ```typescript
-import { evaluateApproval } from "memeloop/tools/approval";
+import { evaluateApproval } from "memeloop";
 
 const decision = evaluateApproval(pluginConfig.approval, "terminalExec", { command: "ls -la" });
 // decision: "allow" | "deny" | "pending"
@@ -349,7 +298,7 @@ const decision = evaluateApproval(pluginConfig.approval, "terminalExec", { comma
 ### Markdown Formatter Plugin
 
 ````typescript
-import { defineTool } from "memeloop/tools/defineTool";
+import { defineTool } from "memeloop";
 import { z } from "zod";
 
 const promptPlugins = new Map();
@@ -423,8 +372,7 @@ silently changing what another host or device sees.
 
 ```typescript
 import { describe, it, expect } from "vitest";
-import { createAgentFrameworkHooks, runProcessPromptsHooks } from "memeloop/tools/pluginRegistry";
-import { defineTool } from "memeloop/tools/defineTool";
+import { createAgentFrameworkHooks, defineTool, runProcessPromptsHooks } from "memeloop";
 import { z } from "zod";
 
 describe("Custom Plugin", () => {

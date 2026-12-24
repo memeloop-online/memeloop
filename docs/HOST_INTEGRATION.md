@@ -11,12 +11,9 @@ must implement its adapters rather than create host-local orchestration semantic
 
 ## Loop Registry integration
 
-Since the migration to plugin-driven agent loops, hosts must now:
-
-1. Initialize the built-in loops and plugins at startup via `registerBuiltinLoops()`, `registerBuiltinToolPlugins()`, and `registerBuiltinPromptPlugins(...)` (all register into the global `getLoopRegistry()`)
-2. Register their own platform plugins (e.g. Desktop wiki tools) as loop/tool/prompt plugins, and any custom profiles via `loopRegistry.registerProfile()`
-3. Obtain a runner through the **registry-backed** core entry `createAgentLoopRunner(context, { definitionId, conversationId })`, which resolves the profile and calls `loopRegistry.createRunnerForProfile(profile, context)` internally — hosts must not re-implement loop resolution or call a loop factory directly
-4. Drive each turn through the core turn controller `runAgentToolLoopTurn(context, input, { agentToolLoop: runner })`
+1. Create a runtime with `createMemeLoopRuntime(context, { runStateStore })`. Core registers built-in loops and plugins in runtime-owned registries.
+2. Supply platform tools and conversation-specific capabilities through host adapters. Keep the persona's `loopId` (the MJS `ctx` API) separate from `scriptReference` (the workflow module).
+3. Submit turns through `runtime.sendMessage(...)`. The workflow drives iteration. Hosts that already manage durable turns can use the lower-level `createAgentLoopRunner(context, { definitionId, conversationId })`.
 
 See [AGENT_LOOPS.md](AGENT_LOOPS.md) for the full architecture and contract types.
 
@@ -26,10 +23,10 @@ Snapshot of where each host stands against the heavily-refactored core (`loopAPI
 
 - **memeloop core** — fully migrated. `index.ts` exports only from `loopAPI/`; no `agentLoops/` references and no stale `taskAgent` / `taskAgentContract` / `memeloopTaskAgent` / `basicPromptConcatHandler` symbols remain. Empty leftover directories `src/agentLoops/` have been removed.
 - **memeloop-cli** — the most complete host. Boots a real libp2p node, registers `capabilities.agentLoop = true`, wires `createAgentRuntimeDeviceRpcHandler`, and runs chat/print through the registry-backed runner with SQLite storage + an `ai`-SDK LLM provider. `createNodeRuntime` is async and builds each account's exact model routes via `memeloop/llm-providers` (`createLLMProviderFromAccount`). This is the reference integration.
-- **TidGi-Desktop** — runtime is on the registry-backed core: `MemeLoopDesktopRuntime` calls `registerBuiltinLoops()` / `registerBuiltinToolPlugins()` / `registerBuiltinPromptPlugins()` and resolves runners via `createAgentLoopRunner`, then drives turns with `runAgentToolLoopTurn`. Host adapters exist: `MemeLoopDesktopStorage`, `MemeLoopDesktopLLMProvider`, `MemeLoopDesktopToolRegistry`. Status:
+- **TidGi-Desktop** — runtime is on the registry-backed core. Host adapters exist: `MemeLoopDesktopStorage`, `MemeLoopDesktopLLMProvider`, `MemeLoopDesktopToolRegistry`. Status:
   - ✅ LLM dispatch unified on `memeloop/llm-providers`: `ExternalAPIService` persists and passes the core `ProviderAccountConfig` contract directly, builds its exact account route with `createLLMProviderFromAccountRoute`, and delegates streaming through `ILLMProvider.chat`.
   - ✅ `network` field wired to `DeviceNetworkService`
-  - ✅ default `agentFrameworkID` aligned to `'agent-tool-loop'` (`AGENT_TOOL_LOOP_ID`)
+  - ✅ default `loopId` aligned to `'agent-tool-loop'` (`AGENT_TOOL_LOOP_ID`)
   - ✅ legacy `src/services/agentDefinitionService.ts` deleted
   - ✅ `wikiOperation` test fixed for ReAct streaming workflow
   - ✅ `ResizeObserver` polyfill added to vitest setup (jsdom)
@@ -273,7 +270,6 @@ The core was heavily refactored (loop framework redesign: `agentLoops` → `loop
 0. **Core hygiene (prerequisite).** Delete the empty leftover dirs `packages/memeloop/src/agentLoops/{llm-io,sub-agent,plugins}`. Build hosts against the branch that actually contains the loop redesign (the working checkout currently sits on a device-network branch; the loop redesign is on `master`).
 1. **Desktop.**
    - Replace the empty `network: { start(){}, stop(){} }` stub in the runtime context with the real `DeviceNetworkService`, so remote execution placement, sync, and `pullAgentRunLog` work from Desktop.
-   - Reconcile the default `agentFrameworkID: 'memeloopTaskAgent'` with a real core profile/loop id (or map it inside the definition repository adapter) and remove the stale literal from `agentDefinition` and tests.
    - Decide the fate of `src/services/agentDefinition`: collapse it into a TypeORM repository adapter and drop any type re-exports.
    - Fix e2e: resolve the TypeORM `ExpoDriver` → `expo-sqlite` Rolldown failure (mark `expo-sqlite` external in `vite.main.config.ts`) without leaking Expo into the Desktop runtime.
    - Fix the two known unit-test breakages: the `wikiOperation` test mocks the old LLM path instead of the core loop, and `@memeloop/react-ui/web` Form pulls a second React instance (needs `server.deps.inline` in the vitest config).

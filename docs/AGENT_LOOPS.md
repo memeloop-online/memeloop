@@ -1,12 +1,14 @@
 # Loop API
 
-MemeLoop core provides a plugin-driven loop architecture. A **loop** is the runtime that drives a conversation forward. Instead of a single hard-coded loop, MemeLoop supports multiple loop types, each registered and loaded through a central `LoopRegistry`.
+`loopId` selects the `ctx` API available to a workflow. `scriptReference` selects the MJS module that uses it. Keep the same `loopId` when replacing the workflow with another script that uses the same primitives. The script owns the control flow; the host supplies adapters.
 
 ## Calling several tools from one model response
 
-The `runToolScript` tool takes a `source` string containing an ES module. Its
-default export receives the calling conversation's `tools` API. For example,
-in a TidGi conversation with `wiki-search` available:
+The default MJS declares `toolDisclosure: 'script'`. With a Worker and an enabled
+`runToolScript` entry point, the provider sees only that one tool. Its `source`
+argument is a separate ES module supplied by the model. This module receives
+the conversation's `tools` API, not the workflow's `ctx`. For example, in a
+TidGi conversation with `wiki-search` available:
 
 ```js
 export default async ({ tools }) => {
@@ -17,13 +19,22 @@ export default async ({ tools }) => {
 }
 ```
 
-`tools.list()` returns the names and argument schemas available to this script.
-`tools.call()` resolves with the tool result or rejects on failure. Calls can
+`await tools.list()` and `await tools.search(query)` return names and short
+descriptions. Use `await tools.describe(name)` for the full description,
+workspace guidance and argument schema when available. A known tool can be
+called directly with `await tools.call(name, args)`. Calls can
 depend on earlier results, including those of another `runToolScript`. The chat
 records each child under its immediate parent; the model receives the enclosing
 script's return value. Hosts contribute application tools through their normal
 registry and `canCallFromScript`, and each child follows the conversation's
 usual approval and cancellation path.
+
+Use actual tool or group IDs in `agentFrameworkConfig.disabledTools`. A disabled
+group also blocks its registered call aliases. Discovery never grants permission.
+In script mode, changes to the child catalog or these exclusions do not rewrite
+the provider request prefix. A custom workflow can instead declare
+`toolDisclosure: 'native'` in `capabilities` to send individual tool schemas to
+the provider. This is also the fallback when the script entry point is unavailable.
 
 ## Inviting another conversation
 
@@ -55,14 +66,18 @@ sending it.
 
 ### `AgentToolLoop` (default, `loopId: "agent-tool-loop"`)
 
-The LLM I/O loop is the default agent loop that most agents run. It implements the classic ReAct cycle:
+The [default MJS](../packages/memeloop/src/loops/agent-tool-loop/default.mjs)
+owns the `while` loop. It starts a turn, freezes the inbox before each
+`yield* ctx.runIteration(state)`, and decides whether to continue, including
+whether a turn-end hook supplied more input. It calls `ctx.stopTurn(state)` in
+`finally`. Each iteration uses Core's model and tool primitives:
 
 1. Build messages from conversation history (plus prompt plugins)
 2. Call the LLM and stream the response
 3. Parse tool calls from the assistant output
 4. Gate each tool through the permission system (PreToolUse hooks, layered rules)
 5. Execute allowed tools and persist results
-6. Continue until completion or max iterations
+6. Return the iteration outcome to the script
 
 This loop is the default agent/tool loop. It is registered under loop id `"agent-tool-loop"` and used by built-in profiles such as `memeloop:general-assistant`, `memeloop:code-assistant`, and `memeloop:playwright`.
 
@@ -168,7 +183,7 @@ keeps the loop API generic while letting scripts express higher-level patterns
 
 ## LoopRegistry
 
-The `LoopRegistry` (in `packages/memeloop/src/loopAPI/registry.ts`) is a singleton that holds:
+Each runtime owns a `LoopRegistry` (in `packages/memeloop/src/loopAPI/registry.ts`) that holds:
 
 - **Loop definitions** — registered via `registerLoop({ id, name, description, createRunner })`
 - **Loop profiles** — registered via `registerProfile(profile)`, each describing which loop, which `.mjs` script, which prompts, and which plugins to use
@@ -180,7 +195,8 @@ The `LoopRegistry` (in `packages/memeloop/src/loopAPI/registry.ts`) is a singlet
 AgentDefinition / LoopProfile
   → profile.loopId (default: "agent-tool-loop")
   → loopRegistry.getLoop(loopId)
-  → loop.createRunner(context)
+  → loop.createRunner(context) with the selected profile
+  → resolve profile.scriptReference and supply the loop-specific ctx
   → runner(input) → AsyncIterable<AgentLoopStep>
 ```
 
@@ -190,20 +206,22 @@ A `LoopProfile` is a JSON-serializable configuration that fully describes an age
 
 ```json
 {
-  "id": "memeloop:general-assistant",
-  "name": "General Assistant",
+  "id": "example:research",
+  "name": "Research Assistant",
+  "description": "Research without image generation.",
   "loopId": "agent-tool-loop",
-  "systemPrompt": "You are a helpful assistant...",
-  "modelConfig": { "provider": "memeloop", "model": "claude-opus-4.6" },
-  "plugins": [
-    { "id": "builtin:ask-question", "enabled": true },
-    { "id": "builtin:task", "enabled": true }
-  ],
-  "hookPlugins": [{ "id": "builtin:full-replacement", "enabled": true }]
+  "scriptReference": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
+  "agentFrameworkConfig": {
+    "prompts": [{ "id": "system", "role": "system", "text": "Help with research." }],
+    "plugins": [],
+    "disabledTools": ["generateImage"]
+  }
 }
 ```
 
-Profiles are stored under `packages/memeloop/src/loopProfiles/`. Built-in profiles are loaded by `getBuiltinLoopProfiles()`.
+`getBuiltinLoopProfiles()` loads profiles from `packages/memeloop/src/loopProfiles/`.
+The general persona supplies a prompt, not a fixed tool list. The workflow
+selects optional capabilities and the host determines what is available.
 
 ## LoopPlugins
 

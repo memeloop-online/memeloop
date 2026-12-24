@@ -82,7 +82,7 @@ The following modules extend MemeLoop with specialized agent capabilities and ex
 - **Prompt plugin registry** (`memeloop/src/tools/pluginRegistry.ts`) consumes an explicitly supplied, per-runtime `Map<string, PromptConcatTool>`. Production resolution has no ambient process-global fallback.
 - **Runtime plugins** (`packages/memeloop/src/loopAPI/registry.ts`) are activated once in the owning `MemeLoopRuntime`. Their tools live in a runtime-local overlay over host capabilities and are released during runtime shutdown; profile-scoped plugins remain selected and leased by the profile runner.
 - **Plugin API** (`packages/memeloop/src/plugin`) lets a per-runtime host loader register tools, providers, profiles, loops, and lifecycle hooks. The loader and registration manager are not process-global.
-- Built-in plugins: `fullReplacement` (character-budget history truncation) and `dynamicPosition` (defer prompts after N user turns).
+- The [workflow MJS](AGENT_LOOPS.md) sets compaction policy and prompt template order. The default workflow keeps the live tool catalog out of the model request prefix and exposes it through `runToolScript`.
 - Plugins are configured through `agentFrameworkConfig.plugins` and resolved via `createHooksWithPlugins`.
 - See `docs/PLUGINS.md` for plugin manifest format, development guide, and approval policies.
 

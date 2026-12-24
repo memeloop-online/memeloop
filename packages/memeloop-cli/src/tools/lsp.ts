@@ -250,7 +250,12 @@ class StdioLanguageServerClient {
       // Give the server time to stop its workers. On Windows killing it
       // immediately can leave tsserver holding the workspace open.
       this.child.stdin.end();
-      const forceStop = setTimeout(() => this.child.kill('SIGKILL'), 1000);
+      const forceStop = setTimeout(() => {
+        this.child.kill('SIGKILL');
+        // A descendant can inherit the pipes and keep 'close' pending.
+        this.child.stdout.destroy();
+        this.child.stderr.destroy();
+      }, 1000);
       try {
         await this.processClosed;
       } finally {
