@@ -44,7 +44,7 @@ import { RelayReservationManager } from './network/relayReservationManager.js';
 import type { VerifiedRelayReservation } from './network/relayTypes.js';
 import { validateRelayReservationVerificationOptions } from './network/relayValidation.js';
 import { handleRpcStream } from './network/rpcStreamHandler.js';
-import { abortLibp2pStreamOnce, abortSignalError, wrapStream } from './network/streamIO.js';
+import { abortLibp2pStreamOnce, abortSignalError, raceWithAbortSignal, wrapStream } from './network/streamIO.js';
 import { handleSyncStream } from './network/syncStreamHandler.js';
 import { createWikiGitHandler, WIKI_GIT_PROTOCOL } from './network/wikiGit.js';
 
@@ -96,6 +96,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   private introductions?: PeerIntroductions;
   private readonly relay: RelayReservationManager;
   private libp2p?: Libp2p;
+  private shutdown = new AbortController();
 
   private readonly capabilities: DeviceCapabilities;
 
@@ -161,6 +162,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
 
   public async start(): Promise<void> {
     if (this.libp2p) return;
+    if (this.shutdown.signal.aborted) this.shutdown = new AbortController();
     await this.loadTrustedDevicesFromStore();
     const relayReservation = this.relay.currentVerifiedRelayReservation();
     this.libp2p = await this.createNode(relayReservation);
@@ -200,6 +202,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
         });
       }
     } catch (error) {
+      this.shutdown.abort(new Error('device_network_stopped'));
       await Promise.resolve(this.libp2p.stop()).catch(() => undefined);
       this.libp2p = undefined;
       this.introductions = undefined;
@@ -211,6 +214,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   public async stop(): Promise<void> {
     const node = this.libp2p;
     this.libp2p = undefined;
+    this.shutdown.abort(new Error('device_network_stopped'));
     this.introductions = undefined;
     this.lanDialAddresses.clear();
     this.lanDialAttempts.clear();
@@ -357,19 +361,26 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     this.emitDevices();
   }
 
+  private executionSignal(caller?: AbortSignal): AbortSignal {
+    return caller ? AbortSignal.any([caller, this.shutdown.signal]) : this.shutdown.signal;
+  }
+
   public async openStream(
     peerId: string,
     protocol: MemeLoopProtocol,
     options: DeviceStreamOptions = {},
   ): Promise<MemeLoopDuplexStream> {
-    const { presentedGrant, signal } = options;
+    const { presentedGrant } = options;
+    const signal = protocol === DEVICE_MODEL_PROTOCOL ? this.executionSignal(options.signal) : options.signal;
     signal?.throwIfAborted();
-    const authorized = await this.authorizer.canOpenProtocol({
+    const authorization = this.authorizer.canOpenProtocol({
       remotePeerId: peerId,
       protocol,
       direction: 'outbound',
       presentedGrant,
     });
+    const authorized = await (signal ? raceWithAbortSignal(authorization, signal) : authorization);
+    signal?.throwIfAborted();
     if (!authorized) throw new Error('device_not_trusted');
     const node = this.requireNode();
     const targetPeer = peerIdFromString(peerId);
@@ -420,7 +431,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     options: DeviceStreamOptions = {},
   ): Promise<T> {
     assertDeviceRpcRequest(method, parameters, this.options.rpcMethods);
-    return sendRpc<T>(this, peerId, method, parameters, options);
+    return sendRpc<T>(this, peerId, method, parameters, { ...options, signal: this.executionSignal(options.signal) });
   }
 
   public async syncWithDevice(
@@ -742,6 +753,8 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   }
 
   private async registerProtocolHandlers(node: Libp2p): Promise<void> {
+    // A handler registered on an older node must never inherit a restarted node's lifetime.
+    const stopSignal = this.shutdown.signal;
     const pairedHandlers = [
       [DEVICE_MODEL_PROTOCOL, this.options.modelHandler, 'model_stream_failed'],
       [WIKI_GIT_PROTOCOL, this.wikiGitHandler, 'wiki_git_failed'],
@@ -760,7 +773,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
             abortLibp2pStreamOnce(stream, new Error('device_not_trusted'));
             return;
           }
-          await handler({ remotePeerId, stream: wrapStream(stream) });
+          await handler({ remotePeerId, stream: wrapStream(stream, protocol === DEVICE_MODEL_PROTOCOL ? stopSignal : undefined) });
         } catch {
           abortLibp2pStreamOnce(stream, new Error(failure));
         }
@@ -800,7 +813,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
           return;
         }
         if (stream.protocol === RPC_PROTOCOL) {
-          await handleRpcStream({ authorizer: this.authorizer, options: this.options }, stream, remotePeerId, connection.remoteAddr.toString());
+          await handleRpcStream({ authorizer: this.authorizer, options: this.options }, stream, remotePeerId, connection.remoteAddr.toString(), stopSignal);
           return;
         }
         if (stream.protocol === ORCHESTRATION_PROTOCOL) {

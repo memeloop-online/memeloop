@@ -76,6 +76,8 @@ export interface ConversationInboxRead {
   limit?: number;
 }
 export interface ConversationInbox {
+  /** Translate a host link into identifiers only. Access checks remain in send/readMessages. */
+  resolveLink?(value: string): { conversationId: string; messageId?: string } | undefined;
   send(input: ConversationInboxSend): Promise<ConversationInboxDelivery>;
   readMessages(input: ConversationInboxRead): Promise<ConversationFullContentMessagePage>;
   freeze(input: { conversationId: string; batchId: string }): Promise<ConversationInboxBatch>;

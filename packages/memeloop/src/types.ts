@@ -176,8 +176,9 @@ export interface AgentToolLoopOptions {
   doomLoopSameToolThreshold?: number;
   /**
    * Timeout for a single ToolOperation executed through the orchestration
-   * facade (default 60_000ms). Covers the full lifecycle from apply until a
-   * terminal phase, including scheduling and remote execution.
+   * facade, from apply until a terminal phase, including scheduling and
+   * remote execution. Omit for no overall deadline. Management requests
+   * and loss of contact with the operation remain independently bounded.
    */
   toolOperationTimeoutMs?: number;
   /**

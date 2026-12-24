@@ -12,6 +12,33 @@ function call(toolId: string): ToolCallEntry['call'] {
 }
 
 describe('executeToolCallsParallel', () => {
+  it('lets unbounded tools finish beyond the former tool and batch deadlines', async () => {
+    vi.useFakeTimers();
+    try {
+      const executor = async () => {
+        await new Promise(resolve => setTimeout(resolve, 180_000));
+        return { success: true, content: 'done' };
+      };
+      const pending = executeToolCallsParallel(['a', 'b'].map(id => ({ call: call(id), executor })));
+      const limited = executeToolCallsParallel([{ call: call('c'), executor }], 10);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect((await pending).map(row => row.status)).toEqual(['fulfilled', 'fulfilled']);
+      expect((await limited)[0].status).toBe('timeout');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not start cancelled tools and handles synchronous throws', async () => {
+    const executor = vi.fn(() => { throw new Error('sync error'); });
+    const entries = [{ call: call('a'), executor }];
+    const signal = AbortSignal.abort(new Error('stopped'));
+    await executeToolCallsParallel(entries, undefined, signal);
+    await executeToolCallsSequential(entries, signal);
+    expect(executor).not.toHaveBeenCalled();
+    expect((await executeToolCallsParallel(entries))[0]).toMatchObject({ status: 'rejected', error: 'sync error' });
+  });
+
   it('returns [] for empty entries', async () => {
     expect(await executeToolCallsParallel([])).toEqual([]);
   });

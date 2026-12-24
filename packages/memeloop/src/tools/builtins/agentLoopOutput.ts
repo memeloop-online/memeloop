@@ -1,5 +1,6 @@
 import type { AgentLoopStep } from '../../loopAPI/types.js';
 import { type AgentClient, waitForCondition } from '../../orchestration/agentClient.js';
+import type { AgentOrchestrationClient } from '../../orchestration/client.js';
 import type { BuiltinToolContext } from './types.js';
 
 /** Hosts can supply their own local runner; otherwise use the runtime's profile runner. */
@@ -10,10 +11,21 @@ export function localAgentRunner(context: BuiltinToolContext, profileId: string)
   return ({ conversationId, message, signal }) => run({ profileId, conversationId, prompt: message, signal });
 }
 
+export async function supportsAgentWorkload(client: AgentOrchestrationClient, signal?: AbortSignal): Promise<boolean> {
+  try {
+    const caps = await waitForAbortable(client.getCapabilities({ signal }), signal);
+    signal?.throwIfAborted();
+    return caps.operations.includes('apply') && caps.resourceKinds.includes('AgentWorkload');
+  } catch {
+    signal?.throwIfAborted();
+    return false;
+  }
+}
+
 export async function waitForChildRun(agents: AgentClient, runName: string, signal?: AbortSignal) {
   return waitForCondition(
     async () => {
-      const run = await agents.getRun(runName);
+      const run = await waitForAbortable(agents.getRun(runName, undefined, signal), signal);
       const phase = run?.status?.phase;
       if (phase === 'Failed' || phase === 'Cancelled') throw new Error(run?.status?.summary || `Sub-agent ${phase}`);
       if (phase !== 'Completed') return run;
@@ -32,12 +44,6 @@ export async function collectAgentLoopText(
   const chunks: string[] = [];
   const iterator = source[Symbol.asyncIterator]();
   let completed = false;
-  let returned = false;
-  const returnIterator = async (): Promise<void> => {
-    if (returned) return;
-    returned = true;
-    await iterator.return?.();
-  };
   try {
     for (;;) {
       signal?.throwIfAborted();
@@ -55,7 +61,13 @@ export async function collectAgentLoopText(
       if (text !== undefined) chunks.push(text);
     }
   } finally {
-    if (!completed) await returnIterator();
+    if (!completed) {
+      // An async generator queues return() behind a pending next(). Never
+      // make parent cancellation depend on a non-cooperative child.
+      const close = async () => iterator.return?.();
+      if (signal?.aborted) void close().catch(() => undefined);
+      else await close();
+    }
   }
   return chunks.join('').trim() || '(no text output)';
 }
@@ -77,12 +89,12 @@ function messageStepText(step: AgentLoopStep): string | undefined {
 
 function waitForAbortable<T>(operation: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return Promise.resolve(operation);
-  signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       reject(abortReason(signal));
     };
-    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
     Promise.resolve(operation).then(
       value => {
         signal.removeEventListener('abort', onAbort);

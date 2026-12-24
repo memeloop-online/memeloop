@@ -47,15 +47,15 @@ export interface DeviceModelStreamHandler {
 const REQUEST_BYTES = 40 * 1024 * 1024;
 const RESPONSE_BYTES = 4 * 1024 * 1024;
 const DIRECTORY_MS = 10_000;
-const INFERENCE_MS = 10 * 60_000;
+const INFERENCE_SETUP_MS = 10 * 60_000;
+const RESPONSE_FRAME_MS = 10 * 60_000;
 const remoteProviders = new WeakSet<ILLMProvider>();
 
 function unavailable(): Error {
   return new Error('device_model_unavailable');
 }
 
-/** One request per stream. Both the requester and the owner independently
- * enforce the wall-clock budget (the frame reader resets after each frame). */
+/** Bound setup and directory requests. Inference retains cancellation, not a clock. */
 function deadline(ms: number, signal?: AbortSignal) {
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -66,6 +66,10 @@ function deadline(ms: number, signal?: AbortSignal) {
   return {
     controller,
     signal: lifetime,
+    beginInference() {
+      lifetime.throwIfAborted();
+      clearTimeout(timer);
+    },
     // Secret stores and host registry lookups do not take an AbortSignal.
     // A revoked call must not remain registered waiting for one to settle.
     async wait<T>(operation: Promise<T> | T): Promise<T> {
@@ -91,8 +95,8 @@ function deadline(ms: number, signal?: AbortSignal) {
 }
 
 async function* exchange(network: Network, peerId: string, operation: Operation, signal?: AbortSignal): AsyncGenerator {
-  const ms = operation.operation === 'list' || operation.operation === 'resolve-conversation' ? DIRECTORY_MS : INFERENCE_MS;
-  const call = deadline(ms, signal);
+  const inference = operation.operation === 'chat' || operation.operation === 'chat-conversation';
+  const call = deadline(inference ? INFERENCE_SETUP_MS : DIRECTORY_MS, signal);
   try {
     call.signal.throwIfAborted();
     const opening = network.openStream(peerId, DEVICE_MODEL_PROTOCOL, { signal: call.signal });
@@ -104,19 +108,32 @@ async function* exchange(network: Network, peerId: string, operation: Operation,
       return opened;
     }));
     const lifecycle = bindFramedStreamLifecycle(stream, call.signal, unavailable());
+    // libp2p signals a clean close before buffered frames and EOF are drained.
+    // Let the decoder validate EOF (including a required finish); resets and
+    // shutdown must interrupt even a source blocked waiting for its first byte.
+    const disconnected = () => {
+      const reason: unknown = stream.signal?.reason;
+      if (reason instanceof Error && reason.message === 'device_stream_closed') return;
+      call.controller.abort(unavailable());
+    };
+    stream.signal?.addEventListener('abort', disconnected, { once: true });
+    if (stream.signal?.aborted) disconnected();
     let completed = false;
     try {
       call.signal.throwIfAborted();
       await call.wait(stream.sink(encodeJsonFrames([operation], REQUEST_BYTES)));
+      if (inference) call.beginInference();
       yield* createJsonFrameReader(stream.source, {
         maxPayloadBytes: RESPONSE_BYTES,
-        idleTimeoutMs: Math.min(ms, 90_000),
-        totalTimeoutMs: ms,
+        waitForFrameStart: inference,
+        idleTimeoutMs: inference ? 90_000 : DIRECTORY_MS,
+        totalTimeoutMs: inference ? RESPONSE_FRAME_MS : DIRECTORY_MS,
         signal: call.signal,
         abort: error => lifecycle.abort(error),
       });
       completed = true;
     } finally {
+      stream.signal?.removeEventListener('abort', disconnected);
       lifecycle.dispose();
       if (!completed) await lifecycle.abort(unavailable()).catch(() => undefined);
       else await stream.close().catch(() => undefined);
@@ -281,7 +298,7 @@ async function readOperation(stream: MemeLoopDuplexStream, signal: AbortSignal):
 export function createDeviceModelStreamHandler(options: HandlerOptions): DeviceModelStreamHandler {
   const active = new Map<string, Set<AbortController>>();
   const handle: DeviceModelStreamHandler = async ({ remotePeerId, stream }) => {
-    const call = deadline(INFERENCE_MS, stream.signal);
+    const call = deadline(INFERENCE_SETUP_MS, stream.signal);
     // A normal remote close also ends stream.signal. Only initiate a reset
     // for local revocation or expiry, never in response to that close.
     const lifecycle = bindFramedStreamLifecycle(stream, call.controller.signal, unavailable());
@@ -327,8 +344,9 @@ export function createDeviceModelStreamHandler(options: HandlerOptions): DeviceM
         }
         if (request.wireModelId !== wireModelId || request.apiMode !== apiMode) throw unavailable();
         const { conversationCacheKey: _cache, ...fields } = request;
+        call.beginInference();
         const parts = streamLlm(route.provider, { ...fields, conversationId, signal: call.signal });
-        await stream.sink(encodeJsonFrames(ownerFrames(parts), RESPONSE_BYTES));
+        await call.wait(stream.sink(encodeJsonFrames(ownerFrames(parts), RESPONSE_BYTES)));
         return;
       }
       if (options.conversation) await authorize();
@@ -349,8 +367,9 @@ export function createDeviceModelStreamHandler(options: HandlerOptions): DeviceM
       ) throw unavailable();
       await authorize();
       const local = applyProviderModelRouteDefaults(route, { ...request, signal: call.signal });
+      call.beginInference();
       const parts = streamLlm(route.provider, local);
-      await stream.sink(encodeJsonFrames(ownerFrames(parts), RESPONSE_BYTES));
+      await call.wait(stream.sink(encodeJsonFrames(ownerFrames(parts), RESPONSE_BYTES)));
     } catch {
       // Do not serialize upstream SDK errors, auth headers, endpoints or causes.
       if (!stream.signal?.aborted) await lifecycle.abort(unavailable()).catch(() => undefined);

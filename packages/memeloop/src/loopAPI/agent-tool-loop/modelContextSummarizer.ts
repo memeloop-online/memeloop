@@ -113,9 +113,6 @@ export async function summarizeModelContextPages(
 async function collectSummary(prepared: PreparedModelRequest, signal: AbortSignal): Promise<string> {
   signal.throwIfAborted();
   const linked = createLinkedAbortController(signal);
-  const timeout = setTimeout(() => {
-    linked.controller.abort(new Error('context summary timed out'));
-  }, 120_000);
   let summaryBytes = 0;
   const accumulator = new NativeModelStreamAccumulator();
   try {
@@ -134,7 +131,6 @@ async function collectSummary(prepared: PreparedModelRequest, signal: AbortSigna
       }
     }
   } finally {
-    clearTimeout(timeout);
     linked.dispose();
   }
   linked.controller.signal.throwIfAborted();

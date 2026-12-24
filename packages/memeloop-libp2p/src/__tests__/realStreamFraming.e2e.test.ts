@@ -396,6 +396,22 @@ describe('real libp2p v2 framing matrix', () => {
     await expectValidExchange('/memeloop/rpc/2.0.0', 'coalesced');
   }, 30_000);
 
+  it('signals active RPCs before stopping the node and accepts requests after restart', async () => {
+    cancelRpc = true;
+    const protocol = '/memeloop/rpc/2.0.0';
+    const stream = await dial(protocol);
+    stream.send(encodeJsonFrame(await requestFor(protocol), maxPayloadBytes[protocol]));
+    await withTimeout('rpc_handler_started', rpcStarted.promise);
+    const stopping = service.stop();
+    expect(rpcSignal?.aborted).toBe(true);
+    expect(rpcSignal?.reason).toMatchObject({ message: 'device_network_stopped' });
+    await withTimeout('rpc_handler_stopped', rpcCleaned.promise);
+    await stopping;
+    cancelRpc = false;
+    await service.start();
+    await expectValidExchange(protocol, 'coalesced');
+  }, 30_000);
+
   it('cancels active sync storage work on peer reset and recovers', async () => {
     cancelSync = true;
     const stream = await dial('/memeloop/sync/2.0.0');

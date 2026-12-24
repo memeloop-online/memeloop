@@ -6,7 +6,7 @@ export const conversationSendSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    conversationId: { type: 'string', description: 'An existing conversation accessible to the same user.' },
+    conversationId: { type: 'string', description: 'An accessible conversation ID or host-supported deep link. A message link addresses its containing conversation.' },
     deliveryId: { type: 'string', description: 'Stable delivery identity; reuse for retries.' },
     message: { type: 'string', description: 'Write a new reply in this conversation and deliver its stable source reference. Choose message or messageIds.' },
     summarize: { type: 'boolean', description: 'Ask the host-selected small model to summarize source messages. Default false uses short previews.' },
@@ -26,7 +26,7 @@ export const conversationReadSchema = {
   type: 'object',
   additionalProperties: false,
   properties: {
-    conversationId: { type: 'string', description: 'Accessible conversation whose real history should be read.' },
+    conversationId: { type: 'string', description: 'An accessible conversation ID or host-supported deep link. A message link supplies the messageId anchor.' },
     messageId: { type: 'string', description: 'Include this exact source message and bounded subsequent history.' },
     before: { type: 'integer', minimum: 0, maximum: 31, description: 'Number of messages before messageId, including neither the anchor nor newer messages.' },
     after: { type: 'integer', minimum: 0, maximum: 31, description: 'Number of messages after the same messageId.' },
@@ -49,7 +49,7 @@ export const conversationSendImpl: BuiltinToolImpl = async (arguments_, context)
   ) throw new Error('conversation_inbox_invalid_send');
   const delivery = await context.conversationInbox.send({
     sourceConversationId: context.activeToolConversationId,
-    targetConversationId: arguments_.conversationId,
+    targetConversationId: context.conversationInbox.resolveLink?.(arguments_.conversationId)?.conversationId ?? arguments_.conversationId,
     deliveryId: arguments_.deliveryId,
     messageIds: arguments_.messageIds as string[] | undefined,
     message: arguments_.message,
@@ -68,9 +68,15 @@ export const conversationReadImpl: BuiltinToolImpl = async (arguments_, context)
     (arguments_.beforeMessageId !== undefined && typeof arguments_.beforeMessageId !== 'string') ||
     (arguments_.afterMessageId !== undefined && typeof arguments_.afterMessageId !== 'string') || (arguments_.limit !== undefined && typeof arguments_.limit !== 'number')
   ) throw new Error('conversation_inbox_invalid_page');
+  const target = context.conversationInbox.resolveLink?.(arguments_.conversationId);
+  if (target?.messageId && arguments_.messageId !== undefined && target.messageId !== arguments_.messageId) {
+    throw new Error('conversation_inbox_conflicting_anchor');
+  }
+  const conversationId = target?.conversationId ?? arguments_.conversationId;
+  const messageId = target?.messageId ?? arguments_.messageId;
   const page = await context.conversationInbox.readMessages({
-    conversationId: arguments_.conversationId,
-    messageId: arguments_.messageId,
+    conversationId,
+    messageId,
     before: arguments_.before as number | undefined,
     after: arguments_.after as number | undefined,
     tail: arguments_.tail as number | undefined,
@@ -81,9 +87,9 @@ export const conversationReadImpl: BuiltinToolImpl = async (arguments_, context)
   return {
     result: {
       conversationRef: {
-        conversationId: arguments_.conversationId,
-        ...(arguments_.messageId || arguments_.beforeMessageId || arguments_.afterMessageId
-          ? { messageId: arguments_.messageId ?? arguments_.beforeMessageId ?? arguments_.afterMessageId }
+        conversationId,
+        ...(messageId || arguments_.beforeMessageId || arguments_.afterMessageId
+          ? { messageId: messageId ?? arguments_.beforeMessageId ?? arguments_.afterMessageId }
           : {}),
       },
       ...page,

@@ -68,6 +68,26 @@ describe('same-user reference inbox backed by SQLite', () => {
     expect(read.payload).toMatchObject({ conversationRef: { conversationId: 'source', messageId: 'm1' }, items: [{ messageId: 'm2', content: 'second real message' }] });
     fixture.database.close();
   });
+  it('resolves host links before inbox authorization and returns canonical navigation IDs', async () => {
+    const fixture = createInboxFixture();
+    await fixture.addSource('m1', 'linked message');
+    const context = {
+      conversationInbox: {
+        ...fixture.inbox,
+        resolveLink: (link: string) => ({ conversationId: link.slice(7), messageId: 'm1' }),
+      },
+      activeToolConversationId: 'target',
+    } as BuiltinToolContext;
+    const read = canonicalizeToolResult(await conversationReadImpl({ conversationId: 'host://source', before: 0, after: 0 }, context));
+    expect(read.payload).toMatchObject({ conversationRef: { conversationId: 'source', messageId: 'm1' }, items: [{ content: 'linked message' }] });
+    await expect(conversationReadImpl({ conversationId: 'host://source', messageId: 'different' }, context)).rejects.toThrow('conflicting_anchor');
+    await expect(conversationReadImpl({ conversationId: 'host://other-user' }, context)).rejects.toThrow('access_denied');
+    const sent = canonicalizeToolResult(await conversationSendImpl({
+      conversationId: 'host://target', deliveryId: 'link', messageIds: ['m1'],
+    }, { ...context, activeToolConversationId: 'source' }));
+    expect(sent.payload).toMatchObject({ conversationRef: { conversationId: 'target' } });
+    fixture.database.close();
+  });
   it('uses independent principal indexes and bounded pending batches', async () => {
     const fixture = createInboxFixture();
     await fixture.addSource('m1', 'hello');

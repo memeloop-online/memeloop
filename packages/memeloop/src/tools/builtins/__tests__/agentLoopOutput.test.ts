@@ -15,7 +15,7 @@ describe('collectAgentLoopText', () => {
 
   it('aborts a pending read and returns the owned iterator exactly once', async () => {
     const controller = new AbortController();
-    const return_ = vi.fn(async () => ({ done: true as const, value: undefined }));
+    const return_ = vi.fn(() => new Promise<IteratorResult<AgentLoopStep>>(() => {}));
     const source: AsyncIterable<AgentLoopStep> = {
       [Symbol.asyncIterator]() {
         return {

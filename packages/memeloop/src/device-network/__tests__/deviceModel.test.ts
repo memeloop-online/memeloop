@@ -79,6 +79,63 @@ function owner(provider: ILLMProvider) {
 }
 
 describe('device model protocol', () => {
+  it('allows 126s before the first frame and 15min between frames on both sides', async () => {
+    vi.useFakeTimers();
+    try {
+      async function* slowParts() {
+        for (const silence of [126_000, 900_000]) {
+          await new Promise(resolve => setTimeout(resolve, silence));
+          yield { type: 'text-delta' as const, id: 'a', text: 'part' };
+        }
+        yield finish;
+      }
+      const incoming = streamWith(operation);
+      incoming.stream.sink = async source => {
+        await collect(source);
+      };
+      const { handler } = owner({ name: 'host', chat: slowParts });
+      const serving = handler({ remotePeerId: 'permitted', stream: incoming.stream });
+      const outgoing = streamWith();
+      const provider = createDeviceModelProvider({
+        openStream: async () => ({ ...outgoing.stream, source: encodeJsonFrames(slowParts()) }),
+      }, 'owner', 'host');
+      const consuming = collect(streamLlm(provider, request));
+      await vi.advanceTimersByTimeAsync(1_026_001);
+      await serving;
+      expect(await consuming).toHaveLength(3);
+      expect(incoming.stream.abort).not.toHaveBeenCalled();
+      expect(outgoing.stream.abort).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['directory', 'partial header', 'partial payload', 'disconnect', 'cancel'])('ends a blocked %s read', async mode => {
+    vi.useFakeTimers();
+    try {
+      const peer = new AbortController();
+      const caller = new AbortController();
+      const { stream } = streamWith();
+      async function* blocked() {
+        if (mode === 'partial header') yield Uint8Array.of(0);
+        if (mode === 'partial payload') yield Uint8Array.of(0, 0, 0, 10, 123);
+        await new Promise<never>(() => {});
+      }
+      const network = { openStream: async () => ({ ...stream, source: blocked(), signal: peer.signal }) };
+      const pending = mode === 'directory'
+        ? listDeviceModelAccounts(network, 'owner')
+        : collect(streamLlm(createDeviceModelProvider(network, 'owner', 'host'), { ...request, signal: caller.signal }));
+      const failed = expect(pending).rejects.toThrow(mode === 'cancel' ? 'stopped' : 'device_model_unavailable');
+      await vi.advanceTimersByTimeAsync(mode === 'directory' ? 10_001 : mode.startsWith('partial') ? 90_001 : 900_000);
+      if (mode === 'disconnect') peer.abort(new Error('reset'));
+      if (mode === 'cancel') caller.abort(new Error('stopped'));
+      await failed;
+      expect(stream.abort).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const privateId = `wiki-local-${'a'.repeat(64)}`;
   const selection = { conversationId: 'wiki', providerId: privateId, modelId: model.modelId };
 

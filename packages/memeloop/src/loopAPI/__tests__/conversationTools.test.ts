@@ -488,6 +488,25 @@ describe('conversation-scoped tools', () => {
     expect(test.requests).toHaveLength(1);
   });
 
+  it('drains a pending sibling write when a scoped script is cancelled', async () => {
+    const stop = new AbortController();
+    const read = extension();
+    const lookup = extension('wikiLookup');
+    const order: string[] = [];
+    read.execute = (args, { tools }) => tools!.call('wikiLookup', args, new AbortController().signal);
+    lookup.execute = async (_args, { signal }) => {
+      stop.abort(new Error('cancel sibling'));
+      if (signal?.aborted) order.push('aborted');
+      await new Promise(resolve => setTimeout(resolve, 10));
+      order.push('write settled');
+      return 'saved';
+    };
+    const test = fixture(async () => [read, lookup]);
+    await expect(test.send('wiki', 'mjs', stop.signal)).rejects.toThrow('cancel sibling');
+    expect(order).toEqual(['aborted', 'write settled']);
+    expect(test.requests).toHaveLength(1);
+  });
+
   it('passes the durable runtime run ID and aborts the host invocation', async () => {
     let invocation: ToolInvocationContext | undefined;
     const resolve = vi.fn(async () => [{

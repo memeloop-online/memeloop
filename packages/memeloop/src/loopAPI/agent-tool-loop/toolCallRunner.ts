@@ -42,8 +42,13 @@ function isCanonicalToolOperation(value: unknown): value is ToolOperationResourc
   return isCanonicalOrchestrationResource(value) && isToolOperation(value);
 }
 
-const TOOL_OPERATION_DEFAULT_TIMEOUT_MS = 60_000;
+// Bound individual management requests, not the work a healthy controller observes.
+const TOOL_MANAGEMENT_REQUEST_MS = 60_000;
 const TOOL_OPERATION_POLL_INTERVAL_MS = 250;
+
+function managementDeadline(executionDeadline?: number): string {
+  return new Date(Math.min(Date.now() + TOOL_MANAGEMENT_REQUEST_MS, executionDeadline ?? Infinity)).toISOString();
+}
 
 let toolOperationCounter = 0;
 
@@ -67,18 +72,21 @@ function isTransientGetError(error: unknown): boolean {
 async function waitForToolOperationTerminal(
   client: AgentOrchestrationClient,
   reference: OrchestrationResourceReference,
-  timeoutMs: number,
+  executionDeadline: number | undefined,
   applied?: ToolOperationResource,
   signal?: AbortSignal,
 ): Promise<ToolOperationResource> {
-  const deadline = Date.now() + timeoutMs;
-  const deadlineIso = new Date(deadline).toISOString();
+  let observationDeadline = Date.now() + TOOL_MANAGEMENT_REQUEST_MS;
   let last: ToolOperationResource | null = applied ?? null;
-  while (Date.now() < deadline) {
+  while (Date.now() < Math.min(executionDeadline ?? Infinity, observationDeadline)) {
     signal?.throwIfAborted();
     let resource: Awaited<ReturnType<AgentOrchestrationClient['get']>> | undefined;
     try {
-      resource = await client.get<ToolOperationResource['spec'], ToolOperationResource['status']>(reference, { signal, deadline: deadlineIso });
+      resource = await client.get<ToolOperationResource['spec'], ToolOperationResource['status']>(reference, {
+        signal,
+        deadline: managementDeadline(Math.min(executionDeadline ?? Infinity, observationDeadline)),
+      });
+      signal?.throwIfAborted();
     } catch (error) {
       if (!isTransientGetError(error)) throw error;
       const basis = last ?? applied;
@@ -94,6 +102,8 @@ async function waitForToolOperationTerminal(
       }
     }
     if (resource) {
+      // A missing/unreachable operation must not leave an unbounded retry loop.
+      observationDeadline = Date.now() + TOOL_MANAGEMENT_REQUEST_MS;
       last = requireCanonicalOrchestrationResource(
         resource,
         isCanonicalToolOperation,
@@ -162,11 +172,10 @@ async function executeToolOperation(
     };
   }
 
-  const timeoutMs = context.agentToolLoop?.toolOperationTimeoutMs ?? TOOL_OPERATION_DEFAULT_TIMEOUT_MS;
-  const deadline = new Date(Date.now() + timeoutMs).toISOString();
+  const timeoutMs = context.agentToolLoop?.toolOperationTimeoutMs;
 
   try {
-    const caps = await client.getCapabilities({ signal, deadline });
+    const caps = await client.getCapabilities({ signal, deadline: managementDeadline() });
     signal?.throwIfAborted();
     if (
       !caps.resourceKinds.includes(TOOL_OPERATION_KIND) ||
@@ -179,6 +188,7 @@ async function executeToolOperation(
       };
     }
   } catch (error) {
+    signal?.throwIfAborted();
     const message = safeErrorMessageFromUnknown(error, {
       fallback: 'orchestration capability discovery failed',
     });
@@ -205,14 +215,18 @@ async function executeToolOperation(
         ...(invocation.runId === undefined ? {} : { runId: invocation.runId }),
       },
       idempotencyKey,
-      timeoutMs,
+      ...(timeoutMs === undefined ? {} : { timeoutMs }),
       policy: { auditLevel: 'metadata' },
     },
   );
 
   try {
     signal?.throwIfAborted();
-    const applied = await client.apply<ToolOperationResource['spec'], ToolOperationResource['status']>(operation, { signal, deadline });
+    const executionDeadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
+    const applied = await client.apply<ToolOperationResource['spec'], ToolOperationResource['status']>(operation, {
+      signal,
+      deadline: managementDeadline(executionDeadline),
+    });
     assertBatchWritable(signal);
     let resource = requireCanonicalOrchestrationResource(
       applied,
@@ -226,7 +240,7 @@ async function executeToolOperation(
         name: applied.metadata.name,
         namespace: applied.metadata.namespace,
       };
-      resource = await waitForToolOperationTerminal(client, reference, timeoutMs, resource, signal);
+      resource = await waitForToolOperationTerminal(client, reference, executionDeadline, resource, signal);
     }
     return toolOperationRow(resource);
   } catch (error) {
@@ -260,6 +274,8 @@ async function executeRegistryTool(
   }
 
   try {
+    // A dispatched tool can still commit a write after abort. Drain it before
+    // admitting a replacement turn; do not race its result against the signal.
     const raw = await impl(parameters, invocation);
     assertBatchWritable(invocation.signal);
     return canonicalToolRunRow(raw);
@@ -550,12 +566,12 @@ function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<voi
 
 function waitForAbortable<T>(operation: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return Promise.resolve(operation);
-  signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       reject(abortReason(signal));
     };
-    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
     Promise.resolve(operation).then(
       (value) => {
         signal.removeEventListener('abort', onAbort);

@@ -6,8 +6,8 @@
  */
 import { z } from 'zod';
 
-import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import type { ToolSchemaWithSafeParse } from '../defineToolTypes.js';
+import { askAndWait } from './askQuestion.js';
 import type { BuiltinToolContext } from './types.js';
 
 export interface AskUserQuestionConfig {
@@ -15,7 +15,7 @@ export interface AskUserQuestionConfig {
   inputType: 'text' | 'single-select' | 'multi-select';
   options?: Array<{ label: string; description?: string }>;
   allowFreeform: boolean;
-  timeoutMs: number;
+  timeoutMs?: number;
 }
 
 const askUserQuestionConfigSchemaImpl = z.object({
@@ -45,8 +45,7 @@ const askUserQuestionConfigSchemaImpl = z.object({
     .positive()
     .max(3_600_000)
     .optional()
-    .default(300_000)
-    .describe('Timeout in milliseconds (default 5 minutes)'),
+    .describe('Optional timeout in milliseconds; otherwise wait for an answer or cancellation'),
 });
 
 /** Publicly expose the parser through a structural contract, not Zod's class type. */
@@ -67,27 +66,5 @@ export async function askUserQuestionImpl(
   const questionId = crypto.randomUUID();
   const conversationId = context.activeToolConversationId;
 
-  context.notifyAskQuestion?.({
-    questionId,
-    question,
-    conversationId,
-    inputType,
-    options,
-    allowFreeform,
-  });
-
-  try {
-    if (!context.questionWaits) {
-      throw new Error('askUserQuestion requires a runtime-scoped QuestionWaitBroker');
-    }
-    const answer = await context.questionWaits.waitForQuestionAnswer(
-      questionId,
-      timeoutMs,
-      context.operationSignal,
-    );
-    return { result: answer };
-  } catch (error) {
-    const message = safeErrorMessageFromUnknown(error, { fallback: 'askUserQuestion_failed' });
-    return { error: message };
-  }
+  return askAndWait(context, { questionId, question, conversationId, inputType, options, allowFreeform }, timeoutMs, 'askUserQuestion');
 }

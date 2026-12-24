@@ -19,6 +19,7 @@ import type {
 import { agentRunReference, agentWorkloadReference, createAgentRunManifest, createAgentWorkloadManifest, isAgentRun, isAgentWorkload } from './resources.js';
 
 export interface CreateAgentWorkloadOptions {
+  signal?: AbortSignal;
   name?: string;
   generateName?: string;
   namespace?: string;
@@ -37,6 +38,7 @@ export interface CreateAgentWorkloadOptions {
 }
 
 export interface CreateAgentRunOptions {
+  signal?: AbortSignal;
   name?: string;
   generateName?: string;
   namespace?: string;
@@ -67,7 +69,7 @@ export interface AgentClient {
   ): Promise<{ observedResourceVersion: string; matched: true }>;
 
   createRun(options: CreateAgentRunOptions): Promise<AgentRunResource>;
-  getRun(name: string, namespace?: string): Promise<AgentRunResource | null>;
+  getRun(name: string, namespace?: string, signal?: AbortSignal): Promise<AgentRunResource | null>;
   deleteRun(name: string, namespace?: string): Promise<void>;
   waitForRunCondition(
     name: string,
@@ -195,6 +197,7 @@ export function createAgentClient(client: AgentOrchestrationClient, defaultNames
         ownerReferences: options.ownerReferences,
       });
       const result = await client.apply(manifest, {
+        ...(options.signal && { signal: options.signal }),
         idempotencyKey: options.idempotencyKey,
         fieldManager: 'memeloop-agent-client',
       });
@@ -234,6 +237,7 @@ export function createAgentClient(client: AgentOrchestrationClient, defaultNames
         timeoutMs: options.timeoutMs,
       });
       const result = await client.apply(manifest, {
+        ...(options.signal && { signal: options.signal }),
         idempotencyKey: options.idempotencyKey,
         fieldManager: 'memeloop-agent-client',
       });
@@ -243,8 +247,9 @@ export function createAgentClient(client: AgentOrchestrationClient, defaultNames
       return result;
     },
 
-    async getRun(name: string, namespace?: string): Promise<AgentRunResource | null> {
-      const result = await client.get(agentRunReference(name, resolveNamespace(namespace)));
+    async getRun(name: string, namespace?: string, signal?: AbortSignal): Promise<AgentRunResource | null> {
+      const reference = agentRunReference(name, resolveNamespace(namespace));
+      const result = signal ? await client.get(reference, { signal }) : await client.get(reference);
       return result && isAgentRun(result) ? result : null;
     },
 
@@ -258,7 +263,7 @@ export function createAgentClient(client: AgentOrchestrationClient, defaultNames
       options: WaitForConditionOptions = {},
     ): Promise<{ observedResourceVersion: string; matched: true }> {
       return waitForCondition(
-        () => this.getRun(name, defaultNamespace),
+        () => this.getRun(name, defaultNamespace, options.signal),
         condition,
         options,
       );

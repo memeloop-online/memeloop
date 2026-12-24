@@ -3,19 +3,10 @@ import { createAgentClient } from '../../orchestration/index.js';
 import type { AgentOrchestrationClient } from '../../orchestration/index.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY, truncateToolSummary } from '../structuredToolResult.js';
-import { collectAgentLoopText, localAgentRunner, waitForChildRun } from './agentLoopOutput.js';
+import { collectAgentLoopText, localAgentRunner, supportsAgentWorkload, waitForChildRun } from './agentLoopOutput.js';
 import { type BuiltinToolContext, type BuiltinToolImpl, requireBuiltinLocalNodeId } from './types.js';
 
 const TOOL_ID = 'task';
-
-async function supportsAgentWorkload(client: AgentOrchestrationClient): Promise<boolean> {
-  try {
-    const caps = await client.getCapabilities();
-    return caps.operations.includes('apply') && caps.resourceKinds.includes('AgentWorkload');
-  } catch {
-    return false;
-  }
-}
 
 async function runTaskViaOrchestration(
   client: AgentOrchestrationClient,
@@ -30,6 +21,7 @@ async function runTaskViaOrchestration(
   signal?.throwIfAborted();
   const agents = createAgentClient(client);
   const workload = await agents.createWorkload({
+    signal,
     name: conversationId,
     profileId: agentId,
     promptReference: prompt,
@@ -41,6 +33,7 @@ async function runTaskViaOrchestration(
   });
   signal?.throwIfAborted();
   const run = await agents.createRun({
+    signal,
     name: `${conversationId}-run`,
     workloadName: workload.metadata.name,
     promptReference: prompt,
@@ -70,7 +63,7 @@ async function runTaskViaOrchestration(
 
   const result = await waitForChildRun(agents, run.metadata.name, signal);
   signal?.throwIfAborted();
-  const finalRun = await agents.getRun(run.metadata.name);
+  const finalRun = await agents.getRun(run.metadata.name, undefined, signal);
   signal?.throwIfAborted();
   const text = finalRun?.status?.summary ?? '(no summary)';
   const shortSummary = truncateToolSummary(text);
@@ -228,7 +221,7 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
   const conversationId = `${agentProfile.id}:${crypto.randomUUID()}`;
 
   try {
-    if (context.orchestration && (await supportsAgentWorkload(context.orchestration))) {
+    if (context.orchestration && (await supportsAgentWorkload(context.orchestration, context.operationSignal))) {
       context.operationSignal?.throwIfAborted();
       return await runTaskViaOrchestration(
         context.orchestration,
@@ -242,6 +235,7 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
       );
     }
 
+    context.operationSignal?.throwIfAborted();
     const run = localAgentRunner(context, agentProfile.id);
     if (!run) {
       return {

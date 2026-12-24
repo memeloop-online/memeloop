@@ -602,6 +602,53 @@ describe('builtin tools', () => {
   });
 
   describe('remoteAgentImpl', () => {
+    it.each(['long', 'timeout', 'abort'])('respects the remote run lifetime: %s', async mode => {
+      vi.useFakeTimers();
+      try {
+        const controller = new AbortController();
+        const started = Date.now();
+        const conversationId = 'remote-conversation';
+        const runId = 'remote-run';
+        const sendRpc = vi.fn(async (_peer: string, method: string, parameters: unknown) => {
+          if (method === 'memeloop.agent.create') return { conversationId };
+          if (method === 'memeloop.agent.send') {
+            const { requestId, turnId } = parameters as { requestId: string; turnId: string };
+            return { ok: true, conversationId, runId, requestId, turnId, state: 'accepted' };
+          }
+          if (method === 'memeloop.agent.cancel' || mode === 'abort') return new Promise<never>(() => {});
+          return {
+            messages: [],
+            hasMoreAfter: false,
+            runStatus: {
+              conversationId, runId, definitionId: 'd1', turnId: 'turn', requestPeerId: 'peer1', requestId: 'req',
+              payloadDigest: 'digest', acceptedAt: 1, updatedAt: 2, state: Date.now() - started < 45_000 ? 'running' : 'completed',
+            },
+          };
+        });
+        const context = createMinimalContext({
+          operationSignal: controller.signal,
+          sendRpcToNode: sendRpc,
+          remoteAgentStreamTimeoutMs: mode === 'timeout' ? 1_000 : undefined,
+        });
+        const pending = remoteAgentImpl({ nodeId: 'peer1', definitionId: 'd1', message: 'work' }, context);
+        await vi.advanceTimersByTimeAsync(45_001);
+        if (mode === 'long') {
+          await expect(pending).resolves.toMatchObject({ remoteRunId: runId });
+          expect(sendRpc.mock.calls.some(([, method]) => method === 'memeloop.agent.cancel')).toBe(false);
+        } else {
+          if (mode === 'abort') {
+            controller.abort(new Error('cancel run'));
+            await expect(pending).rejects.toThrow('cancel run');
+          } else {
+            await expect(pending).resolves.toMatchObject({ error: expect.stringContaining('remote_agent_run_timeout') });
+          }
+          expect(sendRpc).toHaveBeenCalledWith('peer1', 'memeloop.agent.cancel', { runId });
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('uses orchestration facade to place a workload on a required node', async () => {
       const getCapabilities = vi.fn().mockResolvedValue({
         operations: ['apply', 'get', 'delete'],

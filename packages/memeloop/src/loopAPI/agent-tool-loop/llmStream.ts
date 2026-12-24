@@ -102,12 +102,13 @@ export async function* streamLlm(
 
 export function waitForAbortable<T>(operation: PromiseLike<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return Promise.resolve(operation);
-  signal.throwIfAborted();
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
       reject(toError(signal.reason, 'Operation aborted'));
     };
-    signal.addEventListener('abort', onAbort, { once: true });
+    // next() can synchronously abort and return a rejecting promise. Observe both.
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
     Promise.resolve(operation).then(
       value => {
         signal.removeEventListener('abort', onAbort);
