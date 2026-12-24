@@ -60,7 +60,9 @@ exports.execute = function ({ tools }) {
 
 **提示词。** 助手的可编辑来源是 `agentFrameworkConfig.prompts`。预览与执行共享模板编译；只有缺少 `prompts` 时才导入旧 `systemPrompt`，显式 `[]` 保持为空。工作区指南是引用数据，CLI 项目记忆是运行时模板节点，回合提醒是历史中的工作流输入。不要把同一段文字再复制到旧字段或每次请求的系统提示中。预览不会运行结束 Hook。
 
-MJS 的 `capabilities.promptTemplate` 声明模板片段顺序。默认值是 `['profile', 'toolGuides']`：先是助手模板和示例，接着是当轮获准使用的工具指南，最后才是会话历史。用 `['toolGuides', 'profile']` 可把指南放在示例之前，`['profile']` 则省略指南，工具权限保持原样。`profile` 必须出现一次，每个片段最多一次。系统消息和压缩记忆始终在前，指南始终是带来源的 `user` 引用，无法借排序提升权限。没有授权目录时，指南片段为空。
+默认工作流启用[脚本发现](./index.md)时，预览请求的 `tools` 里只有 `runToolScript`。即使 MJS 的 `capabilities.promptTemplate` 包含 `toolGuides`，该片段也为空。脚本用 `await tools.describe(name)` 按需读取指南，目录变动不会改写请求前缀。
+
+原生模式下，`['profile', 'toolGuides']` 把获准的指南放在身份模板和示例之后、历史之前。用 `['toolGuides', 'profile']` 可把指南放在示例之前，`['profile']` 则省略指南，工具权限保持原样。`profile` 必须出现一次，每个片段最多一次。系统消息和压缩记忆始终在前，指南是带来源的 `user` 引用，无法借排序提升权限。
 
 ### 在提示词编辑器里核对模型请求
 
