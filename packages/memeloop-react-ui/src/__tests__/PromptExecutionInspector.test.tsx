@@ -73,13 +73,24 @@ describe('single-request prompt inspection', () => {
     expect(select).toHaveBeenCalledWith(['plugins', 'one']);
     expect(screen.getByText('… +3')).toBeVisible();
     const order = () => screen.getAllByTestId('prompt-preview-entry').map(button => button.textContent);
+    const snapshot = () => Array.from(document.querySelectorAll('[data-prompt-entry-id]'), node => [node.getAttribute('data-prompt-entry-id'), node.textContent]);
+    const tree = snapshot();
+    expect(tree.map(([id]) => id)).toEqual(items.map(item => item.entryId));
     expect(order()).toEqual(entries.map(entry => entry.preview));
     fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
     expect(order()).toEqual(entries.map(entry => entry.preview));
+    expect(snapshot()).toEqual(tree);
+    const sources = screen.getByRole('button', { name: 'Prompt sources · 2', expanded: false });
+    expect(screen.queryByText('First source')).not.toBeInTheDocument();
+    fireEvent.click(sources);
+    expect(sources).toHaveAttribute('aria-expanded', 'true');
+    expect(snapshot()).toEqual(tree);
     expect(screen.queryByText('Second source')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit source' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Edit source: First source' }));
     expect(select).toHaveBeenLastCalledWith(['plugins', 'one']);
     expect(select).toHaveBeenCalledTimes(2);
+    fireEvent.click(sources);
+    expect(screen.queryByText('First source')).not.toBeInTheDocument();
   });
 
   it('identifies a quoted guide by source instead of attributing it to the viewer', () => {

@@ -12,6 +12,7 @@ export interface PromptExecutionInspectorLabels {
   error: string;
   empty: string;
   editSource: string;
+  sources?: string;
   source: (source: PromptPreviewAuditEntrySource) => string;
   role: (role: string) => string;
 }
@@ -67,6 +68,7 @@ export function promptInspectorLabels({ locale, labels }: PromptExecutionInspect
   const inspector = { ...(zh ? chineseInspectorLabels : defaultPromptExecutionInspectorLabels), ...labels };
   return {
     ...inspector,
+    sources: inspector.sources ?? (zh ? '提示词来源' : 'Prompt sources'),
     compare: zh ? '比较最近一次实际请求与下次预览' : 'Compare last actual request with next preview',
     cancelComparison: zh ? '取消比较' : 'Cancel comparison',
     comparing: zh ? '正在比较请求…' : 'Comparing requests…',
