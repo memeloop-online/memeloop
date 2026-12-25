@@ -3,6 +3,52 @@ import React, { useMemo, useRef, useState } from 'react';
 import { buildPromptInspectionFlat, buildPromptInspectionTree, promptEntryLabel, type PromptExecutionInspectorProps, type PromptInspectionNode } from '../promptInspection.js';
 import { usePromptExecutionInspection } from '../usePromptExecutionInspection.js';
 
+function PromptSources({ sources, label, editLabel, onFieldSelect }: {
+  sources: NonNullable<PromptInspectionNode['sources']>;
+  label: string;
+  editLabel: string;
+  onFieldSelect: PromptExecutionInspectorProps['onFieldSelect'];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <>
+      <Button
+        data-testid='prompt-preview-sources'
+        size='small'
+        aria-expanded={expanded}
+        onClick={() => {
+          setExpanded(value => !value);
+        }}
+        sx={{ textTransform: 'none', color: 'text.secondary' }}
+      >
+        {label} · {sources.length}
+      </Button>
+      {expanded && (
+        <Box component='ul' sx={{ m: 0, p: 0, listStyle: 'none', maxHeight: 240, overflowY: 'auto', overflowWrap: 'anywhere' }}>
+          {sources.map(({ caption, fieldPaths }, index) => (
+            <Box component='li' key={index}>
+              {fieldPaths?.length && onFieldSelect
+                ? (
+                  <Button
+                    size='small'
+                    aria-label={`${editLabel}: ${caption}`}
+                    sx={{ textTransform: 'none', textAlign: 'left' }}
+                    onClick={() => {
+                      onFieldSelect(fieldPaths);
+                    }}
+                  >
+                    {caption}
+                  </Button>
+                )
+                : <Typography variant='caption' color='text.secondary' sx={{ px: 1 }}>{caption}</Typography>}
+            </Box>
+          ))}
+        </Box>
+      )}
+    </>
+  );
+}
+
 export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
   const { audit, onFieldSelect } = props;
   const [localView, setLocalView] = useState<'tree' | 'flat'>('tree');
@@ -23,36 +69,24 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
     const entry = node.entry;
     if (entry) {
       return (
-        <Paper key={node.key} variant='outlined' sx={{ p: 1, my: 1 }} data-prompt-entry-id={entry.entryId}>
-          <Typography variant='caption'>{promptEntryLabel(entry, labels)}</Typography>
-          {node.sources?.map(({ caption, fieldPaths }, index) => (
-            <Box key={index} sx={{ overflowWrap: 'anywhere' }}>
-              <Typography variant='caption' color='text.secondary'>{caption}</Typography>
-              {fieldPaths?.length && onFieldSelect
-                ? (
-                  <Button
-                    size='small'
-                    onClick={() => {
-                      onFieldSelect(fieldPaths);
-                    }}
-                  >
-                    {labels.editSource}
-                  </Button>
-                )
-                : null}
-            </Box>
-          ))}
-          <Button
-            fullWidth
-            data-testid='prompt-preview-entry'
-            sx={{ justifyContent: 'flex-start', textAlign: 'left', textTransform: 'none', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
-            onClick={event => {
-              returnFocus.current = event.currentTarget;
-              void state.loadDetail({ kind: 'entry', entryId: entry.entryId, entryIndex: entry.entryIndex });
-            }}
-          >
-            {entry.preview || labels.empty}
-          </Button>
+        <Paper key={node.key} variant='outlined' sx={{ p: 1, my: 1 }}>
+          <Box data-prompt-entry-id={entry.entryId}>
+            <Typography variant='caption'>{promptEntryLabel(entry, labels)}</Typography>
+            <Button
+              fullWidth
+              data-testid='prompt-preview-entry'
+              sx={{ justifyContent: 'flex-start', textAlign: 'left', textTransform: 'none', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+              onClick={event => {
+                returnFocus.current = event.currentTarget;
+                void state.loadDetail({ kind: 'entry', entryId: entry.entryId, entryIndex: entry.entryIndex });
+              }}
+            >
+              {entry.preview || labels.empty}
+            </Button>
+          </Box>
+          {node.sources?.length
+            ? <PromptSources key={entry.entryId} sources={node.sources} label={labels.sources} editLabel={labels.editSource} onFieldSelect={onFieldSelect} />
+            : null}
         </Paper>
       );
     }
