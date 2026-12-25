@@ -717,11 +717,19 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       },
     );
     try {
-      this.attachments = new SQLiteAttachmentStore(this.db, () => this.assertWriter());
+      this.attachments = new SQLiteAttachmentStore(this.db, () => {
+        this.assertWriter();
+      });
       initializeCanonicalSchema(this.db, {
-        rebuildAllTimelineOrdinalsV2: () => this.rebuildAllTimelineOrdinalsV2(),
-        rebuildTimelineProjectionV2: conversationId => this.rebuildTimelineProjectionV2(conversationId),
-        migrateAttachmentBlobs: () => this.attachments.migrateAttachmentBlobs(),
+        rebuildAllTimelineOrdinalsV2: () => {
+          this.rebuildAllTimelineOrdinalsV2();
+        },
+        rebuildTimelineProjectionV2: conversationId => {
+          this.rebuildTimelineProjectionV2(conversationId);
+        },
+        migrateAttachmentBlobs: () => {
+          this.attachments.migrateAttachmentBlobs();
+        },
       });
     } catch (error) {
       this.db.close();

@@ -50,9 +50,12 @@ export async function importAttachment(
   const mimeType = options.mimeType ?? mimeByExtension[path.extname(resolved).toLowerCase()] ?? 'application/octet-stream';
   if (
     !filename.trim() || filename === '.' || filename === '..' || /[\\/]/u.test(filename) ||
-    [...filename].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127) ||
     Buffer.byteLength(filename) > 1024 || Buffer.byteLength(mimeType) > 256 || !MIME_TYPE.test(mimeType)
   ) throw new Error('invalid_attachment_metadata');
+  for (const character of filename) {
+    const code = character.charCodeAt(0);
+    if (code < 32 || code === 127) throw new Error('invalid_attachment_metadata');
+  }
 
   const root = realpathSync(fileBaseDir);
   const source = path.join(root, relative);

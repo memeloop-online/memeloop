@@ -227,7 +227,9 @@ describe('CLI script execution', () => {
       const signal = await vi.waitUntil(() => read.mock.calls[0]?.[1].signal, { timeout: 10_000 });
       expect(signal.aborted).toBe(false);
       expect(await runtime.cancelRun(runId)).toBe(true);
-      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+      await vi.waitFor(() => {
+        expect(signal.aborted).toBe(true);
+      });
     } finally {
       release();
     }

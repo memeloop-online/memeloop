@@ -109,8 +109,12 @@ export class AttachmentFiles {
           if (!this.verify(hash, size, undefined, chunk)) throw new Error('attachment_hash_mismatch');
         }
         if (process.platform !== 'win32') {
-          const dir = openSync(directory, 'r');
-          try { fsyncSync(dir); } finally { closeSync(dir); }
+          const directoryDescriptor = openSync(directory, 'r');
+          try {
+            fsyncSync(directoryDescriptor);
+          } finally {
+            closeSync(directoryDescriptor);
+          }
         }
         return hash;
       },
