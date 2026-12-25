@@ -78,6 +78,24 @@ describe('config', () => {
     });
   });
 
+  it('projects Persona contributions once and keeps named trees out of the default prompt', () => {
+    const contributions = {
+      prompts: [{ id: 'system', role: 'system' as const, children: [{ id: 'rule', text: 'Current rule' }] }],
+      promptTrees: { review: [{ id: 'review', text: 'Only in review' }] },
+      settings: { defaultSendMode: 'queue' },
+    };
+    const agent = { id: 'custom', systemPrompt: 'stale', contributions };
+    const normalized = normalizeAgentDefinition(agent);
+    expect(normalized.systemPrompt).toBe('Current rule');
+    expect(normalized.agentFrameworkConfig).toStrictEqual({ ...contributions, plugins: [] });
+    expect(normalized).not.toHaveProperty('contributions');
+    expect(normalizeAgentDefinition({ ...agent, contributions: {} })).toMatchObject({
+      systemPrompt: '',
+      agentFrameworkConfig: { prompts: [], plugins: [] },
+    });
+    expect(() => normalizeAgentDefinition({ ...agent, agentFrameworkConfig: {} })).toThrow(/only Persona contributions/);
+  });
+
   it('imports legacy instructions only when the YAML template is missing', () => {
     const legacy = { id: 'custom', systemPrompt: 'Legacy instructions' };
     const plugins = [{ id: 'custom-modifier', toolId: 'customModifier' }];

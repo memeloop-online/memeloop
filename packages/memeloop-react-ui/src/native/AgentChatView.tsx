@@ -14,6 +14,7 @@ import { FlatList, I18nManager, Image, Modal, Pressable, ScrollView, Text, TextI
 import { Bubble, GiftedChat, type IMessage, InputToolbar, type User } from 'react-native-gifted-chat';
 import { Button, IconButton, Menu, useTheme } from 'react-native-paper';
 
+import { AttachmentFiles } from '../chat/AttachmentFiles.js';
 import { type MemeLoopAttachmentPolicy, MemeLoopAttachmentValidationError, type MemeLoopFileAttachment, validateWebFileAttachment } from '../chat/attachmentValidation.js';
 import { composerSendModes } from '../chat/composer/sendModes.js';
 import { normalizeMemeLoopChatError } from '../chat/coreTypes.js';
@@ -38,6 +39,7 @@ import { timelineEntryLabel, timelineTurnMarkers, timelineTurnPreview } from '..
 import { useConversationMentions } from '../chat/useConversationMentions.js';
 import {
   imageAttachmentReferences,
+  isAttachmentOnlyDelivery,
   MEMELOOP_VISIBLE_ATTACHMENT_MAX_BYTES,
   MEMELOOP_VISIBLE_ATTACHMENT_MAX_COUNT,
   messageHydrationIdentity,
@@ -156,6 +158,8 @@ interface ActiveAttachmentHydration {
   token: symbol;
 }
 
+type NativeAttachmentState = MemeLoopVisibleAttachmentHydrationResult | { revision: string; failed: true };
+
 interface NativeViewToken {
   isViewable?: boolean;
   item?: IMessage;
@@ -211,7 +215,8 @@ export function NativeAgentChatView({
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const [visibleMessageIds, setVisibleMessageIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [attachmentHydration, setAttachmentHydration] = useState<ReadonlyMap<string, MemeLoopVisibleAttachmentHydrationResult>>(() => new Map());
+  const [attachmentHydration, setAttachmentHydration] = useState<ReadonlyMap<string, NativeAttachmentState>>(() => new Map());
+  const [attachmentAttempt, retryAttachment] = React.useReducer((attempt: number) => attempt + 1, 0);
   const [selectedAttachment, setSelectedAttachment] = useState<NativeMemeLoopFileAttachment | undefined>(undefined);
   const [attachmentPickerPending, setAttachmentPickerPending] = useState(false);
   const [sendPending, setSendPending] = useState(false);
@@ -292,7 +297,7 @@ export function NativeAgentChatView({
 
   const reportOperationError = useCallback((error: unknown, operation: MemeLoopChatOperation) => {
     const normalized = normalizeMemeLoopChatError(error);
-    setLocalError(normalized);
+    if (operation !== 'open-attachment') setLocalError(normalized);
     notifyMemeLoopObserver(
       () => adapter.onError?.(normalized, operation),
       'adapter.onError',
@@ -373,20 +378,21 @@ export function NativeAgentChatView({
             const uriAttachments = value?.attachments.filter(item => item.source.kind === 'uri') ?? [];
             setAttachmentHydration(current => {
               const next = new Map(current);
-              if (value && uriAttachments.length > 0) next.set(messageId, { ...value, attachments: uriAttachments });
+              if (value && (uriAttachments.length > 0 || value.files?.length)) next.set(messageId, { ...value, attachments: uriAttachments });
               else next.delete(messageId);
               return next;
             });
           },
           error: error => {
             if (activeAttachmentHydrationReference.current.get(messageId)?.token !== token) return;
+            setAttachmentHydration(current => new Map(current).set(messageId, { revision, failed: true }));
             reportOperationError(error, 'load-visible-attachments');
           },
         },
       );
       activeAttachmentHydrationReference.current.set(messageId, active);
     }
-  }, [adapter.loadVisibleAttachments, adapter.timeline?.revision, messageById, reportOperationError, visibleMessageIds]);
+  }, [adapter.loadVisibleAttachments, adapter.timeline?.revision, attachmentAttempt, messageById, reportOperationError, visibleMessageIds]);
 
   const onViewableItemsChanged = useCallback((input: { viewableItems?: readonly NativeViewToken[] }) => {
     const next = new Set<string>();
@@ -848,7 +854,10 @@ export function NativeAgentChatView({
       if (!giftedMessage) return null;
       const message = messageById.get(giftedMessage._id);
       if (!message) return null;
-      const imagePreviews = attachmentHydration.get(message.messageId)?.attachments.map(item => {
+      const entry = attachmentHydration.get(message.messageId);
+      const current = entry?.revision === messageHydrationRevision(message, adapter.timeline?.revision) ? entry : undefined;
+      const hydration = current && !('failed' in current) ? current : undefined;
+      const imagePreviews = hydration?.attachments.map(item => {
         if (item.source.kind !== 'uri') return null;
         return (
           <Image
@@ -860,6 +869,65 @@ export function NativeAgentChatView({
           />
         );
       });
+      const attachments = (
+        <>
+          {!current && isAttachmentOnlyDelivery(message) && <Text style={{ color: colors.onSurfaceVariant, padding: 10 }}>{labels.attachmentAlt}</Text>}
+          {imagePreviews}
+          {current && 'failed' in current && (
+            <View style={{ paddingHorizontal: 10 }}>
+              <Text accessibilityRole='alert' style={{ color: colors.error }}>{labels.attachmentLoadFailed}</Text>
+              <Pressable
+                accessibilityRole='button'
+                accessibilityLabel={labels.retryAttachment ?? 'Retry'}
+                style={{ minHeight: 44, justifyContent: 'center' }}
+                onPress={() => {
+                  const active = activeAttachmentHydrationReference.current.get(message.messageId);
+                  if (active?.key !== current.revision) return;
+                  setLocalError(undefined);
+                  active.release();
+                  activeAttachmentHydrationReference.current.delete(message.messageId);
+                  setAttachmentHydration(previous => {
+                    const next = new Map(previous);
+                    next.delete(message.messageId);
+                    return next;
+                  });
+                  retryAttachment();
+                }}
+              >
+                <Text style={{ color: colors.primary }}>{labels.retryAttachment ?? 'Retry'}</Text>
+              </Pressable>
+            </View>
+          )}
+          {hydration?.files && (
+            <AttachmentFiles
+              hydration={hydration}
+              openAttachment={adapter.openAttachment}
+              labels={labels}
+              onOperationError={reportOperationError}
+              onObserverError={adapter.onObserverError}
+            >
+              {({ filename, size, action, pending, failure, open }) => (
+                <View testID='message-file-attachment' style={{ paddingHorizontal: 10, paddingVertical: 6, maxWidth: '100%' }}>
+                  <Text style={{ color: colors.onSurface, flexShrink: 1 }}>{filename}</Text>
+                  <Text style={{ color: colors.onSurfaceVariant, fontSize: 12 }}>{size}</Text>
+                  {failure && <Text accessibilityRole='alert' style={{ color: colors.error }}>{failure}</Text>}
+                  {open && (
+                    <Pressable
+                      accessibilityRole='button'
+                      accessibilityLabel={`${action}: ${filename}`}
+                      disabled={pending}
+                      onPress={open}
+                      style={{ minHeight: 44, justifyContent: 'center' }}
+                    >
+                      <Text style={{ color: colors.primary }}>{action}</Text>
+                    </Pressable>
+                  )}
+                </View>
+              )}
+            </AttachmentFiles>
+          )}
+        </>
+      );
       const truncationAction = resolveDisplayTruncationAction(message, {
         detail: adapter.loadMessageDetail !== undefined,
         export: adapter.exportMessage !== undefined,
@@ -867,7 +935,7 @@ export function NativeAgentChatView({
       if (truncationAction === 'export' && adapter.exportMessage) {
         return (
           <>
-            {imagePreviews}
+            {attachments}
             <View style={{ paddingHorizontal: 8, paddingBottom: 4 }}>
               <Pressable
                 accessibilityRole='button'
@@ -883,13 +951,13 @@ export function NativeAgentChatView({
           </>
         );
       }
-      if (!adapter.loadMessageDetail || (!message.detailRef && truncationAction !== 'detail')) return imagePreviews;
+      if (!adapter.loadMessageDetail || (!message.detailRef && truncationAction !== 'detail')) return attachments;
       const loaded = detail !== undefined && detail.messageId === message.messageId ? detail : undefined;
       const loadingThisDetail = detailLoading && activeDetailRequestReference.current?.messageId === message.messageId;
       const hasDetailText = loaded?.pages.some(page => page.length > 0) === true;
       return (
         <>
-          {imagePreviews}
+          {attachments}
           <View style={{ paddingHorizontal: 8, paddingBottom: 4 }}>
             <View style={{ flexDirection: logicalRowDirection, flexWrap: 'wrap', gap: 6, maxWidth: '100%' }}>
               <Pressable
@@ -948,7 +1016,7 @@ export function NativeAgentChatView({
         </>
       );
     },
-    [adapter, attachmentHydration, colors.onSurface, colors.primary, compactLayout, detail, detailLoading, exportMessage, labels, loadDetailPage, logicalRowDirection, messageById],
+    [adapter, attachmentHydration, colors, compactLayout, detail, detailLoading, exportMessage, labels, loadDetailPage, logicalRowDirection, messageById, reportOperationError],
   );
 
   const renderGiftedMessageText = useCallback((props: { currentMessage?: IMessage }) => {
@@ -1020,7 +1088,7 @@ export function NativeAgentChatView({
         </View>
       );
     }
-    if (!hasVisibleMessageBody(message, adapter.isMessageStreaming?.(message.messageId) ?? false)) return null;
+    if (isAttachmentOnlyDelivery(message) || !hasVisibleMessageBody(message, adapter.isMessageStreaming?.(message.messageId) ?? false)) return null;
     const body = (
       <View style={{ paddingHorizontal: 10, paddingVertical: 6 }}>
         {renderMessageContent

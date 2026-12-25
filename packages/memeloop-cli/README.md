@@ -7,9 +7,11 @@ Command-line compute node for the MemeLoop network.
 `memeloop-cli` turns any machine into a MemeLoop compute node. It can:
 
 - Register itself with a MemeLoop relay/cloud directory.
-- Run agent loops locally using the `memeloop` core runtime.
+- Run workflows locally using the `memeloop` core runtime.
 - Expose status and logs over RPC.
 - Run headless browser tasks and MCP tools.
+
+For [subagents and artifact delivery](https://memeloop-online.github.io/memeloop/en/workflows), check the tools on the **executing node**. The CLI provides `submitArtifact` path import on trusted workers with SQLite storage. The file must pass the current conversation's file-read policy and stay inside that node's authorized workspace. Pairing a device or bootstrapping over SSH does not grant file access.
 
 ## Install
 

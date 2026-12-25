@@ -1,5 +1,6 @@
 import type { Libp2p, PrivateKey } from '@libp2p/interface';
 import type {
+  ArtifactStreamProvider,
   DeviceAuthorizer,
   DeviceCapabilities,
   DeviceModelStreamHandler,
@@ -42,6 +43,8 @@ export interface Libp2pDeviceNetworkServiceOptions {
   orchestrationHandler?: DeviceOrchestrationStreamHandler;
   /** Optional host-local model sharing, independently authorized for each paired peer. */
   modelHandler?: DeviceModelStreamHandler;
+  /** Opt-in binary reads. The provider must authorize the peer, live session and artifact together. */
+  artifactStream?: ArtifactStreamProvider;
   /** Opt-in read-only Git service. Local pairing alone never grants repository access. */
   wikiGit?: WikiGitHost;
   relayReservationVerification?: RelayReservationVerificationOptions;

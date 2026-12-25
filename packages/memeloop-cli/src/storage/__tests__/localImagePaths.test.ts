@@ -73,7 +73,9 @@ it('materializes verified authorized images by hash, repairs its cache, and surv
     expect(await resolver()(input)).toBe(localPath);
     expect(await readFile(localPath!)).toEqual(png);
     await rm(localPath!);
-    await storage.saveAttachment(image, new Uint8Array(png.length));
+    await expect(storage.saveAttachment(image, new Uint8Array(png.length))).rejects.toThrow('attachment_hash_mismatch');
+    // Corrupt the physical object, not a now-verified save, to exercise the reader's independent check.
+    await writeFile(path.join(`${filename}.attachments`, image.contentHash.slice(7)), new Uint8Array(png.length));
     await expect(resolver()(input)).rejects.toThrow('content hash mismatch');
     await expect(readFile(localPath!)).rejects.toMatchObject({ code: 'ENOENT' });
     const cancelled = AbortSignal.abort(new Error('cancelled'));

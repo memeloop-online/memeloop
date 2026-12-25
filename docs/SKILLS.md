@@ -1,19 +1,9 @@
-# Skills
+# Reusing instructions
 
-Core `memeloop` no longer contains a runtime skill registry or plugin skill registration API.
+Core does not extract skills from conversations or prompt trees. It has no runtime skill registry or plugin skill registration API.
 
-Reusable instructions and capability packs should be distributed as one of:
+Choose the mechanism that owns the behavior:
 
-- built-in or host-provided agent prompt definitions,
-- wiki/template content managed by the host application,
-- cloud/admin metadata outside the core runtime,
-- prompt plugins configured through `agentFrameworkConfig.plugins` when runtime prompt mutation is required.
-
-Current core surfaces related to reusable behavior are:
-
-- `getBuiltinAgentDefinitions()` from `packages/memeloop/src/prompt/loadBuiltins.ts`,
-- agent profiles in `packages/memeloop/src/agent/agentProfiles.ts`,
-- plugin tools/hooks in `packages/memeloop/src/plugin`,
-- prompt utilities/plugins in `packages/memeloop/src/promptUtilities`.
-
-If a future host needs first-class skill composition, keep it outside `memeloop` core until the data model, distribution format, and runtime injection semantics are stable.
+- For reusable instructions, edit a [Persona](WORKFLOWS.md) from `getBuiltinPersonas()`. The workflow chooses which named prompt trees to include.
+- For workspace-specific guidance, maintain [Wiki content](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki.md) in the host.
+- For executable behavior, use a [plugin](PLUGINS.md). A host can register a prompt handler to modify the main tree during compilation.

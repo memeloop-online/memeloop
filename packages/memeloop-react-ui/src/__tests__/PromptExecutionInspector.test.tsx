@@ -34,6 +34,18 @@ const chunk = (): PromptPreviewAuditDetailChunk => ({
 });
 
 describe('single-request prompt inspection', () => {
+  it('does not merge adjacent main and named Persona sources with the same node ID', () => {
+    const paths = [['prompts', 'guide'], ['promptTrees', 'rules', 'guide'], ['prompts', 'guide']];
+    const rows = paths.map((fieldPaths, index) => ({
+      ...entries[index],
+      source: 'prompt' as const,
+      promptPath: [{ id: 'guide', caption: 'Guide', fieldPaths }],
+    }));
+    const sources = buildPromptInspectionTree(rows)[0].children;
+    expect(sources.map(node => node.fieldPaths)).toEqual(paths);
+    expect(new Set(sources.map(node => node.key)).size).toBe(3);
+  });
+
   it('shows inline siblings under the emitting node and keeps just one ordered copy of each message', () => {
     const first: PromptPreviewAuditEntrySummary = {
       ...entries[0],
@@ -65,6 +77,9 @@ describe('single-request prompt inspection', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Messages' }));
     expect(order()).toEqual(entries.map(entry => entry.preview));
     expect(screen.queryByText('Second source')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit source' }));
+    expect(select).toHaveBeenLastCalledWith(['plugins', 'one']);
+    expect(select).toHaveBeenCalledTimes(2);
   });
 
   it('identifies a quoted guide by source instead of attributing it to the viewer', () => {

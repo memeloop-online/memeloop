@@ -1,27 +1,20 @@
-# Hooks System
+# Runtime lifecycle hooks
 
-For the refactoring plan see [Wiki contributions and workflow hooks](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki-contributions.md) ([中文](../website/docs/wiki-contributions.md)). This page covers the current host API.
-
-MemeLoop has two hook surfaces:
-
-- **Agent loop lifecycle hooks** in `packages/memeloop/src/loopAPI/hooks`. Each runtime has its own registry. The agent loop invokes these hooks at turn and tool boundaries.
-- **Prompt plugin hooks** in `packages/memeloop/src/tools/pluginRegistry.ts`. These support `defineTool` and `agentFrameworkConfig.plugins` during prompt assembly and response handling.
-
-This document describes the agent loop lifecycle hooks.
+Use the runtime's `HookRegistry` to observe turns or gate tools. For prompt assembly and configured tool handlers see [plugins](PLUGINS.md). For a contribution point declared and called by a specific MJS workflow see [Wiki handlers](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki-contributions.md) · [中文](../website/docs/wiki-contributions.md). Registering one kind does not subscribe to the others.
 
 ## Hook Types
 
 | Hook Type          | Trigger Point                                                     | Typical Use                              |
 | ------------------ | ----------------------------------------------------------------- | ---------------------------------------- |
-| `AgentStart`       | When `AgentToolLoop` begins a run                                 | logging, metrics, setup                  |
-| `UserPromptSubmit` | When a user prompt enters the loop                                | routing, validation, auditing            |
+| `AgentStart`       | When the workflow starts a turn                                  | logging, metrics, setup                  |
+| `UserPromptSubmit` | When the workflow receives a user prompt                         | routing, validation, auditing            |
 | `PreToolUse`       | Before a tool call executes                                       | permission override, argument mutation   |
 | `PostToolUse`      | After a tool call completes                                       | logging, result inspection, side effects |
 | `AgentStop`        | When the agent completes, errors or cancels                       | cleanup, notifications                   |
 
 ## API
 
-Register handlers before passing `hooks` in the framework context to `createMemeLoopRuntime`. The factory forks a supplied `HookRegistry`. The following standalone example exercises the original registry with a host-provided `context`.
+Register handlers before passing `hooks` in `WorkflowContext` to `createMemeLoopRuntime`. The factory forks a supplied `HookRegistry`. The following standalone example exercises the original registry with a host-provided `context`.
 
 ```typescript
 import { HookRegistry, type HookContext, type HookResult } from "memeloop";

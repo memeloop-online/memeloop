@@ -58,6 +58,7 @@ export interface MemeLoopThreadProps {
   loadMessageDetail?: MessageDetailLoader;
   loadMessageReasoning?: import('./messageReasoning.js').MemeLoopMessageReasoningLoader;
   loadVisibleAttachments?: MemeLoopVisibleAttachmentLoader;
+  openAttachment?: MemeLoopChatAdapter['openAttachment'];
   /** Optional host/page revision included in the lazy attachment identity. */
   attachmentRevision?: string;
   composerComponent?: React.ComponentType;
@@ -101,6 +102,7 @@ export interface MemeLoopMessageProps {
   loadMessageDetail?: MessageDetailLoader;
   loadMessageReasoning?: import('./messageReasoning.js').MemeLoopMessageReasoningLoader;
   loadVisibleAttachments?: MemeLoopVisibleAttachmentLoader;
+  openAttachment?: MemeLoopChatAdapter['openAttachment'];
   attachmentRevision?: string;
   onAttachmentHydrationError?: (error: Error) => void;
   /** Receives failures raised by attachment/operation observers. */

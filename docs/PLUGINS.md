@@ -1,19 +1,12 @@
 # Plugins
 
-For the target architecture and acceptance cases, see [Wiki contributions and workflow hooks](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki-contributions.md) ([中文](../website/docs/wiki-contributions.md)). The runtime and file loader below describe the current implementation.
-
-MemeLoop has two distinct extension systems:
-
-- **Runtime plugins** are trusted JavaScript modules loaded by a host. They register unloadable executable capabilities through a runtime-scoped `PluginLoader`: tools, lifecycle hooks, agent profiles, loop definitions/profiles/plugins, and model providers.
-- **Prompt plugins** are `PromptConcatTool` definitions selected from an agent's `agentFrameworkConfig.plugins`. They shape prompts and response handling inside one agent configuration. The older sections of this document describe this system.
-
-Do not put a runtime plugin into `agentFrameworkConfig.plugins`, and do not recreate the obsolete process-global prompt-plugin `Map` as a runtime tool loader.
+Use a runtime plugin to add trusted executable capabilities to a host. Use a prompt plugin to configure a registered handler for a particular workflow. Neither is a [Wiki contribution point](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki-contributions.md) or a substitute for the [host's session and UI adapters](HOST_INTEGRATION.md).
 
 ## Runtime plugins
 
 Runtime plugins execute with the host process's privileges. File discovery is disabled by default in `memeloop-cli`, including ordinary mode. Enabling plugins requires a non-empty allowlist of exact plugin directories; merely entering a repository containing `.memeloop/plugins` never authorizes its code.
 
-CLI configuration:
+Example CLI configuration for a plugin discovered under `MEMELOOP_PLUGINS_DIR=/opt/memeloop/plugins`. The [file loader](../packages/memeloop-cli/src/plugin/filePluginLoader.ts) checks the discovered directory against the allowlist; an allowlist entry alone is not a search path.
 
 ```yaml
 plugins:
@@ -29,7 +22,7 @@ Each allowed directory contains `memeloop-plugin.json` and an ESM entry file:
   "name": "tiddlywiki-tools",
   "version": "1.0.0",
   "description": "TiddlyWiki runtime tools",
-  "minMemeloopVersion": ">=0.3.0 <0.4.0",
+  "minMemeloopVersion": ">=0.4.0",
   "entry": "index.mjs",
   "exports": {
     "tools": ["tiddlywiki.getTiddler"],
@@ -70,44 +63,17 @@ Executable extension registrations are runtime-owned and disappear on unload. Du
 
 Programmatic hosts should create one `PluginLoader` and `PluginRegistryManager` per runtime, inject the host's permission-aware registries through `apiOptions`, and call `await loader.unloadAllPlugins()` during shutdown. There is no process-global plugin loader or registration manager.
 
-`AgentFrameworkContext.tools` is an explicit host-owned service, not one of the registries that `createMemeLoopRuntime` forks. Core neither clones nor disposes it. Do not reuse one mutable tool registry across concurrently active runtimes: plugin collision checks, registration, and unload would otherwise cross ownership domains. Create one registry or narrow facade per runtime, populate it from immutable tool definitions, retain its owned registration disposers, unload its `PluginLoader`, and then dispose those registrations during host shutdown. Sharing immutable implementation functions is fine; sharing their mutable registration map is not.
+`WorkflowContext.tools` belongs to the host. Core neither clones nor disposes it. Give each runtime its own mutable registry or narrow facade. You can share immutable implementations, but sharing a registration map would let unloading one plugin affect another runtime.
 
 For TiddlyWiki/Electron integrations, keep wiki IPC, storage, permission, and lifecycle ownership in the host and expose only narrow tool implementations through this API.
 
-## Embedding MemeLoop UI from a host plugin
-
-An application plugin should compose the shared session and UI layers; it must not create a second message cache, paging state machine, or session lifecycle. The supported boundary is:
-
-- Create one headless `AgentSessionController` from `memeloop` for the active conversation. Supply host-owned `AgentInstanceClient` and `AgentConversationClient` ports that perform IPC/storage/network work.
-- Use `@memeloop/react-ui/agent/core` for platform-neutral React bindings and `useAgentSessionCoreAdapter`. It owns the bounded resident window, revision invalidation, anchors, directional paging, streaming state, and send cancellation.
-- Browser hosts add `@memeloop/react-ui/agent/web` for DOM `File` attachment mapping. Full web views may use `@memeloop/react-ui/agent`; React Native hosts use `@memeloop/react-ui/native`.
-- Keep only narrow host policy ports outside the shared layer: attachment preparation, ID allocation, execution-target selection, message-detail loading, export, and error presentation. The host owns controller `start()`/`stop()` at its view or worker lifecycle boundary.
-
-Do not let a runtime plugin or TiddlyWiki widget call storage paging directly, retain an unbounded message array, poll independently, or reconstruct delete/retry semantics. Those paths split revision and cancellation ownership and make the UI inconsistent across full, sidebar, web, and native surfaces.
-
-TidGi-Desktop's current downstream embedding is tracked by [PR #743](https://github.com/tiddly-gittly/TidGi-Desktop/pull/743) under `src/services/wiki/plugin/memeloopAgentUI`. Its full and sidebar entries are `tw-react` shells over the shared MemeLoop session/UI packages; they are host adapters, not separate agent runtimes. Link to the canonical `master` source only after that PR is merged, so this document never advertises a path that does not exist yet.
-
 ## Prompt plugins
 
-Prompt plugins extend MemeLoop's agent behavior by registering `PromptConcatTool` functions that tap into the prompt/response hook system. They can modify prompts, intercept responses, execute agent-configured tools, and transform outputs.
+Prompt plugin configuration belongs to the host. `toStoredPersona(persona)` starts with an empty `agentFrameworkConfig.plugins` array. Add configuration data there, not to the portable [Persona](WORKFLOWS.md). `id` identifies the instance and `toolId` selects the registered `PromptConcatTool`. Keep user tool exclusions in `agentFrameworkConfig.disabledTools`.
 
-## Plugin Manifest Format
+### Host configuration
 
-A plugin is identified by a `toolId` and configured through the agent framework config:
-
-```typescript
-interface FrameworkPluginToolConfig {
-  id: string; // Unique plugin instance ID
-  toolId: string; // References the registered PromptConcatTool
-  enabled?: boolean; // Whether this plugin instance is active
-  approval?: ToolApprovalConfig; // Optional approval rules
-  [key: string]: unknown; // Tool-specific config (e.g., `${toolId}Param`)
-}
-```
-
-### Minimal Plugin Config
-
-This example selects the `contentInjector` registered below. Its `targetPromptId` refers to a node in the persona's prompt template.
+This stored configuration fragment selects the `contentInjector` registered below. Its `targetPromptId` refers to a node in the main prompt tree.
 
 ```json
 {
@@ -127,11 +93,9 @@ This example selects the `contentInjector` registered below. Its `targetPromptId
 }
 ```
 
-## How to Develop a Plugin
+### Register the handler
 
-### Step 1: Define the Plugin with `defineTool`
-
-The `defineTool` API is the recommended way to create plugins. It handles hook registration, config parsing, and context injection.
+Supply the same map as `WorkflowContext.promptPlugins` or through `tools.getPromptPlugins()`. `defineTool` parses the configuration under the key `${toolId}Param`. This example uses Zod as its parser.
 
 ```typescript
 import { defineTool, type PromptConcatTool } from "memeloop";
@@ -167,257 +131,14 @@ defineTool(
 );
 ```
 
-### Step 2: Manual Plugin Registration (Alternative)
-
-For simpler cases, you can register a `PromptConcatTool` directly:
-
-```typescript
-import type { PromptConcatTool, PromptConcatHooks } from "memeloop";
-
-const myPlugin: PromptConcatTool = (hooks: PromptConcatHooks) => {
-  hooks.processPrompts.tapAsync("myPlugin-process", (ctx, callback) => {
-    // Modify ctx.messages or ctx.prompts
-    console.log("Processing prompts...");
-    callback();
-  });
-
-  hooks.responseComplete.tapAsync("myPlugin-response", (ctx, callback) => {
-    // Inspect or modify the response
-    console.log("Response complete.");
-    callback();
-  });
-};
-
-const promptPlugins = new Map<string, PromptConcatTool>();
-promptPlugins.set("myPlugin", myPlugin);
-```
-
-### Step 3: Configuring Plugins in Agent Definitions
-
-```typescript
-import type { AgentDefinition } from "memeloop";
-
-const agentDefinition: AgentDefinition = {
-  id: "myteam:custom",
-  name: "Custom Agent",
-  description: "Agent with plugins",
-  loopId: "agent-tool-loop",
-  scriptReference: { kind: "builtin", id: "builtin:agent-tool-loop/default" },
-  systemPrompt: "",
-  tools: [],
-  version: "1.0.0",
-  agentFrameworkConfig: {
-    prompts: [{ id: "system", role: "system", text: "You are a custom agent." }],
-    plugins: [
-      {
-        id: "injector-1",
-        toolId: "contentInjector",
-        enabled: true,
-        contentInjectorParam: {
-          targetPromptId: "system",
-          injectText: "Remember to use TypeScript strict mode.",
-        },
-      },
-    ],
-  },
-};
-```
-
 ## Prompt order and history
 
-Keep persona prompts in `agentFrameworkConfig.prompts` in the desired order.
-The [workflow MJS](AGENT_LOOPS.md) controls `capabilities.promptTemplate` and
-[long-conversation compaction](#long-conversation-compaction). Neither needs a
-prompt plugin. In script mode, workspace guides are available on demand through
-`await tools.describe(name)` rather than inserted into the request prefix.
+The [registry](../packages/memeloop/src/tools/pluginRegistry.ts) skips disabled entries. A missing enabled handler fails unless marked `optional: true`. Test registration with `createHooksWithPlugins(config, { pluginRegistry: promptPlugins })` where `config` is the inner `agentFrameworkConfig` object above.
 
-## Plugin Installation and Management
+Prompt plugins process a working copy of `contributions.prompts`. The [workflow](WORKFLOWS.md) selects the processed main tree, named Persona trees and tool guides through `capabilities.promptTemplate`. In script mode, workspace guides are read on demand with `await tools.describe(name)`.
 
-### Runtime-owned registry
-
-Create one prompt-plugin map per runtime and pass it to registration and execution APIs. Set the same map on `AgentFrameworkContext.promptPlugins`, or expose it through `context.tools.getPromptPlugins()`. Missing runtime ownership is a configuration error; production prompt resolution does not fall back to the compatibility global map.
-
-Prompt-plugin maps are also explicit runtime dependencies; there is no ambient process-global registry or async override.
-
-### Creating Hooks with Plugins
-
-```typescript
-import { createHooksWithPlugins } from "memeloop";
-
-const { hooks, pluginConfigs } = await createHooksWithPlugins(
-  {
-    plugins: [
-      {
-        toolId: "contentInjector",
-        id: "injector-1",
-        contentInjectorParam: {
-          targetPromptId: "system",
-          injectText: "Remember to use TypeScript strict mode.",
-        },
-      },
-    ],
-  },
-  {
-    pluginRegistry: promptPlugins,
-  },
-);
-
-// `hooks` now has all plugin handlers tapped in
-// `pluginConfigs` is the array of plugin configurations
-```
+`onResponseComplete` can handle approved tool calls. Completion and post-processing hooks can influence who acts next, for example by yielding for user input. The [turn implementation](../packages/memeloop/src/loopAPI/agent-tool-loop/turnPrimitives.ts) has already saved the assistant message at this point. Do not rely on post-processing to rewrite history or remove secrets. Filter sensitive data before persisting it or sending it to a provider.
 
 ## Plugin Approval
 
-Plugins can define approval policies for tool execution:
-
-```typescript
-const pluginConfig: FrameworkPluginToolConfig = {
-  id: "dangerous-tool",
-  toolId: "terminalExec",
-  enabled: true,
-  approval: {
-    mode: "confirm", // "auto" | "confirm"
-    allowPatterns: ["ls", "pwd"],
-    denyPatterns: ["rm -rf", "sudo"],
-    timeoutMs: 30_000,
-  },
-};
-```
-
-Approval evaluation:
-
-```typescript
-import { evaluateApproval } from "memeloop";
-
-const decision = evaluateApproval(pluginConfig.approval, "terminalExec", { command: "ls -la" });
-// decision: "allow" | "deny" | "pending"
-```
-
-## Plugin Examples
-
-### Markdown Formatter Plugin
-
-````typescript
-import { defineTool } from "memeloop";
-import { z } from "zod";
-
-const promptPlugins = new Map();
-
-defineTool(
-  {
-    toolId: "markdownFormatter",
-    displayName: "Markdown Formatter",
-    description: "Formats assistant responses as markdown",
-    configSchema: z.object({}),
-
-    onPostProcess(ctx) {
-      const { llmResponse } = ctx;
-      if (!llmResponse.includes("```")) {
-        // Wrap plain code in markdown fences if missing
-        ctx.llmResponse = llmResponse.replace(
-          /(^|\n)(function|const|import|export)\s/g,
-          "$1\`\`\`typescript\n$2 ",
-        );
-      }
-    },
-  },
-  { pluginRegistry: promptPlugins },
-);
-````
-
-### Secret Redaction Plugin
-
-```typescript
-defineTool(
-  {
-    toolId: "secretRedactor",
-    displayName: "Secret Redactor",
-    description: "Redacts secrets from tool results",
-    configSchema: z.object({
-      patterns: z.array(z.string()).default(["password", "token", "secret", "api_key"]),
-    }),
-
-    onProcessPrompts(ctx) {
-      // No-op during prompt phase
-    },
-
-    onResponseComplete(ctx) {
-      // Redact from any tool results in the response
-      const patterns = ctx.config.patterns;
-      for (const msg of ctx.messages) {
-        if (msg.role === "tool" && typeof msg.content === "string") {
-          for (const pattern of patterns) {
-            const regex = new RegExp(`${pattern}[:=]\\s*[^\\s]+`, "gi");
-            msg.content = msg.content.replace(regex, `${pattern}: [REDACTED]`);
-          }
-        }
-      }
-    },
-  },
-  { pluginRegistry: promptPlugins },
-);
-```
-
-### Long-conversation compaction
-
-Plugins must not replace conversation history or trigger compaction from
-`onProcessPrompts`. Core loads the same persistent, bounded causal context for
-both real execution and prompt preview before prompt plugins run. A host may
-choose `agentToolLoop.autoCompact.recentTurnsToKeep` and `maxTokens` when it
-assembles the runtime; every setting remains subject to Core's hard message and
-byte ceilings. This keeps audit history append-only and prevents a plugin from
-silently changing what another host or device sees.
-
-## Testing Plugins
-
-```typescript
-import { describe, it, expect } from "vitest";
-import { createAgentFrameworkHooks, defineTool, runProcessPromptsHooks } from "memeloop";
-import { z } from "zod";
-
-describe("Custom Plugin", () => {
-  it("injects content into prompts", async () => {
-    const promptPlugins = new Map();
-    defineTool(
-      {
-        toolId: "test-injector",
-        displayName: "Test Injector",
-        description: "Injects test content",
-        configSchema: z.object({ text: z.string() }),
-        onProcessPrompts(ctx) {
-          ctx.prompts.push({
-            id: "injected",
-            text: ctx.config.text,
-            enabled: true,
-          });
-        },
-      },
-      { pluginRegistry: promptPlugins },
-    );
-
-    const hooks = createAgentFrameworkHooks();
-    const tool = promptPlugins.get("test-injector");
-    if (tool) tool(hooks);
-
-    const result = await runProcessPromptsHooks(hooks, {
-      prompts: [],
-      messages: [],
-      toolConfig: { toolId: "test-injector", id: "t1", "test-injectorParam": { text: "hello" } },
-      agentFrameworkContext: {} as any,
-    });
-
-    expect(result.prompts).toHaveLength(1);
-    expect(result.prompts[0].text).toBe("hello");
-  });
-});
-```
-
-## Best Practices
-
-1. **Use `defineTool`** — Prefer `defineTool` over manual hook tapping for type safety and standard patterns
-2. **Namespace toolIds** — Use `mycompany:pluginName` to avoid collisions
-3. **Make plugins idempotent** — Running the same plugin twice should not corrupt state
-4. **Validate configs** — Use Zod schemas in `defineTool` to catch config errors early
-5. **Enable/disable gracefully** — Respect the `enabled` flag; skip processing when disabled
-6. **Keep hooks fast** — `processPrompts` runs every LLM turn; avoid heavy computation
-7. **Document mutations** — Clearly document what context properties your plugin modifies
+Tool discovery and [pre-execution checks](HOOKS.md) are separate. For a confirmation request, bind the response to the original runtime, run, conversation, agent, tool name, parameter digest and approval ID. Respect cancellation and timeout. See the [approval broker](../packages/memeloop/src/tools/approval.ts). Test denial, unload during an active call and mismatched approvals, not just the success path.

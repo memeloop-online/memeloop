@@ -1912,6 +1912,8 @@ describe('SQLiteAgentStorage', () => {
       'conversation_timeline_entries_v2',
       'conversation_list_state_v2',
       'attachments',
+      'attachment_sync_staging',
+      'attachment_sync_chunks',
       'conversation_attachment_references',
       'agent_instances',
       'agent_definitions',
@@ -2065,7 +2067,7 @@ describe('SQLiteAgentStorage', () => {
   it('saves and reads attachments by contentHash', async () => {
     const storage = new SQLiteAgentStorage();
     const ref: AttachmentReference = {
-      contentHash: 'sha256:abc',
+      contentHash: `sha256:${createHash('sha256').update('abc').digest('hex')}`,
       filename: 'a.txt',
       mimeType: 'text/plain',
       size: 3,
@@ -2076,18 +2078,20 @@ describe('SQLiteAgentStorage', () => {
     const loaded = await storage.getAttachment(ref.contentHash);
     expect(loaded).not.toBeNull();
     expect(loaded?.filename).toBe('a.txt');
+    storage.close();
   });
 
-  it('readAttachmentData returns bytes, and null when missing; saveAttachment replaces existing', async () => {
+  it('returns bytes or null and never replaces a content hash with unrelated bytes', async () => {
     const storage = new SQLiteAgentStorage();
     expect(await storage.readAttachmentData('missing')).toBeNull();
-    const ref = { contentHash: 'sha256:r', filename: 'r.bin', mimeType: 'application/octet-stream', size: 3 } as any;
+    const ref = { contentHash: `sha256:${createHash('sha256').update(Buffer.from([1, 2, 3])).digest('hex')}`, filename: 'r.bin', mimeType: 'application/octet-stream', size: 3 };
     await storage.saveAttachment(ref, new Uint8Array([1, 2, 3]));
     const data1 = await storage.readAttachmentData(ref.contentHash);
     expect(Array.from(data1 ?? [])).toEqual([1, 2, 3]);
-    await storage.saveAttachment({ ...ref, size: 1 }, new Uint8Array([9]));
+    await expect(storage.saveAttachment({ ...ref, size: 1 }, new Uint8Array([9]))).rejects.toThrow('attachment_hash_mismatch');
     const data2 = await storage.readAttachmentData(ref.contentHash);
-    expect(Array.from(data2 ?? [])).toEqual([9]);
+    expect(Array.from(data2 ?? [])).toEqual([1, 2, 3]);
+    storage.close();
   });
 
   it('seedAgentDefinitions + getAgentDefinition round-trip', async () => {

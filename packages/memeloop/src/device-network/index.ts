@@ -1,6 +1,7 @@
 export * from './agentDeviceRpc.js';
 export * from './agentDeviceRpcClient.js';
 export * from './agentRuntimeRpcHandler.js';
+export * from './artifactStream.js';
 export * from './attachmentUpload.js';
 export * from './cloudDeviceFetchClient.js';
 export * from './conversationToolsRpc.js';
@@ -27,8 +28,8 @@ export * from './reconcileCloudDeviceDirectory.js';
 export * from './rpcContractBinder.js';
 export * from './scheduledTaskCursor.js';
 export * from './scheduledTaskRpc.js';
-export * from './settingsTransfer.js';
 export * from './settingsSelection.js';
+export * from './settingsTransfer.js';
 export * from './sharedModelDirectory.js';
 export * from './standardDeviceCloudConnectionAdapter.js';
 export * from './syncCloudDevices.js';

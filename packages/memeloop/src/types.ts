@@ -242,6 +242,8 @@ export interface AgentFrameworkContext {
   generateConversationTitle?: ConversationTitleGenerator;
   /** Optional host-backed image generation and per-conversation avatar storage. */
   imageTools?: ImageToolHost;
+  /** Import an authorized regular file on this executor. Never serialize the source path in a reply. */
+  importArtifact?: (input: { conversationId: string; path: string; signal?: AbortSignal }) => Promise<import('./conversation/types.js').AttachmentReference>;
   /** Same-user, existing-conversation messaging, authorized and persisted by the host. */
   conversationInbox?: ConversationInbox;
   /** Host-persisted goal lifecycle, shared by local and remote conversation controls. */
@@ -420,6 +422,7 @@ export interface AgentInstanceMetadata {
   modified?: Date;
   modelConfig?: AgentModelConfig;
   avatarUrl?: string;
+  /** Persisted host field; author new presets as Persona contributions. */
   agentFrameworkConfig?: AgentFrameworkConfig;
   closed: boolean;
   volatile: boolean;
@@ -436,7 +439,6 @@ export interface AgentInstanceModel extends Omit<AgentDefinition, 'name'> {
   agentDefId: string;
   name?: string;
   shortName?: string;
-  agentFrameworkConfig?: AgentFrameworkConfig;
   messages: ChatMessage[];
   status: AgentInstanceLatestStatus;
   created: Date;

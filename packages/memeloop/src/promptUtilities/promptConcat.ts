@@ -3,6 +3,7 @@ import { MAX_PROMPT_PREVIEW_INLINE_BYTES, MAX_PROMPT_PREVIEW_INLINE_SOURCES } fr
 import type { ChatMessage } from '../conversation/index.js';
 import { canonicalJsonBytes } from '../encoding/canonicalJson.js';
 import type { PortableLlmToolDefinition } from '../llm/request.js';
+import { normalizeWorkflowProfile } from '../loopAPI/workflowProfile.js';
 import { safeErrorMessageFromUnknown } from '../safeError.js';
 
 import { createAgentFrameworkHooks, resolvePromptPluginMap, runProcessPromptsHooks } from '../tools/pluginRegistry.js';
@@ -147,12 +148,12 @@ export interface PromptConcatOptions {
 
 /** Compile the template only. The execution path projects structured history separately. */
 export async function compilePromptTemplate(
-  agentConfig: Pick<AgentPromptDescription, 'agentFrameworkConfig'>,
+  agentConfig: AgentPromptDescription,
   messages: ChatMessage[],
   agentFrameworkContext: AgentFrameworkContext,
-  compose?: (profile: PromptNode[], modelTools: readonly PortableLlmToolDefinition[]) => PromptNode[],
+  guides?: (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) => PromptNode[],
 ): Promise<PromptConcatStreamState & { provenance: PromptPreviewEntryProvenance[]; scriptTools: ReadonlySet<string> }> {
-  const frameworkConfig = agentConfig.agentFrameworkConfig;
+  const frameworkConfig = normalizeWorkflowProfile(agentConfig).agentFrameworkConfig;
   const promptConfigs: PromptNode[] = frameworkConfig?.prompts ?? [];
   const plugins: PromptPluginConfig[] = frameworkConfig?.plugins.filter(plugin => plugin.enabled !== false) ?? [];
   const editablePaths = new Map<string, string[]>();
@@ -197,7 +198,21 @@ export async function compilePromptTemplate(
   }
 
   const registeredTools = [...modelTools.values()];
-  const processed = compose ? compose(processedContext.prompts, registeredTools) : processedContext.prompts;
+  const order = agentFrameworkContext.workflowCapabilities?.promptTemplate ?? ['profile'];
+  // Resolve tool-name collisions even when the workflow omits the guide segment.
+  const toolGuides = guides?.(registeredTools, order.includes('toolGuides')) ?? [];
+  const fromSlot = (nodes: PromptNode[], parent: string[]): PromptNode[] =>
+    nodes.map(node => {
+      const source = [...parent, node.id];
+      return { ...node, source, ...(node.children && { children: fromSlot(node.children, source) }) };
+    });
+  const processed = order.flatMap(part => {
+    if (part === 'profile') return processedContext.prompts;
+    if (part === 'toolGuides') return toolGuides;
+    const slot = part.slice('persona:'.length);
+    const trees = frameworkConfig?.promptTrees;
+    return trees && Object.hasOwn(trees, slot) ? fromSlot(trees[slot], ['promptTrees', slot]) : [];
+  });
   const sourceNode = (node: PromptNode): PromptPreviewPromptPathNode => {
     const fieldPaths = Array.isArray(node.source) && node.source.every(part => typeof part === 'string')
       ? node.source
@@ -244,7 +259,7 @@ export async function compilePromptTemplate(
 }
 
 export async function* promptConcatStream(
-  agentConfig: Pick<AgentPromptDescription, 'agentFrameworkConfig'>,
+  agentConfig: AgentPromptDescription,
   messages: ChatMessage[],
   agentFrameworkContext: AgentFrameworkContext,
   options?: PromptConcatOptions,

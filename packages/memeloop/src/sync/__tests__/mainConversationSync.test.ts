@@ -9,8 +9,14 @@ const conversationId = 'chat';
 
 function metadata(sequence: number, patch: ConversationMetadataPatchFields, originNodeId = 'desktop'): ConversationMetadataPatchEvent {
   return {
-    kind: 'metadataPatch', eventId: `${originNodeId}:${sequence}`, conversationId, originNodeId, originSequence: sequence,
-    lamportClock: sequence, timestamp: sequence, patch,
+    kind: 'metadataPatch',
+    eventId: `${originNodeId}:${sequence}`,
+    conversationId,
+    originNodeId,
+    originSequence: sequence,
+    lamportClock: sequence,
+    timestamp: sequence,
+    patch,
   };
 }
 
@@ -36,11 +42,48 @@ async function pull(source: ChatSyncStorage, destination: ChatSyncStorage) {
   expect((await engine.syncOnce()).complete).toBe(true);
 }
 
+describe('main conversation attachments', () => {
+  it.each(['user', 'assistant'] as const)('keeps attachment-only %s messages, but drops hidden messages, reasoning and tool payloads', async role => {
+    const reference = { contentHash: `sha256:${'a'.repeat(64)}`, filename: 'drawing.png', mimeType: 'image/png', size: 2 ** 31 - 1 };
+    const attachment = { type: 'attachment' as const, attachment: reference };
+    const storage = createTestStorage();
+    const main = mainConversationSyncStorage(storage);
+    const { patch: _, ...base } = metadata(2, {});
+    const message = {
+      messageId: base.eventId,
+      turnId: base.eventId,
+      role,
+      content: 'private fallback',
+      metadata: { trace: 'private' },
+      attachments: [reference],
+      parts: [{ type: 'reasoning' as const, text: 'private' }, attachment],
+    };
+    const source = { ...base, kind: 'message' as const, message };
+    const expected = {
+      ...base,
+      kind: 'message',
+      message: { messageId: base.eventId, turnId: base.eventId, role, content: '', parts: [attachment], attachments: [reference] },
+    };
+    expect(mainConversationEvent(source)).toEqual(expected);
+    expect(mainConversationEvent({ ...source, message: { ...message, hidden: true } })).toEqual({ ...base, kind: 'omitted' });
+    expect(mainConversationEvent({ ...source, message: { ...message, role: 'tool' } })).toEqual({ ...base, kind: 'omitted' });
+    await main.insertEventsIfAbsent([metadata(1, { isUserInitiated: true }), source]);
+    expect(storage.state.events[1]).toEqual(expected);
+    const replica = createTestStorage();
+    await pull(main, mainConversationSyncStorage(replica));
+    expect(replica.state.events[1]).toEqual(expected);
+  });
+});
+
 describe('main conversation tool selection', () => {
   it('pins the main-sync metadata manifest without forwarding private settings', () => {
     // Make new metadata fields an explicit wire-format decision. Lifecycle is a standalone patch.
     const shared = {
-      title: 'Chat', shortName: 'Chat', definitionId: 'assistant', executionPeerId: 'executor', isUserInitiated: true,
+      title: 'Chat',
+      shortName: 'Chat',
+      definitionId: 'assistant',
+      executionPeerId: 'executor',
+      isUserInitiated: true,
       disabledTools: ['wiki-search'],
     };
     const patch = {
@@ -93,7 +136,11 @@ describe('main conversation tool selection', () => {
       const main = mainConversationSyncStorage(storage);
       await main.insertEventsIfAbsent([metadata(9, { title: 'Updated', isUserInitiated: true }), ...events]);
       await storage.appendLocalEvent({
-        kind: 'message', eventId: 'turn', conversationId, originNodeId: 'executor', timestamp: 10,
+        kind: 'message',
+        eventId: 'turn',
+        conversationId,
+        originNodeId: 'executor',
+        timestamp: 10,
         message: { role: 'user', messageId: 'turn', turnId: 'turn', parts: [], content: 'hello' },
       });
       expect(await storage.getConversationMeta(conversationId)).toMatchObject({ disabledTools: ['winner'], title: 'Updated' });
@@ -104,11 +151,13 @@ describe('main conversation tool selection', () => {
     const storage = createTestStorage();
     const main = mainConversationSyncStorage(storage);
     const valid = metadata(1, { isUserInitiated: true });
-    for (const invalid of [
-      metadata(2, { title: 'Keep', disabledTools: [''] }),
-      metadata(2, { disabledTools: ['valid', ' invalid'] }),
-      metadata(2, { lifecycle: { state: 'trash', at: 1 }, disabledTools: [] }),
-    ]) {
+    for (
+      const invalid of [
+        metadata(2, { title: 'Keep', disabledTools: [''] }),
+        metadata(2, { disabledTools: ['valid', ' invalid'] }),
+        metadata(2, { lifecycle: { state: 'trash', at: 1 }, disabledTools: [] }),
+      ]
+    ) {
       expect(() => mainConversationEvent(invalid)).toThrow(/invalid canonical conversation event/);
       await expect(main.insertEventsIfAbsent([valid, invalid])).rejects.toThrow(/invalid canonical conversation event/);
     }
@@ -120,14 +169,28 @@ describe('main conversation tool selection', () => {
     const storage = createTestStorage();
     const lifecycle = { state: 'purged' as const, at: 1 };
     storage.state.conversations.set(conversationId, {
-      conversationId, lifecycle, definitionId: 'assistant', title: '', lastMessagePreview: '', lastMessageTimestamp: 0,
-      messageCount: 0, originNodeId: 'desktop', originClock: 1, isUserInitiated: true,
+      conversationId,
+      lifecycle,
+      definitionId: 'assistant',
+      title: '',
+      lastMessagePreview: '',
+      lastMessageTimestamp: 0,
+      messageCount: 0,
+      originNodeId: 'desktop',
+      originClock: 1,
+      isUserInitiated: true,
     });
     const main = mainConversationSyncStorage(storage);
     await main.insertEventsIfAbsent([metadata(1, { disabledTools: ['private'] })]);
     await expect(main.insertEventsIfAbsent([metadata(2, { lifecycle, disabledTools: ['private'] })])).rejects.toThrow(/invalid canonical/);
     expect(storage.state.events).toEqual([{
-      kind: 'omitted', eventId: 'desktop:1', conversationId, originNodeId: 'desktop', originSequence: 1, lamportClock: 1, timestamp: 1,
+      kind: 'omitted',
+      eventId: 'desktop:1',
+      conversationId,
+      originNodeId: 'desktop',
+      originSequence: 1,
+      lamportClock: 1,
+      timestamp: 1,
     }]);
   });
 });

@@ -1,5 +1,8 @@
+import type { PromptTreeEditorLabels } from '../agent/promptTreeEditing.js';
+
 /** Labels used by the shared prompt-editor widgets and templates. */
 export interface PromptEditorLabels {
+  tree?: Partial<PromptTreeEditorLabels>;
   tagsPlaceholder: string;
   tagsHelperText: string;
   noneOption: string;

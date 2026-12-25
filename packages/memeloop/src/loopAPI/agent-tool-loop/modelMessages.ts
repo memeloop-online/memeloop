@@ -15,6 +15,7 @@ import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } 
 import { hasScriptWorker } from '../../tools/toolScript/scriptWorker.js';
 import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../../types.js';
 import type { LoopProfile, LoopScriptCapabilities } from '../types.js';
+import { normalizeWorkflowProfile, workflowHostId } from '../workflowProfile.js';
 import { isModelMessage } from './boundedModelContext.js';
 import { bindConversationTools, conversationScriptRegistered, conversationToolPrompts, registryFallbackName, scopedTools } from './conversationTools.js';
 import { defaultWorkflowCapabilities } from './defaultWorkflow.js';
@@ -36,18 +37,19 @@ export async function resolveAgentDefinitionModel(
   const resolved = context.resolveAgentDefinition
     ? await context.resolveAgentDefinition(definitionId, options)
     : null;
-  if (resolved) return resolved;
+  if (resolved) return normalizeWorkflowProfile(resolved);
   const activeProfile = (context as AgentFrameworkContext & { profile?: LoopProfile }).profile;
   if (activeProfile?.id === definitionId) {
     return {
-      ...activeProfile,
+      ...normalizeWorkflowProfile(activeProfile),
       systemPrompt: activeProfile.systemPrompt ?? '',
       tools: activeProfile.tools ?? [],
       version: activeProfile.version ?? '1',
     };
   }
-  return context.agentProfiles?.getAgentProfile(definitionId)?.protocolDef ??
-    context.storage.getAgentDefinition(definitionId);
+  const definition = context.agentProfiles?.getAgentProfile(definitionId)?.protocolDef ??
+    await context.storage.getAgentDefinition(definitionId);
+  return definition && normalizeWorkflowProfile(definition);
 }
 
 /** Conversation ids are opaque. Only explicit durable metadata may select a definition. */
@@ -70,7 +72,7 @@ interface LlmPromptProjection {
 
 async function resolveRequestCapabilities(context: AgentFrameworkContext, definition: AgentDefinition): Promise<LoopScriptCapabilities> {
   return context.workflowCapabilities ??
-    await context.loopRegistry?.getLoop(definition.loopId ?? 'agent-tool-loop')?.resolveCapabilities?.({
+    await context.loopRegistry?.getLoop(workflowHostId(definition))?.resolveCapabilities?.({
       profile: definition,
       scriptPolicy: context.loopScriptPolicy,
     }) ?? (definition.scriptReference ? {} : defaultWorkflowCapabilities);
@@ -86,7 +88,7 @@ async function buildLlmPromptProjection(
   contributions?: (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) => PromptNode[],
 ): Promise<LlmPromptProjection> {
   signal?.throwIfAborted();
-  const fw = definition.agentFrameworkConfig;
+  const fw = normalizeWorkflowProfile(definition).agentFrameworkConfig;
   // Inbox deliveries are quoted conversation data, not a new user turn.
   const latestUser = [...history].reverse().find(message => message.role === 'user' && message.metadata?.conversationInbox === undefined);
   const goal = inputText === undefined && latestUser && context.goals && capabilities.goal === true && !disabledBuiltinToolIds(definition).has(GOAL_TOOL_ID)
@@ -116,6 +118,7 @@ async function buildLlmPromptProjection(
         message,
         attachmentBudget,
         signal,
+        message.turnId !== latestUser?.turnId || inputText !== undefined,
       ),
     );
     const point = message.role === 'agent' && message.metadata?.workflowInput;
@@ -150,14 +153,12 @@ async function buildLlmPromptProjection(
   // A coordinator freezes the workflow's instructions in the admitted turn.
   // Only native hosts without such a snapshot supply an ephemeral system node.
   if (goalPrompt && capabilities.toolDisclosure !== 'script' && !round?.instructions) template.prompts.push(goalPrompt);
-  const compiled = await compilePromptTemplate({ agentFrameworkConfig: template }, historyForPrompt, { ...context, workflowCapabilities: capabilities }, (profile, tools) => {
-    // Resolve tool-name collisions even if the workflow omits the guide segment.
-    const order = capabilities.promptTemplate ?? defaultWorkflowCapabilities.promptTemplate!;
-    const toolGuides = contributions?.(tools, order.includes('toolGuides')) ?? [];
-    if (!toolGuides.length) return profile;
-    const segments = { profile, toolGuides };
-    return order.flatMap(part => segments[part]);
-  });
+  const compiled = await compilePromptTemplate(
+    { agentFrameworkConfig: { ...template, promptTrees: fw?.promptTrees } },
+    historyForPrompt,
+    { ...context, workflowCapabilities: { ...capabilities, promptTemplate: capabilities.promptTemplate ?? defaultWorkflowCapabilities.promptTemplate } },
+    contributions,
+  );
   signal?.throwIfAborted();
   // Guides and examples are conversation data. System instructions (including
   // a retained compaction summary) must precede them, with their sources intact.
@@ -226,7 +227,7 @@ export async function buildLlmMessages(
   history: ChatMessage[],
   signal?: AbortSignal,
 ): Promise<PortableLlmMessage[]> {
-  const capabilities = context.goals ? await resolveRequestCapabilities(context, definition) : {};
+  const capabilities = await resolveRequestCapabilities(context, definition);
   return (await buildLlmPromptProjection(context, definition, history, capabilities, signal)).messages;
 }
 
@@ -279,6 +280,7 @@ export async function prepareAgentModelRequest(
   }
 > {
   options.signal?.throwIfAborted();
+  definition = normalizeWorkflowProfile(definition);
   if (context.resolveConversationTools && !scopedTools(context, options.conversationId)) {
     context = await bindConversationTools(context, options.conversationId, undefined, options.signal);
   }
@@ -431,6 +433,7 @@ async function chatMessageToModelMessage(
   message: ChatMessage,
   attachmentBudget: { totalBytes: number },
   signal?: AbortSignal,
+  historical = false,
 ): Promise<PortableLlmMessage> {
   if (message.parts === undefined) {
     throw new Error('ChatMessage.parts is required for model messages');
@@ -526,6 +529,17 @@ async function chatMessageToModelMessage(
         input: part.arguments as PortableLlmJsonValue,
       });
     } else if (part.type === 'attachment') {
+      // Main-chat sync carries references only. A prior remote upload may never
+      // have been opened here. Never downgrade a new input or a local read error.
+      if (
+        historical && role === 'user' && context.localNodeId && message.originNodeId !== context.localNodeId &&
+        !await context.storage.getAttachment(part.attachment.contentHash, { signal })
+      ) {
+        signal?.throwIfAborted();
+        const { filename, contentHash } = part.attachment;
+        content.push({ type: 'text', text: `Historical attachment unavailable on this device: ${JSON.stringify({ filename, contentHash })}` });
+        continue;
+      }
       if (context.imageTools && part.attachment.mimeType.startsWith('image/')) {
         const localPath = await context.imageTools.resolveLocalImagePath?.({ conversationId: message.conversationId, contentHash: part.attachment.contentHash }, { signal });
         signal?.throwIfAborted();

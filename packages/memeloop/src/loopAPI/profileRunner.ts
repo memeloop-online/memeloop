@@ -20,6 +20,7 @@ import { type LoopRegistry, LoopRegistryImpl } from './registry.js';
 import { createScriptCheckpointRuntime } from './scriptCheckpointRuntime.js';
 import { createScriptMessagePersistence, type ScriptMessagePersistence } from './scriptMessagePersistence.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, LoopCheckpointRecord, LoopProfile, LoopScriptCapabilities, LoopScriptCheckpoint } from './types.js';
+import { normalizeWorkflowProfile, workflowHostId } from './workflowProfile.js';
 
 export interface CreateAgentLoopRunnerOptions {
   definitionId: string;
@@ -92,7 +93,7 @@ function normalizeResolvedLoopProfile(value: unknown): LoopProfile {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid resolved loop profile');
   }
-  const definition = Object.fromEntries(Object.entries(value)) as Record<string, unknown>;
+  const definition = normalizeWorkflowProfile(Object.fromEntries(Object.entries(value))) as Record<string, unknown>;
   for (const field of ['id', 'name', 'description'] as const) {
     if (typeof definition[field] !== 'string' || definition[field].trim().length === 0) {
       throw new Error(`Invalid ${field} in resolved loop profile`);
@@ -349,7 +350,7 @@ export async function createAgentProfileRunner(
     const dispose = installRuntimePlugins(loopRegistry, target);
     try {
       const runner = loopRegistry.createRunnerForProfile(profile, target);
-      if (!runner) throw new Error(`RUNNER_UNAVAILABLE:${profile.loopId ?? 'agent-tool-loop'}`);
+      if (!runner) throw new Error(`RUNNER_UNAVAILABLE:${workflowHostId(profile)}`);
       yield* runner(input);
     } finally {
       try {
@@ -499,7 +500,7 @@ export async function resolveAgentLoopCapabilities(
   if (!profile) return {};
   const registry = context.loopRegistry ?? new LoopRegistryImpl();
   registerBuiltinLoops(registry);
-  const loop = registry.getLoop(profile.loopId ?? 'agent-tool-loop');
+  const loop = registry.getLoop(workflowHostId(profile));
   return await loop?.resolveCapabilities?.({ profile, scriptPolicy: context.loopScriptPolicy }) ?? {};
 }
 

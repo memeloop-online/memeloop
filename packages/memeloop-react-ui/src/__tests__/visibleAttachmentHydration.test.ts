@@ -55,6 +55,36 @@ function request() {
 }
 
 describe('visible attachment hydration contract', () => {
+  it('keeps only immutable file metadata outside the preview byte budget', () => {
+    const current = { ...request(), references: [], referencesOmitted: true };
+    const movie = { ...reference, filename: 'movie.mp4', mimeType: 'video/mp4', size: 48 * 1024 * 1024, uri: 'https://untrusted.invalid' };
+    const result = validateVisibleAttachmentHydrationResult(current, {
+      identity: current.identity,
+      revision: current.revision,
+      attachments: [],
+      files: [movie],
+    });
+    expect(result.files).toEqual([{ contentHash: reference.contentHash, filename: 'movie.mp4', mimeType: 'video/mp4', size: movie.size }]);
+    expect(Object.isFrozen(result.files)).toBe(true);
+    expect(Object.isFrozen(result.files?.[0])).toBe(true);
+    expect(result.attachments).toHaveLength(0);
+  });
+
+  it('shares the identity, deduplication and count checks across previews and file references', () => {
+    const current = request();
+    const result = { identity: current.identity, revision: current.revision, attachments: [], files: [reference] };
+    const preview = { reference, source: { kind: 'bytes' as const, data: new Uint8Array(3) } };
+    expect(() => validateVisibleAttachmentHydrationResult(current, { ...result, files: [{ ...reference, filename: 'other.html' }] }))
+      .toThrow('attachment-hydration-reference-mismatch');
+    expect(() => validateVisibleAttachmentHydrationResult(current, { ...result, attachments: [preview] })).toThrow('attachment-hydration-reference-mismatch');
+    expect(() => validateVisibleAttachmentHydrationResult({ ...current, maxCount: 1 }, { ...result, attachments: [preview] }))
+      .toThrow('attachment-hydration-count-exceeded');
+    for (const invalid of [{ filename: '../escape' }, { mimeType: 'video/mp4\n' }, { size: -1 }, { contentHash: 'missing' }]) {
+      expect(() => validateVisibleAttachmentHydrationResult({ ...current, referencesOmitted: true }, { ...result, files: [{ ...reference, ...invalid }] }))
+        .toThrow('attachment-hydration-invalid-result');
+    }
+  });
+
   it('copies bytes into an immutable resident-only result', () => {
     const source = new Uint8Array([1, 2, 3]);
     const current = request();

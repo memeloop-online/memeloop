@@ -1,13 +1,12 @@
-# Agent System
+# Agent definitions and delegation profiles
 
-MemeLoop separates agent definitions, agent profiles, and the agent loop runtime.
+For subagent orchestration, use the [workflow tool catalog](WORKFLOWS.md). Three kinds of data serve different purposes:
 
 - **Agent definitions** are serializable descriptions of available agents (`AgentDefinition`). They are loaded from built-in prompt JSON files, node YAML, or remote node RPC.
-- **Agent profiles** are local task-delegation presets. They define a profile id, prompt, model override, and tool permission rules for the `task` tool.
-- **AgentToolLoop** is the ReAct-style loop that runs messages, LLM calls, tool calls, compaction, and lifecycle hooks.
-- **Task tool** delegates work to an agent profile synchronously or in the background.
+- **Personas** (`Persona`) are portable presets. `getBuiltinPersonas()` returns editable copies. Each selects a workflow with `scriptReference` and supplies prompt trees and settings in `contributions`. The [workflow](WORKFLOWS.md) decides how to use them. Neither the instructions nor the settings grant tool access.
+- **Delegation profiles** (`AgentProfile`) are runtime-scoped presets for `task`. They define an id, prompt, optional model override and tool permission rules. These IDs are not a list of installed workflow modules.
 
-## Built-In Profiles
+## Built-in delegation profiles
 
 | Profile ID           | Type        | Purpose                                  | Default Permissions                     |
 | -------------------- | ----------- | ---------------------------------------- | --------------------------------------- |
@@ -71,11 +70,11 @@ Trusted executable runtime plugins may register profiles through `PluginAPI.regi
 
 The built-in `task` tool resolves `arguments.agent` through the explicit `context.agentProfiles` instance. It fails closed when the runtime has not supplied that registry; there is no process-global fallback.
 
-A task-tool call uses an input such as `{ agent: "memeloop:explore", prompt: "Find every call site of createAgentToolLoop" }`. On success, the result includes the delegated `conversationId`, `agentId`, and a structured `detailRef` of type `agent-run`.
+A task-tool call uses an input such as `{ agent: "memeloop:explore", prompt: "Find callers of createMemeLoopRuntime" }`. On success, the result includes the delegated `conversationId`, `agentId`, and a structured `detailRef` of type `agent-run`.
 
 Setting `background: true` returns immediately with a `taskId` while retaining the same runtime-scoped profile resolution.
 
-The task tool also applies the selected profile's permission rules to `agentToolLoop.toolPermissions.perAgent[profile.id]` before invoking the local runner.
+The local runner applies the selected profile's rules through `agentToolLoop.toolPermissions.perAgent[profile.id]`. This policy controls use of tools that exist on the host; it cannot install a missing capability.
 
 ## Runtime Permissions
 
@@ -86,13 +85,13 @@ Tool permissions are layered from broadest to narrowest:
 3. persisted user/session permissions
 4. `toolPermissions.rules`
 
-Wildcard patterns such as `file.*`, `grep.search`, and `lsp.*` are matched by the agent loop permission gate.
+The [tool permission gate](../packages/memeloop/src/loopAPI/agent-tool-loop/toolUseGate.ts) matches exact names and wildcard patterns such as `file.*` and `lsp.*`.
 
 ## Source Map
 
 - Agent profile registry: `packages/memeloop/src/agent/agentProfileRegistry.ts`
 - Built-in profiles: `packages/memeloop/src/agent/agentProfiles.ts`
 - Serializable agent types: `packages/memeloop/src/agent/types.ts`
-- Agent loop runtime: `packages/memeloop/src/loopAPI/agent-tool-loop/index.ts`
+- Workflow selection: [workflow execution](WORKFLOWS.md)
 - Task delegation tool: `packages/memeloop/src/tools/builtins/task.ts`
-- Host integration boundary: `docs/HOST_INTEGRATION.md`
+- Host integration boundary: [host integration](HOST_INTEGRATION.md)

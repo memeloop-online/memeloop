@@ -1,6 +1,6 @@
 import type { Connection, Libp2p, PeerId, Stream } from '@libp2p/interface';
 import { type Multiaddr, multiaddr } from '@multiformats/multiaddr';
-import type { TrustedDeviceRecord } from 'memeloop/device-network/portable';
+import { ARTIFACT_STREAM_PROTOCOL, type TrustedDeviceRecord } from 'memeloop/device-network/portable';
 import { ROUTE_DIAL_TIMEOUT_MS } from './protocolConstants.js';
 import { linkedTimeoutController } from './streamIO.js';
 
@@ -49,18 +49,27 @@ export async function dialPeerRoutes(
   }
   signal?.throwIfAborted();
   const candidates = [...routes].filter(address => !denyRelay?.(address)).map(address => multiaddr(address));
-  return dialRoutes(
+  const result = await dialRoutes(
     node,
     target,
     candidates,
     trusted,
     signal,
-    (connection, budget) => {
+    async (connection, budget) => {
       if (denyRelay?.(connection.remoteAddr.toString())) throw new Error('device_route_revoked');
-      return connection.newStream(protocol, { runOnLimitedConnection: true, signal: budget });
+      try {
+        return await connection.newStream(protocol, { runOnLimitedConnection: true, signal: budget });
+      } catch (error) {
+        // The authenticated destination was reached. A redial cannot add a
+        // missing protocol and may mask the old peer's answer with a route error.
+        if (protocol === ARTIFACT_STREAM_PROTOCOL && error instanceof Error && error.name === 'UnsupportedProtocolError') return { unsupported: error };
+        throw error;
+      }
     },
     connected,
   );
+  if ('unsupported' in result) throw result.unsupported;
+  return result;
 }
 
 async function dialTier(node: Libp2p, target: PeerId, tier: Tier, trusted: Trust, signal?: AbortSignal): Promise<Connection> {

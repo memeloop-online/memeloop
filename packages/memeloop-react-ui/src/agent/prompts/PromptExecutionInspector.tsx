@@ -25,6 +25,23 @@ export function PromptExecutionInspector(props: PromptExecutionInspectorProps) {
       return (
         <Paper key={node.key} variant='outlined' sx={{ p: 1, my: 1 }} data-prompt-entry-id={entry.entryId}>
           <Typography variant='caption'>{promptEntryLabel(entry, labels)}</Typography>
+          {node.sources?.map(({ caption, fieldPaths }, index) => (
+            <Box key={index} sx={{ overflowWrap: 'anywhere' }}>
+              <Typography variant='caption' color='text.secondary'>{caption}</Typography>
+              {fieldPaths?.length && onFieldSelect
+                ? (
+                  <Button
+                    size='small'
+                    onClick={() => {
+                      onFieldSelect(fieldPaths);
+                    }}
+                  >
+                    {labels.editSource}
+                  </Button>
+                )
+                : null}
+            </Box>
+          ))}
           <Button
             fullWidth
             data-testid='prompt-preview-entry'

@@ -69,6 +69,25 @@ const chunk: PromptPreviewAuditDetailChunk = {
 };
 
 describe('native prompt inspection navigation', () => {
+  it('shows the emitting path and opens its named Persona source from Messages, separately from detail', () => {
+    const fieldPaths = ['promptTrees', 'rules', 'persona', 'guide'];
+    const first = { ...audit.initialPage.items[0], promptPath: [{ id: 'persona', caption: 'Persona' }, { id: 'guide', caption: 'Guide', fieldPaths }] };
+    const controller = { getAuditPage: vi.fn(), getAuditDetail: vi.fn() };
+    const select = vi.fn();
+    render(
+      <NativePromptExecutionInspector
+        audit={{ ...audit, initialPage: { ...audit.initialPage, items: [first, audit.initialPage.items[1]] } }}
+        controller={controller}
+        onFieldSelect={select}
+        view='flat'
+      />,
+    );
+    expect(screen.getByText('Persona › Guide')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit source' }));
+    expect(select).toHaveBeenCalledWith(fieldPaths);
+    expect(controller.getAuditDetail).not.toHaveBeenCalled();
+  });
+
   it('orders tools before messages even when comparing from the historical view', async () => {
     const tools = [{ name: 'read', inputSchema: {} }, { name: 'search', inputSchema: {} }];
     const previous = comparisonSnapshot('last', { tools, messages: [{ role: 'user', content: 'before' }] });

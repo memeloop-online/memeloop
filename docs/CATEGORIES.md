@@ -2,18 +2,7 @@
 
 The category system is a roadmap feature for semantic routing. It is not implemented in core `memeloop` today.
 
-Current routing primitives are:
-
-- built-in agent profile `type` values: `build`, `plan`, `explore`, `oracle`, `librarian`,
-- explicit `task` tool delegation by profile id,
-- host-provided agent definitions loaded from prompt JSON, node YAML, or remote RPC,
-- host/cloud metadata outside the core runtime.
-
-## Current Boundary
-
-Core `memeloop` does not expose a category registry, category resolver, skill registry, or profile-level skills field. Those concepts are not part of the current core package.
-
-If a host wants category routing now, keep it at the host layer and resolve categories to agent profile ids before calling the `task` tool.
+If a host wants category routing, use trusted metadata to resolve categories to [delegation profiles](AGENTS.md) before calling the optional `task` tool. Do not treat a category as a permission grant. For workflow-level orchestration see [workflow execution](WORKFLOWS.md).
 
 ```typescript
 const profileByCategory: Record<string, string> = {
@@ -24,7 +13,8 @@ const profileByCategory: Record<string, string> = {
   librarian: "memeloop:librarian",
 };
 
-const agent = profileByCategory[category] ?? "memeloop:build";
+if (!Object.hasOwn(profileByCategory, category)) throw new Error("Unknown category");
+const agent = profileByCategory[category];
 await taskToolImpl({ agent, prompt }, context);
 ```
 

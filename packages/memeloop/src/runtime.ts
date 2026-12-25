@@ -34,7 +34,8 @@ import {
 import { LoopRegistryImpl } from './loopAPI/registry.js';
 import { createScriptMessagePersistence } from './loopAPI/scriptMessagePersistence.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep, LoopProfile, LoopScriptCheckpoint, WorkflowSettings } from './loopAPI/types.js';
-import { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
+import { workflowRunSettings } from './loopAPI/workflowCapabilities.js';
+import { workflowHostId } from './loopAPI/workflowProfile.js';
 import type { ControlLeaseIdentity } from './orchestration/controlStore.js';
 import { agentRunErrorFromUnknown, AgentRunFailure, AgentRunRequestConflictError, MemoryAgentRunStateStore } from './runState.js';
 import type { AgentRunError, AgentRunExecutionLease, AgentRunRecord, AgentRunState, AgentRunStateStore } from './runState.js';
@@ -1313,7 +1314,7 @@ export function createMemeLoopRuntime(
                 output,
               ),
             );
-            if (!run) throw new Error(`RUNNER_UNAVAILABLE:${profile!.loopId ?? 'agent-tool-loop'}`);
+            if (!run) throw new Error(`RUNNER_UNAVAILABLE:${workflowHostId(profile!)}`);
             return run(input);
           },
           input.conversationId,
@@ -1621,7 +1622,7 @@ export function createMemeLoopRuntime(
 
   async function resolveWorkflow(profile: LoopProfile, definitionId: string, conversationId: string) {
     const capabilities = await resolveAgentLoopCapabilities(context, { definitionId, conversationId }, profile);
-    const settings = resolveWorkflowSettings(capabilities, await context.getWorkflowSettings?.(profile));
+    const settings = await workflowRunSettings(capabilities, profile, context.getWorkflowSettings);
     return { modes: capabilities.sendModes, settings };
   }
 

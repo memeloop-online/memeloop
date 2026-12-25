@@ -79,6 +79,7 @@ function ThreadMessage({
   loadMessageDetail,
   loadMessageReasoning,
   loadVisibleAttachments,
+  openAttachment,
   attachmentRevision,
   onAttachmentHydrationError,
   onOperationError,
@@ -95,6 +96,7 @@ function ThreadMessage({
   loadMessageDetail?: import('../types.js').MessageDetailLoader;
   loadMessageReasoning?: import('../messageReasoning.js').MemeLoopMessageReasoningLoader;
   loadVisibleAttachments?: import('../visibleAttachmentHydration.js').MemeLoopVisibleAttachmentLoader;
+  openAttachment?: import('../visibleAttachmentHydration.js').MemeLoopAttachmentOpener;
   attachmentRevision?: string;
   onAttachmentHydrationError: (error: Error) => void;
   onOperationError: (error: unknown, operation: import('../types.js').MemeLoopChatOperation) => void;
@@ -126,6 +128,7 @@ function ThreadMessage({
       loadMessageDetail={loadMessageDetail}
       loadMessageReasoning={loadMessageReasoning}
       loadVisibleAttachments={loadVisibleAttachments}
+      openAttachment={openAttachment}
       attachmentRevision={attachmentRevision}
       onAttachmentHydrationError={onAttachmentHydrationError}
       onOperationError={onOperationError}
@@ -151,6 +154,7 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
   loadMessageDetail,
   loadMessageReasoning,
   loadVisibleAttachments,
+  openAttachment,
   attachmentRevision,
   showTimeline = true,
   timelineLabels,
@@ -713,6 +717,7 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
       loadMessageDetail={loadMessageDetail ?? adapter.loadMessageDetail}
       loadMessageReasoning={loadMessageReasoning ?? adapter.loadMessageReasoning}
       loadVisibleAttachments={loadVisibleAttachments ?? adapter.loadVisibleAttachments}
+      openAttachment={openAttachment ?? adapter.openAttachment}
       attachmentRevision={attachmentRevision ?? adapter.timeline?.revision}
       onAttachmentHydrationError={reportAttachmentHydrationError}
       onOperationError={reportOperationError}
@@ -785,6 +790,7 @@ export const MemeLoopThread: React.FC<MemeLoopThreadProps> = ({
                   loadMessageDetail={loadMessageDetail}
                   loadMessageReasoning={loadMessageReasoning ?? adapter.loadMessageReasoning}
                   loadVisibleAttachments={loadVisibleAttachments ?? adapter.loadVisibleAttachments}
+                  openAttachment={openAttachment ?? adapter.openAttachment}
                   attachmentRevision={attachmentRevision ?? adapter.timeline?.revision}
                   onAttachmentHydrationError={reportAttachmentHydrationError}
                   onOperationError={reportOperationError}

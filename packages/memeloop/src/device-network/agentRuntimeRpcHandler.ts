@@ -65,6 +65,7 @@ import {
   verifyAttachmentUploadChunkIntegrity,
 } from './attachmentUpload.js';
 import { deviceConnectionGrantAllowsRpc } from './deviceGrantMessages.js';
+import { readConversationAttachmentChunk } from './ensureLocalAttachment.js';
 import {
   assertScheduledTaskRpcResponseOrigin,
   type ScheduledTaskRpcHandlerInput,
@@ -147,7 +148,6 @@ export interface AgentRuntimeDeviceRpcHandlerOptions {
 const AGENT_RUN_LOG_CONTENT_MAX_BYTES = 32 * 1024;
 const RPC_MESSAGE_PROJECTION_MAX_BYTES = 128 * 1024;
 const RPC_DETAIL_CHUNK_BYTES = 256 * 1024;
-const RPC_ATTACHMENT_CHUNK_BYTES = 3 * 1024 * 1024;
 
 export type AgentRuntimeRpcPermission = 'agent.read' | 'agent.execute' | 'agent.cancel';
 
@@ -752,44 +752,7 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.getAttachmentChunk: {
-        const request = parameters as AgentDeviceRpcGetAttachmentChunkRequest;
-        if (
-          !await options.storage.conversationReferencesAttachment(
-            request.conversationId,
-            request.contentHash,
-            { signal },
-          )
-        ) {
-          throw new Error('rpc_resource_not_found');
-        }
-        signal?.throwIfAborted();
-        const reference = await options.storage.getAttachment(request.contentHash, { signal });
-        signal?.throwIfAborted();
-        if (!reference) return validatedResponse(method, { found: false }, request);
-        const offset = request.offset ?? 0;
-        if (offset > reference.size) throw new Error('invalid_rpc_params');
-        const chunk = await options.storage.readAttachmentRange(
-          request.contentHash,
-          offset,
-          RPC_ATTACHMENT_CHUNK_BYTES,
-          { signal },
-        );
-        signal?.throwIfAborted();
-        if (!chunk) throw new Error('rpc_resource_not_found');
-        if (chunk.byteLength > RPC_ATTACHMENT_CHUNK_BYTES || offset + chunk.byteLength > reference.size) {
-          throw new Error('attachment_range_reader_invalid');
-        }
-        return validatedResponse(method, {
-          found: true,
-          reference,
-          encoding: 'base64',
-          data: bytesToBase64(chunk),
-          offset,
-          totalBytes: reference.size,
-          ...(offset + chunk.byteLength < reference.size
-            ? { nextOffset: offset + chunk.byteLength }
-            : {}),
-        }, request);
+        return readConversationAttachmentChunk(options.storage, parameters as AgentDeviceRpcGetAttachmentChunkRequest, { signal });
       }
       case AGENT_DEVICE_RPC_METHODS.pullAgentRunLog: {
         const request = parameters as AgentDeviceRpcPullAgentRunLogRequest;

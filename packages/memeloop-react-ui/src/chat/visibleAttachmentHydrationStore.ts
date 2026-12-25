@@ -65,6 +65,12 @@ export function subscribeVisibleAttachmentHydration(
     if (released) return;
     released = true;
     retainedEntry.subscribers.delete(subscriber);
+    // A retry unsubscribes and subscribes again in the same React commit.
+    // Do not replay a rejected read to the new subscriber.
+    if (retainedEntry.outcome?.kind === 'error' && retainedStore.get(key) === retainedEntry) {
+      retainedStore.delete(key);
+      return;
+    }
     queueMicrotask(() => {
       if (retainedEntry.subscribers.size > 0 || retainedStore.get(key) !== retainedEntry) return;
       retainedStore.delete(key);

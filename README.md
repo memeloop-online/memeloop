@@ -2,33 +2,19 @@
 
 MemeLoop is a TypeScript runtime for embedding agents in your app. Run JavaScript workflows without a model, or let a model call your tools, stream a reply and continue a saved conversation. Your app chooses the provider, stores the conversation and decides which operations to allow.
 
-[Developer guide](https://memeloop-online.github.io/memeloop/en/) · [中文指南](https://memeloop-online.github.io/memeloop/) · [TypeScript API](https://memeloop-online.github.io/memeloop/api/index.html) · [npm](https://www.npmjs.com/package/memeloop)
+[Guide](https://memeloop-online.github.io/memeloop/en/) · [中文指南](https://memeloop-online.github.io/memeloop/) · [Developer docs](docs/README.md) · [TypeScript API](https://memeloop-online.github.io/memeloop/api/index.html) · [npm](https://www.npmjs.com/package/memeloop)
 
 ## Run an embedded agent offline
 
 The [inventory assistant](website/examples/embed.mjs) asks a host tool how many units of A1 remain. The runtime sends the result back to a scripted model, streams the answer, then cancels a follow-up in the same conversation. It uses the public `memeloop` package and needs no API key.
 
-With Node.js 24 or later, save [embed.mjs](website/examples/embed.mjs) in an empty directory and run:
-
-```sh
-npm init -y
-npm install --save-exact memeloop@0.3.29
-node embed.mjs
-```
-
-```text
-A1: 7 left. [completed]
-Checking... [cancelled]
-OK: 1 tool call, 3 model requests, 1 conversation
-```
-
 [![Embedded agent demo in the MemeLoop documentation](website/screenshots/embedded-agent.png)](https://memeloop-online.github.io/memeloop/en/embed)
 
-Follow the [embedding tutorial](https://memeloop-online.github.io/memeloop/en/embed) or [中文教程](https://memeloop-online.github.io/memeloop/embed) to replace the demo’s in-memory store, connect a real provider and wire up streaming and Stop. Keep credentials and tool authorization in a trusted host.
+Follow the [embedding tutorial](website/i18n/en/docusaurus-plugin-content-docs/current/embed.md) or [中文教程](website/docs/embed.md) for the exact demo version, expected output and instructions for connecting a real provider. This example deliberately uses native tool calls.
 
 ## Run a script without a model
 
-When you already know the steps, use [`runScript`](https://memeloop-online.github.io/memeloop/api/functions/scripts.runScript.html) directly. With the same installation, save this as `total.mjs` and run `node total.mjs`:
+When you know the steps, run `npm install memeloop`, save this as `total.mjs` and run `node total.mjs`:
 
 ```js
 import { runScript } from 'memeloop/scripts';
@@ -43,13 +29,17 @@ console.log(total); // 10
 
 Pass `tools: { list, call }` to expose host operations. `list()` describes the available tools; `call(name, args, signal)` validates the request and forwards cancellation to the operation. Self-contained module source runs in a disposable worker. An imported function runs on the caller’s thread and must check `signal` itself. A worker is not a security sandbox.
 
-The pinned inventory example uses native tools. In the [current default workflow](packages/memeloop/README.md#choose-a-workflow), script discovery exposes only `runToolScript` to the model. Inside its `source` module, `await tools.list()` and `await tools.search(query)` return summaries. Use `await tools.describe(name)` for the schema or `await tools.call(name, args)` to call a known tool directly. The parent model receives the script’s return value. Tools that call models, such as `spawnAgent`, still incur their own usage.
+## Choose a Persona and workflow
+
+A [Persona](docs/WORKFLOWS.md) supplies reusable prompt trees and settings. Its `scriptReference` selects the JavaScript workflow that decides how a turn proceeds. Start with `getBuiltinPersonas()` or use `toPersona(profile)` on a profile with an explicit `scriptReference`. `toStoredPersona(persona)` prepares the preset for host storage. The host controls tool access.
+
+In a conversation, the default workflow can expose `runToolScript` to the model. Its script calls authorized tools such as `spawnAgent` for a subtask or `submitArtifact` to deliver a file as a separate assistant message. See [Workflows, subagents and artifacts](website/i18n/en/docusaurus-plugin-content-docs/current/workflows.md) · [工作流、子代理与制品](website/docs/workflows.md) for examples, host requirements and sync behavior.
 
 ## Repository
 
 | Package | Use it for |
 | --- | --- |
-| [memeloop](packages/memeloop) | Agent loops, scripts, provider routing and conversation storage interfaces |
+| [memeloop](packages/memeloop) | Workflows, scripts, provider routing and conversation storage interfaces |
 | [memeloop-cli](packages/memeloop-cli) | Running a Node.js host from the command line |
 | [@memeloop/react-ui](packages/memeloop-react-ui) | React and React Native chat and agent controls |
 | [@memeloop/protocol](packages/memeloop-protocol) | Portable orchestration clients |

@@ -111,6 +111,7 @@ import type {
   ScheduledTaskRpcUpdateRequest,
 } from 'memeloop';
 import { AgentRunRequestConflictError } from 'memeloop';
+import type { AttachmentImportOptions } from './importAttachment.js';
 import { SQLiteAttachmentStore } from './sqliteAttachmentStore.js';
 
 interface ConversationRow {
@@ -715,14 +716,26 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         return this.timelineCursor(originNodeId, originSequence, eventId);
       },
     );
-    initializeCanonicalSchema(this.db, {
-      rebuildAllTimelineOrdinalsV2: () => {
-        this.rebuildAllTimelineOrdinalsV2();
-      },
-      rebuildTimelineProjectionV2: conversationId => {
-        this.rebuildTimelineProjectionV2(conversationId);
-      },
-    });
+    try {
+      this.attachments = new SQLiteAttachmentStore(this.db, () => {
+        this.assertWriter();
+      });
+      initializeCanonicalSchema(this.db, {
+        rebuildAllTimelineOrdinalsV2: () => {
+          this.rebuildAllTimelineOrdinalsV2();
+        },
+        rebuildTimelineProjectionV2: conversationId => {
+          this.rebuildTimelineProjectionV2(conversationId);
+        },
+        migrateAttachmentBlobs: () => {
+          this.attachments.migrateAttachmentBlobs();
+        },
+      });
+    } catch (error) {
+      this.db.close();
+      if (this.ownsLease) this.lease?.release();
+      throw error;
+    }
     this.rebuildTimelineOrdinalsV2 = this.db.prepare(REBUILD_TIMELINE_ORDINALS_V2_SQL);
     this.reassignTimelineMessageTurnOrdinalsV2 = this.db.prepare(`
       UPDATE conversation_timeline_entries_v2 AS message
@@ -959,9 +972,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         conversationId, contentHash, messageId
       ) VALUES (?, ?, ?)
     `);
-    this.attachments = new SQLiteAttachmentStore(this.db, () => {
-      this.assertWriter();
-    });
   }
 
   /** Require the current fencing lease for each write. */
@@ -975,7 +985,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     }
   }
 
-  /** Online backup snapshot via SQLite's backup API (readers/writer undisturbed). */
+  /** Keep the snapshot together with its sibling `<targetPath>.attachments` directory. */
   async createSnapshot(targetPath: string): Promise<void> {
     this.assertWriter();
     await this.db.backup(targetPath);
@@ -984,6 +994,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     // live process rather than portable database state. Clear only the copied
     // row so restoring/opening the snapshot must acquire a fresh fenced lease.
     try {
+      this.attachments.copySnapshotFiles(snapshot);
       snapshot.prepare('UPDATE memeloop_writer_lease SET held = 0 WHERE singleton = 1').run();
     } finally {
       snapshot.close();
@@ -996,6 +1007,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       this.lease?.release();
     }
     this.db.close();
+    this.attachments.close();
   }
 
   private rebuildAllTimelineOrdinalsV2(conversationId?: string): void {
@@ -3752,8 +3764,13 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     return this.attachments.saveAttachment(reference, data);
   }
 
-  async readAttachmentData(contentHash: string): Promise<Uint8Array | null> {
-    return this.attachments.readAttachmentData(contentHash);
+  /** Call only after the host grants file.read; importing alone grants no conversation access. */
+  async importAttachmentFromPath(path: string, options: AttachmentImportOptions): Promise<AttachmentReference> {
+    return this.attachments.importAttachmentFromPath(path, options);
+  }
+
+  async readAttachmentData(contentHash: string, options?: { signal?: AbortSignal }): Promise<Uint8Array | null> {
+    return this.attachments.readAttachmentData(contentHash, options);
   }
 
   async readAttachmentRange(

@@ -3,7 +3,7 @@ title: Wiki contributions and workflow hooks
 sidebar_label: Plugins and workflow hooks
 ---
 
-If an assistant gives a final answer after a tool failed, you can ask it to double-check the answer once before ending the turn. The two TiddlyWiki (TW) tiddlers below do this without changing the agent loop, installing a board or exposing a new tool to the model.
+If an assistant gives a final answer after a tool failed, you can ask it to double-check the answer once before ending the turn. The two TiddlyWiki (TW) tiddlers below do this without changing the workflow, installing a board or exposing a new tool to the model.
 
 **Current implementation:** Core provides the invocation protocol. Each MJS workflow can declare its own versioned contribution points. Desktop discovers matching handlers in the running Wiki. The built-in default `agent-tool-loop` uses `agent.beforeTurnEnd@1` as an example. A CLI with paired hook support can run the workflow while the handler stays on the originating Desktop. The last section covers proposed workspace and replica policies.
 
@@ -45,10 +45,10 @@ The first argument looks like `{"tools":[{"name":"lookup","succeeded":2,"failed"
 
 The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('agent.beforeTurnEnd@1', { tools: ctx.toolActivity() })`. Tagging a tiddler cannot change the control flow of another MJS workflow.
 
-- **Trigger:** The default loop checks once when an iteration returns `stop` with a `finalMessageId` and the turn has not been cancelled. It does not check after every tool batch. Handlers run in TW tag-list order. No return value passes control to the next handler. The first valid `{ action: 'continue', prompt: 'nonblank text' }` ends this `bail` call. With no suggestion, the turn ends normally.
+- **Trigger:** The default workflow checks once when an iteration returns `stop` with a `finalMessageId` and the turn has not been cancelled. It does not check after every tool batch. Handlers run in TW tag-list order. No return value passes control to the next handler. The first valid `{ action: 'continue', prompt: 'nonblank text' }` ends this `bail` call. With no suggestion, the turn ends normally.
 - **Record:** Before invoking handlers, Core derives a message ID from the original `turnId` and point name. It checks IDs consumed during this run and, when storage supports lookup, previously saved messages. An existing record skips the call. The reminder is an `agent` step in the original turn. Its `metadata.workflowInput` identifies the contribution point. It neither starts another user turn nor replaces the earlier answer or tool call/result pairs.
 - **Model request:** Inspect the actual continuation request. The reminder should contain only `{ role: 'user', content: 'Reminder text' }`. The `user` role is how the model accepts this input, not an indication that the user wrote it. Do not mark the reminder `hidden: true`. Never send `hidden` or `metadata.workflowInput` to the provider.
-- **Limit:** All handlers at this point share one reminder per turn. The continuation may make several model or tool calls, but the loop does not review it again. Deduplication applies to the reminder message, not arbitrary plugin side effects. Return advice only; writes still need normal tool authorization.
+- **Limit:** All handlers at this point share one reminder per turn. The continuation may make several model or tool calls, but the workflow does not review it again. Deduplication applies to the reminder message, not arbitrary plugin side effects. Return advice only; writes still need normal tool authorization.
 
 ## Origin, consent and data boundaries
 
@@ -58,15 +58,15 @@ The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('
 
 **Code and data.** TW calls `exports.execute({ tools }, { $tw, workspaceId, signal })`. The second argument is local to the owner and does not cross RPC. Modules can access the real Wiki. Install trusted code only and honor `signal` during async operations. Cancellation cannot undo writes. Returned reminders enter persistent history and model requests. Keep credentials, private text and unchecked tool output out of reminders.
 
-**Prompts.** Edit the assistant's `agentFrameworkConfig.prompts`. Preview and execution share template compilation. Only definitions without `prompts` import the legacy `systemPrompt`; an explicit `[]` stays empty. Workspace guides are quoted reference data, CLI project memory is a runtime template node, and a reminder is workflow input in history. Do not copy the same text into the legacy field or prepend it to every model request. Preview does not run the end-of-turn hook.
+**Prompts.** A reminder is distinct from the [assistant template and plugin guides](./wiki.md). It goes into history. Preview does not run the end-of-turn hook. Do not repeat the reminder in every system prompt.
 
-With [script discovery](./index.md) active in the default workflow, the request preview lists only `runToolScript` under `tools`. Even if the MJS `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Scripts read guides on demand with `await tools.describe(name)` so catalog changes do not rewrite the request prefix.
+With [script discovery](./workflows.md) active in the default workflow, the request preview lists only `runToolScript` under `tools`. Even if the MJS `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Scripts read guides on demand with `await tools.describe(name)` so catalog changes do not rewrite the request prefix.
 
 In native mode, `['profile', 'toolGuides']` places authorized guides after the persona template and examples, before conversation history. Use `['toolGuides', 'profile']` to put the guides before examples, or `['profile']` to omit guides while retaining tool permissions. Include `profile` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position.
 
 ### Inspect a model request in the prompt editor
 
-Open **+ → Preview prompts** in a conversation and choose a request:
+On hosts with request inspection, open **+ → Preview prompts** in a conversation. The available options depend on both the viewer and executor versions. Previewing the next request does not imply access to the last one.
 
 - **Next request** compiles the template, history and draft currently available on the executor. Preview is read-only. If sending triggers compaction, the model receives the compacted history. Tools and guides authorized only for a live remote run become known when that run starts.
 - **Last request** shows the last input handed to the model adapter, including the selected model, messages, tool definitions and tool choice. Editing a template or draft leaves this snapshot intact. HTTP headers, credentials and provider cache statistics live outside this view.
@@ -103,7 +103,7 @@ Suppose you read a chat on your phone, the Project Wiki on Windows holds your bo
 
 | Role | Selected by | Responsibility |
 | --- | --- | --- |
-| Executor | Conversation execution target | Run the chosen MJS loop, call models, use node-local tools and record run status |
+| Executor | Conversation execution target | Run the chosen MJS workflow, call models, use node-local tools and record run status |
 | Project Wiki | Logical workspace bound to the conversation and its authorized replicas | Supply tools, guides, providers, workflows and handlers from a running TW instance |
 | Viewer | Each view displaying the conversation | Show the same history; inside a Wiki, use that view's Wiki for UI contributions |
 

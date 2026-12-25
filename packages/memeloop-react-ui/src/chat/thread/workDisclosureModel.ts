@@ -1,4 +1,5 @@
 import { type ConversationMessageListProjection, type ConversationToolActivity, readConversationToolActivity } from 'memeloop';
+import { messageNeedsVisibleAttachmentHydration } from '../visibleAttachmentHydration.js';
 
 export type WorkRow = { message: ConversationMessageListProjection; index: number };
 export type ToolConversationReference = NonNullable<ConversationToolActivity['conversationRef']>;
@@ -125,7 +126,10 @@ function groupTools(rows: readonly WorkRow[], inline: InlineTool, completedTurn?
   // Pair once, then decide whether this turn can be hidden as a unit. Inline
   // results split ordinary tool runs without exposing every other call.
   const inlineRoots = new Set(allEntries.filter(entry => !nested.has(entry) && inline(entry)));
-  const collapseRuns = !completedTurn || inlineRoots.size > 0;
+  // A submitted file may precede the tool result in the same turn. Keep the
+  // assistant's delivery visible and only collapse adjacent tool calls.
+  const hasDelivery = rows.some(({ message }) => message.role === 'assistant' && !isToolMessage(message) && messageNeedsVisibleAttachmentHydration(message));
+  const collapseRuns = !completedTurn || inlineRoots.size > 0 || hasDelivery;
   const nodes: WorkNode[] = [];
   let pending: ToolEntry[] = [];
   const flush = (boundary = 'tail') => {

@@ -14,7 +14,7 @@ import type { DefineToolAgentFrameworkContext, FrameworkPluginToolConfig } from 
 import type { ToolInvocationContext } from '../../types.js';
 import { scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
-import { executeWithGuards, type ToolRunRow } from './toolCallRunner.js';
+import { executeWithGuards, recordToolOutcome, type ToolRunRow } from './toolCallRunner.js';
 import { gateToolCallsWithPreToolUse, normalizePendingToolCall, type PendingToolCall } from './toolUseGate.js';
 
 /** The host may pass its own signal, but it cannot extend the parent tool's lifetime. */
@@ -194,30 +194,8 @@ export function createToolScriptExecutor(options: {
             },
           });
           childContext.agent.messages.push(childMessage);
-          const persist = async (row: ToolRunRow) => {
-            await appendLocalMessageEvent(childContext, {
-              conversationId: invocation.conversationId,
-              message: {
-                messageId: `${childMessage.messageId}:result`,
-                turnId: parent.turnId,
-                role: 'tool',
-                content: row.text,
-                metadata: { isToolResult: true, isError: row.isError, toolId: childCall.toolId, toolParameters: childCall.parameters },
-                ...(row.detailRef === undefined ? {} : { detailRef: row.detailRef }),
-                parts: [{
-                  type: 'tool-result',
-                  toolCallId: childId,
-                  toolName: childCall.toolId,
-                  parameters: childCall.parameters,
-                  result: row.text,
-                  isError: row.isError,
-                  ...(row.payload === undefined ? {} : { payload: row.payload }),
-                  ...(row.detailRef === undefined ? {} : { detailRef: row.detailRef }),
-                  parentCallId,
-                }, ...(row.attachments ?? []).map(attachment => ({ type: 'attachment' as const, attachment }))],
-              },
-            });
-          };
+          const persist = (row: ToolRunRow) =>
+            recordToolOutcome(childContext, invocation.conversationId, parent.turnId, `${childMessage.messageId}:result`, childCall, row, rootStorage);
           const findResult = (): ChatToolResultPart | undefined =>
             childMessages.flatMap(message => message.parts)
               .find((part): part is ChatToolResultPart => part.type === 'tool-result' && part.toolCallId === childId);

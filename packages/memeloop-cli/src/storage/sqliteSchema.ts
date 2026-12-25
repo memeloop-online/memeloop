@@ -4,11 +4,10 @@ import { MESSAGE_DISPLAY_DETAIL_TABLE_SQL } from 'memeloop/conversation';
 import { PERMISSIONS_TABLE_DDL } from 'memeloop';
 
 /**
- * The CLI storage schema is deliberately immutable: existing non-canonical
- * databases must be cleared rather than migrated in place. Keep the table
- * shape and statement order here together, outside the storage implementation.
+ * Only a verified canonical v1 layout may migrate to the file-backed v2 layout.
+ * Reject unknown table or column changes before touching any attachment.
  */
-export const SQLITE_SCHEMA_VERSION = 1;
+export const SQLITE_SCHEMA_VERSION = 2;
 
 export const CANONICAL_SQLITE_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
   message_display_details: ['conversationId', 'messageId', 'displayDetailText', 'displayDetailIndex'],
@@ -159,9 +158,9 @@ export const CANONICAL_SQLITE_TABLE_COLUMNS: Readonly<Record<string, readonly st
     'coveredVersionJson',
   ],
   conversation_list_state_v2: ['id', 'revision'],
-  attachments: ['contentHash', 'filename', 'mimeType', 'size', 'data'],
+  attachments: ['contentHash', 'filename', 'mimeType', 'size'],
   attachment_sync_staging: ['contentHash', 'filename', 'mimeType', 'size', 'nextOffset'],
-  attachment_sync_chunks: ['contentHash', 'offset', 'data'],
+  attachment_sync_chunks: ['contentHash', 'offset', 'size', 'chunkHash'],
   conversation_attachment_references: ['conversationId', 'contentHash', 'messageId'],
   agent_instances: [
     'instanceId',
@@ -193,6 +192,7 @@ type CanonicalTableName = keyof typeof CANONICAL_SQLITE_TABLE_COLUMNS;
 export interface SQLiteSchemaHooks {
   rebuildAllTimelineOrdinalsV2(): void;
   rebuildTimelineProjectionV2(conversationId: string): void;
+  migrateAttachmentBlobs?(): void;
 }
 
 function isFreshCanonicalDatabase(database: Database.Database): boolean {
@@ -207,9 +207,9 @@ function isFreshCanonicalDatabase(database: Database.Database): boolean {
   return (row?.count ?? 0) === 0;
 }
 
-function assertCanonicalSchema(database: Database.Database): void {
+function assertCanonicalSchema(database: Database.Database): number {
   const version = Number(database.pragma('user_version', { simple: true }));
-  if (version !== SQLITE_SCHEMA_VERSION) {
+  if (version !== SQLITE_SCHEMA_VERSION && version !== 1) {
     throw new Error(
       `incompatible SQLite schema (version ${version || 0}); clear the data directory and retry`,
     );
@@ -228,7 +228,10 @@ function assertCanonicalSchema(database: Database.Database): void {
       'incompatible SQLite schema (tables differ from the canonical schema); clear the data directory and retry',
     );
   }
-  for (const [table, expected] of Object.entries(CANONICAL_SQLITE_TABLE_COLUMNS)) {
+  const layout = version === 1
+    ? { ...CANONICAL_SQLITE_TABLE_COLUMNS, attachments: ['contentHash', 'filename', 'mimeType', 'size', 'data'], attachment_sync_chunks: ['contentHash', 'offset', 'data'] }
+    : CANONICAL_SQLITE_TABLE_COLUMNS;
+  for (const [table, expected] of Object.entries(layout)) {
     if (ADDITIVE_LOCAL_TABLES.has(table) && !actualNames.includes(table)) continue;
     const columns = database.prepare<[], { name: string }>(`PRAGMA table_info(${table})`).all();
     if (columns.map(column => column.name).join('\0') !== expected.join('\0')) {
@@ -237,6 +240,7 @@ function assertCanonicalSchema(database: Database.Database): void {
       );
     }
   }
+  return version;
 }
 
 function assertCanonicalTableColumns(database: Database.Database, table: CanonicalTableName): void {
@@ -327,10 +331,45 @@ function assertOrCreateCanonicalTimelineEntriesTable(
   return !compatible;
 }
 
-/** Creates only the immutable canonical schema, preserving its original statement order. */
+function createAttachmentTables(database: Database.Database): void {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS attachments (
+      contentHash TEXT PRIMARY KEY,
+      filename TEXT NOT NULL,
+      mimeType TEXT NOT NULL,
+      size INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS attachment_sync_chunks (
+      contentHash TEXT NOT NULL,
+      offset INTEGER NOT NULL,
+      size INTEGER NOT NULL,
+      chunkHash TEXT NOT NULL,
+      PRIMARY KEY (contentHash, offset),
+      FOREIGN KEY (contentHash) REFERENCES attachment_sync_staging(contentHash) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_attachment_chunk_hash ON attachment_sync_chunks(chunkHash);
+  `);
+}
+
 export function initializeCanonicalSchema(database: Database.Database, hooks: SQLiteSchemaHooks): void {
   const fresh = isFreshCanonicalDatabase(database);
-  if (!fresh) assertCanonicalSchema(database);
+  if (!fresh && assertCanonicalSchema(database) === 1) {
+    database.transaction(() => {
+      if (!hooks.migrateAttachmentBlobs) throw new Error('attachment_migration_required');
+      database.exec(`
+        ALTER TABLE attachments RENAME TO legacy_attachments;
+        ALTER TABLE attachment_sync_chunks RENAME TO legacy_attachment_sync_chunks;
+      `);
+      createAttachmentTables(database);
+      hooks.migrateAttachmentBlobs();
+      database.exec(`
+        INSERT INTO attachments SELECT contentHash, filename, mimeType, size FROM legacy_attachments;
+        DROP TABLE legacy_attachment_sync_chunks;
+        DROP TABLE legacy_attachments;
+        PRAGMA user_version = ${SQLITE_SCHEMA_VERSION};
+      `);
+    }).immediate();
+  }
 
   database.prepare(`
     CREATE TABLE IF NOT EXISTS conversations (
@@ -580,15 +619,6 @@ export function initializeCanonicalSchema(database: Database.Database, hooks: SQ
   `).run();
 
   database.prepare(`
-    CREATE TABLE IF NOT EXISTS attachments (
-      contentHash TEXT PRIMARY KEY,
-      filename TEXT NOT NULL,
-      mimeType TEXT NOT NULL,
-      size INTEGER NOT NULL,
-      data BLOB NOT NULL
-    );
-  `).run();
-  database.prepare(`
     CREATE TABLE IF NOT EXISTS attachment_sync_staging (
       contentHash TEXT PRIMARY KEY,
       filename TEXT NOT NULL,
@@ -597,15 +627,7 @@ export function initializeCanonicalSchema(database: Database.Database, hooks: SQ
       nextOffset INTEGER NOT NULL
     )
   `).run();
-  database.prepare(`
-    CREATE TABLE IF NOT EXISTS attachment_sync_chunks (
-      contentHash TEXT NOT NULL,
-      offset INTEGER NOT NULL,
-      data BLOB NOT NULL,
-      PRIMARY KEY (contentHash, offset),
-      FOREIGN KEY (contentHash) REFERENCES attachment_sync_staging(contentHash) ON DELETE CASCADE
-    )
-  `).run();
+  createAttachmentTables(database);
   database.prepare(`
     CREATE TABLE IF NOT EXISTS conversation_attachment_references (
       conversationId TEXT NOT NULL,
@@ -697,6 +719,8 @@ export function installFencingTriggers(database: Database.Database): void {
     'conversation_timeline_entries_v2',
     'conversation_list_state_v2',
     'attachments',
+    'attachment_sync_staging',
+    'attachment_sync_chunks',
     'conversation_attachment_references',
     'agent_instances',
     'agent_definitions',

@@ -50,6 +50,7 @@ export function createCliDeviceNetworkService(input: {
   conversationToolChildRpc?: DeviceRpcHandler;
   rpcMethods?: readonly DeviceRpcMethodRegistration[];
   modelHandler?: ConstructorParameters<typeof Libp2pDeviceNetworkService>[0]['modelHandler'];
+  artifactStream?: ConstructorParameters<typeof Libp2pDeviceNetworkService>[0]['artifactStream'];
   resolveRunGrantResources?: (
     runId: string,
     remotePeerId: string,
@@ -80,6 +81,7 @@ export function createCliDeviceNetworkService(input: {
       : input.rpcHandler,
     rpcMethods: input.rpcMethods,
     modelHandler: input.modelHandler,
+    artifactStream: input.artifactStream,
     resolveRunGrantResources: input.resolveRunGrantResources,
     orchestrationHandler: input.orchestrationHandler,
     ...(input.getRelayAdmissionVerificationPublicKeyMultibase

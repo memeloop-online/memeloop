@@ -26,6 +26,8 @@ import { createRpcContractClient } from './rpcContractBinder.js';
 import { bindScheduledTaskRpcClient } from './scheduledTaskRpc.js';
 import type { DeviceConnectionGrant } from './types.js';
 
+export { createConversationArtifactProvider, ensureLocalAttachment, type EnsureLocalAttachmentOptions, readConversationAttachmentChunk } from './ensureLocalAttachment.js';
+
 export type AgentDeviceRpcSend = (
   peerId: string,
   method: string,

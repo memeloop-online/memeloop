@@ -11,14 +11,20 @@
  */
 
 import { bindGoalScriptClient, type GoalScriptClient, type GoalToolHost } from '../../agent-management/goal.js';
+import { type AgentClient, createAgentClient } from '../../orchestration/agentClient.js';
+import type { AgentOrchestrationClient } from '../../orchestration/client.js';
 import { OrchestrationError } from '../../orchestration/errors.js';
-import type { AgentClient, AgentOrchestrationClient, ScriptDeploymentClient } from '../../orchestration/index.js';
-import { createAgentClient, createScriptDeploymentClient } from '../../orchestration/index.js';
+import { createScriptDeploymentClient, type ScriptDeploymentClient } from '../../orchestration/scripts/scriptDeploymentPipeline.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
+import type { ScriptContext } from '../../scripts.js';
 import { getLoadedScriptCapabilities, getLoadedScriptCheckpointBinding } from '../scriptLoader.js';
-import { type AgentLoopScriptResult, createScriptStepEmitter, messageStep, yieldScriptResult } from '../scriptRuntime.js';
+import { type AgentLoopScriptResult, messageStep } from '../scriptRuntime.js';
 import type { AgentLoopDefinition, AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopStep, LoopProfile } from '../types.js';
+import { workflowRunSettings } from '../workflowCapabilities.js';
+import { type Persona, toPersona } from '../workflowProfile.js';
 import { type AgentAgentLoopScriptReference, loadAgentAgentLoopScript, type LoadAgentAgentLoopScriptOptions } from './scriptLoader.js';
+import { createWorkflowSteps } from './workflowSteps.js';
+import { bindWorkflowTools, createAgentWorkflowTools, workflowCancelled } from './workflowTools.js';
 
 const LOOP_ID = 'agent-agent-loop';
 const LOOP_NAME = 'AgentAgent Loop';
@@ -39,6 +45,10 @@ export interface AgentAgentLoopScriptArguments {
   context: AgentAgentLoopContext;
   /** Active profile. Scripts may define their own workflow-specific metadata keys here. */
   profile?: LoopProfile;
+  /** Portable contributions shared by direct and orchestrating workflows. */
+  readonly persona?: Persona;
+  /** Discover and call individual operations. Compose them with Promise.all or for...of. */
+  tools: ScriptContext<unknown>['tools'];
   /** Normalized worker agents read from `context.agents` or `profile.metadata.agents`. */
   agents: AgentAgentDescriptor[];
   /**
@@ -51,7 +61,7 @@ export interface AgentAgentLoopScriptArguments {
   runtime?: Partial<AgentLoopRuntime>;
   /** Policy-scoped declarative manager facade. It never exposes raw infrastructure drivers or secrets. */
   orchestration?: AgentOrchestrationClient;
-  /** Typed convenience client for creating, reading, and deleting Agent workloads and runs. */
+  /** Legacy client. Prefer tools.call for scheduling and waiting on child runs. */
   agentClient?: AgentClient;
   /**
    * Declarative generated-script deployment (plan 24.14). The script declares
@@ -61,13 +71,13 @@ export interface AgentAgentLoopScriptArguments {
   scriptClient?: ScriptDeploymentClient;
   /** Explicit completion/block decisions for the current persistent goal. */
   goal?: GoalScriptClient;
-  /** Run one child agent and collect all yielded steps into a text result. */
+  /** Legacy alias for tools.call('runChildAgent', { profileId, ... }). */
   runAgent: (input: AgentAgentRunAgentInput) => Promise<AgentAgentRunAgentResult>;
-  /** Run child agents concurrently. Use `runSequential` when order matters. */
+  /** Legacy batch helper. New scripts use Promise.all with tools.call. */
   runAgents: (inputs: AgentAgentRunAgentInput[]) => Promise<AgentAgentRunAgentResult[]>;
-  /** Run a batch of agents in order, aggregating successful output and failures. */
+  /** Legacy batch helper. New scripts use for...of with tools.call. */
   runSequential: (input?: AgentAgentBatchRunInput) => Promise<AgentAgentBatchRunResult>;
-  /** Run a batch of agents concurrently, aggregating successful output and failures. */
+  /** Legacy batch helper. New scripts use Promise.all with tools.call. */
   runParallel: (input?: AgentAgentBatchRunInput) => Promise<AgentAgentBatchRunResult>;
   /** Format a batch result for final delivery or an intermediate report. */
   formatAgentResults: (result: AgentAgentBatchRunResult, options?: AgentAgentFormatResultsOptions) => string;
@@ -170,6 +180,7 @@ export type AgentAgentLoopScript = (
 export interface AgentAgentLoopContext {
   [key: string]: unknown;
   profile?: LoopProfile;
+  getWorkflowSettings?: Parameters<typeof workflowRunSettings>[2];
   runtime?: Partial<AgentLoopRuntime>;
   goals?: GoalToolHost;
   agents?: AgentAgentConfigEntry[];
@@ -179,23 +190,6 @@ export interface AgentAgentLoopContext {
     context: AgentAgentLoopContext,
   ) => AgentAgentLoopScript | Promise<AgentAgentLoopScript>;
   scriptPolicy?: LoadAgentAgentLoopScriptOptions;
-}
-
-function stepText(step: AgentLoopStep): string | undefined {
-  if (step.type !== 'message') return undefined;
-  if (typeof step.data === 'string') return step.data;
-  if (
-    step.data && typeof step.data === 'object' &&
-    (step.data as { type?: unknown }).type === 'text-delta'
-  ) {
-    const text = (step.data as { text?: unknown }).text;
-    return typeof text === 'string' ? text : undefined;
-  }
-  if (step.data && typeof step.data === 'object' && 'content' in step.data) {
-    const content = (step.data as { content?: unknown }).content;
-    return typeof content === 'string' ? content : undefined;
-  }
-  return undefined;
 }
 
 function profileIdFromEntry(entry: AgentAgentConfigEntry): string | undefined {
@@ -253,7 +247,7 @@ function formatAgentResults(
 function createScriptArguments(
   input: AgentLoopInput,
   context: AgentAgentLoopContext,
-  emittedSteps: AgentLoopStep[],
+  emit: (step: AgentLoopStep) => void,
 ): AgentAgentLoopScriptArguments {
   const agentEntries = context.agents ?? readProfileAgentEntries(context.profile) ?? [];
   const agents = normalizeAgentAgents(input, context, agentEntries);
@@ -262,14 +256,14 @@ function createScriptArguments(
     return readProfileAgentEntries(context.profile, key) ?? [];
   };
 
-  const emit = createScriptStepEmitter(emittedSteps, context.runtime?.emit);
-  let generatedChildSequence = 0;
+  const host = createAgentWorkflowTools({ input, context, emit });
+  const tools = bindWorkflowTools(host, input.signal);
 
   const log = (event: string, data?: Record<string, unknown>): void => {
     context.runtime?.log?.(event, data);
   };
 
-  const isCancelled = (): boolean => context.runtime?.signal?.cancelled === true;
+  const isCancelled = (): boolean => workflowCancelled(input, context);
 
   const runAgent = async (childInput: AgentAgentRunAgentInput): Promise<AgentAgentRunAgentResult> => {
     if (isCancelled()) throw new Error('AgentAgent_Loop cancelled before child agent start');
@@ -277,50 +271,13 @@ function createScriptArguments(
     if (!profileId) throw new Error('ctx.runAgent requires profileId or profile');
     if (!context.runtime?.runChildAgent) throw new Error('ctx.runAgent requires runtime.runChildAgent');
 
-    const childRunId = childInput.runId ?? context.runtime.allocateChildRunId?.();
-    const childConversationId = childInput.conversationId ??
-      `${input.conversationId}:child:${profileId}:${childRunId ?? generatedChildSequence++}`;
-    const prompt = childInput.prompt ?? input.message;
-    emit({
-      type: 'thinking',
-      data: { status: 'child-agent-started', profileId, conversationId: childConversationId },
-    });
-
-    const steps: AgentLoopStep[] = [];
-    const chunks: string[] = [];
-    try {
-      for await (
-        const step of context.runtime.runChildAgent({
-          profileId,
-          prompt,
-          conversationId: childConversationId,
-          ...(input.signal ? { signal: input.signal } : {}),
-          ...(childRunId ? { runId: childRunId } : {}),
-        })
-      ) {
-        if (isCancelled()) throw new Error('AgentAgent_Loop cancelled during child agent run');
-        steps.push(step);
-        const text = stepText(step);
-        if (text) chunks.push(text);
-        emit({
-          type: 'thinking',
-          data: { status: 'child-agent-step', profileId, conversationId: childConversationId, step },
-        });
-      }
-    } catch (error) {
-      const message = safeErrorMessageFromUnknown(error, { fallback: 'Child agent execution failed' });
-      emit({
-        type: 'thinking',
-        data: { status: 'child-agent-failed', profileId, conversationId: childConversationId, error: message },
-      });
-      throw error;
-    }
-
-    emit({
-      type: 'thinking',
-      data: { status: 'child-agent-completed', profileId, conversationId: childConversationId },
-    });
-    return { profileId, conversationId: childConversationId, steps, text: chunks.join('').trim() };
+    const { prompt, conversationId, runId } = childInput;
+    return await host.call('runChildAgent', {
+      profileId,
+      ...(prompt === undefined ? {} : { prompt }),
+      ...(conversationId === undefined ? {} : { conversationId }),
+      ...(runId === undefined ? {} : { runId }),
+    }, input.signal) as AgentAgentRunAgentResult;
   };
 
   const runBatch = async (
@@ -368,7 +325,11 @@ function createScriptArguments(
   return {
     input,
     context,
+    tools,
     profile: context.profile,
+    get persona() {
+      return context.profile?.scriptReference ? toPersona(context.profile) : undefined;
+    },
     agents,
     getAgentEntries,
     runtime: context.runtime,
@@ -415,52 +376,9 @@ async function* runScript(
   input: AgentLoopInput,
   context: AgentAgentLoopContext,
 ): AgentLoopGenerator {
-  const emittedSteps: AgentLoopStep[] = [];
-  let wake!: () => void;
-  let emission = new Promise<void>(resolve => {
-    wake = resolve;
-  });
-  const push = emittedSteps.push.bind(emittedSteps);
-  // `ctx.emit` is intentionally synchronous for scripts. Wake this runner as
-  // each step is appended so a long awaited child run streams immediately
-  // instead of being cached until the script function returns.
-  emittedSteps.push = (...steps: AgentLoopStep[]): number => {
-    const length = push(...steps);
-    wake();
-    return length;
-  };
-  const scriptArguments = createScriptArguments(input, context, emittedSteps);
-  let result: AgentLoopScriptResult | undefined;
-  let failure: unknown;
-  let settled = false;
-  void Promise.resolve()
-    .then(() => script(scriptArguments))
-    .then(value => {
-      result = value;
-    }, (error: unknown) => {
-      failure = error;
-    })
-    .finally(() => {
-      settled = true;
-      wake();
-    });
-
-  while (!settled || emittedSteps.length > 0) {
-    const step = emittedSteps.shift();
-    if (step) {
-      yield step;
-      continue;
-    }
-    await emission;
-    emission = new Promise<void>(resolve => {
-      wake = resolve;
-    });
-  }
-  if (failure !== undefined) {
-    throw failure instanceof Error ? failure : new Error('AgentAgent_Loop script failed');
-  }
-
-  yield* yieldScriptResult(result, emittedSteps);
+  const { emit, stream } = createWorkflowSteps(context.runtime?.emit);
+  const scriptArguments = createScriptArguments(input, context, emit);
+  yield* stream(Promise.resolve().then(() => script(scriptArguments)));
 }
 
 function asAgentAgentContext(context: { [key: string]: unknown }): AgentAgentLoopContext {
@@ -507,6 +425,10 @@ export function createAgentAgentLoopDefinition(): AgentLoopDefinition {
         });
 
         if (script) {
+          const capabilities = getLoadedScriptCapabilities(script);
+          if (capabilities?.settings || capabilities?.sendModes?.length) {
+            input = { ...input, workflowSettings: await workflowRunSettings(capabilities, context.profile, context.getWorkflowSettings, input.workflowSettings) };
+          }
           const checkpointBinding = getLoadedScriptCheckpointBinding(
             script,
             context.profile,

@@ -20,6 +20,9 @@ export default defineConfig({
   clean: false,
   dts: false,
   sourcemap: true,
+  // Keep exported and diagnostic names intact while avoiding shipping source
+  // formatting and generated section comments to resource-constrained hosts.
+  minifyWhitespace: true,
   external: [
     '@ai-sdk/anthropic',
     '@ai-sdk/azure',

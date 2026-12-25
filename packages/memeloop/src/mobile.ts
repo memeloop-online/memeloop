@@ -27,6 +27,7 @@ export * from './conversation/lifecycle.js';
 export type * from './conversation/types.js';
 export * from './device-network/agentDeviceRpc.js';
 export * from './device-network/agentDeviceRpcClient.js';
+export * from './device-network/artifactStream.js';
 export { ATTACHMENT_UPLOAD_LIMITS, buildAttachmentUploadChunkRequest } from './device-network/attachmentUpload.js';
 export type { BuildAttachmentUploadChunkRequestInput, UploadAttachmentChunkRequest } from './device-network/attachmentUpload.js';
 export * from './device-network/deviceHeartbeat.js';
@@ -63,8 +64,10 @@ export type { WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflo
 export { AgentLoopModuleImportUnavailableError } from './loopAPI/mobileAgentLoopModuleImporter.js';
 export type * from './loopAPI/types.js';
 export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
-export { getBuiltinLoopProfile, getBuiltinLoopProfiles } from './loopProfiles/loadBuiltins.js';
+export { normalizeWorkflowProfile as toStoredPersona, type Persona, toPersona } from './loopAPI/workflowProfile.js';
+export { getBuiltinLoopProfile, getBuiltinLoopProfiles, getBuiltinPersonas } from './loopProfiles/loadBuiltins.js';
 export * from './loopProfiles/resolveCapabilities.js';
+export type { PersonaContributions } from './promptUtilities/types.js';
 export type * from './promptUtilities/types.js';
 export * from './runState.js';
 export { createMemeLoopRuntime, resolveAgentLoopCapabilities } from './runtime.js';
@@ -155,6 +158,7 @@ export type {
 export { readConversationToolActivity } from './storage/toolActivity.js';
 export type { ConversationToolActivity } from './storage/toolActivity.js';
 export { conversationIdentityTool } from './tools/conversationIdentity.js';
+export type { AgentFrameworkContext as WorkflowContext } from './types.js';
 export type * from './types.js';
 export * from './userMessageAdmission.js';
 

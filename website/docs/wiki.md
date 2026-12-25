@@ -104,12 +104,12 @@ tool: board_list
 
 `toolResult` 是展示用 `payload` 的 JSON 字符串，不是完整执行记录；没有投影时是空串。`toolCallId` 无法可靠配对时也可能为空。模板用 `<$text text=<<toolResult>>/>`、`<$text text=<<messageText>>/>` 或 `jsonget` 配合 `$text` 显示不可信内容，不要把内容拼成 WikiText 执行。
 
-## Workflow：让会话采用自己的循环
+## 工作流：定制会话的执行步骤
 
 `Workflow.mjs.meta` 提供条目字段，`Workflow.mjs` 提供正文。这不是 TW 的 `module-type` 模块。最小可运行版本也能直接存成一个条目：
 
 ```text
-title: $:/plugins/example/picnic/Loop.mjs
+title: $:/plugins/example/picnic/Workflow.mjs
 tags: $:/tags/AI/Workflow
 type: application/javascript
 caption: 野餐工作流
@@ -140,17 +140,17 @@ export default async function* run(ctx) {
 }
 ```
 
-`loop-id` 选择 `ctx` API，循环由这段 MJS 控制。`yield*` 把步骤交还宿主，脚本根据迭代结果决定何时结束。这个示例没有声明 `toolDisclosure`，因此使用原生工具。要像[默认工作流](./index.md)一样按需发现工具，给 `capabilities` 加上 `toolDisclosure: 'script'`。示例沿用宿主的模型调用和工具审批，不复制内置工作流的目标、压缩策略或全部发送模式。切换循环本身不会执行 `board_set_status`。
+`loop-id` 选择 `ctx` API，循环由这段 MJS 控制。`yield*` 把步骤交还宿主，脚本根据迭代结果决定何时结束。这个示例没有声明 `toolDisclosure`，因此使用原生工具。要像[默认工作流](./workflows.md)一样按需发现工具，给 `capabilities` 加上 `toolDisclosure: 'script'`。示例沿用宿主的模型调用和工具审批，不复制内置工作流的目标、压缩策略或全部发送模式。切换工作流本身不会执行 `board_set_status`。
 
-**试用回合结束提醒时，先切回内置默认工作流。** 上面的循环在 `stop` 时直接返回，既没声明也没调用 `agent.beforeTurnEnd@1`。添加 Wiki 条目不会给任意循环自动插入 Hook。默认工作流才会在拿到最终回复且未取消时检查一次；处理函数只收到本轮工具的名称与成功、失败次数。见[声明、模块和验证步骤](./wiki-contributions.md)。
+**试用回合结束提醒时，先切回内置默认工作流。** 上面的脚本在 `stop` 时直接返回，既没声明也没调用 `agent.beforeTurnEnd@1`。添加 Wiki 条目不会给任意工作流自动插入 Hook。默认工作流才会在拿到最终回复且未取消时检查一次；处理函数只收到本轮工具的名称与成功、失败次数。见[声明、模块和验证步骤](./wiki-contributions.md)。
 
-- **入口。** `entry` 可指向另一条源码条目，默认是声明自身。`type: application/json` 的声明正文是清单，需另指非 JSON 源码。`metadata` 引用的条目只需正文为 JSON 对象，例如 `{"entry":"Program"}`，即使类型是 `text/plain` 也会解析。声明字段优先于清单，清单优先于元数据。选择器跟踪元数据及最终生效的入口；改指其他入口后，后续修改新源码会触发刷新。标签名取 `caption`、`name` 或标题。`loop-id`（或 `loopId`）默认 `agent-tool-loop`，另支持 `agent-agent-loop`，后者不使用上面的回合接口。
-- **发现。** 宿主按标题分页读取已保存的声明，复核已选工作流时直接按标题定位。入口和元数据使用 Wiki 标题，最长 512 个字符，方括号和控制字符除外。源码上限 512 KiB。选择器按循环类型和规范化脚本去重，有多种选择时才显示。
+- **入口。** `entry` 可指向另一条源码条目，默认是声明自身。`type: application/json` 的声明正文是清单，需另指非 JSON 源码。`metadata` 引用的条目只需正文为 JSON 对象，例如 `{"entry":"Program"}`，即使类型是 `text/plain` 也会解析。声明字段优先于清单，清单优先于元数据。选择器跟踪元数据及最终生效的入口；改指其他入口后，后续修改新源码会触发刷新。标签名取 `caption`、`name` 或标题。`loop-id` 是旧版 Wiki 声明的兼容字段；此示例使用 `agent-tool-loop`。
+- **发现。** 宿主按标题分页读取已保存的声明，复核已选工作流时直接按标题定位。入口和元数据使用 Wiki 标题，最长 512 个字符，方括号和控制字符除外。源码上限 512 KiB。选择器按工作流接口和规范化脚本去重，有多种选择时才显示。
 - **授权。** 发现只读字段。选择 Wiki 工作流时保留当前助手的提示词、工具和历史，绑定该会话、工作区、来源和源码快照。`permissions` 仅供审阅，不是权限授予。已固定的运行继续用原快照；源码、覆盖来源或声明变化后，下一次运行需重新选择确认，或恢复基础工作流。空闲时切换工作区或助手会解除绑定。Wiki 选择器不切换远端执行中的工作流。
 
 ## Prompt：先说明用途，按需给细节
 
-**助手模板和插件说明是两种输入。** 编辑助手时只改 `agentFrameworkConfig.prompts`。预览和执行用同一个模板编译器；有模板就不再拼接 `systemPrompt`，即使模板是 `[]`。只有缺少 `prompts` 的旧定义才把旧文本导入系统节点。清空模板不会删除对话历史，也不等于关闭工具及其参考资料。
+**Persona 提示词树和插件说明是两种输入。** 主树在 `contributions.prompts`，其他树在 `contributions.promptTrees`，由[工作流](./workflows.md)选择。预览和执行共用模板编译器。主树为 `[]` 时不会再拼接 `systemPrompt`；只有缺少模板的旧定义才导入旧文本。清空主树不会删除历史、禁用工具或移除其他已选树。
 
 CLI 先合并会话覆盖，再为有有效系统文本的模板添加一个 `cli:project-memory` 节点。默认读取启动目录的 `memeloop.md`；`projectMemory: ''` 关闭读取，自带 `getAgentDefinition` 的宿主需要显式提供记忆。这个节点不写回助手定义，但会随请求发给模型，不要放入密钥。
 
@@ -197,7 +197,7 @@ result: $:/plugins/linonetwo/board/StatusResult
 
 `tools/Highlight.tid` 声明 `kind: action`、`location: client`，只接受 `map`、`signs`、`water` 三种 `id`。`HighlightAction.tid` 用 `<<arg-id>>` 设置 `$:/temp/linonetwo/board/highlight`，`HighlightResult.tid` 读回该值。Desktop 完成授权、版本和参数检查后才通过 `wikiOperationInBrowser` 发送。视图会在写入前复核工作区、声明及两个模板的来源和内容。视图缺失或不同步时调用失败，不会改发到当前标签页或服务端。切换执行位置会改变修订，需要重新授权。
 
-同为 `client`，`board_summary` 是 `kind: mjs`，由 Wiki 宿主的独立 Worker 运行。它可以接收 `{cards}` 独立计算。子工具目录包含 `board_list` 时，传入 `{}` 即可自动读取。它是插件作者提供的固定脚本；[模型主动调用的 `runToolScript`](./index.md) 则在智能体执行端编排本轮工具。
+同为 `client`，`board_summary` 是 `kind: mjs`，由 Wiki 宿主的独立 Worker 运行。它可以接收 `{cards}` 独立计算。子工具目录包含 `board_list` 时，传入 `{}` 即可自动读取。它是插件作者提供的固定脚本；[模型主动调用的 `runToolScript`](./workflows.md) 则在智能体执行端编排本轮工具。
 
 工具目录按会话取快照。Desktop 在授权前后检查绑定，按会话、工作区、调用端和修订确认权限；执行前复查声明、来源、固定模板或模块并校验参数。过期描述符不能运行。动作只接受变量，不把模型输入拼进代码。停止可终止 MJS Worker，服务端 JS 要主动响应 `signal`，已发生的写入不会回滚。只安装可信插件，独立线程不是权限沙箱。
 

@@ -5,7 +5,9 @@ import { runRegistryToolCalls } from '../../loopAPI/agent-tool-loop/toolCallRunn
 import { normalizePendingToolCall } from '../../loopAPI/agent-tool-loop/toolUseGate.js';
 import { getBuiltinToolPlugins } from '../../loopAPI/plugins/builtinToolsPlugin.js';
 import { generateImageImpl, updateAvatarImpl } from '../builtins/imageTools.js';
+import { submitArtifactImpl } from '../builtins/submitArtifact.js';
 import type { BuiltinToolContext } from '../builtins/types.js';
+import { disabledBuiltinToolIds, optionalHostToolIds } from '../defaultToolCapabilities.js';
 import { canonicalizeToolResult, MEMELOOP_STRUCTURED_TOOL_KEY } from '../structuredToolResult.js';
 
 const attachment = { contentHash: 'sha256:' + 'a'.repeat(64), filename: 'image.png', mimeType: 'image/png', size: 100 };
@@ -23,6 +25,59 @@ function fixture() {
 }
 
 describe('portable image tools', () => {
+  it('only shares a single authorized attachment, independent of the model input budget', async () => {
+    const { context, storage } = fixture();
+    storage.conversationReferencesAttachment = vi.fn(async () => false);
+    storage.getAttachment = vi.fn(async () => attachment);
+    await expect(submitArtifactImpl({ contentHash: attachment.contentHash }, context)).rejects.toThrow('Unknown attachment');
+    expect(storage.getAttachment).not.toHaveBeenCalled();
+    const large = { ...attachment, filename: 'movie.mp4', mimeType: 'video/mp4', size: 700 * 1024 * 1024 };
+    const importArtifact = vi.fn(async () => large);
+    context.importArtifact = importArtifact;
+    await expect(submitArtifactImpl({ path: 'movie.mp4', contentHash: attachment.contentHash }, context)).rejects.toThrow('either');
+    expect(importArtifact).not.toHaveBeenCalled();
+    await expect(submitArtifactImpl({ path: 'movie.mp4', filename: '../oops' }, context)).rejects.toThrow('filename');
+    const result = await submitArtifactImpl({ path: 'movie.mp4', caption: 'Preview' }, context);
+    expect(result).toMatchObject({ [MEMELOOP_STRUCTURED_TOOL_KEY]: { attachments: [large] } });
+    expect(importArtifact).toHaveBeenCalledWith({ conversationId: 'conversation', path: 'movie.mp4', signal: undefined });
+    await expect(submitArtifactImpl({ path: 'movie.mp4' }, { ...context, operationSignal: AbortSignal.abort() })).rejects.toThrow();
+    expect(optionalHostToolIds(context, { defaultTools: ['submitArtifact'] })).toEqual(['submitArtifact']);
+    expect(disabledBuiltinToolIds({ agentFrameworkConfig: { prompts: [], plugins: [], disabledTools: ['submitArtifact'] } }).has('submitArtifact')).toBe(true);
+  });
+
+  it('distinguishes older remote references from required new uploads when switching executors', async () => {
+    const { context, storage } = fixture();
+    storage.getAttachment = vi.fn(async () => null);
+    storage.readAttachmentData = vi.fn(async () => null);
+    const definition = {
+      id: 'profile',
+      name: 'Test',
+      description: '',
+      tools: [],
+      version: '1',
+      systemPrompt: 'stale',
+      contributions: { prompts: [{ id: 's', text: 'current', role: 'system' as const }] },
+    };
+    const old = {
+      messageId: 'old',
+      turnId: 'old',
+      originNodeId: 'other',
+      conversationId: 'conversation',
+      originSequence: 1,
+      lamportClock: 1,
+      timestamp: 1,
+      role: 'user' as const,
+      content: '',
+      parts: [{ type: 'attachment' as const, attachment }],
+    };
+    const current = { ...old, messageId: 'next', turnId: 'next', content: 'Continue', parts: [{ type: 'text' as const, text: 'Continue' }] };
+    const history = await buildLlmMessages(context, definition, [old, current]);
+    expect(history[0]?.content).toBe('current');
+    expect(history[1]?.content).toContain('Historical attachment unavailable');
+    expect(storage.readAttachmentData).not.toHaveBeenCalled();
+    await expect(buildLlmMessages(context, definition, [old])).rejects.toThrow('is unavailable');
+  });
+
   it('makes uploaded image references visible to the model for later image and avatar calls', async () => {
     const { context } = fixture();
     context.storage.readAttachmentData = vi.fn(async () => new Uint8Array(attachment.size));
@@ -120,7 +175,7 @@ describe('portable image tools', () => {
     const raw = { [MEMELOOP_STRUCTURED_TOOL_KEY]: { summary: 'created', attachments: [attachment] } };
     expect(canonicalizeToolResult(raw).attachments).toEqual([attachment]);
     expect(canonicalizeToolResult(raw).attachments?.[0]).not.toBe(attachment);
-    for (const invalid of [{ ...attachment, contentHash: 'file:///tmp/a' }, { ...attachment, size: 100 * 1024 * 1024 }, { ...attachment, data: 'base64' }]) {
+    for (const invalid of [{ ...attachment, contentHash: 'file:///tmp/a' }, { ...attachment, size: 2 ** 31 }, { ...attachment, data: 'base64' }]) {
       expect(() => canonicalizeToolResult({ [MEMELOOP_STRUCTURED_TOOL_KEY]: { summary: 'created', attachments: [invalid] } })).toThrow('invalid_structured_result');
     }
   });

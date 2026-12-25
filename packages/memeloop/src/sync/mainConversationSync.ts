@@ -24,13 +24,13 @@ export function mainConversationEvent(event: ConversationEvent): ConversationEve
   if (event.kind === 'message') {
     const { messageId, turnId, role, hidden, contentType } = event.message;
     if (!hidden && (role === 'user' || role === 'assistant')) {
-      const parts = event.message.parts.filter(part => part.type === 'text');
-      const content = projectChatMessageParts(parts).content;
-      if (content) {
+      const parts = event.message.parts.filter(part => part.type === 'text' || part.type === 'attachment');
+      const { content, attachments } = projectChatMessageParts(parts);
+      if (content || attachments) {
         return {
           ...base,
           kind: 'message',
-          message: { messageId, turnId, role, parts, content, ...(contentType && { contentType }) },
+          message: { messageId, turnId, role, parts, content, ...(attachments && { attachments }), ...(contentType && { contentType }) },
         };
       }
     }
@@ -61,6 +61,7 @@ async function mainIds(storage: FullAgentStorage, ids: string[], signal?: AbortS
 /** Both ends of a paired sync use the same view, including when forwarding another origin. */
 export function mainConversationSyncStorage(storage: FullAgentStorage): ChatSyncStorage {
   return {
+    attachmentSync: 'references-only',
     async getEventVersionFrontierPage(options) {
       let after = options.after;
       do {

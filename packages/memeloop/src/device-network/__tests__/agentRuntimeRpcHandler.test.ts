@@ -1477,7 +1477,7 @@ describe('agent runtime RPC handler', () => {
     expect(readAttachmentRange).toHaveBeenCalledWith(
       `sha256:${'a'.repeat(64)}`,
       10,
-      3 * 1024 * 1024,
+      512 * 1024,
       { signal: undefined },
     );
     expect(readAttachmentData).not.toHaveBeenCalled();

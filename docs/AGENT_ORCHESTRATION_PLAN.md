@@ -1,6 +1,8 @@
 # MemeLoop Declarative Agent Orchestration Plan
 
-This document is the source of truth for evolving MemeLoop from direct local or explicitly targeted agent execution into a declarative, multi-node agent orchestration system. It covers package boundaries, resources, controllers, execution planes, infrastructure driver interfaces, trust levels, hostile workers, storage, networking, recovery, rollout, and verification.
+This is a design record for declarative multi-node orchestration, not a list of shipped capabilities. Sections 1–23 describe the target design. Section 24 preserves the original terminology and evidence of earlier milestones. For the current runtime see [workflow execution](WORKFLOWS.md) and [host integration](HOST_INTEGRATION.md).
+
+The infrastructure artifact driver below concerns workload evidence and storage. For a file delivered to a chat via `submitArtifact`, see the [workflow guide](../website/i18n/en/docusaurus-plugin-content-docs/current/workflows.md).
 
 The design borrows reconciliation, class/claim/attachment resources, driver contracts, leases, and fencing from Kubernetes. It does not copy Kubernetes objects mechanically. Agent cognition, model access, tool effects, evidence, and prompt/data trust require separate first-class boundaries.
 
@@ -10,7 +12,7 @@ The design borrows reconciliation, class/claim/attachment resources, driver cont
 - Continuously reconcile desired state instead of relying on one-shot recursive function calls.
 - Run the same portable Agent and controller logic in Electron, browser WebViews, Tauri frontends, Mobile, and constrained workers without duplicating the domain runtime.
 - Put full Node.js implementations in `memeloop-cli`, including process execution, SQLite, files, Node libp2p transports, etcd integration, plugin processes, local TiddlyWiki, terminals, and provider SDKs.
-- Let Agent loops and tools run locally on managed or restricted workers so large fleets can use their own CPU, GPU, and local models.
+- Let workflows and tools run locally on managed or restricted workers so large fleets can use their own CPU, GPU, and local models.
 - Support hostile or not-yet-trusted workers without allowing them to become control-plane members or exposing durable cluster credentials.
 - Make every effect recoverable, auditable, attributable, fenced, and independently verifiable according to risk.
 - Define stable, versioned, language-neutral interfaces comparable in role to CRI, CNI, and CSI, plus Agent-specific model, tool, credential, artifact, identity, approval, and audit interfaces.
@@ -27,14 +29,14 @@ The design borrows reconciliation, class/claim/attachment resources, driver cont
 
 ## 3. Architectural invariants
 
-1. The control plane is deterministic and does not run LLM prompts, Agent loops, or tools.
-2. An Agent loop is a scheduled data-plane workload, even when it runs in the same process or on the same machine as a controller.
-3. Tool execution is a separate effect boundary. A loop requests operations; it does not acquire ambient host or cluster authority.
+1. The control plane is deterministic and does not run LLM prompts, workflows, or tools.
+2. A workflow is a scheduled data-plane workload, even when it runs in the same process or on the same machine as a controller.
+3. Tool execution is a separate effect boundary. A workflow requests operations; it does not acquire ambient host or cluster authority.
 4. Local fast paths must preserve the same authorization, operation identity, audit, and provenance semantics as remote paths.
 5. Model access is a service dependency with its own policy and identity. Provider keys are not Agent configuration.
 6. Worker-reported capabilities, labels, time, attestation, and completion are claims until a trusted component validates them.
 7. Trust level and control-plane eligibility are independent. A powerful GPU worker is not therefore a voter or controller.
-8. Host-specific implementations are adapters. Scheduling, reconciliation, loop state, operation state, trust propagation, and recovery rules remain in the portable core.
+8. Host-specific implementations are adapters. Scheduling, reconciliation, workflow state, operation state, trust propagation, and recovery rules remain in the portable core.
 9. TypeScript types are not the sole protocol contract. Versioned JSON Schema and method catalogs are generated from the canonical schemas.
 10. Secrets, raw credentials, platform paths, sockets, and native handles never appear in resource status, logs, checkpoints, or driver-neutral types.
 
@@ -44,7 +46,7 @@ The design borrows reconciliation, class/claim/attachment resources, driver cont
 
 The core package owns:
 
-- Agent definitions, loop profiles, loop state machines, tool decision semantics, and conversation-domain behavior.
+- Agent definitions, [Persona presets](WORKFLOWS.md), workflow state machines, tool decision semantics, and conversation-domain behavior.
 - Resource types, defaulting, validation, conversion, conditions, events, owner references, and finalizer semantics.
 - Pure reconciliation functions and scheduler filter/score algorithms.
 - Portable controller queues and retry policy, with clock, timer, persistence, and concurrency injected.
@@ -76,9 +78,9 @@ The CLI package owns:
 ### 4.3 Host adapters
 
 - Electron renderer uses the portable client and UI. Electron main or worker processes reuse `memeloop-cli` adapters and add IPC, safe storage, OS integration, and repositories.
-- Tauri WebViews can run the portable client and loop engine. Rust implements the generated protocol and platform adapters, or connects to an external Node daemon.
+- Tauri WebViews can run the portable client and workflow engine. Rust implements the generated protocol and platform adapters, or connects to an external Node daemon.
 - A browser without filesystem access uses a remote ResourceClient, memory, or an independently packaged IndexedDB adapter. It cannot load Node runtime drivers.
-- Mobile and low-power nodes advertise only the interfaces they can sustain. They can be clients, observers, model workers, loop workers, tool workers, or combinations without loading a full control plane.
+- Mobile and low-power nodes advertise only the interfaces they can sustain. They can be clients, observers, model workers, workflow workers, tool workers, or combinations without loading a full control plane.
 - A user-hosted Linux pod is an ordinary node only after trusted enrollment. A newly acquired or security-unknown server starts as restricted or quarantine regardless of account ownership.
 
 ## 5. Control, cognition, action, and evidence planes
@@ -89,19 +91,19 @@ The control plane owns resources, admission, scheduling, leases, fencing epochs,
 
 ### 5.2 Cognition Plane
 
-The cognition plane runs Agent loops, scripts, prompt assembly, memory compaction, model invocation, tool selection, checkpointing, and child-Agent requests. Its unit of execution is `AgentLoopRun`.
+The cognition plane runs workflows, scripts, prompt assembly, memory compaction, model invocation, tool selection, checkpointing, and child-Agent requests. Its unit of execution is `AgentLoopRun`.
 
-An Agent loop can run on trusted, restricted, or explicitly permitted quarantine workers. The trust level determines what inputs it receives, which model path it can use, which operations it may request, and how its output is treated. Running a loop on a worker does not grant it controller authority.
+A workflow can run on trusted, restricted, or explicitly permitted quarantine workers. The trust level determines what inputs it receives, which model path it can use, which operations it may request, and how its output is treated. Running a workflow on a worker does not grant it controller authority.
 
 ### 5.3 Action Plane
 
-The action plane executes `ToolOperation` resources. Tool executors may be local to the loop, node-local sidecars/services, shared remote services, or trusted brokers. Every side effect has stable identity, policy, capability, deadline, idempotency, fencing, result evidence, and reconciliation state.
+The action plane executes `ToolOperation` resources. Tool executors may be local to the workflow, node-local sidecars/services, shared remote services, or trusted brokers. Every side effect has stable identity, policy, capability, deadline, idempotency, fencing, result evidence, and reconciliation state.
 
 ### 5.4 Evidence Plane
 
 The evidence plane stores logs, operation effects, artifacts, provenance, scans, external observations, attestations, verification, and audit. A worker may report evidence, but only an authorized verifier can promote protected state such as `CompletedUnverified` to `Verified`.
 
-## 6. Agent loop and tool executor composition
+## 6. Workflow and tool executor composition
 
 The Helm analogy is useful for packaging but not exact. Helm installs a set of resources; it does not define their runtime semantics. MemeLoop should model an `AgentWorkload` as the installed release-like desired state, then let controllers create independently schedulable resources.
 
@@ -114,12 +116,12 @@ The Helm analogy is useful for packaging but not exact. Helm installs a set of r
 
 The design supports four execution topologies.
 
-| Topology             | Agent loop                                  | Tool executor                           | Best use                                               | Security meaning                                              |
+| Topology             | Workflow                                  | Tool executor                           | Best use                                               | Security meaning                                              |
 | -------------------- | ------------------------------------------- | --------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------- |
 | In-process fast path | Same process                                | Same process                            | Embedded and trusted single-node use                   | Same contracts still apply; no authorization bypass           |
 | Co-located bundle    | Same node/process group                     | Sidecar or node service                 | Managed fleet, low latency, local files/devices        | Independent identities and policies despite co-location       |
-| Split execution      | Worker or trusted node                      | Different trusted/restricted node       | Sensitive tools, special hardware, centralized brokers | Loop output is a request, not authority                       |
-| Hierarchical fleet   | Fleet coordinator plus per-node local loops | Per-node local tools and shared brokers | Hundreds of heterogeneous machines                     | Central rollout policy, local adaptation, aggregated evidence |
+| Split execution      | Worker or trusted node                      | Different trusted/restricted node       | Sensitive tools, special hardware, centralized brokers | Workflow output is a request, not authority                       |
+| Hierarchical fleet   | Fleet coordinator plus per-node local workflows | Per-node local tools and shared brokers | Hundreds of heterogeneous machines                     | Central rollout policy, local adaptation, aggregated evidence |
 
 Co-location is a scheduling preference or requirement, not an implicit API shortcut. The local implementation may avoid serialization for performance, but it must create the same `ToolOperation` identity or equivalent append-only event and pass the same policy checks.
 
@@ -127,14 +129,14 @@ Co-location is a scheduling preference or requirement, not an implicit API short
 
 ### 7.1 `trusted`
 
-- May run loop, local model, tools, brokers, scanners, and verifiers.
+- May run workflows, local model, tools, brokers, scanners, and verifiers.
 - Can receive higher-classification inputs according to policy.
 - Control-plane eligibility still requires separate administrator configuration and stable-node checks.
 
 ### 7.2 `restricted`
 
 - Pure worker suitable for managed but shared, partially controlled, or not fully hardened machines such as labs, kiosks, and internet cafes.
-- May run signed Agent loops, local models, and local tools.
+- May run signed workflows, local models, and local tools.
 - Uses task-scoped identity and credentials, deny-by-default external access, rollout limits, and verification appropriate to risk.
 - Cannot be a voter, scheduler, controller, control-store replica, storage authority, or automatic trust source.
 - This is the preferred class for bulk fleet configuration when the environment is not assumed fully compromised.
@@ -142,11 +144,11 @@ Co-location is a scheduling preference or requirement, not an implicit API short
 ### 7.3 `quarantine`
 
 - Assumed compromised before execution.
-- May run an explicitly allowed untrusted planner loop to use local compute, but its prompt, memory, model output, status, and artifacts remain untrusted.
+- May run an explicitly allowed untrusted planner workflow to use local compute, but its prompt, memory, model output, status, and artifacts remain untrusted.
 - Cannot open ordinary pairing, generic RPC, sync, Agent, peer-discovery, control-watch, or replication protocols.
 - Cannot hold cluster, cloud, provider, control-store, ordinary device, IM, or long-lived asset credentials.
 - Cannot create child workloads, acquire leases, delegate across the cluster, load arbitrary plugins, or promote itself.
-- Can request only capabilities authorized for its current Run. A maliciously modified loop must not be able to exceed that envelope.
+- Can request only capabilities authorized for its current Run. A maliciously modified workflow must not be able to exceed that envelope.
 
 ### 7.4 Attestation
 
@@ -157,9 +159,9 @@ Attestation is evidence, not a trust class. TPM, measured boot, signed bundles, 
 For hundreds of internet-cafe or lab machines:
 
 1. A trusted Fleet controller creates batches with `maxUnavailable`, canary, pause, deadlines, and rollback policy.
-2. Each restricted node runs a local Agent loop and preferably a local model when capacity permits.
+2. Each restricted node runs a local workflow and preferably a local model when capacity permits.
 3. Deterministic remediation templates handle known configurations first.
-4. The local loop is invoked only for drift, ambiguity, or repair failures.
+4. The local workflow is invoked only for drift, ambiguity, or repair failures.
 5. Local tools operate through task-scoped `ToolOperation` grants.
 6. Nodes upload compact structured evidence and hashes rather than all raw logs and context.
 7. Trusted verification samples or verifies all nodes according to risk.
@@ -173,9 +175,9 @@ All resources use `apiVersion`, `kind`, `metadata`, `spec`, and `status`. Metada
 
 ### 9.1 Workload resources
 
-- `AgentWorkload`: desired loop template, tool/model policy, rollout, restart, retry, parallelism, completion, placement, security, data, network, storage, credentials, artifacts, delegation, budget, and verification.
+- `AgentWorkload`: desired workflow template, tool/model policy, rollout, restart, retry, parallelism, completion, placement, security, data, network, storage, credentials, artifacts, delegation, budget, and verification.
 - `AgentRun`: root attempt, parent/child ownership, overall phase, rollout, lease/fencing context, aggregate usage, provenance, and terminal result.
-- `AgentLoopRun`: loop/profile/script digest, prompt/memory references, placement, runtime, model policy, checkpoint, phase, decisions, usage, and output trust.
+- `AgentLoopRun`: workflow/profile/script digest, prompt/memory references, placement, runtime, model policy, checkpoint, phase, decisions, usage, and output trust.
 - `ToolOperation`: stable toolCallId, tool/version/schema digest, normalized parameters, target, risk, requester, authorizer, grant, idempotency/fencing, placement, approval, effect, evidence, and verification.
 - `ModelCallRecord`: provider/model/digest, input classification/hash, endpoint, local/broker mode, token/cost limits, usage, output trust, and audit reference. Streaming tokens do not enter the control store.
 
@@ -189,7 +191,7 @@ All resources use `apiVersion`, `kind`, `metadata`, `spec`, and `status`. Metada
 
 ### 9.3 Security and evidence resources
 
-- `SecurityProfile`: loop trust, tool risk/targets/paths, model/data policy, session TTL, credential/network policy, output limits, approvals, artifacts, sanitizers, and verifiers.
+- `SecurityProfile`: workflow trust, tool risk/targets/paths, model/data policy, session TTL, credential/network policy, output limits, approvals, artifacts, sanitizers, and verifiers.
 - `WorkerEnrollment`: single-use bootstrap intent and expected gateway/audience.
 - `WorkerSession`: ephemeral workload identity, allowed protocol, expiry, revocation, and observed connection state.
 - `WorkloadCapabilityGrant`: signed Run/attempt/epoch/method/target/policy/budget authorization bound to a workload key and channel.
@@ -253,7 +255,7 @@ Required operations:
 
 Core provides ports and an in-memory model. CLI provides SQLite standalone and etcd quorum implementations. Conversation synchronization is not a ControlStore implementation.
 
-### 10.2 Loop Runtime Driver
+### 10.2 Workflow Runtime Driver
 
 This is the cognition equivalent of a CRI-style workload interface.
 
@@ -262,7 +264,7 @@ This is the cognition equivalent of a CRI-style workload interface.
 - Report resource usage, local model/tool reachability, checkpoint guarantees, and supported trust classes.
 - Declare script/runtime digests, isolation, persistence, adoption, and threat assumptions.
 
-Drivers may implement local core loops, Node processes, Web Workers, WASM, remote peers, containers, Swarm services, or Kubernetes Jobs. The interface manages `AgentLoopRun`; it does not expose controller credentials to the loop.
+Drivers may implement local core workflows, Node processes, Web Workers, WASM, remote peers, containers, Swarm services, or Kubernetes Jobs. The interface manages `AgentLoopRun`; it does not expose controller credentials to the workflow.
 
 ### 10.3 Tool Catalog and Tool Execution Driver
 
@@ -399,7 +401,7 @@ The worker never sees the provider key. A stolen access handle has short TTL, na
 
 ### 12.2 Local model path
 
-Restricted workers can use local models without a provider secret. The local model endpoint still has a ModelClass, digest, capacity, data policy, health, and output trust. A local or compromised model can manipulate the loop, so its output does not bypass ToolOperation authorization.
+Restricted workers can use local models without a provider secret. The local model endpoint still has a ModelClass, digest, capacity, data policy, health, and output trust. A local or compromised model can manipulate the workflow, so its output does not bypass ToolOperation authorization.
 
 ### 12.3 Direct provider path
 
@@ -451,7 +453,7 @@ It cannot list or watch cluster resources, create workloads, acquire leases, rea
 
 ### 14.1 Authorization
 
-The loop creates a `ToolOperation` request. Trusted policy evaluates normalized parameters, target, data, node trust, risk, prior effects, approval, and grant scope. A model-generated tool name or target has no authority by itself.
+The workflow creates a `ToolOperation` request. Trusted policy evaluates normalized parameters, target, data, node trust, risk, prior effects, approval, and grant scope. A model-generated tool name or target has no authority by itself.
 
 ### 14.2 Local effects
 
@@ -509,7 +511,7 @@ Promotion never changes the old quarantine identity in place. The process is:
 Scheduling considers:
 
 - Node health, administrator trust, role, taints, and verified attestation.
-- Loop, tool, model, network, storage, and credential driver capabilities.
+- Workflow, tool, model, network, storage, and credential driver capabilities.
 - Data classification and residency.
 - Runtime isolation and verified network-enforcement level.
 - Tool target locality and host-access requirements.
@@ -526,7 +528,7 @@ Scoring favors stable rendezvous placement, data locality, local models, tool lo
 - `Strict`: default for side effects. Binding and lease/fencing changes require standalone or quorum control-store authority. Loss of quorum stops new effects.
 - `Available`: explicit for duplicate-tolerant, read-only, or speculative work. Partitioned claims may temporarily duplicate and later converge.
 
-ToolOperation policy is stricter than parent loop policy. An Available loop cannot make a side effect Available unless that tool and operation explicitly allow it.
+ToolOperation policy is stricter than parent workflow policy. An Available workflow cannot make a side effect Available unless that tool and operation explicitly allow it.
 
 ### 17.3 Membership
 
@@ -605,16 +607,16 @@ This phase blocks all production remote-executor work. Remote execution must not
 ### Phase 4: CLI reference data plane
 
 1. Implement SQLite standalone ControlStore and all-in-one daemon.
-2. Implement process/in-process Loop Runtime and Tool Execution drivers.
+2. Implement process/in-process Workflow Runtime and Tool Execution drivers.
 3. Convert ordinary peer RPC into driver transport; keep quarantine on the dedicated worker protocol.
 4. Route task, spawnAgent, runAgent, and runParallel through ChildRunDispatcher.
-5. Convert every loop tool decision into ToolOperation, including the local fast path.
+5. Convert every workflow tool decision into ToolOperation, including the local fast path.
 
 ### Phase 5: Durable recovery
 
 1. Replace process-local script state with RunStateStore.
 2. Persist stable step, child, model, and operation identity.
-3. Implement loop checkpoint restore and tool effect reconciliation.
+3. Implement workflow checkpoint restore and tool effect reconciliation.
 4. Add manual-intervention and verifier-required recovery states.
 
 ### Phase 6: Storage, replication, and backup
@@ -638,7 +640,7 @@ This phase blocks all production remote-executor work. Remote execution must not
 2. Add Swarm and Kubernetes/K3s drivers without default core/CLI dependencies.
 3. Migrate Electron to CLI Node adapters and portable renderer client.
 4. Provide Tauri/Rust protocol fixture, browser remote client, IndexedDB adapter boundary, and low-power executor examples.
-5. Add unified diagnostics for Run/Loop/Model/Tool/Network/Credential/Artifact/Verifier lineage.
+5. Add unified diagnostics for Run/Workflow/Model/Tool/Network/Credential/Artifact/Verifier lineage.
 
 ## 21. Verification matrix
 
@@ -686,7 +688,7 @@ This phase blocks all production remote-executor work. Remote execution must not
 
 ### 21.6 Fleet end to end
 
-- Roll out to hundreds of fake restricted nodes in batches with local loops and tools.
+- Roll out to hundreds of fake restricted nodes in batches with local workflows and tools.
 - Enforce concurrency, model budget, maxUnavailable, pause, canary, retry, and rollback.
 - Use deterministic templates first and local Agent reasoning only for drift.
 - Lose workers, model endpoints, gateways, storage replicas, controllers, and quorum members at controlled points.
@@ -712,8 +714,8 @@ This phase blocks all production remote-executor work. Remote execution must not
 
 ## 23. Final decisions
 
-- Agent loops are Pod-like workloads, not control-plane components.
-- Agent loops may run on restricted and quarantine workers. Quarantine loops are untrusted planners constrained by trusted capability brokers and independent verification.
+- Workflows are Pod-like workloads, not control-plane components.
+- Workflows may run on restricted and quarantine workers. Quarantine workflows are untrusted planners constrained by trusted capability brokers and independent verification.
 - Tool execution is a separate effect boundary and resource lifecycle, even when implemented by an in-process fast path.
 - Model access uses a dedicated interface and short-lived opaque access handles. Long-lived provider keys remain at trusted gateways.
 - AgentWorkload composition is release-like; AgentLoopRun, ToolExecutorEndpoint, ToolOperation, ModelEndpoint, NetworkAttachment, and storage resources remain independently schedulable.

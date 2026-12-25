@@ -15,8 +15,10 @@ import React, { useState } from 'react';
 // ─── Types ─────────────────────────────────────────────────────────
 
 export interface PromptTreeProps {
-  /** Flattened list of prompts to display as a tree. */
+  /** Ordered prompts to display as a tree. */
   prompts: PromptNode[];
+  /** Optional Persona slot for a raw, uncompiled tree. */
+  slot?: string;
   /** Optional callback when a form field path is selected. */
   onFieldSelect?: (fieldPath: string[]) => void;
   /** Localized labels for roles and empty/fallback states. */
@@ -56,12 +58,13 @@ function TreeNode({ node, depth, fieldPath, onFieldSelect, labels }: TreeNodePro
   const selectionPath = sourcePath ?? fieldPath;
   // Section-only presentation nodes such as the generated tool group toggle
   // their children but do not point at an editable array item.
-  const isSelectable = selectionPath.length > 1;
+  const isSelectable = selectionPath.length > (selectionPath[0] === 'promptTrees' ? 2 : 1);
 
   return (
     <Box
       sx={{
-        ml: depth > 0 ? depth * 2 : 0,
+        ml: depth > 0 ? 2 : 0,
+        opacity: node.enabled === false ? 0.6 : 1,
         mb: 0.5,
       }}
     >
@@ -107,7 +110,14 @@ function TreeNode({ node, depth, fieldPath, onFieldSelect, labels }: TreeNodePro
           color={node.role === 'system' ? 'primary' : 'default'}
           sx={{ minWidth: 60, fontSize: '0.7rem' }}
         />
-        <Typography variant='body2' noWrap sx={{ flex: 1 }}>
+        <Typography
+          component={onFieldSelect && isSelectable ? 'button' : 'span'}
+          type='button'
+          title={isSelectable ? selectionPath.join(' › ') : undefined}
+          variant='body2'
+          noWrap
+          sx={{ flex: 1, p: 0, border: 0, bgcolor: 'transparent', textAlign: 'start', color: 'inherit', cursor: 'inherit' }}
+        >
           {node.caption ?? node.id ?? labels.prompt}
         </Typography>
         {node.text && (
@@ -133,7 +143,7 @@ function TreeNode({ node, depth, fieldPath, onFieldSelect, labels }: TreeNodePro
               key={child.id}
               node={child}
               depth={depth + 1}
-              fieldPath={[...fieldPath, child.id]}
+              fieldPath={[...selectionPath, child.id]}
               onFieldSelect={onFieldSelect}
               labels={labels}
             />
@@ -146,7 +156,7 @@ function TreeNode({ node, depth, fieldPath, onFieldSelect, labels }: TreeNodePro
 
 // ─── Main component ────────────────────────────────────────────────
 
-export const PromptTree: React.FC<PromptTreeProps> = ({ prompts, onFieldSelect, labels: labelOverrides }) => {
+export const PromptTree: React.FC<PromptTreeProps> = ({ prompts, slot, onFieldSelect, labels: labelOverrides }) => {
   const labels = { ...defaultLabels, ...labelOverrides };
   if (!prompts || prompts.length === 0) {
     return (
@@ -162,10 +172,10 @@ export const PromptTree: React.FC<PromptTreeProps> = ({ prompts, onFieldSelect, 
     <Box sx={{ p: 1 }}>
       {prompts.map(node => (
         <TreeNode
-          key={node.id}
+          key={JSON.stringify([node.id, Array.isArray(node.source) ? node.source : slot])}
           node={node}
           depth={0}
-          fieldPath={['prompts', node.id]}
+          fieldPath={slot === undefined ? ['prompts', node.id] : ['promptTrees', slot, node.id]}
           onFieldSelect={onFieldSelect}
           labels={labels}
         />

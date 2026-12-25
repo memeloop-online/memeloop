@@ -17,23 +17,15 @@ function asEntries(value, fallback) {
   return Array.isArray(value) && value.length > 0 ? value : fallback;
 }
 
-function withConversationIds(ctx, entries, phase, iteration) {
-  return entries.map((entry, index) => {
-    const record = typeof entry === "string" ? { profile: entry } : entry;
-    return {
-      ...record,
-      conversationId:
-        record.conversationId ?? `${ctx.input.conversationId}:${phase}:${iteration}:${index}`,
-    };
-  });
+function resultText(result) {
+  return result.text || reviewText(result);
 }
 
-function resultText(ctx, result) {
-  return result.text || ctx.formatAgentResults(result, { includeFailureSection: true });
-}
-
-function reviewText(ctx, result) {
-  return ctx.formatAgentResults(result, { includeFailureSection: true });
+function reviewText(result) {
+  const text = result.text || "No child agent output.";
+  if (!result.failures.length) return text;
+  const failures = result.failures.map(({ profileId, error }) => `${profileId}: ${error}`);
+  return `${text}\n\nFailed child agents:\n${failures.join("\n")}`;
 }
 
 function approved(result) {
@@ -44,45 +36,73 @@ function approved(result) {
   );
 }
 
-function feedbackBlock(ctx, history) {
+function feedbackBlock(history) {
   if (history.length === 0) return "No prior review feedback.";
   return history
     .map((entry) =>
       [
         `Iteration ${entry.iteration}`,
-        `Attempt:\n${resultText(ctx, entry.attempt)}`,
-        `Review:\n${reviewText(ctx, entry.review)}`,
+        `Attempt:\n${resultText(entry.attempt)}`,
+        `Review:\n${reviewText(entry.review)}`,
       ].join("\n\n"),
     )
     .join("\n\n---\n\n");
 }
 
-function workerPrompt(ctx, goal, iteration, previousAttempt, history) {
+function workerPrompt(goal, iteration, previousAttempt, history) {
   if (!previousAttempt) return goal;
   return [
     "Continue working on the original goal until the reviewer can approve it.",
     "Do not summarize the review. Produce the corrected deliverable itself.",
     `Original goal:\n${goal}`,
-    `Previous deliverable:\n${resultText(ctx, previousAttempt)}`,
-    `Review history:\n${feedbackBlock(ctx, history)}`,
+    `Previous deliverable:\n${resultText(previousAttempt)}`,
+    `Review history:\n${feedbackBlock(history)}`,
     `This is revision attempt ${iteration}.`,
   ].join("\n\n");
 }
 
-function reviewPrompt(ctx, goal, attempt, history) {
+function reviewPrompt(goal, attempt, history) {
   return [
     "You are the quality gate for this delegated agent run.",
     "Return APPROVED on the first line only when the deliverable fully satisfies the original goal and is ready to send to the user.",
     "Return REVISE on the first line when more work is required, followed by concrete blocking issues and exact changes needed.",
     "Do not approve partial progress.",
     `Original goal:\n${goal}`,
-    `Candidate deliverable:\n${resultText(ctx, attempt)}`,
-    `Earlier review history:\n${feedbackBlock(ctx, history)}`,
+    `Candidate deliverable:\n${resultText(attempt)}`,
+    `Earlier review history:\n${feedbackBlock(history)}`,
   ].join("\n\n");
 }
 
-async function runBatch(ctx, mode, input) {
-  return mode === "sequential" ? ctx.runSequential(input) : ctx.runParallel(input);
+async function runBatch(ctx, mode, entries, phase, iteration, prompt) {
+  const agents = entries.flatMap((entry, index) => {
+    const profileId = typeof entry === "string" ? entry : entry.profileId ?? entry.profile;
+    if (!profileId) return [];
+    const conversationId = entry.conversationId ?? `${ctx.input.conversationId}:${phase}:${iteration}:${index}`;
+    return [{ profileId, conversationId, prompt, ...(entry.runId ? { runId: entry.runId } : {}) }];
+  });
+  const runOne = async (agent) => {
+    try {
+      return { result: await ctx.tools.call("runChildAgent", agent) };
+    } catch (error) {
+      if (ctx.isCancelled()) return {};
+      const { profileId, conversationId } = agent;
+      const message = error instanceof Error ? error.message : "Child agent execution failed";
+      return { failure: { profileId, conversationId, error: message } };
+    }
+  };
+
+  const outcomes = [];
+  if (mode === "sequential") {
+    for (const agent of agents) {
+      if (ctx.isCancelled()) break;
+      outcomes.push(await runOne(agent));
+    }
+  } else {
+    outcomes.push(...await Promise.all(agents.map(runOne)));
+  }
+  const results = outcomes.flatMap(({ result }) => result ? [result] : []);
+  const failures = outcomes.flatMap(({ failure }) => failure ? [failure] : []);
+  return { results, failures, text: results.map(result => result.text).filter(Boolean).join("\n\n") };
 }
 
 /** @param {import('../../loopAPI/agent-agent-loop/loop.js').AgentAgentScriptContext} ctx */
@@ -92,19 +112,10 @@ export default async function run(ctx) {
   const maxIterations = positiveInteger(metadata.maxIterations, 4);
   const mode = metadata.mode === "sequential" ? "sequential" : "parallel";
   const reviewMode = metadata.reviewMode === "sequential" ? "sequential" : "parallel";
-  const defaultAgents = ctx.getAgentEntries("agents");
-  const workers = asEntries(
-    ctx.getAgentEntries("workers"),
-    asEntries(ctx.getAgentEntries("draftAgents"), defaultAgents),
-  );
-  const reviewers = asEntries(
-    ctx.getAgentEntries("reviewers"),
-    asEntries(ctx.getAgentEntries("reviewAgents"), defaultAgents),
-  );
-  const fixers = asEntries(
-    ctx.getAgentEntries("fixers"),
-    asEntries(ctx.getAgentEntries("revisionAgents"), workers),
-  );
+  const defaultAgents = ctx.context?.agents ?? asEntries(metadata.agents, []);
+  const workers = asEntries(metadata.workers, asEntries(metadata.draftAgents, defaultAgents));
+  const reviewers = asEntries(metadata.reviewers, asEntries(metadata.reviewAgents, defaultAgents));
+  const fixers = asEntries(metadata.fixers, asEntries(metadata.revisionAgents, workers));
   const history = [];
   let attempt;
 
@@ -116,7 +127,7 @@ export default async function run(ctx) {
   }
 
   for (let iteration = 1; iteration <= maxIterations; iteration += 1) {
-    if (ctx.isCancelled()) break;
+    if (ctx.isCancelled()) return;
     const activeWorkers = iteration === 1 ? workers : fixers;
     const attemptKey = `quality-gate:${iteration}:attempt`;
     const previousAttempt = attempt;
@@ -128,10 +139,9 @@ export default async function run(ctx) {
         type: "thinking",
         data: { status: "quality-gate-work", conversationId: ctx.input.conversationId, iteration },
       });
-      attempt = await runBatch(ctx, mode, {
-        agents: withConversationIds(ctx, activeWorkers, "work", iteration),
-        prompt: workerPrompt(ctx, goal, iteration, previousAttempt, history),
-      });
+      const prompt = workerPrompt(goal, iteration, previousAttempt, history);
+      attempt = await runBatch(ctx, mode, activeWorkers, "work", iteration, prompt);
+      if (ctx.isCancelled()) return;
       await ctx.checkpoint(attemptKey, attempt);
     }
 
@@ -155,16 +165,15 @@ export default async function run(ctx) {
           iteration,
         },
       });
-      review = await runBatch(ctx, reviewMode, {
-        agents: withConversationIds(ctx, reviewers, "review", iteration),
-        prompt: reviewPrompt(ctx, goal, attempt, history),
-      });
+      const prompt = reviewPrompt(goal, attempt, history);
+      review = await runBatch(ctx, reviewMode, reviewers, "review", iteration, prompt);
+      if (ctx.isCancelled()) return;
       await ctx.checkpoint(reviewKey, review);
     }
     history.push({ iteration, attempt, review });
 
     if (approved(review)) {
-      ctx.finish(resultText(ctx, attempt));
+      ctx.finish(resultText(attempt));
       return;
     }
   }
@@ -172,9 +181,9 @@ export default async function run(ctx) {
   ctx.finish(
     [
       "Quality gate did not approve the delegated work before the iteration limit.",
-      attempt ? resultText(ctx, attempt) : "No deliverable was produced.",
+      attempt ? resultText(attempt) : "No deliverable was produced.",
       "Review trail:",
-      feedbackBlock(ctx, history),
+      feedbackBlock(history),
     ]
       .filter(Boolean)
       .join("\n\n"),

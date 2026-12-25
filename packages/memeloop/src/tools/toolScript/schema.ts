@@ -5,6 +5,7 @@ export const RUN_TOOL_SCRIPT_ID = 'runToolScript';
 export const RUN_TOOL_SCRIPT_DESCRIPTION =
   'Gateway to the tools on this executor. Depending on the host these may include terminal, files, Wiki, MCP, messaging and child agents. ' +
   'Before reporting a missing capability, use await tools.search(query) or await tools.list() for names and summaries. ' +
+  'To deliver a file, look for submitArtifact and pass a workspace path or a generated image attachment contentHash. ' +
   'Use await tools.describe(name) for details and the argument schema in parameters, or await tools.call(name, args) directly for a known tool.';
 export const runToolScriptSchema = z.object({
   source: z.string().min(1).describe(

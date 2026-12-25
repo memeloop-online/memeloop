@@ -18,6 +18,7 @@ import {
   type IMPlatformType,
   normalizeProviderAccountConfig,
   type ProviderAccountConfig,
+  toStoredPersona,
 } from 'memeloop';
 import { resolveInputSecretPlaceholder } from './auth/authStore.js';
 
@@ -31,10 +32,14 @@ const PROJECT_MEMORY_ID = 'cli:project-memory';
 
 /** Import legacy text only when no template was supplied, including on partial framework overrides. */
 export function resolveAgentPrompts(
-  definition: Pick<AgentDefinitionYaml, 'systemPrompt' | 'agentFrameworkConfig'>,
+  definition: Pick<AgentDefinitionYaml, 'systemPrompt' | 'contributions' | 'agentFrameworkConfig'>,
   projectMemory?: string,
 ): Pick<AgentDefinition, 'systemPrompt' | 'agentFrameworkConfig'> {
-  const framework = definition.agentFrameworkConfig;
+  const { contributions, agentFrameworkConfig } = definition;
+  if (contributions !== undefined && agentFrameworkConfig !== undefined) {
+    throw new TypeError('Provide only Persona contributions, not both configuration fields');
+  }
+  const framework = contributions === undefined ? agentFrameworkConfig : toStoredPersona({ contributions }).agentFrameworkConfig;
   let prompts = framework?.prompts;
   if (prompts === undefined) {
     const legacy = definition.systemPrompt?.trim();

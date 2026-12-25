@@ -6,7 +6,7 @@ import type { AgentFrameworkContext } from '../../types.js';
 import { createDefaultCompactionPolicy, defaultWorkflowCapabilities } from '../agent-tool-loop/defaultWorkflow.js';
 import { createAgentToolLoopDefinition } from '../agent-tool-loop/loop.js';
 import { getLoadedScriptCapabilities, getLoadedScriptMetadata, loadAgentLoopScript } from '../scriptLoader.js';
-import { resolveWorkflowSettings } from '../workflowCapabilities.js';
+import { resolveWorkflowSettings, workflowRunSettings } from '../workflowCapabilities.js';
 
 const policy = { allowSource: true, scriptLoadGate: { admitScriptLoad: async () => ({ allowed: true }) } };
 function context(): AgentFrameworkContext {
@@ -38,6 +38,20 @@ function definition(source: string, loopId = 'agent-tool-loop'): AgentDefinition
 }
 
 describe('selected MJS workflow capabilities', () => {
+  it('prefers valid Persona contributions, ignores stale fields and preserves settings admitted before an edit', async () => {
+    const profile = {
+      ...definition('export default () => "ok"'),
+      contributions: { settings: { threshold: 3, defaultSendMode: 'queue', noteHandoff: false, undeclared: true } },
+    };
+    const prefs = vi.fn(() => ({ threshold: 0.68, noteHandoff: true, defaultSendMode: 'interrupt' }));
+    const settings = await workflowRunSettings(defaultWorkflowCapabilities, profile, prefs);
+    expect(settings).toEqual({ threshold: 0.68, noteHandoff: false, defaultSendMode: 'queue', manualModel: 'free' });
+    profile.contributions.settings.defaultSendMode = 'supplement';
+    expect(await workflowRunSettings(defaultWorkflowCapabilities, profile, prefs, settings)).toEqual(settings);
+    expect(Object.isFrozen(settings)).toBe(true);
+    expect(prefs).toHaveBeenCalledOnce();
+  });
+
   it('reads the default assistant capability from its admitted builtin script', async () => {
     const capabilities = await resolveAgentLoopCapabilities(context(), { definitionId: 'memeloop:general-assistant' });
     expect(capabilities).toEqual(defaultWorkflowCapabilities);

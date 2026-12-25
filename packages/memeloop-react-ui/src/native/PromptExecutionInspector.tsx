@@ -22,17 +22,36 @@ function TreeBranch({ node, labels, onEntry, onFieldSelect }: {
   if (node.gap) return <Text style={{ color: colors.onSurface }}>… {node.gap.first}–{node.gap.last} …</Text>;
   if (node.entry) {
     return (
-      <Pressable
-        testID={`prompt-entry-${node.entry.entryIndex}`}
-        accessibilityRole='button'
-        onPress={() => {
-          onEntry(node);
-        }}
-        style={{ padding: 12, marginVertical: 4, borderWidth: 1, borderRadius: 8, borderColor: colors.outline }}
-      >
-        <Text style={{ color: colors.onSurface }}>{promptEntryLabel(node.entry, labels)}</Text>
-        <Text style={{ color: colors.onSurface }}>{node.entry.preview || labels.empty}</Text>
-      </Pressable>
+      <View style={{ padding: 12, marginVertical: 4, borderWidth: 1, borderRadius: 8, borderColor: colors.outline }}>
+        <Pressable
+          testID={`prompt-entry-${node.entry.entryIndex}`}
+          accessibilityRole='button'
+          onPress={() => {
+            onEntry(node);
+          }}
+        >
+          <Text style={{ color: colors.onSurface }}>{promptEntryLabel(node.entry, labels)}</Text>
+          <Text style={{ color: colors.onSurface }}>{node.entry.preview || labels.empty}</Text>
+        </Pressable>
+        {node.sources?.map(({ caption, fieldPaths }, index) => (
+          <View key={index}>
+            <Text style={{ color: colors.onSurfaceVariant }}>{caption}</Text>
+            {fieldPaths?.length && onFieldSelect
+              ? (
+                <Pressable
+                  accessibilityRole='button'
+                  onPress={() => {
+                    onFieldSelect(fieldPaths);
+                  }}
+                  style={{ paddingVertical: 8 }}
+                >
+                  <Text style={{ color: colors.primary }}>{labels.editSource}</Text>
+                </Pressable>
+              )
+              : null}
+          </View>
+        ))}
+      </View>
     );
   }
   return (

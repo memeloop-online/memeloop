@@ -1,12 +1,20 @@
+import ArrowDownwardIcon from '@mui/icons-material/ArrowDownward';
+import ArrowUpwardIcon from '@mui/icons-material/ArrowUpward';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutlineOutlined';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
-import { Box, Card, CardContent, IconButton, Tab, Tabs, Typography } from '@mui/material';
+import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd';
+import { Box, Button, Card, CardContent, IconButton, Switch, Tab, Tabs, Typography } from '@mui/material';
 import type { ArrayFieldTemplateProps, FieldTemplateProps, ObjectFieldTemplateProps, TemplatesType } from '@rjsf/utils';
+import type { AgentFrameworkConfig } from 'memeloop';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
+import { usePromptBranch } from '../agent/promptTreeEditing.js';
 import { HelpTooltip } from './HelpTooltip.js';
 import { type PromptEditorLabels, resolvePromptEditorLabels } from './labels.js';
 
 type PromptEditorFormContext = {
+  rootFormData?: AgentFrameworkConfig;
+  onFormDataChange?: (data: AgentFrameworkConfig) => void;
   formFieldsToScrollTo?: string[];
   onFieldReveal?: (fieldPath: string[]) => void;
   promptEditorLabels?: Partial<PromptEditorLabels>;
@@ -145,7 +153,71 @@ const RootObjectFieldTemplate: NonNullable<TemplatesType['ObjectFieldTemplate']>
   );
 };
 
+type PromptBranch = ReturnType<typeof usePromptBranch>;
+
+function PromptArray({ props, data, context }: { props: ArrayFieldTemplateProps; data: AgentFrameworkConfig; context: PromptEditorFormContext }) {
+  const branch = usePromptBranch({
+    prompts: data.prompts,
+    labels: context.promptEditorLabels?.tree,
+    disabled: props.disabled || props.readonly,
+    formFieldsToScrollTo: context.formFieldsToScrollTo,
+    onChange: prompts => context.onFormDataChange?.({ ...data, prompts }),
+  }, props.fieldPathId.path.filter((part): part is number => typeof part === 'number'));
+  if (!branch.canInsert && !branch.nodes.length) return null;
+  return <ArrayCards {...props} branch={branch} />;
+}
+
+function PromptActions({ branch, index, disabled }: { branch: PromptBranch; index: number; disabled?: boolean }) {
+  const { nodes, labels, edit } = branch;
+  const enabled = nodes[index].enabled !== false;
+  const actions = [
+    ['moveUp', ArrowUpwardIcon, index === 0],
+    ['moveDown', ArrowDownwardIcon, index === nodes.length - 1],
+    ['insertAfter', PlaylistAddIcon, false],
+    ['remove', DeleteOutlineIcon, false],
+  ] as const;
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap' }}>
+      <Switch
+        size='small'
+        disabled={disabled}
+        checked={enabled}
+        slotProps={{ input: { 'aria-label': enabled ? labels.disable : labels.enable } }}
+        onChange={() => {
+          edit({ type: 'toggle', index });
+        }}
+      />
+      {actions.map(([action, Icon, unavailable]) => (
+        <IconButton
+          key={action}
+          size='small'
+          title={labels[action]}
+          aria-label={labels[action]}
+          disabled={disabled || unavailable}
+          onClick={() => {
+            edit(action === 'insertAfter' ? { type: 'insert', index: index + 1 } : { type: action, index });
+          }}
+        >
+          <Icon fontSize='small' />
+        </IconButton>
+      ))}
+    </Box>
+  );
+}
+
 const ArrayFieldTemplate: NonNullable<TemplatesType['ArrayFieldTemplate']> = (props: ArrayFieldTemplateProps) => {
+  const context = props.registry.formContext as PromptEditorFormContext | undefined;
+  const path = props.fieldPathId.path;
+  const isPrompts = path[0] === 'prompts' && path.length % 2 === 1 &&
+    path.slice(1).every((part, index) => index % 2 === 0 ? typeof part === 'number' : part === 'children');
+  if (isPrompts && context?.rootFormData?.prompts && context.onFormDataChange) {
+    return <PromptArray props={props} data={context.rootFormData} context={context} />;
+  }
+  return <ArrayCards {...props} />;
+};
+
+function ArrayCards(props: ArrayFieldTemplateProps & { branch?: PromptBranch }) {
+  const { branch } = props;
   const description = typeof props.schema.description === 'string' ? props.schema.description : '';
   const [expandedItems, setExpandedItems] = useState<Record<number, boolean>>({});
   const itemElementsReference = useRef(new Map<number, HTMLDivElement>());
@@ -158,42 +230,45 @@ const ArrayFieldTemplate: NonNullable<TemplatesType['ArrayFieldTemplate']> = (pr
   const selectedId = props.fieldPathId.path[0] === selectedPath[0]
     ? selectedPath[arrayDepth + 1]
     : undefined;
-  const isDeepestSelection = selectedId !== undefined && selectedId === selectedPath.at(-1);
+  const isDeepestSelection = branch ? branch.target : selectedId !== undefined && arrayDepth + 2 === selectedPath.length;
   const selectedIndex = useMemo(() => {
+    if (branch) return branch.selected ?? -1;
     if (selectedId === undefined || !Array.isArray(props.formData)) return -1;
     return props.formData.findIndex(item =>
       item !== null && typeof item === 'object' && !Array.isArray(item) &&
       (item as { id?: unknown }).id === selectedId
     );
-  }, [props.formData, selectedId]);
+  }, [branch, props.formData, selectedId]);
+  const isExpanded = (index: number) => branch ? branch.expanded.has(branch.nodes[index]?.id) : expandedItems[index] ?? false;
+  const selectedExpanded = selectedIndex >= 0 && isExpanded(selectedIndex);
 
   useEffect(() => {
     if (selectedPath.length === 0) {
       handledSelectionReference.current = undefined;
       return;
     }
-    if (selectedIndex < 0) return;
+    if (branch || selectedIndex < 0) return;
     setExpandedItems(previous =>
       previous[selectedIndex]
         ? previous
         : { ...previous, [selectedIndex]: true }
     );
-  }, [selectedIndex, selectedPath.length]);
+  }, [branch, selectedIndex, selectedPath.length]);
 
   useEffect(() => {
     if (
-      selectedIndex < 0 || !expandedItems[selectedIndex] ||
+      !isDeepestSelection || !selectedExpanded ||
       handledSelectionReference.current === selectedPathKey
     ) return;
     const item = itemElementsReference.current.get(selectedIndex);
     if (!item) return;
     handledSelectionReference.current = selectedPathKey;
     item.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    const field = item.querySelector<HTMLElement>('textarea, input:not([type="hidden"]), select') ??
+    const field = item.querySelector<HTMLElement>('textarea, input:not([type="hidden"]):not([type="checkbox"]), select') ??
       item.querySelector<HTMLElement>('button');
     (field ?? item).focus();
-    if (isDeepestSelection) formContext?.onFieldReveal?.(selectedPath);
-  }, [expandedItems, formContext, isDeepestSelection, selectedIndex, selectedPath, selectedPathKey]);
+    formContext?.onFieldReveal?.(selectedPath);
+  }, [selectedExpanded, formContext, isDeepestSelection, selectedIndex, selectedPath, selectedPathKey]);
 
   const toggleExpanded = (index: number) => {
     setExpandedItems((previous) => ({
@@ -214,10 +289,11 @@ const ArrayFieldTemplate: NonNullable<TemplatesType['ArrayFieldTemplate']> = (pr
         : null}
       <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
         {props.items.map((item, index) => {
-          const expanded = expandedItems[index] ?? false;
+          const expanded = isExpanded(index);
+          const node = branch?.nodes[index];
           return (
             <Card
-              key={item.key ?? index}
+              key={node?.id ?? item.key ?? index}
               ref={(element: HTMLDivElement | null) => {
                 if (element) itemElementsReference.current.set(index, element);
                 else itemElementsReference.current.delete(index);
@@ -227,10 +303,11 @@ const ArrayFieldTemplate: NonNullable<TemplatesType['ArrayFieldTemplate']> = (pr
               data-testid={`prompt-array-item-${index}`}
               sx={selectedIndex === index ? { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 } : undefined}
             >
-              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', px: 2, py: 1 }}>
-                <Typography sx={{ fontSize: '0.875rem', fontWeight: 600 }}>
-                  {labels.arrayItem(props.title, index)}
+              <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', px: 1, py: 1 }}>
+                <Typography noWrap sx={{ flex: '1 1 8em', fontSize: '0.875rem', fontWeight: 600, color: node?.enabled === false ? 'text.disabled' : 'text.primary' }}>
+                  {node?.caption || labels.arrayItem(props.title, index)}
                 </Typography>
+                {branch && node && <PromptActions branch={branch} index={index} disabled={props.disabled || props.readonly} />}
                 <IconButton
                   size='small'
                   title={expanded ? labels.collapseArrayItem : labels.expandArrayItem}
@@ -238,20 +315,43 @@ const ArrayFieldTemplate: NonNullable<TemplatesType['ArrayFieldTemplate']> = (pr
                   aria-expanded={expanded}
                   data-testid={`prompt-array-item-toggle-${index}`}
                   onClick={() => {
-                    toggleExpanded(index);
+                    if (branch && node) branch.toggle(node.id);
+                    else toggleExpanded(index);
                   }}
                 >
                   <ExpandMoreIcon sx={{ transform: expanded ? 'rotate(180deg)' : 'rotate(0deg)', transition: 'transform 0.15s ease-in-out' }} />
                 </IconButton>
               </Box>
-              {expanded && <Box sx={{ px: 2, pb: 2 }}>{item}</Box>}
+              {expanded && <Box sx={{ px: 1, pb: 1 }}>{item}</Box>}
             </Card>
           );
         })}
       </Box>
+      {branch && (
+        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mt: 1 }}>
+          <Button
+            size='small'
+            disabled={props.disabled || props.readonly}
+            onClick={() => {
+              branch.edit({ type: 'insert', index: branch.nodes.length });
+            }}
+          >
+            {branch.labels.addPrompt}
+          </Button>
+          <Button
+            size='small'
+            disabled={props.disabled || props.readonly || !branch.canNest}
+            onClick={() => {
+              branch.edit({ type: 'insert', index: branch.nodes.length, group: true });
+            }}
+          >
+            {branch.labels.addGroup}
+          </Button>
+        </Box>
+      )}
     </Box>
   );
-};
+}
 
 export const templates: Partial<TemplatesType> = {
   FieldTemplate,

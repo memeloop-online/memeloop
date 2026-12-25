@@ -1,11 +1,11 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { ConversationMessageListProjection } from 'memeloop';
 import React, { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MemeLoopMessage } from '../chat/thread/MemeLoopMessage.js';
-import type { MemeLoopVisibleAttachmentLoader } from '../chat/visibleAttachmentHydration.js';
+import type { MemeLoopAttachmentOpener, MemeLoopVisibleAttachmentLoader } from '../chat/visibleAttachmentHydration.js';
 
 const hash = `sha256:${'a'.repeat(64)}`;
 
@@ -109,6 +109,66 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+describe('explicit file actions', () => {
+  const reference = { contentHash: hash, filename: '<script>demo.html', mimeType: 'text/html', size: 512 };
+  const loader: MemeLoopVisibleAttachmentLoader = async ({ identity, revision }) => ({ identity, revision, attachments: [], files: [reference] });
+
+  it('keeps a captionless delivery visible until its host provides file metadata', async () => {
+    const message = { ...projectedMessage(), role: 'assistant' as const, content: '' };
+    const view = render(<MemeLoopMessage message={message} labels={{ attachmentAlt: '附件' }} />);
+    expect(screen.getByText('附件')).toBeVisible();
+    view.rerender(<MemeLoopMessage message={message} labels={{ attachmentAlt: '附件' }} loadVisibleAttachments={loader} />);
+    await showAll();
+    expect(await screen.findByText(reference.filename)).toBeVisible();
+    expect(screen.queryByText('附件')).toBeNull();
+    expect(screen.queryByText('…')).toBeNull();
+  });
+
+  it('does not render active content and retries a failed host action without refetching the metadata', async () => {
+    const open = vi.fn<MemeLoopAttachmentOpener>().mockRejectedValueOnce(new Error('private location')).mockResolvedValue(undefined);
+    const load = vi.fn(loader);
+    const onOperationError = vi.fn();
+    const message = { ...projectedMessage(), role: 'assistant' as const, content: 'Here is the report.' };
+    const { container } = render(<MemeLoopMessage message={message} loadVisibleAttachments={load} openAttachment={open} onOperationError={onOperationError} />);
+    expect(load).not.toHaveBeenCalled();
+    await showAll();
+    const button = await screen.findByRole('button', { name: 'Open or save: <script>demo.html' });
+    expect(screen.getByText('Here is the report.')).toBeInTheDocument();
+    expect(screen.getByText(reference.filename)).toBeVisible();
+    expect(container.querySelector('iframe,script,video,object,embed')).toBeNull();
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    const retry = await screen.findByRole('button', { name: 'Retry: <script>demo.html' });
+    expect(onOperationError).toHaveBeenCalledWith(expect.any(Error), 'open-attachment');
+    expect(screen.queryByText('private location')).toBeNull();
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Open or save: <script>demo.html' })).toBeEnabled();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(1);
+    const { identity, revision } = load.mock.calls[0][0];
+    expect(open).toHaveBeenCalledWith({ identity, revision, reference, signal: expect.any(AbortSignal) });
+  });
+
+  it('offers a fresh metadata read after rejection, prevents double opens and aborts on replacement', async () => {
+    const load = vi.fn(loader).mockRejectedValueOnce(new Error('offline'));
+    const open = vi.fn<MemeLoopAttachmentOpener>(() => new Promise(() => {}));
+    const message = { ...projectedMessage(), role: 'assistant' as const, content: '' };
+    const view = render(<MemeLoopMessage message={message} loadVisibleAttachments={load} openAttachment={open} />);
+    await showAll();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    const button = await screen.findByRole('button', { name: /Open or save/ });
+    expect(load).toHaveBeenCalledTimes(2);
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    expect(open).toHaveBeenCalledTimes(1);
+    view.rerender(<MemeLoopMessage message={projectedMessage('other')} />);
+    expect(open.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(screen.queryByText(reference.filename)).toBeNull();
+  });
 });
 
 describe('visible durable image hydration UI', () => {

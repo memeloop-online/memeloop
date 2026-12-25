@@ -1,19 +1,36 @@
 import {
+  AGENT_DEVICE_RPC_METHODS,
   type AgentFrameworkContext,
   type AgentRuntimeDeviceRpcHandlerOptions,
   createAgentRuntimeDeviceRpcHandler,
   createPromptInspectionHost,
   type DeviceAuthorizer,
+  getBuiltinLoopProfile,
   LatestModelRequests,
   resolveAgentLoopCapabilities,
   resolveWorkflowSettings,
 } from 'memeloop';
+import { createConversationArtifactProvider } from 'memeloop/device-network';
 import { randomUUID } from 'node:crypto';
 import type { NodeRuntimeResult } from '../runtime/nodeRuntime.js';
 import type { WorkerMode } from '../runtime/workerMode.js';
 import { authorizeAgentRuntimeRpcWithDeviceAuthorizer } from './authorizer.js';
 
 type DaemonPorts = Omit<AgentRuntimeDeviceRpcHandlerOptions, 'authorize' | 'conversationWorkflowCapabilities'>;
+
+/** Binary streams are paired-only. Apply the same read policy as the range RPC, without a cloud grant. */
+export function createDaemonArtifactStream(storage: DaemonPorts['storage'], authorizer: DeviceAuthorizer) {
+  const authorize = authorizeAgentRuntimeRpcWithDeviceAuthorizer(authorizer);
+  return createConversationArtifactProvider(storage, (remotePeerId, conversationId, definitionId) =>
+    authorize({
+      remotePeerId,
+      conversationId,
+      definitionId,
+      method: AGENT_DEVICE_RPC_METHODS.getAttachmentChunk,
+      permission: 'agent.read',
+      presentedGrant: undefined,
+    }));
+}
 
 /** Only an ordinary daemon owns a recent-request cache. Never return the raw cache over RPC. */
 export function createDaemonPromptInspection(mode: WorkerMode, executor: () => Pick<NodeRuntimeResult, 'context' | 'runtime'>) {
@@ -87,9 +104,18 @@ export function createDaemonAgentRpcHandler(context: AgentFrameworkContext, auth
         try {
           // Use the executor's current profile resolver, registry and script
           // gate. Never accept a definition or source from the requesting peer.
-          const capabilities = await resolveAgentLoopCapabilities(context, { conversationId, definitionId: meta.definitionId });
+          const { definitionId } = meta;
+          const profile = context.loopRegistry?.getProfile(definitionId) ??
+            context.agentProfiles?.getAgentProfile(definitionId)?.protocolDef ??
+            await context.resolveAgentDefinition?.(definitionId, { conversationId }) ??
+            await context.storage.getAgentDefinition(definitionId) ??
+            getBuiltinLoopProfile(definitionId);
+          if (!profile) return { goal: false };
+          const capabilities = await resolveAgentLoopCapabilities(context, { conversationId, definitionId }, profile);
           const { sendModes } = capabilities;
-          const { defaultSendMode } = resolveWorkflowSettings(capabilities);
+          const deviceSettings = await context.getWorkflowSettings?.(profile);
+          const personaSettings = (profile.contributions ?? profile.agentFrameworkConfig)?.settings;
+          const { defaultSendMode } = resolveWorkflowSettings(capabilities, deviceSettings, personaSettings);
           return {
             // A script declaration alone cannot back the Wiki goal dialog.
             // Require both the runtime's goal host and the five-operation RPC client.

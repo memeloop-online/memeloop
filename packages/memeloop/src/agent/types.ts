@@ -1,7 +1,7 @@
 import { isProviderId } from '../llm/providerRegistry.js';
 import { type AgentReasoningEffort, isReasoningEffort } from '../llm/reasoningEffort.js';
 import type { LoopProfileScriptReference } from '../loopAPI/types.js';
-import type { AgentFrameworkConfig } from '../promptUtilities/types.js';
+import type { AgentPromptDescription } from '../promptUtilities/types.js';
 
 export interface AgentModelParameters {
   temperature?: number;
@@ -95,13 +95,13 @@ export interface AgentDefinitionToolConfig {
   tags?: string[];
 }
 
-export interface AgentDefinition {
+export interface AgentDefinition extends AgentPromptDescription {
   id: string;
   name: string;
   description: string;
   systemPrompt: string;
   tools: string[];
-  /** Execution loop family; defaults to agent-tool-loop. */
+  /** Internal adapter key for older hosts. Select a workflow by scriptReference. */
   loopId?: string;
   /** Built-in or user-configured module executed by the selected loop. */
   scriptReference?: LoopProfileScriptReference;
@@ -110,11 +110,6 @@ export interface AgentDefinition {
   modelConfig?: AgentModelConfig;
   // JSON Schema object; kept as unknown to avoid tight coupling
   promptSchema?: unknown;
-  /**
-   * TidGi-Desktop / memeloop：prompt 树、插件等（结构见 memeloop prompt 类型）
-   * Typed as `AgentFrameworkConfig` so all hosts share a single canonical shape.
-   */
-  agentFrameworkConfig?: AgentFrameworkConfig;
   /** Host-specific explicit tool configuration. Hosts map this to prompt plugins at runtime. */
   agentTools?: AgentDefinitionToolConfig[];
   /** Host-specific avatar or icon URL. */

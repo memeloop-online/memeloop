@@ -32,7 +32,8 @@ const shared: Options = {
 export default defineConfig([
   {
     ...shared,
-    entry: { cli: 'src/cli.ts' },
+    entry: { cli: 'src/bin.ts' },
+    splitting: true,
     dts: false,
     clean: true,
   },

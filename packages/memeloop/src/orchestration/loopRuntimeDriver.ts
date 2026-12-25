@@ -195,10 +195,9 @@ export function createInProcessLoopRuntimeDriver(
         }
       }
 
-      // Lazy import: a top-level value import of runtime.js creates a module
-      // initialization cycle (orchestration/index → loopRuntimeDriver →
-      // runtime → builtinLoopsPlugin → agent-agent-loop → orchestration).
-      const { createAgentLoopRunner, createAgentLoopScriptRunner } = await import('../runtime.js');
+      // Resolve the runners lazily to avoid initializing the builtin registry
+      // through orchestration/index. Do not import the whole mobile runtime.
+      const { createAgentLoopRunner, createAgentLoopScriptRunner } = await import('../loopAPI/profileRunner.js');
 
       let runner: ((input: { conversationId: string; message: string }) => AsyncIterable<unknown>) | null = null;
 

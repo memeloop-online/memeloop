@@ -3,9 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BUILTIN_AGENT_AGENT_LOOP_ARTIFACT_RESOURCE_LIFECYCLE_SCRIPT_ID,
   BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID,
+  BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID,
 } from '../../../loopAPI/agent-agent-loop/index.js';
 import { createAgentAgentLoopDefinition } from '../../../loopAPI/agent-agent-loop/loop.js';
-import type { AgentLoopGenerator, AgentLoopStep } from '../../../loopAPI/types.js';
+import type { AgentLoopGenerator, AgentLoopRuntime, AgentLoopStep } from '../../../loopAPI/types.js';
 import type { AgentOrchestrationClient, OrchestrationResource, OrchestrationResourceManifest, OrchestrationResourceWatchEvent } from '../../../orchestration/index.js';
 
 async function collect(generator: AgentLoopGenerator): Promise<AgentLoopStep[]> {
@@ -35,7 +36,7 @@ function resourceFromManifest(
 }
 
 describe('orchestration .mjs examples', () => {
-  it('creates a policy-scoped workload and run through ctx.agentClient', async () => {
+  it('creates a policy-scoped workload, schedules and waits through ctx.tools', async () => {
     const applied: Array<{ manifest: OrchestrationResourceManifest; options: Record<string, unknown> | undefined }> = [];
     const resources = new Map<string, OrchestrationResource>();
     const orchestration = {
@@ -76,10 +77,88 @@ describe('orchestration .mjs examples', () => {
       'acceptance-1:workload',
       'acceptance-1:run',
     ]);
+    expect(orchestration.get).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'AgentRun', name: 'child-acceptance-1-run' }),
+      { signal: expect.any(AbortSignal) },
+    );
     expect(steps).toContainEqual({
       type: 'message',
       data: 'scheduled child-acceptance-1-workload/child-acceptance-1-run',
     });
+  });
+
+  it('checks all requested operations before applying a workload', async () => {
+    const apply = vi.fn();
+    const runner = createAgentAgentLoopDefinition().createRunner({
+      profile: {
+        id: 'restricted',
+        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID },
+        metadata: { agents: ['worker'], waitForCompletion: true },
+        agentFrameworkConfig: { disabledTools: ['waitForAgentRunCondition'] },
+      },
+      runtime: { orchestration: { apply } },
+    });
+    await expect(collect(runner({ conversationId: 'restricted', message: 'run' }))).rejects.toThrow('requires the orchestration resource facade');
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it.each(['parallel', 'sequential'])('runs %s workers in the MJS and reviews in declaration order', async mode => {
+    const started: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const runner = createAgentAgentLoopDefinition().createRunner({
+      profile: {
+        id: 'review',
+        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
+        metadata: { mode, draftAgents: ['first', { profile: 'second' }], reviewAgents: ['reviewer'], maxIterations: 1 },
+      },
+      runtime: {
+        async *runChildAgent(child: Parameters<AgentLoopRuntime['runChildAgent']>[0]) {
+          started.push(child.profileId);
+          if (child.profileId === 'first') await gate;
+          if (child.profileId === 'reviewer') expect(child.prompt).toContain('first\n\nsecond');
+          yield { type: 'message', data: child.profileId === 'reviewer' ? 'APPROVED' : child.profileId };
+        },
+        checkpoint: async () => undefined,
+        loadCheckpoint: async () => undefined,
+      },
+    });
+    const complete = collect(runner({ conversationId: 'ordering', message: 'run' }));
+    await vi.waitFor(() => {
+      expect(started).toEqual(mode === 'parallel' ? ['first', 'second'] : ['first']);
+    });
+    release();
+    expect(await complete).toContainEqual({ type: 'message', data: 'first\n\nsecond' });
+    expect(started).toEqual(['first', 'second', 'reviewer']);
+  });
+
+  it('does not checkpoint an interrupted phase or start the remaining workers', async () => {
+    const signal = { cancelled: false };
+    const checkpoint = vi.fn();
+    const started: string[] = [];
+    const runner = createAgentAgentLoopDefinition().createRunner({
+      profile: {
+        id: 'cancel',
+        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
+        metadata: { mode: 'sequential', workers: ['first', 'second'], reviewers: ['reviewer'] },
+      },
+      runtime: {
+        signal,
+        checkpoint,
+        loadCheckpoint: async () => undefined,
+        async *runChildAgent(child: Parameters<AgentLoopRuntime['runChildAgent']>[0]) {
+          started.push(child.profileId);
+          signal.cancelled = true;
+          yield { type: 'message', data: 'incomplete' };
+        },
+      },
+    });
+    const steps = await collect(runner({ conversationId: 'cancel', message: 'run' }));
+    expect(started).toEqual(['first']);
+    expect(checkpoint).not.toHaveBeenCalled();
+    expect(steps.some(step => step.type === 'message')).toBe(false);
   });
 
   it('runs ArtifactRecord apply/watch/get/list/delete with CAS preconditions', async () => {

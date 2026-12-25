@@ -30,7 +30,8 @@ export const CONVERSATION_EVENT_LIMITS = Object.freeze(
     compactionOrigins: 4_096,
     filenameBytes: 1_024,
     mimeTypeBytes: 256,
-    attachmentBytes: 64 * 1_024 * 1_024,
+    // Reference only. Upload, eager sync, preview and model input have independent, smaller budgets.
+    attachmentBytes: 2 ** 31 - 1,
   } as const,
 );
 
@@ -704,7 +705,7 @@ function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function isAttachmentReference(value: unknown): boolean {
+export function isAttachmentReference(value: unknown): value is AttachmentReference {
   if (!isPlainObject(value) || !hasOnlyKeys(value, ['contentHash', 'filename', 'mimeType', 'size'])) {
     return false;
   }

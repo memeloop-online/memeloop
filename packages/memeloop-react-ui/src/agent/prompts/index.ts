@@ -5,8 +5,10 @@
  * not need to install or load the RJSF MUI theme and validator.
  */
 
+export type { PromptTreeEditorLabels, PromptTreeEditorProps } from '../promptTreeEditing.js';
 export { PromptConfigForm } from './PromptConfigForm.js';
 export type { PromptConfigFormProps } from './PromptConfigForm.js';
+export { PromptTreeEditor } from './PromptTreeEditor.js';
 
 export { buildPromptInspectionTree, defaultPromptExecutionInspectorLabels } from '../promptInspection.js';
 export type { PromptExecutionInspectorLabels, PromptExecutionInspectorProps, PromptInspectionNode } from '../promptInspection.js';

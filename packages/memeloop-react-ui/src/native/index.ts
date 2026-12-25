@@ -19,6 +19,7 @@ export type { GoalPanelLabels, GoalPanelProps } from '../agent/goals.js';
 export type { ModelParameterFieldsProps, ModelParameterLabels, ReasoningEffortLabels } from '../agent/modelParameters.js';
 export { defaultPromptExecutionInspectorLabels } from '../agent/promptInspection.js';
 export type { PromptExecutionInspectorLabels, PromptExecutionInspectorProps } from '../agent/promptInspection.js';
+export type { PromptTreeEditorLabels, PromptTreeEditorProps } from '../agent/promptTreeEditing.js';
 export type { ScheduledTaskEditorLabels, ScheduledTaskExecutionTarget, ScheduledTaskFormValue, ScheduledTaskPreviewState } from '../agent/scheduling/coreTypes.js';
 export {
   MAX_RESIDENT_SCHEDULED_TASK_SOURCES,
@@ -82,6 +83,8 @@ export {
   validateVisibleAttachmentHydrationResult,
 } from '../chat/visibleAttachmentHydration.js';
 export type {
+  MemeLoopAttachmentOpener,
+  MemeLoopAttachmentOpenRequest,
   MemeLoopMessageHydrationIdentity,
   MemeLoopVisibleAttachment,
   MemeLoopVisibleAttachmentHydrationRequest,
@@ -97,12 +100,22 @@ export { NativeGoalDialog, NativeGoalPanel } from './GoalPanel.js';
 export { NativeModelParameterFields } from './NativeModelParameterFields.js';
 export { NativePromptExecutionInspector } from './PromptExecutionInspector.js';
 export type { NativePromptExecutionInspectorHandle } from './PromptExecutionInspector.js';
+export { NativePromptTreeEditor } from './PromptTreeEditor.js';
 export { NativeScheduledTaskEditor } from './ScheduledTaskEditor.js';
 export type { NativeScheduledTaskEditorProps } from './ScheduledTaskEditor.js';
 
 export { getReasoningEffortLabels } from '../agent/modelParameters.js';
 
 export { conversationBindingLabels, getConversationBindingLabels } from '../chat/conversationBindings.js';
-export type { ConversationBindingDialogProps, ConversationBindingLabels, ConversationBindingPort, ConversationBindingReadOptions, ConversationBindingState, ConversationBindingTarget, ConversationBindingWorkspace, ConversationEntryBinding } from '../chat/conversationBindings.js';
+export type {
+  ConversationBindingDialogProps,
+  ConversationBindingLabels,
+  ConversationBindingPort,
+  ConversationBindingReadOptions,
+  ConversationBindingState,
+  ConversationBindingTarget,
+  ConversationBindingWorkspace,
+  ConversationEntryBinding,
+} from '../chat/conversationBindings.js';
 export { useConversationBindings } from '../chat/useConversationBindings.js';
 export { NativeConversationBindingDialog } from './ConversationBindingDialog.js';

@@ -137,19 +137,24 @@ export interface ChatSyncPeer {
   ): Promise<void>;
 }
 
-export type ChatSyncStorage = Pick<
-  FullAgentStorage,
-  | 'getEventVersionFrontierPage'
-  | 'getEventVersionFrontiersForKeys'
-  | 'getConversationEventPage'
-  | 'insertEventsIfAbsent'
-  | 'getAttachment'
-  | 'conversationReferencesAttachment'
-  | 'verifyAttachment'
-  | 'stageAttachmentChunk'
-  | 'commitStagedAttachment'
-  | 'readAttachmentRange'
->;
+export type ChatSyncStorage =
+  & Pick<
+    FullAgentStorage,
+    | 'getEventVersionFrontierPage'
+    | 'getEventVersionFrontiersForKeys'
+    | 'getConversationEventPage'
+    | 'insertEventsIfAbsent'
+    | 'getAttachment'
+    | 'conversationReferencesAttachment'
+    | 'verifyAttachment'
+    | 'stageAttachmentChunk'
+    | 'commitStagedAttachment'
+    | 'readAttachmentRange'
+  >
+  & {
+    /** Local projection policy, never selected by an incoming event or remote peer. */
+    readonly attachmentSync?: 'references-only';
+  };
 
 export interface ChatSyncEngineOptions {
   nodeId: string;
@@ -443,7 +448,8 @@ export class ChatSyncEngine {
             const range = conversationRanges.find(candidate => eventInRange(event, candidate));
             if (!range) continue;
             recordObservedSequence(coverage, event);
-            for (const attachment of conversationEventAttachmentReferences(event)) {
+            const attachments = this.storage.attachmentSync === 'references-only' ? [] : conversationEventAttachmentReferences(event);
+            for (const attachment of attachments) {
               const attachmentKey = `${conversationId}\u0000${attachment.contentHash}`;
               if (pushedHashes.has(attachmentKey) || pendingPushes.has(attachmentKey)) continue;
               if (!await this.pushAttachmentToPeer(peer, conversationId, attachment, budget)) {
@@ -509,9 +515,9 @@ export class ChatSyncEngine {
             recordObservedSequence(candidateCoverage, event);
             acceptedEvents.push(event);
           }
-          // BLOBs land before their referencing event. A failed or corrupt BLOB
-          // therefore cannot leak into the durable frontier on a later retry.
-          if (!await this.ensureAttachmentsFromEvents(acceptedEvents, attachmentPeers, budget)) {
+          // Full replicas require verified BLOBs before advancing the frontier.
+          // Main conversations only replicate references; the viewer loads bytes separately.
+          if (this.storage.attachmentSync !== 'references-only' && !await this.ensureAttachmentsFromEvents(acceptedEvents, attachmentPeers, budget)) {
             return false;
           }
           if (acceptedEvents.length > 0) {
@@ -538,6 +544,7 @@ export class ChatSyncEngine {
     const references = new Map<string, { conversationId: string; reference: AttachmentReference }>();
     for (const event of events) {
       for (const reference of conversationEventAttachmentReferences(event)) {
+        if (reference.size > MAX_SYNC_ATTACHMENT_BYTES) return false;
         references.set(`${event.conversationId}\u0000${reference.contentHash}`, {
           conversationId: event.conversationId,
           reference,
@@ -546,10 +553,7 @@ export class ChatSyncEngine {
     }
     for (const { conversationId, reference } of references.values()) {
       if (await this.hasLocalAttachment(reference)) continue;
-      if (
-        !this.storage.stageAttachmentChunk || !this.storage.commitStagedAttachment ||
-        reference.size > MAX_SYNC_ATTACHMENT_BYTES
-      ) return false;
+      if (!this.storage.stageAttachmentChunk || !this.storage.commitStagedAttachment) return false;
       const capablePeers = peers.filter(peer => peer.pullAttachmentChunk !== undefined);
       if (capablePeers.length === 0) return false;
       let fetched = false;

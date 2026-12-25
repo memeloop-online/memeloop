@@ -36,7 +36,7 @@ function event(conversationId: string): ConversationEvent {
 
 const oneByteHash = 'sha256:4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a';
 
-function eventWithAttachment(conversationId: string): ConversationEvent {
+function eventWithAttachment(conversationId: string, size = 1): ConversationEvent {
   return {
     eventId: `${conversationId}:message-1`,
     conversationId,
@@ -57,7 +57,7 @@ function eventWithAttachment(conversationId: string): ConversationEvent {
             contentHash: oneByteHash,
             filename: 'attachment.bin',
             mimeType: 'application/octet-stream',
-            size: 1,
+            size,
           },
         },
       ],
@@ -66,7 +66,7 @@ function eventWithAttachment(conversationId: string): ConversationEvent {
         contentHash: oneByteHash,
         filename: 'attachment.bin',
         mimeType: 'application/octet-stream',
-        size: 1,
+        size,
       }],
     },
   };
@@ -343,6 +343,20 @@ describe('portable inbound sync grant scopes', () => {
       grant: syncGrant({ mode: 'ids', ids: ['conversation-allowed'] }),
     })).rejects.toThrow('sync_attachment_missing');
 
+    expect(storage.insertEventsIfAbsent).not.toHaveBeenCalled();
+  });
+
+  it('keeps full replication capped at 64 MiB even if a larger on-demand object is already cached', async () => {
+    const storage = storageSpies();
+    const size = 64 * 1024 * 1024 + 1;
+    storage.getAttachment.mockResolvedValue({ contentHash: oneByteHash, size });
+    storage.verifyAttachment.mockResolvedValue(true);
+    await expect(handleSyncRequest(storage, {
+      method: 'pushEvents',
+      params: { events: [eventWithAttachment('conversation-allowed', size)] },
+      grant: syncGrant({ mode: 'ids', ids: ['conversation-allowed'] }),
+    })).rejects.toThrow('sync_attachment_too_large');
+    expect(storage.getAttachment).not.toHaveBeenCalled();
     expect(storage.insertEventsIfAbsent).not.toHaveBeenCalled();
   });
 
