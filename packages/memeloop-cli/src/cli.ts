@@ -940,16 +940,6 @@ program
 
 // When no subcommand is given, launch the chat TUI.
 const arguments_ = process.argv.slice(2);
-if (
-  arguments_.length === 0 ||
-  (arguments_.length === 1 &&
-    (arguments_[0] === '-h' ||
-      arguments_[0] === '--help' ||
-      arguments_[0] === '-V' ||
-      arguments_[0] === '--version'))
-) {
-  // If no subcommand, launch chat TUI (unless it's --help/--version handled by commander)
-}
 if (arguments_.length === 0 || arguments_[0] === 'chat') {
   // Remove "chat" from args so commander doesn't try to parse it as a subcommand
   if (arguments_[0] === 'chat') process.argv.splice(2, 1);

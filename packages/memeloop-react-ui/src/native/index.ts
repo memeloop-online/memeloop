@@ -107,6 +107,15 @@ export type { NativeScheduledTaskEditorProps } from './ScheduledTaskEditor.js';
 export { getReasoningEffortLabels } from '../agent/modelParameters.js';
 
 export { conversationBindingLabels, getConversationBindingLabels } from '../chat/conversationBindings.js';
-export type { ConversationBindingDialogProps, ConversationBindingLabels, ConversationBindingPort, ConversationBindingReadOptions, ConversationBindingState, ConversationBindingTarget, ConversationBindingWorkspace, ConversationEntryBinding } from '../chat/conversationBindings.js';
+export type {
+  ConversationBindingDialogProps,
+  ConversationBindingLabels,
+  ConversationBindingPort,
+  ConversationBindingReadOptions,
+  ConversationBindingState,
+  ConversationBindingTarget,
+  ConversationBindingWorkspace,
+  ConversationEntryBinding,
+} from '../chat/conversationBindings.js';
 export { useConversationBindings } from '../chat/useConversationBindings.js';
 export { NativeConversationBindingDialog } from './ConversationBindingDialog.js';
