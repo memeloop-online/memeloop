@@ -21,3 +21,16 @@ import { Libp2pDeviceNetworkService } from "@memeloop/libp2p/browser";
 
 Both entries export `CloudDeviceAuthorizer` and the identity, signature,
 connection-grant, and relay-token helpers.
+
+## Conversation attachments
+
+With Core's `mainConversationSyncStorage`, peers sync visible text and attachment
+references only. To serve bytes on demand, verify the paired peer's
+grant for the requested conversation and check that the conversation references
+the requested `contentHash` before reading a bounded range. Pairing, a reachable
+relay or knowledge of a hash alone is insufficient. The transfer uses the existing
+paired connection without a DHT, content gateway or additional file encryption.
+Local caching is opt-in for desktop and mobile hosts.
+
+See [workflow artifact delivery](https://memeloop-online.github.io/memeloop/en/workflows)
+for the user-facing contract.

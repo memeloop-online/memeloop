@@ -1,5 +1,7 @@
 # MemeLoop libp2p 网络服务目标规格
 
+> 这是设备网络的设计记录，目标和分阶段验收记录不代表所有版本或宿主均已实现。当前接口以 [libp2p 包](../packages/memeloop-libp2p/README.md)和[宿主接入约定](HOST_INTEGRATION.md)为准。用户交付文件请看[工作流与制品](../website/docs/workflows.md)。
+
 本文定义 MemeLoop/TidGi 设备互联的目标实现。目标网络栈只有 libp2p；上层同步、远程 agent、文件/知识库 RPC 不感知局域网、公网、NAT、relay 或移动端网络差异，只面向可信设备对象发送消息。
 
 ## 目标
@@ -331,30 +333,13 @@ export type MemeLoopProtocol =
 
 `ChatSyncEngine` 不处理网络地址。
 
-新增 `Libp2pDeviceSyncTransport` 实现现有 peer transport：
-
-```ts
-export interface DeviceSyncTransport {
-  listPeers(): Promise<Device[]>;
-  exchangeVersionVector(
-    peerId: string,
-    localVersion: VersionVector,
-  ): Promise<ExchangeVersionVectorResult>;
-  pullMissingMetadata(peerId: string, sinceVersion: VersionVector): Promise<ConversationMeta[]>;
-  pullMissingMessages(
-    peerId: string,
-    conversationId: string,
-    knownMessageIds: string[],
-  ): Promise<ChatMessage[]>;
-  pullAttachmentBlob(peerId: string, contentHash: string): Promise<AttachmentBlob | null>;
-}
-```
+同步端口由 [Core 的 `ChatSyncPeer`](../packages/memeloop/src/sync/chatSyncEngine.ts) 定义。[配对设备的请求处理器](../packages/memeloop-libp2p/src/network/syncRequestHandler.ts)按会话授权检查事件范围和附件分块请求。不要仅凭 `peerId` 和哈希提供整文件下载。
 
 `remoteAgent`、文件工具代理、知识库代理都以 `peerId` 定位设备，不使用 URL。
 
-### Agent loop 执行位置
+### 工作流执行位置
 
-对话的 agent loop 执行位置属于设备网络层之上的会话控制状态，不直接暴露地址。
+工作流的执行位置属于设备网络层之上的会话控制状态，不直接暴露地址。
 
 ```ts
 export type AgentExecutionLocation = { kind: "local" } | { kind: "device"; peerId: string };
@@ -373,16 +358,14 @@ export interface ConversationExecutionPlacement {
 - 对话停止时可以直接切换执行位置。
 - 对话运行中切换位置必须等价为：先对旧位置发送 cancel/stop，再在新位置用同一 `conversationId`、当前会话摘要/消息历史和新的用户输入启动下一轮。
 - 远端执行一轮时，宿主通过 `/memeloop/rpc/2.0.0` 调用目标设备的 `memeloop.agent.runTurn`，传入 `conversationId`、`definitionId`、`message`、`resumeSession` 和会话元数据。
-- 目标设备写入同一个 conversation 的新消息；发起端随后通过 `/memeloop/sync/2.0.0` 拉回新增消息。因此 Mobile 可以把 loop 放到局域网 Desktop 或已配对 CLI 上执行，UI 仍只订阅本地 conversation store。
+- 目标设备写入同一个 conversation 的新消息；发起端随后通过 `/memeloop/sync/2.0.0` 拉回新增消息。因此 Mobile 可以把工作流放到局域网 Desktop 或已配对 CLI 上执行，UI 仍只订阅本地 conversation store。
 - 执行位置不影响 trust/grant 规则；远端执行和同步都必须经过 `DeviceAuthorizer`。
 
 ### 同步粒度与 detailRef
 
-默认同步完整的主对话流：conversation metadata、用户/助手/tool summary 消息、附件引用和必要附件 blob。
+[主会话投影](../packages/memeloop/src/sync/mainConversationSync.ts)保留可见的用户及助手消息中的文字与附件引用，包括只有附件、没有说明的制品消息。不会把工具日志、子代理执行详情或文件字节当作主会话正文复制。其他同步模式的附件策略可能不同。
 
-大体积工具输出、terminal log、agent-run 详情、文件内容和知识库中间结果不进入默认对话同步；这些内容只在消息中保留 `detailRef` 和摘要。UI 展开详情时再按 `detailRef.type + nodeId + conversationId/sessionId/fileUri` 通过 RPC 或对应 storage bridge 向拥有该详情的设备按需拉取。
-
-这保证手机和桌面默认只同步可渲染的对话主线，避免把一次远端工具调用的大量 stdout、文件内容或检索中间结果主动复制到所有设备。
+读取文件时，配对设备必须持有覆盖该会话的授权，且该会话确实引用了请求的 `contentHash`。按需分块读取，不把哈希、`detailRef` 或设备配对本身当作文件访问许可。公共 IPFS 不是此权限模型的一部分。
 
 ## Cloud API
 
@@ -588,7 +571,7 @@ device_binding_nonces(
 - [x] 实现 `Libp2pDeviceSyncTransport` 接入 `ChatSyncEngine`：`DeviceNetworkService.syncWithDevice()` 在配置 storage 时通过 `/memeloop/sync/2.0.0` 拉取会话元数据、消息和附件。
 - [x] 实现 libp2p `/memeloop/rpc/2.0.0` request/response：`sendRpc()` 支持 Cloud grant 转发，入站 RPC 统一经过 `DeviceAuthorizer` 和宿主 `DeviceRpcHandler`。
 - [x] Core 新增 `createAgentRuntimeDeviceRpcHandler()`：支持 `memeloop.agent.getDefinitions/create/send/runTurn/cancel` 与 `memeloop.chat.pullAgentRunLog`，为远端执行位置和 `remoteAgent` 工具共用同一 RPC 面。
-- [x] memeloop-cli 注册为可执行 agent loop 的设备：Cloud/局域网设备列表可通过 `capabilities.agentLoop` 识别，RPC handler 接入本机 runtime 和 storage。
+- [x] memeloop-cli 注册为可执行工作流的设备：Cloud/局域网设备列表可通过 `capabilities.agentLoop` 识别，RPC handler 接入本机 runtime 和 storage。
 - [x] 单元测试：身份、签名、nonce、grant、trust store（`identity.test.ts`、`connectionGrant.test.ts`、`cloudDeviceAuthorizer.test.ts`、`localTrustDeviceAuthorizer.test.ts`、`trustStore.test.ts`）。
 - [x] 集成测试：局域网配对 mock peer server e2e。
 - [x] 集成测试：对话同步 mock peer server e2e（本地配对后同步 conversation metadata、message、attachment）。

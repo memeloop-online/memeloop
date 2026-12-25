@@ -1,0 +1,253 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { createTestStorage } from '../../../__tests__/testStorage.js';
+import { ToolApprovalBroker } from '../../../tools/approval.js';
+import { runWorkflow } from '../../agent-tool-loop/directRunner.js';
+import { HookRegistry } from '../../hooks/registry.js';
+import type { AgentLoopRuntime, AgentLoopStep } from '../../types.js';
+import { type AgentAgentLoopScriptArguments, createAgentAgentLoopDefinition, createAgentWorkflowTools } from '../index.js';
+
+const input = { conversationId: 'parent', runId: 'run', message: 'original task' };
+const profile = { id: 'orchestrator', name: 'Parent', description: 'Parent' };
+
+function fixture() {
+  const runChildAgent = vi.fn(async function*(child: Parameters<AgentLoopRuntime['runChildAgent']>[0]) {
+    yield { type: 'message' as const, data: { type: 'text-delta', text: child.prompt } };
+    yield { type: 'message' as const, data: { content: ' complete' } };
+  });
+  const runtime = { runChildAgent, allocateChildRunId: () => 'child-run', signal: { cancelled: false } };
+  const storage = createTestStorage();
+  const hooks = new HookRegistry();
+  const tools = { registerTool: vi.fn(), getTool: () => undefined, listTools: () => [] };
+  const context = { runtime, profile, storage, hooks, tools };
+  const emit = vi.fn<(step: AgentLoopStep) => void>();
+  return { context, runChildAgent, emit };
+}
+
+describe('agent workflow tools', () => {
+  it('presents the same detached Persona to direct and orchestrating scripts without copying host policy', async () => {
+    const { context } = fixture();
+    const saved = {
+      ...profile,
+      scriptReference: { kind: 'builtin' as const, id: 'builtin:agent-tool-loop/default' },
+      agentFrameworkConfig: { prompts: [{ id: 'first', text: 'Original' }], plugins: [], disabledTools: ['shell'] },
+    };
+    const inspect = vi.fn(({ persona }: Pick<AgentAgentLoopScriptArguments, 'persona'>) => {
+      expect(persona).toEqual({ ...profile, scriptReference: saved.scriptReference, contributions: { prompts: [{ id: 'first', text: 'Original' }] } });
+      persona!.contributions.prompts![0].text = 'Changed';
+      return 'done';
+    });
+    const host = { ...context, profile: saved };
+    for await (const _ of runWorkflow(inspect, input, host)) { /* drain */ }
+    const runner = createAgentAgentLoopDefinition().createRunner({ ...host, script: inspect });
+    for await (const _ of runner(input)) { /* drain */ }
+    expect(inspect).toHaveBeenCalledTimes(2);
+    expect(saved.agentFrameworkConfig.prompts[0].text).toBe('Original');
+  });
+
+  it('binds the same async operations to a direct single-agent workflow without registering model tools', async () => {
+    const { context, runChildAgent } = fixture();
+    const steps: AgentLoopStep[] = [];
+    const workflow = runWorkflow(
+      async function*({ tools }) {
+        expect(await tools.list()).toEqual([{ name: 'runChildAgent', description: expect.any(String) }]);
+        expect(await tools.search('child')).toEqual(await tools.list());
+        expect(await tools.describe('runChildAgent')).toMatchObject({ parameters: { required: ['profileId'] } });
+        const result = await tools.call('runChildAgent', { profileId: 'reviewer', prompt: 'review', conversationId: 'review:1' });
+        expect(result).toMatchObject({ conversationId: 'review:1', text: 'review complete' });
+        yield { type: 'message', data: 'reviewed' };
+      },
+      input,
+      context,
+    );
+    for await (const step of workflow) steps.push(step);
+    expect(steps.at(-1)).toEqual({ type: 'message', data: 'reviewed' });
+    expect(steps).toContainEqual({ type: 'thinking', data: { status: 'child-agent-completed', profileId: 'reviewer', conversationId: 'review:1' } });
+    expect(runChildAgent).toHaveBeenCalledTimes(1);
+    expect(context.tools.registerTool).not.toHaveBeenCalled();
+  });
+
+  it('offers no child operation in a direct workflow without a child runner', async () => {
+    const { context } = fixture();
+    const workflow = runWorkflow(
+      async ({ tools }) => {
+        expect(await tools.list()).toEqual([]);
+        await expect(tools.describe('runChildAgent')).rejects.toThrow('Unknown script tool');
+        await expect(tools.call('runChildAgent', { profileId: 'worker' })).rejects.toThrow('Unknown script tool');
+        return 'done';
+      },
+      input,
+      { ...context, runtime: undefined },
+    );
+    expect(await workflow[Symbol.asyncIterator]().next()).toEqual({ done: false, value: { type: 'message', data: 'done' } });
+  });
+
+  it('honors direct-runner cancellation markers and PreToolUse', async () => {
+    const { context, runChildAgent } = fixture();
+    const runCancellation = new Set<string>();
+    context.hooks.registerOwnedHook('PreToolUse', async () => ({ allowed: false }), 'deny');
+    const workflow = runWorkflow(
+      async ({ tools, isCancelled }) => {
+        await expect(tools.call('runChildAgent', { profileId: 'worker' })).rejects.toThrow('denied');
+        runCancellation.add(input.runId);
+        expect(isCancelled()).toBe(true);
+        await expect(tools.call('runChildAgent', { profileId: 'worker' })).rejects.toThrow('cancelled');
+        return 'done';
+      },
+      input,
+      { ...context, runCancellation },
+    );
+    expect(await workflow[Symbol.asyncIterator]().next()).toEqual({ done: false, value: { type: 'message', data: 'done' } });
+    expect(runChildAgent).not.toHaveBeenCalled();
+  });
+
+  it('streams an approval request from a direct generator before its tool call resolves', async () => {
+    const { context, runChildAgent } = fixture();
+    const toolApprovals = new ToolApprovalBroker({ runtimeId: 'host' });
+    const decision = new Promise<() => void>(resolve => {
+      toolApprovals.onApprovalRequest(request => {
+        resolve(() => {
+          toolApprovals.resolveApproval({ ...request, decision: 'allow' });
+        });
+      });
+    });
+    const workflow = runWorkflow(
+      async function*({ tools }) {
+        await tools.call('runChildAgent', { profileId: 'worker' });
+        yield { type: 'message', data: 'finished' };
+      },
+      input,
+      { ...context, runtimeId: 'host', toolApprovals, agentToolLoop: { toolPermissions: { default: 'ask' } } },
+    );
+    const iterator = workflow[Symbol.asyncIterator]();
+    expect(await iterator.next()).toEqual({
+      done: false,
+      value: { type: 'permission_request', data: { tool: 'runChildAgent', args: { profileId: 'worker' } } },
+    });
+    expect(runChildAgent).not.toHaveBeenCalled();
+    const approve = await decision;
+    approve();
+    const subsequent: AgentLoopStep[] = [];
+    for await (const step of { [Symbol.asyncIterator]: () => iterator }) subsequent.push(step);
+    expect(subsequent.at(-1)).toEqual({ type: 'message', data: 'finished' });
+    expect(runChildAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('discovers only available operations and streams full child results through the MJS API', async () => {
+    const { context, runChildAgent } = fixture();
+    const runner = createAgentAgentLoopDefinition().createRunner({
+      ...context,
+      script: async ({ tools }: AgentAgentLoopScriptArguments) => {
+        const list = await tools.list();
+        expect(list).toEqual([{ name: 'runChildAgent', description: expect.any(String) }]);
+        expect(await tools.search('CHILD PROFILE')).toEqual(list);
+        expect(await tools.search('parallel')).toEqual([]);
+        expect(await tools.describe('runChildAgent')).toMatchObject({
+          name: 'runChildAgent',
+          parameters: { type: 'object', required: ['profileId'], additionalProperties: false },
+        });
+        await expect(tools.call('runChildAgent', { profileId: 'worker', signal: {} })).rejects.toThrow();
+        await expect(tools.call('runParallel')).rejects.toThrow('Unknown script tool');
+        const result = await tools.call('runChildAgent', { profileId: 'worker' });
+        expect(result).toEqual({
+          profileId: 'worker',
+          conversationId: 'parent:child:worker:child-run',
+          text: 'original task complete',
+          steps: [
+            { type: 'message', data: { type: 'text-delta', text: 'original task' } },
+            { type: 'message', data: { content: ' complete' } },
+          ],
+        });
+      },
+    });
+    const steps: AgentLoopStep[] = [];
+    for await (const step of runner(input)) steps.push(step);
+    expect(steps.map(step => (step.data as { status: string }).status)).toEqual([
+      'agent-agent-loop-loop-started',
+      'child-agent-started',
+      'child-agent-step',
+      'child-agent-step',
+      'child-agent-completed',
+      'completed',
+    ]);
+    expect(runChildAgent).toHaveBeenCalledTimes(1);
+    expect(runChildAgent).toHaveBeenCalledWith({
+      profileId: 'worker',
+      conversationId: 'parent:child:worker:child-run',
+      runId: 'child-run',
+      prompt: input.message,
+      signal: expect.any(AbortSignal),
+    });
+  });
+
+  it('links parent cancellation to an in-flight child and stops before the next operation', async () => {
+    const { context, emit } = fixture();
+    const controller = new AbortController();
+    const runChildAgent = vi.fn(async function*(child: Parameters<AgentLoopRuntime['runChildAgent']>[0]) {
+      expect(child.signal?.aborted).toBe(false);
+      controller.abort(new Error('parent cancelled'));
+      expect(child.signal?.aborted).toBe(true);
+      yield { type: 'message' as const, data: 'discard' };
+    });
+    const host = createAgentWorkflowTools({
+      input: { ...input, signal: controller.signal },
+      context: { ...context, runtime: { runChildAgent } },
+      emit,
+    });
+    const caller = new AbortController();
+    await expect(host.call('runChildAgent', { profileId: 'worker' }, caller.signal)).rejects.toThrow('parent cancelled');
+    await expect(host.call('runChildAgent', { profileId: 'next' }, caller.signal)).rejects.toThrow('parent cancelled');
+    expect(runChildAgent).toHaveBeenCalledTimes(1);
+    expect(emit.mock.calls.map(([step]) => (step.data as { status: string }).status)).toEqual(['child-agent-started', 'child-agent-failed']);
+  });
+
+  it('rechecks disabled IDs, scoped permissions and legacy aliases before starting a child', async () => {
+    const { context, runChildAgent, emit } = fixture();
+    const disabledTools: string[] = [];
+    const scoped = { ...context, profile: { ...profile, agentFrameworkConfig: { prompts: [], plugins: [], disabledTools } } };
+    const host = createAgentWorkflowTools({ input, context: scoped, emit });
+    expect(host.list()).toHaveLength(1);
+    disabledTools.push('runChildAgent');
+    expect(host.list()).toEqual([]);
+    expect(host.get('runChildAgent')).toBeUndefined();
+    await expect(host.call('runChildAgent', { profileId: 'worker' }, new AbortController().signal)).rejects.toThrow('Unknown script tool');
+    const runner = createAgentAgentLoopDefinition().createRunner({
+      ...context,
+      agentToolLoop: { toolPermissions: { perAgent: { orchestrator: { default: 'deny' } } } },
+      script: async (ctx: AgentAgentLoopScriptArguments) => {
+        expect(await ctx.tools.list()).toEqual([]);
+        await expect(ctx.tools.describe('runChildAgent')).rejects.toThrow('Unknown script tool');
+        await expect(ctx.runAgent({ profile: 'worker' })).rejects.toThrow('Unknown script tool');
+      },
+    });
+    for await (const _step of runner(input)) { /* drain */ }
+    expect(runChildAgent).not.toHaveBeenCalled();
+  });
+
+  it('gates the actual rewritten arguments and does not persist an orphan tool result on denial', async () => {
+    const { context, runChildAgent, emit } = fixture();
+    const append = vi.spyOn(context.storage, 'appendLocalEvent');
+    const toolApprovals = new ToolApprovalBroker({ runtimeId: 'host' });
+    const approval = vi.fn();
+    toolApprovals.onApprovalRequest(request => {
+      approval(request);
+      toolApprovals.resolveApproval({ ...request, decision: 'deny' });
+    });
+    context.hooks.registerOwnedHook('PreToolUse', async () => ({ allowed: true, modified: { parameters: { profileId: 'edited' } } }), 'edit');
+    const host = createAgentWorkflowTools({
+      input,
+      emit,
+      context: { ...context, runtimeId: 'host', toolApprovals, agentToolLoop: { toolPermissions: { default: 'ask' } } },
+    });
+    await expect(host.call('runChildAgent', { profileId: 'original' })).rejects.toThrow('denied');
+    expect(emit).toHaveBeenCalledWith({ type: 'permission_request', data: { tool: 'runChildAgent', args: { profileId: 'edited' } } });
+    expect(approval).toHaveBeenCalledWith(expect.objectContaining({
+      runId: 'run',
+      conversationId: 'parent',
+      toolName: 'runChildAgent',
+      parameters: { profileId: 'edited' },
+    }));
+    expect(runChildAgent).not.toHaveBeenCalled();
+    expect(append).not.toHaveBeenCalled();
+  });
+});

@@ -21,8 +21,10 @@ import type {
   TrustedDeviceRecord,
 } from 'memeloop/device-network/portable';
 import {
+  ARTIFACT_STREAM_PROTOCOL,
   ChatSyncEngine,
   type ChatSyncStorage,
+  createArtifactStreamHandler,
   Libp2pDeviceSyncTransport,
   LocalTrustDeviceAuthorizer,
   mainConversationSyncStorage,
@@ -113,6 +115,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   private readonly bootstrapMultiaddrs = new Set<string>();
 
   private readonly authorizer: DeviceAuthorizer;
+  private readonly artifactHandler?: ReturnType<typeof createArtifactStreamHandler>;
   private readonly wikiGitHandler?: ReturnType<typeof createWikiGitHandler>;
 
   private readonly listeners = new Set<(devices: Device[]) => void>();
@@ -122,6 +125,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
   private readonly syncScope: 'main' | 'full';
 
   constructor(private readonly options: Libp2pDeviceNetworkServiceOptions) {
+    if (options.artifactStream) this.artifactHandler = createArtifactStreamHandler(options.artifactStream);
     if (options.wikiGit) this.wikiGitHandler = createWikiGitHandler(options.wikiGit);
     this.syncScope = options.syncScope ?? 'main';
     this.syncStorage = options.syncStorage && (this.syncScope === 'main' ? mainConversationSyncStorage(options.syncStorage) : options.syncStorage);
@@ -339,6 +343,11 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     this.wikiGitHandler?.revoke(peerId, workspaceId);
   }
 
+  /** Remove the session from the host's allowlist first, then interrupt active reads. */
+  public revokeArtifactStream(peerId: string, sessionId?: string): void {
+    this.artifactHandler?.revoke(peerId, sessionId);
+  }
+
   public async removeTrustedDevice(peerId: string): Promise<void> {
     const record = this.trustedDevices.get(peerId);
     if (record?.trustMode === 'local-pairing') {
@@ -348,6 +357,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
       const revoked: TrustedDeviceRecord = { ...record, revokedAt: Date.now(), locallyUnpaired: true, multiaddrs: [] };
       await this.options.trustStore?.saveTrustedDevice(revoked);
       this.trustedDevices.set(peerId, revoked);
+      this.artifactHandler?.revoke(peerId);
       this.options.modelHandler?.revoke(peerId);
       this.wikiGitHandler?.revoke(peerId);
       if (this.libp2p) await revokePairedRelay(this.libp2p, peerIdFromString(peerId));
@@ -371,7 +381,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     options: DeviceStreamOptions = {},
   ): Promise<MemeLoopDuplexStream> {
     const { presentedGrant } = options;
-    const signal = protocol === DEVICE_MODEL_PROTOCOL ? this.executionSignal(options.signal) : options.signal;
+    const signal = protocol === DEVICE_MODEL_PROTOCOL || protocol === ARTIFACT_STREAM_PROTOCOL ? this.executionSignal(options.signal) : options.signal;
     signal?.throwIfAborted();
     const authorization = this.authorizer.canOpenProtocol({
       remotePeerId: peerId,
@@ -385,7 +395,8 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     const node = this.requireNode();
     const targetPeer = peerIdFromString(peerId);
     const record = this.trustedDevices.get(peerId);
-    if ((protocol === DEVICE_MODEL_PROTOCOL || protocol === WIKI_GIT_PROTOCOL) && (record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined)) {
+    const pairedOnly = protocol === DEVICE_MODEL_PROTOCOL || protocol === WIKI_GIT_PROTOCOL || protocol === ARTIFACT_STREAM_PROTOCOL;
+    if (pairedOnly && (record?.trustMode !== 'local-pairing' || record.revokedAt !== undefined)) {
       throw new Error('device_not_trusted');
     }
     const pairedRoutes = record?.trustMode === 'local-pairing' && record.revokedAt === undefined
@@ -756,6 +767,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     // A handler registered on an older node must never inherit a restarted node's lifetime.
     const stopSignal = this.shutdown.signal;
     const pairedHandlers = [
+      [ARTIFACT_STREAM_PROTOCOL, this.artifactHandler, 'artifact_stream_failed'],
       [DEVICE_MODEL_PROTOCOL, this.options.modelHandler, 'model_stream_failed'],
       [WIKI_GIT_PROTOCOL, this.wikiGitHandler, 'wiki_git_failed'],
     ] as const;
@@ -773,11 +785,11 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
             abortLibp2pStreamOnce(stream, new Error('device_not_trusted'));
             return;
           }
-          await handler({ remotePeerId, stream: wrapStream(stream, protocol === DEVICE_MODEL_PROTOCOL ? stopSignal : undefined) });
+          await handler({ remotePeerId, stream: wrapStream(stream, protocol === WIKI_GIT_PROTOCOL ? undefined : stopSignal) });
         } catch {
           abortLibp2pStreamOnce(stream, new Error(failure));
         }
-      }, { runOnLimitedConnection: true, ...(protocol === WIKI_GIT_PROTOCOL ? { maxInboundStreams: 4 } : {}) });
+      }, { runOnLimitedConnection: true, ...(protocol !== DEVICE_MODEL_PROTOCOL ? { maxInboundStreams: 4 } : {}) });
     }
     const protocols: MemeLoopProtocol[] = [
       PAIRING_PROTOCOL,

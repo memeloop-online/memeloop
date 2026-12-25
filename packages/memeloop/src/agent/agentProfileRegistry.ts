@@ -1,4 +1,5 @@
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
+import { assertPersonaContributions } from '../loopAPI/workflowProfile.js';
 import type { AgentProfile, AgentProfileType } from './agentProfiles.js';
 import { BUILTIN_AGENT_PROFILES } from './agentProfiles.js';
 import { assertAgentModelConfig } from './types.js';
@@ -33,6 +34,7 @@ const DEFINITION_KEYS = new Set([
   'modelConfig',
   'promptSchema',
   'agentFrameworkConfig',
+  'contributions',
   'agentTools',
   'avatarUrl',
   'heartbeat',
@@ -110,22 +112,27 @@ function assertProtocolDefinition(value: unknown): void {
   requireString(value.description, 'Agent protocolDef description', true);
   requireString(value.systemPrompt, 'Agent protocolDef systemPrompt', true);
   assertStringArray(value.tools, 'Agent protocolDef tools');
-  if (value.loopId !== undefined) requireString(value.loopId, 'Agent loop ID');
+  if (value.loopId !== undefined) requireString(value.loopId, 'Workflow host ID');
   requireString(value.version, 'Agent protocolDef version');
   if (value.modelConfig !== undefined) assertAgentModelConfig(value.modelConfig);
   if (value.agentTools !== undefined) assertAgentTools(value.agentTools);
   if (value.avatarUrl !== undefined) requireString(value.avatarUrl, 'Agent avatarUrl');
   if (value.heartbeat !== undefined) assertHeartbeat(value.heartbeat);
+  if (value.contributions !== undefined) {
+    if (value.agentFrameworkConfig !== undefined) throw new TypeError('Conflicting Persona configuration fields');
+    assertPersonaContributions(value.contributions);
+  }
   if (value.agentFrameworkConfig !== undefined) {
     const framework = value.agentFrameworkConfig;
-    if (!isRecord(framework)) throw new TypeError('Agent framework config must be an object');
-    assertOnlyKeys(framework, new Set(['prompts', 'plugins', 'disabledTools', 'workflowInputs']), 'Agent framework config');
+    if (!isRecord(framework)) throw new TypeError('Workflow config must be an object');
+    assertOnlyKeys(framework, new Set(['prompts', 'plugins', 'disabledTools', 'workflowInputs', 'settings', 'promptTrees']), 'Workflow config');
+    assertPersonaContributions({ settings: framework.settings, promptTrees: framework.promptTrees });
     if (framework.disabledTools !== undefined) assertStringArray(framework.disabledTools, 'Disabled tools');
     if (framework.workflowInputs !== undefined && (!isRecord(framework.workflowInputs) || Object.values(framework.workflowInputs).some(input => typeof input !== 'string'))) {
       throw new TypeError('Workflow inputs must be strings');
     }
     if (!Array.isArray(framework.prompts) || !Array.isArray(framework.plugins)) {
-      throw new TypeError('Agent framework config prompts/plugins must be arrays');
+      throw new TypeError('Workflow config prompts/plugins must be arrays');
     }
   }
 }

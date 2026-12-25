@@ -1,8 +1,9 @@
 import { AGENT_DEVICE_RPC_METHODS, createAgentDeviceRpcClient, LocalTrustDeviceAuthorizer } from 'memeloop';
+import { createHash } from 'node:crypto';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createNodeRuntime } from '../../runtime/nodeRuntime.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
-import { createDaemonAgentRpcHandler } from '../daemonAgentRpc.js';
+import { createDaemonAgentRpcHandler, createDaemonArtifactStream } from '../daemonAgentRpc.js';
 
 const sendModes = [
   { id: 'queue', label: 'Queue', delivery: 'queue' },
@@ -22,11 +23,13 @@ const source = `
 `;
 
 describe('CLI daemon workflow inspection RPC', () => {
-  async function setup() {
+  async function setup(personaMode?: string, deviceMode?: string) {
     const storage = new SQLiteAgentStorage({ filename: ':memory:' });
     const chat = vi.fn();
+    const getWorkflowSettings = vi.fn(async (): Promise<Record<string, string>> => deviceMode ? { defaultSendMode: deviceMode } : {});
     const node = await createNodeRuntime({
       storage,
+      getWorkflowSettings,
       localNodeId: 'cli',
       projectMemory: 'test',
       includeVscodeCli: false,
@@ -39,10 +42,12 @@ describe('CLI daemon workflow inspection RPC', () => {
           id: 'custom',
           name: 'Custom',
           description: 'Test',
-          systemPrompt: 'private prompt',
+          contributions: {
+            prompts: [{ id: 'system', role: 'system', text: 'private prompt' }],
+            ...(personaMode && { settings: { defaultSendMode: personaMode } }),
+          },
           tools: [],
           version: '1',
-          loopId: 'agent-tool-loop',
           scriptReference: { kind: 'source', source },
         }],
       },
@@ -74,8 +79,61 @@ describe('CLI daemon workflow inspection RPC', () => {
         peerId: 'cli',
         sendRpc: (_peerId, method, parameters) => handler({ remotePeerId, method, parameters }),
       });
-    return { node, handler, client, conversationId, chat };
+    return { node, handler, client, conversationId, chat, authorizer, storage, getWorkflowSettings };
   }
+
+  it.each([
+    [undefined, 'queue', 'queue'],
+    ['queue', 'interrupt', 'queue'],
+    ['obsolete', 'queue', 'queue'],
+  ])('resolves effective Persona mode %s over device mode %s', async (personaMode, deviceMode, expected) => {
+    const { client, conversationId, getWorkflowSettings } = await setup(personaMode, deviceMode);
+    await expect(client('owner').getConversationWorkflowCapabilities({ conversationId })).resolves.toStrictEqual({
+      goal: false,
+      sendModes,
+      defaultSendMode: expected,
+    });
+    expect(getWorkflowSettings).toHaveBeenCalledWith(expect.objectContaining({ id: 'custom' }));
+  });
+
+  it('serves only referenced binary ranges to the same peers as getAttachmentChunk', async () => {
+    const { storage, authorizer, client, conversationId, node } = await setup();
+    const bytes = Uint8Array.of(0, 255, 128, 13, 10, 0, 42);
+    const contentHash = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+    const attachment = { contentHash, filename: 'sample.bin', size: bytes.length, mimeType: 'application/octet-stream' };
+    await storage.saveAttachment(attachment, bytes);
+    await storage.appendLocalEvent({
+      kind: 'message',
+      eventId: 'file',
+      conversationId,
+      originNodeId: 'cli',
+      timestamp: Date.now(),
+      message: {
+        messageId: 'file',
+        turnId: 'turn',
+        role: 'assistant',
+        content: 'File',
+        parts: [{ type: 'attachment', attachment }],
+      },
+    });
+    await node.runtime.createAgent({ definitionId: 'custom', conversationId: 'other' });
+    const provider = createDaemonArtifactStream(storage, authorizer);
+    const read = vi.spyOn(storage, 'readAttachmentRange');
+    const request = { remotePeerId: 'owner', sessionId: conversationId, artifactId: contentHash, offset: 2, signal: new AbortController().signal };
+    const rpc = { conversationId, contentHash, offset: request.offset };
+    await expect(client('stranger').getAttachmentChunk(rpc)).rejects.toThrow('rpc_permission_denied');
+    await expect(provider({ ...request, remotePeerId: 'stranger' })).resolves.toBeUndefined();
+    await expect(provider({ ...request, sessionId: 'missing' })).resolves.toBeUndefined();
+    await expect(provider({ ...request, sessionId: 'other' })).rejects.toThrow('rpc_resource_not_found');
+    const result = await provider(request);
+    expect(result?.byteLength).toBe(bytes.length);
+    expect(read).not.toHaveBeenCalled();
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of result!.source) chunks.push(chunk);
+    const expected = Buffer.from(bytes.subarray(request.offset));
+    expect(Buffer.concat(chunks)).toEqual(expected);
+    await expect(client('owner').getAttachmentChunk(rpc)).resolves.toMatchObject({ found: true, data: expected.toString('base64') });
+  });
 
   it('uses only the paired target’s configured workflow and returns only public capabilities', async () => {
     const { node, handler, conversationId, chat } = await setup();

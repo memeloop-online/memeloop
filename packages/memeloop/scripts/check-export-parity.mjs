@@ -15,6 +15,9 @@ const cases = [
 const requiredRootTypes = [
   'AgentDefinition',
   'AgentFrameworkConfig',
+  'PersonaContributions',
+  'WorkflowContext',
+  'Persona',
   'AgentSessionController',
   'AgentSessionSnapshot',
   'ChatMessage',
@@ -27,7 +30,9 @@ const requiredRootTypes = [
 ];
 
 for (const entry of cases) {
-  assertRuntimeValueExports('memeloop', entry.conditions, ['assertAgentModelConfig', 'resolveAgentModelConfig']);
+  assertRuntimeValueExports('memeloop', entry.conditions, [
+    'assertAgentModelConfig', 'resolveAgentModelConfig', 'getBuiltinPersonas', 'toStoredPersona', 'toPersona', 'ensureLocalAttachment',
+  ]);
   assertConsumerTypeExports('memeloop', entry.conditions, requiredRootTypes);
   const declared = declaredValueExports(entry.conditions);
   const runtime = runtimeExports(entry.conditions);

@@ -2,6 +2,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import LibraryBooksIcon from '@mui/icons-material/LibraryBooks';
 import { Alert, Box, Button, Chip, CircularProgress, Collapse, Paper, styled } from '@mui/material';
 import React, { useMemo } from 'react';
+import { type AttachmentActionLabels, AttachmentFiles } from '../AttachmentFiles.js';
 import { hasVisibleMessageBody } from '../messageIdentityVisibility.js';
 import { isIncomingConversationMessage, resolveMessageParticipants } from '../participants.js';
 import { DetailReferencePanel } from './DetailReferencePanel.js';
@@ -20,6 +21,7 @@ import { notifyMemeLoopObserver } from '../observerErrors.js';
 import type { MemeLoopMessageProps, WikiTiddlerClickData } from '../types.js';
 import {
   imageAttachmentReferences,
+  isAttachmentOnlyDelivery,
   isSafeRasterImageMimeType,
   MEMELOOP_VISIBLE_ATTACHMENT_MAX_BYTES,
   MEMELOOP_VISIBLE_ATTACHMENT_MAX_COUNT,
@@ -202,6 +204,7 @@ function useVisibleAttachmentHydration(
   const rootReference = React.useRef<HTMLDivElement>(null);
   const [visible, setVisible] = React.useState(() => typeof IntersectionObserver === 'undefined');
   const [hydration, setHydration] = React.useState<MemeLoopVisibleAttachmentHydrationResult | null>(null);
+  const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
   const [error, setError] = React.useState<Error | null>(null);
   const reportError = React.useCallback((value: unknown) => {
     const normalized = value instanceof Error ? value : new Error('attachment hydration failed');
@@ -254,9 +257,10 @@ function useVisibleAttachmentHydration(
         error: reportError,
       },
     );
-  }, [enabled, loader, message, reportError, residentRevision, visible]);
+  }, [attempt, enabled, loader, message, reportError, residentRevision, visible]);
 
-  return { error, hydration, reportError, rootReference };
+  const current = enabled && visible && hydration?.revision === messageHydrationRevision(message, residentRevision) ? hydration : null;
+  return { error, hydration: current, reportError, retry, rootReference };
 }
 
 // ── Wiki tiddler attachment ──────────────────────────────────────────────────
@@ -431,7 +435,7 @@ const AgentContainer = styled(Box, {
   transition: opacity 0.3s ease-in-out;
 `;
 
-export interface MemeLoopMessageLabels extends MessageContentLabels, Partial<ToolWorkLabels> {
+export interface MemeLoopMessageLabels extends MessageContentLabels, Partial<ToolWorkLabels>, AttachmentActionLabels {
   workSteps?: (count: number) => string;
   toolSteps?: (count: number) => string;
   toolOutput?: string;
@@ -636,6 +640,7 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
   loadMessageDetail,
   loadMessageReasoning,
   loadVisibleAttachments,
+  openAttachment,
   attachmentRevision,
   onAttachmentHydrationError,
   onOperationError,
@@ -657,7 +662,7 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
   const isUser = message.role === 'user' && !incomingConversation;
   const file = useMemo(() => getFileAttachment(message), [message]);
   const hydrationEnabled = !file && !!loadVisibleAttachments && messageNeedsVisibleAttachmentHydration(message);
-  const { error: attachmentHydrationError, hydration, reportError: reportAttachmentHydrationError, rootReference } = useVisibleAttachmentHydration(
+  const { error: attachmentHydrationError, hydration, reportError: reportAttachmentHydrationError, retry, rootReference } = useVisibleAttachmentHydration(
     message,
     loadVisibleAttachments,
     attachmentRevision,
@@ -676,19 +681,43 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
   const expired = useMemo(() => isMessageExpired(message, 0, 1), [message]);
 
   const wikiTiddlers = useMemo(() => getWikiTiddlers(message), [message]);
-  const hasAttachments = !!(file || hydration?.attachments.length || wikiTiddlers.length > 0);
+  const hasAttachments = !!(file || hydration?.attachments.length || hydration?.files?.length || wikiTiddlers.length > 0);
+  const attachmentOnly = isAttachmentOnlyDelivery(message);
 
   const hasBody = hasVisibleMessageBody(message, isStreaming) || hasAttachments;
   const content = (
     <>
+      {attachmentOnly && !hasAttachments && !attachmentHydrationError && <Box sx={{ color: 'text.secondary' }}>{labels.attachmentAlt}</Box>}
       {hasAttachments && (
         <>
           {file && <ImagePreview file={file} alt={labels.attachmentAlt} onError={onAttachmentHydrationError} onObserverError={onObserverError} />}
           {!file && <HydratedImagePreviews hydration={hydration} alt={labels.attachmentAlt} onError={reportAttachmentHydrationError} onObserverError={onObserverError} />}
+          {hydration?.files && (
+            <AttachmentFiles hydration={hydration} openAttachment={openAttachment} labels={labels} onOperationError={onOperationError} onObserverError={onObserverError}>
+              {({ filename, size, action, pending, failure, open }) => (
+                <Paper variant='outlined' data-testid='message-file-attachment' sx={{ mb: 1, p: 1, minWidth: 0 }}>
+                  <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1 }}>
+                    <Box component='bdi' sx={{ overflowWrap: 'anywhere', flex: '1 1 10em' }}>{filename}</Box>
+                    <Box component='span' sx={{ color: 'text.secondary', typography: 'caption' }}>{size}</Box>
+                    {open && (
+                      <Button size='small' aria-label={`${action}: ${filename}`} disabled={pending} onClick={open}>
+                        {action}
+                      </Button>
+                    )}
+                  </Box>
+                  {failure && <Alert severity='error'>{failure}</Alert>}
+                </Paper>
+              )}
+            </AttachmentFiles>
+          )}
           <WikiTiddlerChips tiddlers={wikiTiddlers} onTiddlerClick={onWikiTiddlerClick} />
         </>
       )}
-      {attachmentHydrationError && <Alert severity='warning' sx={{ mb: 1 }}>{labels.attachmentLoadFailed}</Alert>}
+      {attachmentHydrationError && (
+        <Alert severity='warning' sx={{ mb: 1 }} action={<Button size='small' onClick={retry}>{labels.retryAttachment ?? 'Retry'}</Button>}>
+          {labels.attachmentLoadFailed}
+        </Alert>
+      )}
       {!isUser && (
         <ReasoningPanel
           message={message}
@@ -707,7 +736,7 @@ export const MemeLoopMessage: React.FC<MemeLoopMessageProps> = ({
         onObserverError={onObserverError}
         active={detailDisplayActive}
         onActivate={onActivateDetailDisplay}
-        preview={(
+        preview={!attachmentOnly && (
           isUser || hasBody ||
           (message.role !== 'assistant' && messageReasoningProjection(message) === undefined && !isToolMessage(message)) ||
           message.presentations?.some(presentation => !presentation.truncated) === true

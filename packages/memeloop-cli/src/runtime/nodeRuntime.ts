@@ -54,7 +54,7 @@ import {
   type DriverRequestEnvelope,
   type ExternalOrchestrationControllerHandle,
   type FullAgentStorage,
-  getBuiltinLoopProfiles,
+  getBuiltinPersonas,
   HookRegistry,
   type IdentityAttestationManagementDriver,
   type ILLMProvider,
@@ -97,9 +97,11 @@ import {
   type StorageDriverEndpoint,
   type StorageManagementDriver,
   type ToolAdmissionPolicy,
+  type ToolInvocationContext,
   type ToolManagementDriver,
   type ToolOperationResource,
   ToolSchemaRegistry,
+  toStoredPersona,
   WORKER_PROTOCOL_VERSION,
   WORKER_SESSION_API_VERSION,
   WORKER_SESSION_KIND,
@@ -134,6 +136,7 @@ import { FileCheckpointStore } from '../storage/fileCheckpointStore.js';
 import { SQLiteAgentStorage } from '../storage/sqliteStorage.js';
 import type { ITerminalSessionManager } from '../terminal/index.js';
 import { registerNodeEnvironmentTools } from '../tools/registerNodeEnvironmentTools.js';
+import { assertArtifactReadAllowed } from './artifactReadPermission.js';
 import { createDriverRequestBuilder, sha256DriverValue } from './envelopeBuilders.js';
 import { createPeerModelGateway } from './peerModelGateway.js';
 import { createProviderPreflight, providerCredentialMetadata } from './providerPreflight.js';
@@ -333,6 +336,8 @@ export interface NodeRuntimeOptions {
   loopScriptPolicy?: AgentFrameworkContext['loopScriptPolicy'];
   /** Read host-persisted definitions at each turn boundary. */
   getAgentDefinition?: (definitionId: string) => Promise<AgentDefinition | undefined>;
+  /** Device preferences for the selected workflow, before Persona overrides. */
+  getWorkflowSettings?: AgentFrameworkContext['getWorkflowSettings'];
   /** Host-owned durable goal continuation, installed before run recovery. */
   goals?: AgentFrameworkContext['goals'];
   /** Host-owned inbox must be present before builtin tools capture their context. */
@@ -984,19 +989,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     }
   }
 
-  const builtinDefs = getBuiltinLoopProfiles();
-  const fromConfig = (config.agents ?? []).map(normalizeAgentDefinition);
   const definitionById = new Map<string, AgentDefinition>();
-  for (const d of builtinDefs) {
-    definitionById.set(d.id, {
-      ...d,
-      ...resolveAgentPrompts(d),
-      tools: d.tools ?? [],
-      version: d.version ?? '1',
-    });
-  }
-  for (const d of fromConfig) {
-    definitionById.set(d.id, d);
+  for (const definition of [...getBuiltinPersonas(), ...(config.agents ?? [])]) {
+    definitionById.set(definition.id, normalizeAgentDefinition(definition));
   }
 
   const agentDefinitions: AgentDefinition[] = [];
@@ -1231,6 +1226,66 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     ? createPairedConversationToolsResolver(runStateStore, syncNodeId, options.pairedConversationTools)
     : undefined;
   if (pairedResolver) Object.defineProperty(pairedResolver, 'executionRoute', { value: 'paired-rpc' });
+  const fileBaseResolved = path.resolve(options.fileBaseDir ?? config.fileBaseDir ?? process.cwd());
+  let registeredFileRead: unknown;
+  const invokeEnvironmentTool = async <T>(
+    invocation: ToolInvocationContext | undefined,
+    execute: (current?: ToolInvocationContext) => T | Promise<T>,
+  ): Promise<T> => {
+    invocation?.signal?.throwIfAborted();
+    // Standalone chat/print and local SDK calls do not create a durable run.
+    // The ordinary daemon always supplies the pairing port and a run identity.
+    if (!invocation?.runId) {
+      if (options.pairedConversationTools) throw new Error('Environment tool requires an active run');
+      return execute(invocation);
+    }
+    const { runId, conversationId } = invocation;
+    // Managed operations have a separate controller signal. Subscribe before
+    // reading the run so cancellation cannot slip between lookup and launch.
+    const lifetime = new AbortController();
+    const signal = invocation.signal ? AbortSignal.any([invocation.signal, lifetime.signal]) : lifetime.signal;
+    const unsubscribe = runtime.subscribeToUpdates(conversationId, update => {
+      if (update.type === 'cancelled' && (!update.runId || update.runId === runId)) lifetime.abort();
+    });
+    try {
+      const run = await runStateStore.get(runId);
+      signal.throwIfAborted();
+      if (
+        !run || run.runId !== runId || run.conversationId !== conversationId ||
+        run.state !== 'running' || run.cancelRequestedAt !== undefined || run.finishedAt !== undefined || !run.requestPeerId
+      ) throw new Error('Environment tool requires an active run');
+      // Transport grants are not local pairing. Recheck after managed approval.
+      if (run.requestPeerId !== syncNodeId) {
+        const peer = options.pairedConversationTools?.getTrustedDevice(run.requestPeerId);
+        if (
+          workerTrustClass !== 'trusted' || peer?.trustMode !== 'local-pairing' ||
+          peer.peerId !== run.requestPeerId || peer.revokedAt !== undefined || peer.locallyUnpaired
+        ) throw new Error('Environment tool requires a trusted paired requester');
+      }
+      return await execute({ ...invocation, signal });
+    } finally {
+      unsubscribe();
+    }
+  };
+  // Builtin tools bind the current invocation to the receiver, not to script arguments.
+  const importArtifact: AgentFrameworkContext['importArtifact'] = workerTrustClass === 'trusted' && storage instanceof SQLiteAgentStorage
+    ? async function(this: BuiltinToolContext, input) {
+      const { conversationId, signal } = input;
+      if (this.activeToolConversationId !== conversationId) throw new Error('Artifact requires the current conversation');
+      return invokeEnvironmentTool({ conversationId, runId: this.activeToolRunId, signal }, async current => {
+        const signal = current?.signal;
+        await assertArtifactReadAllowed(context, registeredFileRead, options.toolExecution?.admission, conversationId, input.path, signal);
+        try {
+          return await storage.importAttachmentFromPath(input.path, { fileBaseDir: fileBaseResolved, signal });
+        } catch (error) {
+          signal?.throwIfAborted();
+          // Never disclose the resolved host path in a tool result.
+          if (error instanceof Error && /^attachment_[a-z_]+$/u.test(error.message)) throw error;
+          throw new Error('Cannot import artifact from the authorized workspace');
+        }
+      });
+    }
+    : undefined;
   const context: AgentFrameworkContext = {
     storage,
     llmProvider,
@@ -1262,6 +1317,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     goals: options.goals,
     conversationInbox: options.conversationInbox,
     generateConversationTitle: options.generateConversationTitle,
+    importArtifact,
     imageTools: typeof options.imageTools === 'function' ? options.imageTools(storage) : options.imageTools,
     // Plan 24.14: scripts deploy through ctx.scriptClient; trust class and
     // interface ceilings stay host-bound here, never script-controlled. The
@@ -1274,12 +1330,14 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     },
     agentToolLoop: agentToolLoopConfig,
     conversationCancellation,
+    getWorkflowSettings: options.getWorkflowSettings,
     resolveAgentDefinition: async (definitionId, resolution) => {
       resolution?.signal?.throwIfAborted();
-      const definition = options.getAgentDefinition
+      const resolved = options.getAgentDefinition
         ? await options.getAgentDefinition(definitionId)
         : definitionById.get(definitionId) ?? await storage.getAgentDefinition(definitionId);
-      if (!definition) return null;
+      if (!resolved) return null;
+      const definition = toStoredPersona(resolved);
       const conversation = resolution?.conversationId ? await storage.getConversationMeta(resolution.conversationId) : null;
       resolution?.signal?.throwIfAborted();
       if (conversation?.lifecycle && conversation.lifecycle.state !== 'active') return null;
@@ -1347,8 +1405,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     [...promptPlugins].filter(([key]) => !promptPluginsBeforeBuiltinRegistration.has(key)),
   );
 
-  const fileBaseResolved = options.fileBaseDir ?? config.fileBaseDir ?? process.cwd();
-
   let wikiManager: IWikiManager | undefined;
   let refreshWikiAgentDefinitions: (() => Promise<void>) | undefined;
 
@@ -1387,42 +1443,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   try {
     disposeNodeEnvironmentTools = registerNodeEnvironmentTools(toolRegistry, {
       scriptAccess: workerTrustClass === 'trusted' ? undefined : 'disabled',
-      async invoke(invocation, execute) {
-        invocation?.signal?.throwIfAborted();
-        // Standalone chat/print and local SDK calls do not create a durable run.
-        // The ordinary daemon always supplies the pairing port and a run identity.
-        if (!invocation?.runId) {
-          if (options.pairedConversationTools) throw new Error('Environment tool requires an active run');
-          return execute(invocation);
-        }
-        const { runId, conversationId } = invocation;
-        // Managed operations have a separate controller signal. Subscribe before
-        // reading the run so cancellation cannot slip between lookup and launch.
-        const lifetime = new AbortController();
-        const signal = invocation.signal ? AbortSignal.any([invocation.signal, lifetime.signal]) : lifetime.signal;
-        const unsubscribe = runtime.subscribeToUpdates(conversationId, update => {
-          if (update.type === 'cancelled' && (!update.runId || update.runId === runId)) lifetime.abort();
-        });
-        try {
-          const run = await runStateStore.get(runId);
-          signal.throwIfAborted();
-          if (
-            !run || run.runId !== runId || run.conversationId !== conversationId ||
-            run.state !== 'running' || run.cancelRequestedAt !== undefined || run.finishedAt !== undefined || !run.requestPeerId
-          ) throw new Error('Environment tool requires an active run');
-          // Transport grants are not local pairing. Recheck after managed approval.
-          if (run.requestPeerId !== syncNodeId) {
-            const peer = options.pairedConversationTools?.getTrustedDevice(run.requestPeerId);
-            if (
-              workerTrustClass !== 'trusted' || peer?.trustMode !== 'local-pairing' ||
-              peer.peerId !== run.requestPeerId || peer.revokedAt !== undefined || peer.locallyUnpaired
-            ) throw new Error('Environment tool requires a trusted paired requester');
-          }
-          return await execute({ ...invocation, signal });
-        } finally {
-          unsubscribe();
-        }
-      },
+      invoke: invokeEnvironmentTool,
       terminalManager: options.terminalManager,
       fileBaseDir: fileBaseResolved,
       wikiManager,
@@ -1431,6 +1452,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       storage,
       nodeId: syncNodeId,
     });
+    registeredFileRead = toolRegistry.getTool('file.read');
   } catch (error) {
     try {
       loopRegistry.reset();

@@ -1,11 +1,11 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import type { ConversationMessageListProjection } from 'memeloop';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { MemeLoopChatAdapter } from '../chat/coreTypes.js';
-import type { MemeLoopVisibleAttachmentLoader } from '../chat/visibleAttachmentHydration.js';
+import type { MemeLoopAttachmentOpener, MemeLoopVisibleAttachmentLoader } from '../chat/visibleAttachmentHydration.js';
 import { NativeAgentChatView } from '../native/AgentChatView.js';
 
 type HydrationRequest = Parameters<MemeLoopVisibleAttachmentLoader>[0];
@@ -146,6 +146,53 @@ beforeEach(() => {
 });
 
 describe('Native visible attachment hydration', () => {
+  it('shows a captionless file on visibility and retries an explicit host download without decoding the file', async () => {
+    const file = { contentHash: `sha256:${'d'.repeat(64)}`, filename: 'large.png', mimeType: 'image/png', size: 32 * 1024 * 1024 };
+    const load = vi.fn<MemeLoopVisibleAttachmentLoader>(async ({ identity, revision }) => ({ identity, revision, attachments: [], files: [file] }));
+    const open = vi.fn<MemeLoopAttachmentOpener>().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+    const chat = adapter(load);
+    chat.messages = [{ ...projection(), role: 'assistant', content: '' }];
+    chat.openAttachment = open;
+    render(
+      <NativeAgentChatView
+        adapter={chat}
+        labels={{ attachmentAlt: '附件', openAttachment: '保存', retryAttachment: '重试', attachmentOpenFailed: '保存失败' }}
+        resolveErrorPresentation={() => null}
+        genericErrorPresentation={genericErrorPresentation}
+      />,
+    );
+    expect(load).not.toHaveBeenCalled();
+    expect(screen.getByText('附件')).toBeVisible();
+    await markMessageVisible();
+    const button = await screen.findByRole('button', { name: '保存: large.png' });
+    expect(screen.queryByText('附件')).toBeNull();
+    expect(screen.getByText('32 MiB')).toBeInTheDocument();
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    expect(await screen.findByText('保存失败')).toBeInTheDocument();
+    expect(chat.onError).toHaveBeenCalledWith(expect.any(Error), 'open-attachment');
+    fireEvent.click(screen.getByRole('button', { name: '重试: large.png' }));
+    expect(await screen.findByRole('button', { name: '保存: large.png' })).toBeInTheDocument();
+    expect(screen.queryByText('保存失败')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(2);
+    const { identity, revision } = load.mock.calls[0][0];
+    expect(open).toHaveBeenCalledWith({ identity, revision, reference: file, signal: expect.any(AbortSignal) });
+  });
+
+  it('can retry a failed visible read and display a file without an opener', async () => {
+    const file = { contentHash: `sha256:${'e'.repeat(64)}`, filename: 'report.html', mimeType: 'text/html', size: 40 };
+    const load = vi.fn<MemeLoopVisibleAttachmentLoader>(async ({ identity, revision }) => ({ identity, revision, attachments: [], files: [file] }))
+      .mockRejectedValueOnce(new Error('offline'));
+    render(<NativeAgentChatView adapter={adapter(load)} resolveErrorPresentation={() => null} genericErrorPresentation={genericErrorPresentation} />);
+    await markMessageVisible();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('report.html')).toBeVisible();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: /report.html/ })).toBeNull();
+  });
+
   it('renders every verified visible URI with a filename accessibility label', async () => {
     const loader: MemeLoopVisibleAttachmentLoader = vi.fn(async (request: HydrationRequest) => ({
       identity: request.identity,

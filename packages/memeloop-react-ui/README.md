@@ -101,6 +101,14 @@ drop fences stale results before commit. The portable
 `MemeLoopSelectedAttachmentBatch<TFile>` contract contains no DOM type, while
 the Web alias supplies `File` only from the Web entrypoint.
 
+For [submitted artifacts](https://memeloop-online.github.io/memeloop/en/workflows),
+keep an assistant message with an attachment visible even without a caption.
+The reference size limit is independent of the Web file picker and preview
+budgets. Main conversation sync sends attachment references only. Desktop and
+mobile hosts can opt into local caching and fetch missing bytes from an authorized
+paired device. Use `loadVisibleAttachments` for visible previews and the optional
+`openAttachment` callback for a user-initiated file action.
+
 ## Development
 
 ```bash

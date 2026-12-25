@@ -19,6 +19,6 @@ The question is whether users can accomplish the same tasks, not whether MemeLoo
 
 ## Choosing a mechanism
 
-Start with the Wiki's own data and views. Describe existing content with a short introduction and an on-demand guide. Offer tools for actions the model can choose. To influence the loop, subscribe to a Hook declared by the selected MJS. For a new decision point, supply a workflow with its own versioned contribution points.
+Start with the Wiki's own data and views. Describe existing content with a short introduction and an on-demand guide. Offer tools for actions the model can choose. To influence the workflow, subscribe to a Hook declared by the selected MJS. For a new decision point, supply a workflow with its own versioned contribution points.
 
 For example, a citation check can use tool counts at turn end. Choosing a vision model must happen before inference; placing it in the same end-of-turn Hook would waste a request. Persistent IM gateways, operating-system permissions and provider credentials have a host lifecycle independent of the Wiki.

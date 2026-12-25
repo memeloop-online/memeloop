@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { admitScript, defaultRequestedInterfacesForTrustClass, maxScriptBytesForTrustClass } from '../scripts/scriptAdmission.js';
 import { digestNormalizedScript, normalizeScript, validateScript } from '../scripts/scriptValidation.js';
 
-const VALID_SCRIPT = 'export default async function* myAgent(ctx) { yield* ctx.runAgent({ profileId: "test" }); }';
-const VALID_SCRIPT_2 = 'export async function* agentScript({ state, runAgent, finish }) { await state.set("x", 1); finish("done"); }';
+const VALID_SCRIPT =
+  'export default async function* myAgent(ctx) { const child = await ctx.tools.call("runChildAgent", { profileId: "test" }); yield { type: "message", data: child.text }; }';
+const VALID_SCRIPT_2 = 'export async function* agentScript({ state, finish }) { await state.set("x", 1); finish("done"); }';
 const INVALID_IMPORT_SCRIPT = 'import { readFileSync } from "node:fs"; export default async function* f() {}';
 const COMMONJS_SCRIPT = 'module.exports = function() {};';
 const NO_EXPORT_SCRIPT = 'const x = 1;';
@@ -56,7 +57,7 @@ describe('validateScript', () => {
   });
 
   it('commits the digest to the normalized source (CRLF and LF match)', async () => {
-    const lf = 'export default async function* run(ctx) {\n  yield* ctx.runAgent({ profileId: "test" });\n}';
+    const lf = 'export default async function* run(ctx) {\n  await ctx.tools.call("runChildAgent", { profileId: "test" });\n}';
     const crlf = lf.replaceAll('\n', '\r\n');
     const r1 = await validateScript(lf);
     const r2 = await validateScript(crlf);

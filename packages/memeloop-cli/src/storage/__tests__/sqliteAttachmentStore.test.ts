@@ -33,7 +33,10 @@ describe('SQLiteAttachmentStore', () => {
     store = new SQLiteAttachmentStore(db, assertWriter);
   });
 
-  afterEach(() => db.close());
+  afterEach(() => {
+    store.close();
+    db.close();
+  });
 
   it('rolls back a rejected initial offset and resumes idempotent staging', async () => {
     await expect(store.stageAttachmentChunk(reference, 2, data.subarray(2)))
@@ -57,7 +60,7 @@ describe('SQLiteAttachmentStore', () => {
     await store.stageAttachmentChunk(reference, 0, data.subarray(0, 2));
     await store.stageAttachmentChunk(reference, 2, data.subarray(2));
     db.exec(`
-      CREATE TRIGGER reject_attachment_append BEFORE UPDATE ON attachments
+      CREATE TRIGGER reject_attachment_append BEFORE INSERT ON attachments
       BEGIN SELECT RAISE(ABORT, 'append_failed'); END
     `);
     await expect(store.commitStagedAttachment(reference.contentHash)).rejects.toThrow('append_failed');

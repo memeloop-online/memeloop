@@ -1,9 +1,12 @@
 import { bindGoalScriptClient } from '../../agent-management/goal.js';
 import type { AgentFrameworkContext } from '../../types.js';
-import { createScriptStepEmitter, messageStep, yieldScriptResult } from '../scriptRuntime.js';
-import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep } from '../types.js';
-import { resolveWorkflowSettings } from '../workflowCapabilities.js';
+import { createWorkflowSteps } from '../agent-agent-loop/workflowSteps.js';
+import { bindWorkflowTools, createAgentWorkflowTools, workflowCancelled } from '../agent-agent-loop/workflowTools.js';
+import { messageStep } from '../scriptRuntime.js';
+import type { AgentLoopGenerator, AgentLoopInput } from '../types.js';
+import { workflowRunSettings } from '../workflowCapabilities.js';
 import { createWorkflowHooks, type WorkflowContributionPoints } from '../workflowHooks.js';
+import { toPersona } from '../workflowProfile.js';
 import type { AgentToolLoopContext, AgentToolLoopScript, AgentToolLoopScriptContext } from './contracts.js';
 import { bindConversationTools } from './conversationTools.js';
 import { defaultContributionPoints, defaultWorkflowCapabilities, defaultWorkflowScript } from './defaultWorkflow.js';
@@ -40,10 +43,8 @@ export async function* runWorkflow(
   }
   const capabilities = context.workflowCapabilities;
   if (capabilities?.settings || capabilities?.sendModes?.length) {
-    const preferences = input.workflowSettings ?? (context.profile ? await context.getWorkflowSettings?.(context.profile) : undefined);
-    input = { ...input, workflowSettings: resolveWorkflowSettings(capabilities, preferences) };
+    input = { ...input, workflowSettings: await workflowRunSettings(capabilities, context.profile, context.getWorkflowSettings, input.workflowSettings) };
   }
-  const emittedSteps: AgentLoopStep[] = [];
   const { conversationId, runId, signal } = input;
   const points = Object.keys(contributionPoints);
   const handlers = points.length && context.resolveWorkflowHookHandlers
@@ -58,7 +59,7 @@ export async function* runWorkflow(
     onDiagnostic: diagnostic => context.logger?.warn?.('[workflow] hook failed', diagnostic),
   });
   const consumed = new Set<string>();
-  const emit = createScriptStepEmitter(emittedSteps, context.runtime?.emit);
+  const { emit, stream } = createWorkflowSteps(context.runtime?.emit);
   const frozenIterations = new WeakMap<object, number>();
   const freezeInbox: AgentToolLoopScriptContext['freezeInbox'] = async state => {
     if (frozenIterations.get(state) === state.iteration) return;
@@ -67,8 +68,9 @@ export async function* runWorkflow(
     await freezeConversationInbox(context, input, state);
     frozenIterations.set(state, state.iteration);
   };
-  const result = await script({
+  const result = script({
     hooks,
+    tools: bindWorkflowTools(createAgentWorkflowTools({ input, context, emit }), signal),
     toolActivity: () => [...activity.values()],
     async appendWorkflowInput(state, point, produce) {
       const turnId = input.userMessage?.turnId;
@@ -99,6 +101,9 @@ export async function* runWorkflow(
     input,
     context,
     profile: context.profile,
+    get persona() {
+      return context.profile?.scriptReference ? toPersona(context.profile) : undefined;
+    },
     goal: bindGoalScriptClient(context.goals, input),
     createState: () => createAgentToolLoopState(),
     startTurn: state => startAgentToolLoopTurn(context, input, state),
@@ -113,15 +118,12 @@ export async function* runWorkflow(
     finish: message => {
       emit(typeof message === 'string' ? messageStep(message) : message);
     },
-    isCancelled: () =>
-      signal?.aborted === true ||
-      context.runtime?.signal?.cancelled === true ||
-      (context.runCancellation?.has(input.runId ?? '') === true) ||
-      (context.conversationCancellation?.has(input.conversationId) === true),
+    isCancelled: () => workflowCancelled(input, context),
     log: (event, data) => {
       context.runtime?.log?.(event, data);
       context.logger?.debug?.(event, data);
     },
   });
-  yield* yieldScriptResult(result, emittedSteps);
+  // The builtin model workflow already yields each iteration directly.
+  yield* stream(result, script !== defaultWorkflowScript);
 }

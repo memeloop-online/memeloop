@@ -62,7 +62,7 @@ describe('AgentProfileRegistry', () => {
     const config = { prompts: [], plugins: [{ id: 'custom', toolId: 'custom', response: 'handler option' }] };
     const legacy = { ...config, response: [] };
     def.protocolDef.agentFrameworkConfig = legacy;
-    expect(() => registry.registerAgentProfile(def)).toThrow('Agent framework config has unknown fields');
+    expect(() => registry.registerAgentProfile(def)).toThrow('Workflow config has unknown fields');
     def.protocolDef.agentFrameworkConfig = config;
     registry.registerAgentProfile(def);
     expect(registry.getAgentProfile(def.id)?.protocolDef.agentFrameworkConfig).toEqual(config);

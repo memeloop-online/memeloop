@@ -10,7 +10,7 @@ import type { ResolvedAgentModelRoute } from '../llm/prepareModelRequest.js';
 import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import type { AgentOrchestrationClient, ScriptDeploymentClientConfig } from '../orchestration/index.js';
 import type { ScriptTrustClass } from '../orchestration/scripts/scriptAdmission.js';
-import type { AgentFrameworkConfig } from '../promptUtilities/types.js';
+import type { AgentPromptDescription } from '../promptUtilities/types.js';
 
 export type { WorkflowContributionPoints, WorkflowHookDiagnostic, WorkflowHookHandler, WorkflowHooks } from './workflowHooks.js';
 
@@ -84,7 +84,7 @@ export interface LoopScriptCapabilities {
   /** Offer one stable script API instead of serializing the host catalog into every model request. */
   readonly toolDisclosure?: 'script' | 'native';
   /** Ordered template segments, before conversation history. The editable profile occurs exactly once. */
-  readonly promptTemplate?: readonly ('profile' | 'toolGuides')[];
+  readonly promptTemplate?: readonly ('profile' | 'toolGuides' | `persona:${string}`)[];
   readonly inbox?: boolean;
   readonly goal?: boolean;
   readonly goalPolicy?: WorkflowGoalPolicy;
@@ -231,14 +231,14 @@ export interface LoopPlugin {
 // ─── Loop Profile ──────────────────────────────────────────────────────
 
 /** A complete agent profile that describes which loop, which .mjs script, prompts, plugins, and hooks to use. */
-export interface LoopProfile {
+export interface LoopProfile extends AgentPromptDescription {
   /** Unique profile id, e.g. "memeloop:general-assistant". */
   id: string;
   /** Display name. */
   name: string;
   /** Description. */
   description: string;
-  /** Which loop to run. Defaults to "agent-tool-loop" if omitted. */
+  /** Internal adapter key for older registrations. Built-in workflows resolve it from scriptReference. */
   loopId?: string;
   /** Structured reference to the loop script. */
   scriptReference?: LoopProfileScriptReference;
@@ -253,8 +253,6 @@ export interface LoopProfile {
     parameters?: Record<string, unknown>;
     tags?: string[];
   }>;
-  /** Full agent framework configuration. */
-  agentFrameworkConfig?: AgentFrameworkConfig;
   /** System prompt(s) for the agent. */
   prompts?: LoopProfilePrompt[];
   /** Tool and prompt plugin configs. */

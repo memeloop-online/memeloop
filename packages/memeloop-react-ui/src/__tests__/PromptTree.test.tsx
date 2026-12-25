@@ -7,6 +7,17 @@ import { PromptTree } from '../agent/prompts/PromptTree.js';
 import { groupGeneratedToolPrompts } from '../agent/prompts/promptTreePresentation.js';
 
 describe('PromptTree', () => {
+  it('shows a nested named source and never selects it when just collapsing the group', () => {
+    const select = vi.fn();
+    render(<PromptTree slot='rules' prompts={[{ id: 'group', children: [{ id: 'guide', caption: 'Guide' }] }]} onFieldSelect={select} />);
+    const guide = screen.getByRole('button', { name: 'Guide' });
+    expect(guide).toHaveAttribute('title', 'promptTrees › rules › group › guide');
+    fireEvent.click(guide);
+    expect(select).toHaveBeenCalledWith(['promptTrees', 'rules', 'group', 'guide']);
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }));
+    expect(select).toHaveBeenCalledOnce();
+  });
+
   it('uses host-provided labels for empty and role presentation', () => {
     const prompts: PromptNode[] = [{ id: 'system', role: 'system', text: 'system' }];
     const { rerender } = render(

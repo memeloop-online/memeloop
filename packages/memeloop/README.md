@@ -1,17 +1,8 @@
 # memeloop
 
-Core runtime for MemeLoop: a local-first, multi-agent framework that runs across Desktop, CLI, Mobile, and Cloud.
-
-## What is this package?
-
-`memeloop` provides the shared runtime used by every MemeLoop host:
-
-- **Agent loop framework** (`loopAPI` / `loops`) – ReAct tool-loop and sub-agent orchestration primitives.
-- **Loop registry & profiles** – register built-in loops, tool plugins, prompts, and LLM providers, then create a runner for a profile.
-- **Storage & sync engine** – SQLite-backed persistence with TiddlyWiki integration and conflict-aware sync.
-- **LLM providers** – unified provider entry point over the `ai` SDK (OpenAI, Anthropic, Google, Groq, Ollama, etc.).
-- **libp2p networking** – peer discovery, relay, and encrypted channels between nodes.
-- **IM adapter** – bridge agents to chat-style interaction.
+Embed JavaScript workflows, model routing, tool calls and conversation sync in a
+host application. Core defines the storage and networking interfaces. The CLI
+provides a SQLite implementation; `@memeloop/libp2p` is a separate transport.
 
 ## Install
 
@@ -21,62 +12,50 @@ pnpm add memeloop
 npm install memeloop
 ```
 
-## Choose a workflow
+## Customize a Persona
+
+A `Persona` is a portable preset. Its `scriptReference` selects the MJS workflow
+that controls the turn. To change instructions without changing the workflow:
 
 ```ts
-import { getBuiltinLoopProfile } from "memeloop";
+import { getBuiltinPersonas, toPersona, toStoredPersona, type Persona } from "memeloop";
 
-const persona = getBuiltinLoopProfile("memeloop:general-assistant");
-console.log(persona?.loopId); // agent-tool-loop
-console.log(persona?.scriptReference); // { kind: "builtin", id: "builtin:agent-tool-loop/default" }
+const presets: Persona[] = getBuiltinPersonas();
+const reviewer = presets.find(p => p.id === "memeloop:general-assistant");
+if (!reviewer) throw new Error("Missing general assistant");
+reviewer.contributions.prompts = [
+  { id: "review", role: "system", text: "Check reports against their sources." },
+];
+const profile = toStoredPersona(reviewer);
+const editable = toPersona(profile);
+console.log(editable.contributions.prompts);
 ```
 
-`loopId` selects the workflow's `ctx` API. `scriptReference` selects the MJS module.
-The default module owns the `while` loop and calls `yield* ctx.runIteration(state)`
-once per iteration. Swap the script to change the policy without changing the API.
+`getBuiltinPersonas()` returns fresh presets. `contributions` can supply a main tree (`prompts`),
+named trees (`promptTrees`) and primitive `settings`. The workflow selects trees
+with `capabilities.promptTemplate`. `toStoredPersona(reviewer)` converts the preset
+to the host's storage format without saving it. `toPersona(profile)` returns a
+detached preset without host tool policy, plugins or model routes. It throws
+`TypeError` if the profile lacks an explicit `scriptReference`.
 
-With script discovery enabled and a Worker available, the default workflow exposes
-only `runToolScript` to the model. The model supplies a separate `source` module:
+Both `agent-tool-loop` and `agent-agent-loop` expose a read-only `ctx.persona`
+getter to workflow scripts. Each read returns a detached Persona if the active
+profile has an explicit `scriptReference`, otherwise `undefined`.
 
-```js
-export default async ({ tools }) => {
-  const matches = await tools.search('wiki');
-  const read = matches.find(tool => tool.name === 'wikiRead');
-  if (!read) return matches;
-  return await tools.describe(read.name);
-};
-```
-
-`await tools.list()` and `await tools.search(query)` return summaries. Use
-`await tools.describe(name)` for details and the argument schema, or call a known
-tool directly with `await tools.call(name, args)`. Set `agentFrameworkConfig.disabledTools`
-to actual tool or group IDs, e.g. `["generateImage"]`. Changing the child catalog
-does not rewrite the model request prefix in script mode. A workflow declaring
-`toolDisclosure: 'native'` sends individual tool schemas instead.
-
-See the [developer guide](https://memeloop-online.github.io/memeloop/en/) ·
-[中文指南](https://memeloop-online.github.io/memeloop/) for configuration and host examples.
+The default workflow uses script discovery when available. Its `runToolScript`
+module can delegate with `tools.call('spawnAgent', ...)` and deliver a file with
+`tools.call('submitArtifact', ...)` if those operations are enabled. The host
+manages run lifetime, cancellation and recovery through Core.
+See [workflow examples](https://memeloop-online.github.io/memeloop/en/workflows) ·
+[工作流示例](https://memeloop-online.github.io/memeloop/workflows) for tool selection,
+named prompt trees, native disclosure and attachment access.
 For model routing use `createLLMProviderFromAccountRoute` from `memeloop/llm-providers`.
 
 ## Run JavaScript directly
 
-Use `runScript` for a workflow that only needs input or host tools. It runs independently
-of the agent loop, storage, networking and model providers.
-
-```ts
-import { runScript } from "memeloop/scripts";
-
-const stop = new AbortController();
-const result = await runScript({
-  input: [2, 3, 5],
-  script: `export default ({ input }) => input.reduce((sum, n) => sum + n, 0)`,
-  signal: stop.signal,
-}); // 10
-```
-
-Pass `tools: { list, call }` to expose host operations. The host's synchronous `list()` returns tool descriptors
-with a `name`, optional `description` and `parameters`. `call(name, args, signal)` receives
-the cancellation signal. Inside the script, use `await tools.call(name, args)`.
+Use [`runScript` from `memeloop/scripts`](https://memeloop-online.github.io/memeloop/en/)
+when you only need input or host tools. The guide shows a runnable example and
+the host's `list` and `call` contract. No conversation storage or provider is required.
 
 Self-contained source modules run in a disposable worker. Connect the Stop action to
 `stop.abort()` to interrupt synchronous computation as well as outstanding tool calls.
@@ -88,7 +67,7 @@ in the caller and cooperates with cancellation through `({ input, tools, signal 
 ## Exports
 
 - `memeloop` – core runtime
-- `memeloop/loop-api` – loop primitives and script context types
+- `memeloop/loop-api` – workflow primitives and script context types
 - `memeloop/scripts` – standalone JavaScript execution and worker types
 - `memeloop/llm-providers` – unified LLM provider factory
 
@@ -96,23 +75,19 @@ in the caller and cooperates with cancellation through `({ input, tools, signal 
 
 A workflow can export text actions alongside its MJS entry point. Each action has a stable
 `id`, a `label` for the search menu, and optional `fieldLabel` and `description`.
-The host stores submitted text in the conversation's framework configuration.
-The workflow reads that text from its profile on the next turn:
+The host can store submitted text in `agentFrameworkConfig.workflowInputs` for
+the conversation, outside the Persona. For example, declare `brief` in the module:
 
 ```js
 export const capabilities = {
   composerActions: [{ id: 'brief', kind: 'text', label: 'Edit brief', fieldLabel: 'Brief' }],
 };
-
-export default function run(ctx) {
-  const brief = ctx.profile?.agentFrameworkConfig?.workflowInputs?.brief ?? '';
-  // Use the brief in the workflow's prompt or loop.
-  ctx.finish(brief);
-}
 ```
 
 The default assistant workflow contributes a goal action with `handler: 'goal'`
 and declares `goal: true` to enable the goal lifecycle.
+
+## Model parameters
 
 Model catalogs can declare `reasoningEfforts`, `temperature`, and `maxOutputTokens` on a
 model or in a provider's `parameterDefaults`. A model's declaration takes precedence,

@@ -28,7 +28,7 @@ export type { MemeLoopMessageCopyRequest, MemeLoopParticipant, MemeLoopParticipa
 import type { MemeLoopMessageDetailLoader } from './messageDetail.js';
 import type { MemeLoopMessageReasoningLoader } from './messageReasoning.js';
 import type { MemeLoopObserverErrorHandler } from './observerErrors.js';
-import type { MemeLoopVisibleAttachmentLoader } from './visibleAttachmentHydration.js';
+import type { MemeLoopAttachmentOpener, MemeLoopVisibleAttachmentLoader } from './visibleAttachmentHydration.js';
 
 export type { MemeLoopObserverErrorHandler, MemeLoopObserverFailure } from './observerErrors.js';
 
@@ -109,6 +109,7 @@ export type MemeLoopChatOperation =
   | 'jump-to-latest'
   | 'load-attachment-options'
   | 'load-visible-attachments'
+  | 'open-attachment'
   | 'reload-message'
   | 'resolve-question'
   | 'resolve-dropped-attachments'
@@ -204,6 +205,8 @@ export interface MemeLoopChatAdapter {
   loadMessageReasoning?: MemeLoopMessageReasoningLoader;
   /** Hydrate only attachments for resident messages that a surface marks visible. */
   loadVisibleAttachments?: MemeLoopVisibleAttachmentLoader;
+  /** Explicit host-owned download/open; never returns attachment bytes to the chat. */
+  openAttachment?: MemeLoopAttachmentOpener;
 
   /** Host-owned streaming/file export. Must not materialize the transcript in UI memory. */
   exportConversation?: (options: { signal: AbortSignal }) => Promise<void>;

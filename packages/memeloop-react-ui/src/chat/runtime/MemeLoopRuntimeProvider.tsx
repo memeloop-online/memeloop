@@ -16,7 +16,8 @@ export function MemeLoopRuntimeProvider({ adapter, children }: MemeLoopRuntimePr
   const [operationError, setOperationError] = useState<Error | null>(null);
   const reportOperationError = useCallback((error: unknown, operation: MemeLoopChatOperation) => {
     const normalized = normalizeMemeLoopChatError(error);
-    setOperationError(normalized);
+    // File actions own an inline error and retry; don't leave a stale chat-wide error after success.
+    if (operation !== 'open-attachment') setOperationError(normalized);
     notifyMemeLoopObserver(
       () => adapter.onError?.(normalized, operation),
       'adapter.onError',

@@ -1,8 +1,9 @@
+import type { AttachmentActionLabels } from '../chat/AttachmentFiles.js';
 import type { ToolWorkLabels } from '../chat/thread/toolWorkLabels.js';
 import type { ConversationTimelineLabels } from '../chat/types.js';
 import type { MessageEditorLabels } from '../chat/useMessageEditor.js';
 
-export interface NativeAgentChatLabels extends Partial<ToolWorkLabels> {
+export interface NativeAgentChatLabels extends Partial<ToolWorkLabels>, AttachmentActionLabels {
   send?: string;
   sendMode?: string;
   continueConversation?: string;
@@ -25,6 +26,8 @@ export interface NativeAgentChatLabels extends Partial<ToolWorkLabels> {
   loadMoreDetails?: string;
   noDetails: string;
   attachment: (filename: string) => string;
+  attachmentAlt?: string;
+  attachmentLoadFailed?: string;
   addAttachment: string;
   replaceAttachment: (filename: string) => string;
   removeAttachment: (filename: string) => string;
@@ -59,6 +62,8 @@ export const DEFAULT_NATIVE_AGENT_CHAT_LABELS: NativeAgentChatLabels = {
   loadMoreDetails: 'Load more details',
   noDetails: 'No details available.',
   attachment: filename => `Attachment: ${filename}`,
+  attachmentAlt: 'Attachment',
+  attachmentLoadFailed: 'Attachment could not be loaded.',
   addAttachment: 'Add image',
   replaceAttachment: filename => `Replace image: ${filename}`,
   removeAttachment: filename => `Remove image: ${filename}`,

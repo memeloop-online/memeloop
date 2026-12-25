@@ -141,7 +141,36 @@ describe('conversation-scoped tools', () => {
     expect(read.execute).toHaveBeenCalledOnce();
   });
 
-  it.each([[], ['toolGuides'], ['profile', 'profile'], ['profile', 'toolGuides', 'toolGuides'], ['profile', 'unknown']].map(order => ({ order })))(
+  it('projects only requested Persona trees and preserves their distinct editable paths in the actual request', async () => {
+    const test = fixture(async () => [extension()]);
+    const recent = new LatestModelRequests();
+    test.context.onModelRequest = recent.capture;
+    test.definition.contributions = {
+      prompts: [{ id: 'root', text: 'Main' }],
+      promptTrees: {
+        rules: [{ id: 'root', children: [{ id: 'rule', text: 'First' }, { id: 'off', enabled: false, children: [{ id: 'secret', role: 'user', text: 'Off' }] }] }],
+        unused: [{ id: 'root', text: 'Not requested' }],
+      },
+    };
+    const original = structuredClone(test.definition.contributions);
+    test.context.workflowCapabilities = snapshotWorkflowCapabilities({ promptTemplate: ['persona:rules', 'profile', 'persona:missing'] });
+    const preview = await test.preview('wiki');
+    expect(preview.messages.map(message => message.content)).toEqual(['First', 'Main', 'Read']);
+    await test.send('wiki', 'run');
+    expect(test.requests[0].messages).toEqual(preview.messages);
+    expect(recent.get('wiki')!.provenance?.slice(0, 2)).toMatchObject([
+      { promptPath: [{ fieldPaths: ['promptTrees', 'rules', 'root'] }], inlineSources: [{ fieldPaths: ['promptTrees', 'rules', 'root', 'rule'] }] },
+      { promptPath: [{ fieldPaths: ['prompts', 'root'] }] },
+    ]);
+    expect(test.definition.contributions).toEqual(original);
+  });
+
+  it.each(
+    [[], ['toolGuides'], ['profile', 'profile'], ['profile', 'toolGuides', 'toolGuides'], ['profile', 'unknown'], ['profile', 'persona:'], ['profile', 'persona:a', 'persona:a'], [
+      'profile',
+      'persona:../rules',
+    ]].map(order => ({ order })),
+  )(
     'rejects ambiguous template segments $order',
     ({ order }) => {
       expect(() => snapshotWorkflowCapabilities({ promptTemplate: order })).toThrow('Invalid agent workflow capabilities');

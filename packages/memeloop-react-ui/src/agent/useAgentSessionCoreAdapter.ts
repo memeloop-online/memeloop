@@ -41,6 +41,8 @@ export interface AgentSessionCoreAdapterOptions<TInput extends MemeLoopSendMessa
   ) => Promise<AgentSessionPreparedMessage> | AgentSessionPreparedMessage;
   loadMessageDetail?: MessageDetailLoader;
   loadMessageReasoning?: MemeLoopChatAdapter['loadMessageReasoning'];
+  loadVisibleAttachments?: MemeLoopChatAdapter['loadVisibleAttachments'];
+  openAttachment?: MemeLoopChatAdapter['openAttachment'];
   exportConversation?: MemeLoopChatAdapter['exportConversation'];
   exportMessage?: MemeLoopChatAdapter['exportMessage'];
   onError?: MemeLoopChatAdapter['onError'];
@@ -83,6 +85,8 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     exportMessage,
     loadMessageDetail,
     loadMessageReasoning,
+    loadVisibleAttachments,
+    openAttachment,
     onError,
     prepareSendMessage,
     setExecutionTarget,
@@ -270,6 +274,8 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     },
     loadMessageDetail,
     loadMessageReasoning,
+    loadVisibleAttachments,
+    openAttachment,
     exportConversation,
     exportMessage,
     onError,
@@ -287,6 +293,8 @@ export function useAgentSessionCoreAdapter<TInput extends MemeLoopSendMessageInp
     exportMessage,
     loadMessageDetail,
     loadMessageReasoning,
+    loadVisibleAttachments,
+    openAttachment,
     onError,
     sendMessage,
     sendModes,

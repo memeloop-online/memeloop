@@ -40,6 +40,7 @@ import { getMcpForwardToolId, mcpForwardConfigSchema, mcpForwardImpl } from '../
 import { ORCHESTRATION_TOOL_ID, orchestrationConfigSchema, orchestrationImpl } from '../../tools/builtins/orchestration.js';
 import { getRemoteAgentToolId, remoteAgentConfigSchema, remoteAgentImpl } from '../../tools/builtins/remoteAgent.js';
 import { getSpawnAgentToolId, spawnAgentConfigSchema, spawnAgentImpl } from '../../tools/builtins/spawnAgent.js';
+import { SUBMIT_ARTIFACT, submitArtifactImpl, submitArtifactSchema } from '../../tools/builtins/submitArtifact.js';
 import { getTaskToolId, taskToolConfigSchema, taskToolImpl } from '../../tools/builtins/task.js';
 import type { BuiltinToolContext, BuiltinToolImpl } from '../../tools/builtins/types.js';
 import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
@@ -60,6 +61,7 @@ export const PLUGIN_GOAL = 'builtin:goal';
 export const PLUGIN_TOOL_SCRIPT = 'builtin:tool-script';
 export const PLUGIN_GENERATE_IMAGE = 'builtin:generate-image';
 export const PLUGIN_UPDATE_AVATAR = 'builtin:update-avatar';
+export const PLUGIN_SUBMIT_ARTIFACT = 'builtin:submit-artifact';
 
 export const BUILTIN_TOOL_PLUGIN_IDS = [
   PLUGIN_MCP_CLIENT,
@@ -74,6 +76,7 @@ export const BUILTIN_TOOL_PLUGIN_IDS = [
   PLUGIN_TOOL_SCRIPT,
   PLUGIN_GENERATE_IMAGE,
   PLUGIN_UPDATE_AVATAR,
+  PLUGIN_SUBMIT_ARTIFACT,
   PLUGIN_CONVERSATION_SEND,
   PLUGIN_CONVERSATION_READ,
 ] as const;
@@ -215,6 +218,16 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
 }
 
 const builtinToolPlugins: LoopPlugin[] = [
+  createBuiltinToolPlugin({
+    id: PLUGIN_SUBMIT_ARTIFACT,
+    scriptCallable: true,
+    available: context => Boolean(context.importArtifact || context.imageTools),
+    toolId: SUBMIT_ARTIFACT,
+    effect: 'update',
+    schema: submitArtifactSchema,
+    metadata: { displayName: 'Share file', description: 'Deliver an image, video, HTML report or other file to the user as a chat attachment, not just a local path.' },
+    implementation: submitArtifactImpl,
+  }),
   createBuiltinToolPlugin({
     id: PLUGIN_GENERATE_IMAGE,
     scriptCallable: true,

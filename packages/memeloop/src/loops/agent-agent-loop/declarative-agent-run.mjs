@@ -7,14 +7,19 @@ function resourceName(value) {
 
 /** @param {import('../../loopAPI/agent-agent-loop/loop.js').AgentAgentScriptContext} ctx */
 export default async function run(ctx) {
-  if (!ctx.agentClient) {
+  const metadata = ctx.profile?.metadata ?? {};
+  const available = new Set((await ctx.tools.list()).map(tool => tool.name));
+  const required = ["createAgentWorkload", "createAgentRun"];
+  if (metadata.waitForCompletion === true) required.push("waitForAgentRunCondition");
+  if (!required.every(name => available.has(name))) {
     throw new Error("declarative-agent-run requires the orchestration resource facade");
   }
 
-  const metadata = ctx.profile?.metadata ?? {};
+  const agents = ctx.context?.agents ?? metadata.agents;
+  const first = Array.isArray(agents) ? agents[0] : undefined;
   const childProfileId = typeof metadata.childProfileId === "string"
     ? metadata.childProfileId
-    : ctx.agents[0]?.profileId;
+    : typeof first === "string" ? first : first?.profileId ?? first?.profile;
   if (!childProfileId) {
     throw new Error("declarative-agent-run requires metadata.childProfileId or one configured agent");
   }
@@ -22,7 +27,7 @@ export default async function run(ctx) {
   const baseName = resourceName(`child-${ctx.input.conversationId}`);
   const workloadName = `${baseName}-workload`;
   const runName = `${baseName}-run`;
-  const workload = await ctx.agentClient.createWorkload({
+  const workload = await ctx.tools.call("createAgentWorkload", {
     name: workloadName,
     profileId: childProfileId,
     promptReference: `conversation:${ctx.input.conversationId}:input`,
@@ -49,7 +54,7 @@ export default async function run(ctx) {
     completionPolicy: "complete",
     idempotencyKey: `${ctx.input.conversationId}:workload`,
   });
-  const agentRun = await ctx.agentClient.createRun({
+  const agentRun = await ctx.tools.call("createAgentRun", {
     name: runName,
     workloadName: workload.metadata.name,
     workloadNamespace: workload.metadata.namespace,
@@ -59,11 +64,12 @@ export default async function run(ctx) {
   });
 
   if (metadata.waitForCompletion === true) {
-    await ctx.agentClient.waitForRunCondition(
-      agentRun.metadata.name,
-      { type: "Completed", status: "True" },
-      { timeout: 5_000, interval: 100 },
-    );
+    await ctx.tools.call("waitForAgentRunCondition", {
+      name: agentRun.metadata.name,
+      condition: { type: "Completed", status: "True" },
+      timeout: 5_000,
+      interval: 100,
+    });
   }
 
   ctx.finish(`scheduled ${workload.metadata.name}/${agentRun.metadata.name}`);

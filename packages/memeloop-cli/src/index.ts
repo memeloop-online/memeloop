@@ -64,7 +64,7 @@ export type {
 export { prepareLinuxProcessSandbox } from './sandbox/linuxProcessSandbox.js';
 export type { LinuxProcessSandbox, LinuxProcessSandboxLaunch, LinuxProcessSandboxRequest, PrepareLinuxProcessSandboxOptions } from './sandbox/linuxProcessSandbox.js';
 export { FileCheckpointStore, SessionStorage, SQLiteAgentStorage } from './storage/index.js';
-export type { FileCheckpointStoreOptions, SQLiteAgentStorageOptions } from './storage/index.js';
+export type { AttachmentImportOptions, FileCheckpointStoreOptions, SQLiteAgentStorageOptions } from './storage/index.js';
 export { TerminalSessionManager } from './terminal/index.js';
 export type { ITerminalSessionManager, StartSessionOptions, TerminalInteractionPrompt, TerminalOutputChunk, TerminalSessionInfo } from './terminal/index.js';
 export { registerNodeEnvironmentTools } from './tools/registerNodeEnvironmentTools.js';

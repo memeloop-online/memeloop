@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import type { ConversationMessageListProjection } from 'memeloop';
+import { type ConversationMessageListProjection, projectConversationMessageForList } from 'memeloop';
 import React from 'react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
@@ -53,6 +53,34 @@ beforeAll(() => {
 afterAll(() => vi.unstubAllGlobals());
 
 describe('work disclosure', () => {
+  it('keeps a captionless assistant attachment visible between a tool call and its result', async () => {
+    const attachment = { contentHash: `sha256:${'a'.repeat(64)}`, filename: 'movie.mp4', mimeType: 'video/mp4', size: 48 * 1024 * 1024 };
+    const delivery = projectConversationMessageForList({
+      ...message('delivery', 'assistant', ''),
+      parts: [{ type: 'attachment', attachment }],
+      attachments: [attachment],
+    }, 8192);
+    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'submitArtifact', callId: 'submit' }] } });
+    const openAttachment = vi.fn(async () => {});
+    const chat = adapter(false, [user, call, delivery, tool('submit', 'submitArtifact'), final]);
+    chat.loadVisibleAttachments = async ({ identity, revision }) => ({ identity, revision, attachments: [], files: [attachment] });
+    chat.openAttachment = openAttachment;
+    const { container } = render(<AgentChatView adapter={chat} />);
+    const file = await screen.findByTestId('message-file-attachment');
+    expect(file.closest('[data-testid="assistant-message"]')).not.toBeNull();
+    expect(file.closest('[data-testid="assistant-message"]')).not.toHaveTextContent('…');
+    expect(file).toHaveTextContent('48 MiB');
+    expect(container.querySelector('video')).toBeNull();
+    expect(openAttachment).not.toHaveBeenCalled();
+    fireEvent.click(within(file).getByRole('button', { name: /movie.mp4/ }));
+    await waitFor(() => {
+      expect(openAttachment).toHaveBeenCalledWith(expect.objectContaining({
+        reference: attachment,
+        identity: expect.objectContaining({ messageId: 'delivery', conversationId: 'conversation' }),
+      }));
+    });
+  });
+
   it('keeps a workflow reminder and the preliminary reply inside the work for that turn', () => {
     const review = message('review', 'agent', 'Check the sources.', { metadata: { workflowInput: 'research.verify@1' } });
     const result = tree([user, process, review, final]);

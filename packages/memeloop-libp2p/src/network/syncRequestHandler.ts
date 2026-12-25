@@ -204,8 +204,11 @@ export async function handleSyncRequest(storage: ChatSyncStorage | undefined, re
         request.grant,
         new Set(events.map(event => event.conversationId)),
       );
-      for (const event of events) {
+      // Only the local projection can opt out of body replication, never a request field.
+      const requireBodies = storage.attachmentSync !== 'references-only';
+      for (const event of requireBodies ? events : []) {
         for (const attachment of conversationEventAttachmentReferences(event)) {
+          if (attachment.size > MAX_SYNC_ATTACHMENT_BYTES) throw new Error('sync_attachment_too_large');
           const reference = signal
             ? await storage.getAttachment(attachment.contentHash, { signal })
             : await storage.getAttachment(attachment.contentHash);

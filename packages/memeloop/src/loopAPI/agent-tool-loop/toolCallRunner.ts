@@ -6,6 +6,7 @@ import { createToolOperationManifest, isToolOperation, TOOL_OPERATION_KIND, type
 import { isCanonicalOrchestrationResource, requireCanonicalOrchestrationResource } from '../../orchestration/resourceValidation.js';
 import { TOOL_PARAMETER_PARSE_ERROR_KEY } from '../../promptUtilities/responsePatternUtility.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
+import { SUBMIT_ARTIFACT } from '../../tools/builtins/submitArtifact.js';
 import { canonicalizeToolResult, truncateToolSummary } from '../../tools/structuredToolResult.js';
 import type { AgentFrameworkContext, ToolInvocationContext } from '../../types.js';
 
@@ -346,6 +347,39 @@ export async function persistToolResult(
   row: ToolRunRow,
 ): Promise<void> {
   const messageId = `${conversationId}:t:${messageIdentity}:${callIndex}:${call.toolId}`;
+  await recordToolOutcome(context, conversationId, turnId, messageId, call, row);
+}
+
+/** Use one publication boundary for direct calls and arbitrarily nested scripts. */
+export async function recordToolOutcome(
+  context: AgentFrameworkContext,
+  conversationId: string,
+  turnId: string,
+  messageId: string,
+  call: PendingToolCall,
+  row: ToolRunRow,
+  publicationStorage = context.storage,
+): Promise<void> {
+  if (call.toolId === SUBMIT_ARTIFACT && !row.isError && row.attachments?.length === 1) {
+    const attachment = row.attachments[0];
+    const caption = typeof call.parameters.caption === 'string' ? call.parameters.caption.trim() : '';
+    const id = `artifact:${messageId}`;
+    const existing = await publicationStorage.getMessageById?.(conversationId, id);
+    if (!existing) {
+      await appendLocalMessageEvent({ ...context, storage: publicationStorage }, {
+        conversationId,
+        message: {
+          messageId: id,
+          turnId,
+          role: 'assistant',
+          content: caption,
+          parts: [...(caption ? [{ type: 'text' as const, text: caption }] : []), { type: 'attachment', attachment }],
+        },
+      });
+    } else if (!existing.parts.some(part => part.type === 'attachment' && part.attachment.contentHash === attachment.contentHash)) {
+      throw new Error('Conflicting artifact for an existing tool call.');
+    }
+  }
   await appendLocalMessageEvent(context, {
     conversationId,
     message: {

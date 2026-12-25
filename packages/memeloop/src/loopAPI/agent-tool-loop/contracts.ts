@@ -1,11 +1,13 @@
 import type { GoalScriptClient } from '../../agent-management/goal.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ResolvedAgentModelRoute } from '../../llm/prepareModelRequest.js';
+import type { ScriptContext } from '../../scripts.js';
 import type { AgentFrameworkContext } from '../../types.js';
 import type { AgentStopData } from '../hooks/types.js';
 import type { AgentLoopScriptReference } from '../scriptLoader.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, LoopProfile, WorkflowSettings } from '../types.js';
 import type { WorkflowHooks } from '../workflowHooks.js';
+import type { Persona } from '../workflowProfile.js';
 import type { ToolProgressGuardState } from './toolProgressGuard.js';
 import type { WorkflowCompactionPolicy } from './workflowCompaction.js';
 
@@ -55,6 +57,8 @@ export type AgentToolLoopIterationGenerator = AsyncGenerator<AgentLoopStep, Agen
 
 export interface AgentToolLoopScriptContext {
   hooks: WorkflowHooks;
+  /** Workflow-only operations supplied by this host, distinct from model-facing tools. */
+  tools: ScriptContext<unknown>['tools'];
   /** Tool outcomes only, including nested calls; no arguments or result bodies. */
   toolActivity: () => readonly { name: string; succeeded: number; failed: number }[];
   /** Check the root turn's receipt before asking a hook to produce another input. */
@@ -67,6 +71,8 @@ export interface AgentToolLoopScriptContext {
   context: AgentToolLoopContext;
   /** Active profile selected by the registry/runtime. */
   profile?: LoopProfile;
+  /** Portable contributions, without host tool grants, for a workflow with an explicit script reference. */
+  readonly persona?: Persona;
   /** Create mutable loop state for one turn. Scripts can store it in checkpoints if they implement resume. */
   createState: () => AgentToolLoopState;
   /** Persist the user turn and run pre-agent hooks. Returns a blocking step when a hook stops the turn. */

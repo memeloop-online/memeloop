@@ -1,1 +1,1 @@
-export default { guide: ['index', 'embed', 'wiki', 'wiki-contributions', 'plugin-scenarios', 'wiki-git'] };
+export default { guide: ['index', 'workflows', 'embed', 'wiki', 'wiki-contributions', 'plugin-scenarios', 'wiki-git'] };

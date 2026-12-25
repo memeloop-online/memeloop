@@ -23,8 +23,8 @@ function readStringArray(value: unknown): string[] {
     : [];
 }
 
-function readEnumOptions(schema: WidgetProps['schema']): EnumOption[] {
-  const rawOptions: unknown = Reflect.get(schema, 'enumOptions');
+function readEnumOptions(schema: WidgetProps['schema'], choices: unknown): EnumOption[] {
+  const rawOptions: unknown = choices ?? Reflect.get(schema, 'enumOptions');
   if (Array.isArray(rawOptions)) {
     return rawOptions.flatMap(option => {
       if (option === null || typeof option !== 'object') return [];
@@ -80,7 +80,7 @@ function TagsWidget(props: WidgetProps): React.JSX.Element {
     return [...new Set([...predefinedTags, ...valueArray])].filter(Boolean);
   }, [predefinedTags, valueArray]);
 
-  const labels = resolvePromptEditorLabels(readPromptEditorLabels(props.formContext));
+  const labels = resolvePromptEditorLabels(readPromptEditorLabels(props.registry.formContext));
 
   return (
     <Autocomplete
@@ -131,13 +131,14 @@ function SelectWidget(props: WidgetProps): React.JSX.Element {
   const value = typeof props.value === 'string' || typeof props.value === 'number' || typeof props.value === 'boolean'
     ? props.value
     : undefined;
-  const labels = resolvePromptEditorLabels(readPromptEditorLabels(props.formContext));
-  const options = readEnumOptions(schema);
+  const labels = resolvePromptEditorLabels(readPromptEditorLabels(props.registry.formContext));
+  const options = readEnumOptions(schema, props.options.enumOptions);
 
   return (
     <TextField
       id={id}
       select
+      slotProps={{ select: { native: true } }}
       fullWidth
       required={required}
       disabled={disabled || readonly}

@@ -5,6 +5,7 @@ import type { AgentDefinition } from '../../agent/types.js';
 import type { ChatMessage } from '../../conversation/index.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import { generateImageConfigSchema, generateImageImpl, updateAvatarConfigSchema, updateAvatarImpl } from '../../tools/builtins/imageTools.js';
+import { submitArtifactImpl, submitArtifactSchema } from '../../tools/builtins/submitArtifact.js';
 import type { AgentFrameworkContext, ToolInvocationContext } from '../../types.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 
@@ -13,7 +14,7 @@ const generated = { ...uploaded, contentHash: 'sha256:' + 'b'.repeat(64), filena
 const devicePath = '/device-a/attachments/generated.blob';
 
 describe('image tools in nested tool scripts', () => {
-  it.each(['return image', 'return text', 'fail'])('projects only the returned nested script result: %s', async outcome => {
+  it.each(['return image', 'return text', 'publish', 'fail'])('projects only the returned nested script result: %s', async outcome => {
     const messages: ChatMessage[] = [{
       messageId: 'upload',
       turnId: 'upload',
@@ -30,6 +31,8 @@ describe('image tools in nested tool scripts', () => {
     const storage = createTestStorage({ messages });
     storage.readAttachmentData = vi.fn(async () => new Uint8Array(100));
     const hasAttachment = (hash: string) => messages.some(message => message.parts.some(part => part.type === 'attachment' && part.attachment.contentHash === hash));
+    storage.conversationReferencesAttachment = async (id, hash) => id === 'script-conversation' && hasAttachment(hash);
+    storage.getAttachment = async hash => hash === generated.contentHash ? generated : null;
     const updateAvatar = vi.fn(async (input: { conversationId: string; contentHash: string }) => {
       expect(input.conversationId).toBe('script-conversation');
       expect(hasAttachment(input.contentHash)).toBe(true);
@@ -44,7 +47,11 @@ describe('image tools in nested tool scripts', () => {
     });
     const inner = 'export default async function({tools}) { await tools.call("updateAvatar", {contentHash: "' + uploaded.contentHash +
       '"}); const image = await tools.call("generateImage", {prompt: "make blue", referenceImages: ["' + uploaded.contentHash +
-      '"]}); await tools.call("updateAvatar", {contentHash: image.attachments[0].contentHash}); return ' + (outcome === 'return text' ? '"Avatar updated"' : 'image') + '; }';
+      '"]}); await tools.call("updateAvatar", {contentHash: image.attachments[0].contentHash}); ' +
+      (outcome === 'publish'
+        ? 'await tools.call("submitArtifact", {contentHash: image.attachments[0].contentHash, caption:"Blue cat"}); return "Shared";'
+        : 'return ' + (outcome === 'return text' ? '"Avatar updated"' : 'image') + ';') +
+      ' }';
     const source = 'export default async function({tools}) { return await tools.call("runToolScript", {source: ' + JSON.stringify(inner) + '}); }';
     const definition: AgentDefinition = {
       id: 'test:agent',
@@ -52,7 +59,7 @@ describe('image tools in nested tool scripts', () => {
       description: '',
       systemPrompt: '',
       version: '1',
-      tools: ['runToolScript', 'generateImage', 'updateAvatar'],
+      tools: ['runToolScript', 'generateImage', 'updateAvatar', 'submitArtifact'],
     };
     const requests: PortableLlmRequest[] = [];
     const context: AgentFrameworkContext = {
@@ -67,13 +74,14 @@ describe('image tools in nested tool scripts', () => {
       },
       tools: {
         registerTool: vi.fn(),
-        listTools: () => ['generateImage', 'updateAvatar'],
-        canCallFromScript: id => ['generateImage', 'updateAvatar'].includes(id),
-        getToolParameterSchema: id => id === 'generateImage' ? generateImageConfigSchema : id === 'updateAvatar' ? updateAvatarConfigSchema : undefined,
+        listTools: () => ['generateImage', 'updateAvatar', 'submitArtifact'],
+        canCallFromScript: id => ['generateImage', 'updateAvatar', 'submitArtifact'].includes(id),
+        getToolParameterSchema: id =>
+          id === 'generateImage' ? generateImageConfigSchema : id === 'updateAvatar' ? updateAvatarConfigSchema : id === 'submitArtifact' ? submitArtifactSchema : undefined,
         getTool: id =>
-          id === 'generateImage' || id === 'updateAvatar'
+          id === 'generateImage' || id === 'updateAvatar' || id === 'submitArtifact'
             ? (args: Record<string, unknown>, invocation: ToolInvocationContext) =>
-              (id === 'generateImage' ? generateImageImpl : updateAvatarImpl)(args, {
+              (id === 'generateImage' ? generateImageImpl : id === 'submitArtifact' ? submitArtifactImpl : updateAvatarImpl)(args, {
                 ...context,
                 activeToolConversationId: invocation.conversationId,
                 operationSignal: invocation.signal,
@@ -99,6 +107,13 @@ describe('image tools in nested tool scripts', () => {
     context.resolveAgentDefinition = async () => definition;
     for await (const _step of createAgentToolLoopRunner(context)({ conversationId: 'script-conversation', runId: 'script-run', message: 'Run the script' })) { /* drain */ }
     expect(generateImage).toHaveBeenCalledOnce();
+    const deliveries = messages.filter(message => message.role === 'assistant' && message.parts.some(part => part.type === 'attachment'));
+    expect(deliveries).toHaveLength(outcome === 'publish' ? 1 : 0);
+    if (outcome === 'publish') {
+      expect(deliveries[0]).toMatchObject({ content: 'Blue cat', attachments: [generated] });
+      expect(requests[1].messages.map(message => message.role)).toEqual(['user', 'user', 'assistant', 'tool']);
+      expect(JSON.stringify(requests[1].messages)).not.toContain(generated.contentHash);
+    }
     expect(updateAvatar.mock.calls.map(([input]) => input.contentHash)).toEqual([uploaded.contentHash, generated.contentHash]);
     const parent = messages.find(message => message.parts.some(part => part.type === 'tool-result' && part.toolCallId === 'script-parent'));
     const modelOutput = JSON.stringify(requests[1].messages.filter(message => message.role === 'tool'));

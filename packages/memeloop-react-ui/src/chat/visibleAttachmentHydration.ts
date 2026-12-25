@@ -66,8 +66,21 @@ export interface MemeLoopVisibleAttachmentHydrationRequest {
 export interface MemeLoopVisibleAttachmentHydrationResult {
   identity: MemeLoopMessageHydrationIdentity;
   revision: string;
+  /** Bounded raster previews only. Never download a file to populate `files`. */
   attachments: readonly MemeLoopVisibleAttachment[];
+  /** Metadata only, including images too large to preview. Shares maxCount with previews. */
+  files?: readonly AttachmentReference[];
 }
+
+export interface MemeLoopAttachmentOpenRequest {
+  identity: MemeLoopMessageHydrationIdentity;
+  revision: string;
+  reference: AttachmentReference;
+  signal: AbortSignal;
+}
+
+/** User gesture only. The host must recheck ownership and stream to a safe viewer or file. */
+export type MemeLoopAttachmentOpener = (request: MemeLoopAttachmentOpenRequest) => Promise<void>;
 
 /** Optional host port. It is suitable for Web bytes and Native URI descriptors. */
 export type MemeLoopVisibleAttachmentLoader = (
@@ -120,6 +133,13 @@ export function messageNeedsVisibleAttachmentHydration(message: ConversationMess
   return getDisplayTruncation(message)?.omittedFields.includes('attachments') === true;
 }
 
+/** A captionless delivery needs a visible row even before its references arrive. */
+export function isAttachmentOnlyDelivery(message: ConversationMessageListProjection): boolean {
+  if (message.role !== 'assistant' || message.content.trim() || message.presentations?.length) return false;
+  const truncation = getDisplayTruncation(message);
+  return !truncation?.contentTruncated && truncation?.omittedFields.includes('attachments') === true;
+}
+
 /** Exact list projections never materialise attachment references. */
 export function imageAttachmentReferences(_message: ConversationMessageListProjection): readonly AttachmentReference[] {
   return Object.freeze([]);
@@ -148,20 +168,17 @@ export function validateVisibleAttachmentHydrationResult(
   if (request.revision !== value.revision) {
     throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-revision-mismatch');
   }
-  if (!Array.isArray(value.attachments)) {
+  if (!Array.isArray(value.attachments) || (value.files !== undefined && !Array.isArray(value.files))) {
     throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-invalid-result');
   }
   const resultAttachments: readonly MemeLoopVisibleAttachment[] = value.attachments;
-  if (resultAttachments.length > request.maxCount) {
+  if (resultAttachments.length + (value.files?.length ?? 0) > request.maxCount) {
     throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-count-exceeded');
   }
 
   const requested = new Map(request.references.map(reference => [reference.contentHash, reference] as const));
   const seen = new Set<string>();
-  const attachments: MemeLoopVisibleAttachment[] = [];
-  let totalBytes = 0;
-  for (const item of resultAttachments) {
-    const reference = cloneImageReference(item.reference);
+  const checkReference = (reference: AttachmentReference) => {
     if (seen.has(reference.contentHash)) {
       throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-reference-mismatch');
     }
@@ -172,6 +189,14 @@ export function validateVisibleAttachmentHydrationResult(
         throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-reference-mismatch');
       }
     }
+    return reference;
+  };
+  const fileReferences: readonly AttachmentReference[] | undefined = value.files;
+  const files = fileReferences?.map(file => checkReference(cloneReference(file)));
+  const attachments: MemeLoopVisibleAttachment[] = [];
+  let totalBytes = 0;
+  for (const item of resultAttachments) {
+    const reference = checkReference(cloneImageReference(item.reference));
     totalBytes += reference.size;
     if (!Number.isSafeInteger(totalBytes) || totalBytes > request.maxBytes) {
       throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-byte-limit-exceeded');
@@ -182,6 +207,7 @@ export function validateVisibleAttachmentHydrationResult(
     identity: Object.freeze({ ...request.identity }),
     revision: request.revision,
     attachments: Object.freeze(attachments),
+    ...(files && { files: Object.freeze(files) }),
   });
 }
 
@@ -205,13 +231,13 @@ function cloneSource(source: MemeLoopVisibleAttachmentSource, reference: Attachm
   throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-invalid-result');
 }
 
-function cloneImageReference(value: AttachmentReference): AttachmentReference {
+function cloneReference(value: AttachmentReference): AttachmentReference {
   if (
     !value || typeof value !== 'object' ||
-    !SHA256_PATTERN.test(value.contentHash) ||
-    !validText(value.filename, MAX_FILENAME_BYTES) ||
-    !isSafeRasterImageMimeType(value.mimeType) ||
-    !Number.isSafeInteger(value.size) || value.size < 1
+    typeof value.contentHash !== 'string' || !SHA256_PATTERN.test(value.contentHash) ||
+    !validText(value.filename, MAX_FILENAME_BYTES) || value.filename === '.' || value.filename === '..' || /[/\\]/u.test(value.filename) ||
+    !validText(value.mimeType, 256) || !/^[!#$%&'*+.^_`|~\dA-Za-z-]+\/[!#$%&'*+.^_`|~\dA-Za-z-]+$/u.test(value.mimeType) ||
+    !Number.isSafeInteger(value.size) || value.size < 0
   ) throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-invalid-result');
   return Object.freeze({
     contentHash: value.contentHash,
@@ -219,6 +245,14 @@ function cloneImageReference(value: AttachmentReference): AttachmentReference {
     mimeType: value.mimeType,
     size: value.size,
   });
+}
+
+function cloneImageReference(value: AttachmentReference): AttachmentReference {
+  const reference = cloneReference(value);
+  if (!isSafeRasterImageMimeType(reference.mimeType) || reference.size === 0) {
+    throw new MemeLoopVisibleAttachmentHydrationError('attachment-hydration-invalid-result');
+  }
+  return reference;
 }
 
 function isImageReference(reference: AttachmentReference): boolean {

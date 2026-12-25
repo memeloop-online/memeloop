@@ -37,7 +37,7 @@ import {
 import { createDeviceModelStreamHandler, listExecutionModelAccounts, resolvePeerModelRoute } from 'memeloop/device-network';
 import { parseBoundedIntegerOption } from './cliOptionParsing.js';
 import { getDefaultConfigPath, loadConfig } from './config.js';
-import { createDaemonAgentRpcHandler, createDaemonPromptInspection } from './deviceNetwork/daemonAgentRpc.js';
+import { createDaemonAgentRpcHandler, createDaemonArtifactStream, createDaemonPromptInspection } from './deviceNetwork/daemonAgentRpc.js';
 import { runDeviceControl } from './deviceNetwork/daemonControl.js';
 import { withDaemonControl } from './deviceNetwork/daemonControlServer.js';
 import { startDaemonPairing } from './deviceNetwork/daemonPairing.js';
@@ -776,6 +776,7 @@ program
         trustStore,
         authorizer,
         syncStorage: nodeRuntime.storage,
+        artifactStream: createDaemonArtifactStream(rpcStorage, authorizer),
         rpcMethods: pairedConversationTools ? CONVERSATION_TOOLS_RPC_REGISTRATIONS : undefined,
         conversationToolChildRpc: pairedConversationTools?.childRpc,
         rpcHandler: createDaemonAgentRpcHandler(nodeRuntime.context, authorizer, {

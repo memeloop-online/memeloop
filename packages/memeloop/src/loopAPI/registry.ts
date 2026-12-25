@@ -18,6 +18,7 @@ import type {
   LoopProfilePluginEntry,
   LoopScriptCapabilities,
 } from './types.js';
+import { normalizeWorkflowProfile, workflowHostId } from './workflowProfile.js';
 
 export type LoopPluginSelection = string | LoopProfilePluginEntry;
 
@@ -57,6 +58,7 @@ const PROFILE_KEYS = new Set([
   'tools',
   'agentTools',
   'agentFrameworkConfig',
+  'contributions',
   'prompts',
   'plugins',
   'modelConfig',
@@ -201,7 +203,7 @@ function normalizeLoopProfile(value: LoopProfile): LoopProfile {
       }
     }
   }
-  return normalized as LoopProfile;
+  return Object.freeze(normalizeWorkflowProfile(normalized as LoopProfile));
 }
 
 function normalizePluginConfig(config?: Record<string, unknown>): {
@@ -380,7 +382,7 @@ export class LoopRegistryImpl implements LoopRegistry {
 
   installPluginsForProfile(profile: LoopProfile, target: { [key: string]: unknown }): () => void {
     const storedProfile = normalizeLoopProfile(profile);
-    const loopId = storedProfile.loopId ?? 'agent-tool-loop';
+    const loopId = workflowHostId(storedProfile);
     const selectedEntries = normalizePluginSelections(storedProfile.plugins ?? []);
     const installed: Array<() => void> = [];
     try {
@@ -407,7 +409,7 @@ export class LoopRegistryImpl implements LoopRegistry {
       ? this.profiles.get(profile)
       : normalizeLoopProfile(profile);
     if (!storedProfile) return null;
-    const loopId = storedProfile.loopId ?? 'agent-tool-loop';
+    const loopId = workflowHostId(storedProfile);
     const definition = this.loops.get(loopId);
     if (!definition) return null;
     const installProfilePlugins = this.installPluginsForProfile.bind(this);

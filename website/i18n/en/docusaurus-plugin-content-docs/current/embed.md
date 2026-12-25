@@ -41,7 +41,7 @@ const runtime = createMemeLoopRuntime({
 
 The assistant has no model override, so it uses `defaultModelConfig`. `providerId` selects the registered provider. `modelId` is your app’s name for the model, `wireModelId` is the name the upstream service accepts, and `apiMode` selects the protocol. Changing a display name alone won’t switch models.
 
-This pinned example demonstrates native calls: the model sees `lookupStock` directly. With script discovery active in the current [default workflow](./index.md), the model sees only `runToolScript`. If the host allows scripts to call the inventory tool, use `await tools.call('lookupStock', { sku: 'A1' })` inside the script.
+This pinned example demonstrates native calls: the model sees `lookupStock` directly. With script discovery active in the current [default workflow](./workflows.md), the model sees only `runToolScript`. If the host allows scripts to call the inventory tool, use `await tools.call('lookupStock', { sku: 'A1' })` inside the script.
 
 In the native example, three things agree on `lookupStock`: `definition.tools` lists it, `tools.getToolParameterSchema` describes its input, and `tools.getTool` returns the function your host runs. Follow one round trip:
 

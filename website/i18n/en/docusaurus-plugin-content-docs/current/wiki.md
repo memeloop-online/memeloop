@@ -104,12 +104,12 @@ tool: board_list
 
 `toolResult` is the JSON string of the presentation `payload`, not the full execution record. It is empty if there is no payload. `toolCallId` can be empty if pairing is ambiguous. Display untrusted values with `<$text text=<<toolResult>>/>`, `<$text text=<<messageText>>/>` or `jsonget` and `$text`. Never splice them into executable WikiText.
 
-## Workflow: choose a conversation loop
+## Choose a workflow for the conversation
 
 `Workflow.mjs.meta` supplies the tiddler fields and `Workflow.mjs` supplies the body. This is not a TW `module-type` module. You can also store the entire example as one tiddler:
 
 ```text
-title: $:/plugins/example/picnic/Loop.mjs
+title: $:/plugins/example/picnic/Workflow.mjs
 tags: $:/tags/AI/Workflow
 type: application/javascript
 caption: Picnic workflow
@@ -140,17 +140,17 @@ export default async function* run(ctx) {
 }
 ```
 
-`loop-id` selects the `ctx` API. This MJS module controls the loop: `yield*` forwards steps to the host and the script uses the iteration result to decide when to stop. This example omits `toolDisclosure`, so it uses native tools. Add `toolDisclosure: 'script'` to `capabilities` for on-demand discovery like the [default workflow](./index.md). The example uses the host's model calls and tool approvals. It does not reproduce the built-in goal, compaction policy or every send mode. Choosing the loop does not run `board_set_status`.
+`loop-id` selects the `ctx` API. This MJS module controls the loop: `yield*` forwards steps to the host and the script uses the iteration result to decide when to stop. This example omits `toolDisclosure`, so it uses native tools. Add `toolDisclosure: 'script'` to `capabilities` for on-demand discovery like the [default workflow](./workflows.md). The example uses the host's model calls and tool approvals. It does not reproduce the built-in goal, compaction policy or every send mode. Choosing the workflow does not run `board_set_status`.
 
-**Switch back to the built-in default workflow to try the end-of-turn reminder.** The loop above returns on `stop`. It neither declares nor calls `agent.beforeTurnEnd@1`. Adding a Wiki tiddler cannot insert a hook into an arbitrary loop. The default workflow checks once after a final reply if the turn has not been cancelled. The handler receives only tool names and success/failure counts for this turn. See [the declaration, module and verification steps](./wiki-contributions.md).
+**Switch back to the built-in default workflow to try the end-of-turn reminder.** The script above returns on `stop`. It neither declares nor calls `agent.beforeTurnEnd@1`. Adding a Wiki tiddler cannot insert a hook into an arbitrary workflow. The default workflow checks once after a final reply if the turn has not been cancelled. The handler receives only tool names and success/failure counts for this turn. See [the declaration, module and verification steps](./wiki-contributions.md).
 
-- **Entry.** `entry` names a source tiddler and defaults to the declaration itself. An `application/json` declaration is a manifest and needs a separate non-JSON entry. The tiddler named by `metadata` only needs a JSON object in its body, such as `{"entry":"Program"}`, even if its type is `text/plain`. Declaration fields override the manifest, which overrides metadata. The picker tracks the metadata and the effective entry. After a redirect, edits to the new source refresh the picker. Labels use `caption`, `name` or the title. `loop-id` (or `loopId`) defaults to `agent-tool-loop`; the other supported value, `agent-agent-loop`, has a different interface.
-- **Discovery.** The host pages through saved declarations in title order and rechecks a selected workflow by title directly. Entry and metadata references are Wiki titles of up to 512 characters, excluding square brackets and control characters. Source is limited to 512 KiB. The picker deduplicates by loop type and normalized script and appears when there are multiple choices.
-- **Consent.** Discovery reads fields only. Choosing a Wiki loop retains the assistant's prompt, tools and history, binding the conversation to the workspace, origin and source snapshot. `permissions` describes intent; it grants nothing. A pinned run keeps its snapshot. If code, override origin or the declaration changes, review the new choice or restore the base workflow before the next run. Changing workspace or assistant while idle clears the binding. The Wiki picker cannot switch a remote executor's workflow.
+- **Entry.** `entry` names a source tiddler and defaults to the declaration itself. An `application/json` declaration is a manifest and needs a separate non-JSON entry. The tiddler named by `metadata` only needs a JSON object in its body, such as `{"entry":"Program"}`, even if its type is `text/plain`. Declaration fields override the manifest, which overrides metadata. The picker tracks the metadata and the effective entry. After a redirect, edits to the new source refresh the picker. Labels use `caption`, `name` or the title. `loop-id` is a compatibility field for Wiki declarations. This example uses `agent-tool-loop`.
+- **Discovery.** The host pages through saved declarations in title order and rechecks a selected workflow by title directly. Entry and metadata references are Wiki titles of up to 512 characters, excluding square brackets and control characters. Source is limited to 512 KiB. The picker deduplicates by workflow interface and normalized script and appears when there are multiple choices.
+- **Consent.** Discovery reads fields only. Choosing a Wiki workflow retains the assistant's prompt, tools and history, binding the conversation to the workspace, origin and source snapshot. `permissions` describes intent; it grants nothing. A pinned run keeps its snapshot. If code, override origin or the declaration changes, review the new choice or restore the base workflow before the next run. Changing workspace or assistant while idle clears the binding. The Wiki picker cannot switch a remote executor's workflow.
 
 ## Prompt: introduce the plugin, then load details
 
-**The assistant template and plugin guides are separate inputs.** Edit the assistant's `agentFrameworkConfig.prompts` only. Preview and execution share a template compiler. A supplied template, even `[]`, takes precedence over `systemPrompt`. Only legacy definitions without `prompts` import that text as a system node. Clearing the template does not erase history or disable tools and their reference material.
+**Persona prompt trees and plugin guides are separate inputs.** Edit the main tree in `contributions.prompts` and named trees in `contributions.promptTrees`. The [workflow](./workflows.md) selects the trees. Preview and execution share a compiler. An empty main tree (`[]`) takes precedence over `systemPrompt`; only legacy definitions without a template import that text. Clearing the main tree does not erase history, disable tools or remove other selected trees.
 
 After applying conversation overrides, the CLI adds a `cli:project-memory` node to templates with active system text. It reads `memeloop.md` in the launch directory by default. Set `projectMemory: ''` to opt out. Hosts supplying `getAgentDefinition` must provide memory explicitly. The node is not saved back to the definition, but it does go to the model. Keep secrets out of it.
 
@@ -197,7 +197,7 @@ result: $:/plugins/linonetwo/board/StatusResult
 
 `tools/Highlight.tid` declares `kind: action`, `location: client` and accepts only `map`, `signs` or `water` as `id`. `HighlightAction.tid` sets `$:/temp/linonetwo/board/highlight` from `<<arg-id>>`. `HighlightResult.tid` reads it back. Desktop sends the request through `wikiOperationInBrowser` only after consent, revision checks and argument validation. Before writing, the view checks its workspace, the declaration and the origin and content of both templates. A missing or out-of-sync view fails the call. There is no fallback to the active tab or server. Changing the execution location changes the revision and requires fresh approval.
 
-`board_summary` also uses `client`. Its `kind: mjs` runs in a dedicated Worker on the Wiki host. It can compute from `{cards}` alone, or accept `{}` to read the cards when `board_list` is in its child catalog. This is a fixed script supplied by the plugin author. In contrast, [the model calls `runToolScript`](./index.md) to orchestrate the current turn's tools on the executor.
+`board_summary` also uses `client`. Its `kind: mjs` runs in a dedicated Worker on the Wiki host. It can compute from `{cards}` alone, or accept `{}` to read the cards when `board_list` is in its child catalog. This is a fixed script supplied by the plugin author. In contrast, [the model calls `runToolScript`](./workflows.md) to orchestrate the current turn's tools on the executor.
 
 The host snapshots the conversation tool catalog. Desktop checks the binding before and after consent, scoped to conversation, workspace, requesting peer and revision. Before running, it rechecks the declaration, origin and referenced templates or module, then validates the arguments. Stale descriptors cannot execute. Pass action data as variables, not generated code. Stop can terminate an MJS Worker; server JS must cooperate with `signal`. Cancellation cannot undo a write. Only install trusted plugins: a separate thread is not a permission sandbox.
 

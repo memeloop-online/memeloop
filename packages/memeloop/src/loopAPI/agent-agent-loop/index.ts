@@ -23,3 +23,4 @@ export {
   getAgentAgentLoopId,
 } from './loop.js';
 export { type AgentAgentLoopScriptReference, loadAgentAgentLoopScript, type LoadAgentAgentLoopScriptOptions } from './scriptLoader.js';
+export { type AgentWorkflowToolOptions, bindWorkflowTools, createAgentWorkflowTools } from './workflowTools.js';

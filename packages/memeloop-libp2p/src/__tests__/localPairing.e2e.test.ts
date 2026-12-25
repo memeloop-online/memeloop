@@ -12,12 +12,15 @@ import { createServer, type Socket } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  AGENT_DEVICE_RPC_METHODS,
+  assertAgentDeviceRpcRequest,
   assertCanonicalConversationEvent,
   buildConversationFullContentMessagePage,
   buildConversationMessagePage,
   buildConversationMessageWindowAround,
   buildConversationTimelinePage,
   conversationEventToMessage,
+  createAgentDeviceRpcClient,
   createAgentRuntimeDeviceRpcHandler,
   createChatMessage,
   createDeviceOrchestrationStreamHandler,
@@ -26,9 +29,11 @@ import {
   createLocalMessageDraft,
   createMemeLoopRuntime,
   encodeJsonFrame,
+  ensureLocalAttachment,
   LocalTrustDeviceAuthorizer,
   messageToConversationEvent,
   modelSettingsOffer,
+  readConversationAttachmentChunk,
   REMOTE_ORCHESTRATION_PROTOCOL,
   SettingsInbox,
   settingsOfferMethod,
@@ -1702,9 +1707,22 @@ describe('local pairing e2e', () => {
   }, 90_000);
 });
 
-it('forwards main chat text through a desktop after the source phone disconnects', async () => {
+it('forwards main chat text and attachment references through a desktop and reads bytes only on demand', async () => {
   const middle = createMemorySyncStorage();
-  const desktop = await startMockPeerServer('desktop', 'Middle', { syncStorage: middle });
+  const readRange = vi.spyOn(middle, 'readAttachmentRange');
+  const desktop = await startMockPeerServer('desktop', 'Middle', {
+    syncStorage: middle,
+    rpcHandler: async ({ method, parameters, signal }) => {
+      if (method !== AGENT_DEVICE_RPC_METHODS.getAttachmentChunk) throw new Error('rpc_method_not_found');
+      assertAgentDeviceRpcRequest(method, parameters);
+      return readConversationAttachmentChunk(middle, parameters, { signal });
+    },
+  });
+  const attachment = { contentHash: `sha256:${'b'.repeat(64)}`, filename: 'question.txt', mimeType: 'text/plain', size: 2 ** 31 - 1 };
+  const answer = {
+    contentHash: 'sha256:b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9',
+    filename: 'answer.txt', mimeType: 'text/plain', size: 11,
+  };
   const phone = async (name: string, syncScope?: 'main' | 'full') => {
     const identity = await createDeviceIdentity('mobile', name);
     const store = createMemorySyncStorage();
@@ -1740,7 +1758,7 @@ it('forwards main chat text through a desktop after the source phone disconnects
         eventId: 'main-meta',
         patch: { title: 'Travel', definitionId: 'test', isUserInitiated: true, executionPeerId: source.originNodeId, instanceDelta: { key: 'private' } },
       });
-      const attachment = { contentHash: `sha256:${'a'.repeat(64)}`, filename: 'private.txt', mimeType: 'text/plain', size: 10 };
+      const privateFile = { contentHash: `sha256:${'a'.repeat(64)}`, filename: 'private.txt', mimeType: 'text/plain', size: 10 };
       await source.store.appendLocalEvent({
         ...base,
         kind: 'message',
@@ -1758,7 +1776,11 @@ it('forwards main chat text through a desktop after the source phone disconnects
         ...base,
         kind: 'message',
         eventId: 'work',
-        message: { messageId: 'work', turnId: 'ask', role: 'tool', content: 'private result', parts: [{ type: 'tool-result', toolName: 'read', result: 'private result' }] },
+        message: {
+          messageId: 'work', turnId: 'ask', role: 'tool', content: 'private result',
+          parts: [{ type: 'tool-result', toolName: 'read', result: 'private result' }, { type: 'attachment', attachment: privateFile }],
+          attachments: [privateFile],
+        },
       });
       await source.store.appendLocalEvent({
         ...base,
@@ -1770,7 +1792,12 @@ it('forwards main chat text through a desktop after the source phone disconnects
           role: 'assistant',
           content: 'private fallback',
           metadata: { trace: 'private' },
-          parts: [{ type: 'tool-call', toolCallId: 'call', toolName: 'read', arguments: { key: 'private' } }, { type: 'text', text: 'answer' }],
+          parts: [
+            { type: 'tool-call', toolCallId: 'call', toolName: 'read', arguments: { key: 'private' } },
+            { type: 'text', text: 'answer' },
+            { type: 'attachment', attachment: answer },
+          ],
+          attachments: [answer],
         },
       });
       await expect(source.sync()).resolves.toMatchObject({ complete: true });
@@ -1791,12 +1818,31 @@ it('forwards main chat text through a desktop after the source phone disconnects
       for (const store of [middle, destination.store]) {
         expect([...store.conversations.keys()]).toEqual(['main']);
         expect(store.messages.get('main')?.map(message => message.content)).toEqual(['question', 'answer']);
+        expect(store.messages.get('main')?.map(message => message.attachments)).toEqual([[attachment], [answer]]);
+        expect(store.events.get('answer')).toMatchObject({
+          originNodeId: source.originNodeId,
+          message: { parts: [{ type: 'text', text: 'answer' }, { type: 'attachment', attachment: answer }] },
+        });
         expect(JSON.stringify([...store.events.values()])).not.toContain('private');
         expect(store.events.get('main-meta')).toMatchObject({ patch: { executionPeerId: source.originNodeId } });
         expect(store.events.get('work')).toMatchObject({ kind: 'omitted', originSequence: 3 });
         expect(store.attachmentData.size).toBe(0);
       }
       await expect(destination.sync()).resolves.toMatchObject({ complete: true, progress: { events: 0 } });
+      expect(readRange).not.toHaveBeenCalled();
+      // The paired relay can serve a cached copy even with the original author offline.
+      await middle.saveAttachment(answer, new TextEncoder().encode('hello world'));
+      const client = createAgentDeviceRpcClient({
+        peerId: desktop.identity.peerId,
+        sendRpc: (id, method, params, options) => destination.node.sendRpc(id, method, params, options),
+      });
+      await expect(client.getAttachmentChunk({ conversationId: 'child', contentHash: answer.contentHash })).rejects.toThrow('rpc_resource_not_found');
+      expect(readRange).not.toHaveBeenCalled();
+      const request = { client, storage: destination.store, conversationId: 'main', reference: answer };
+      await ensureLocalAttachment(request);
+      await ensureLocalAttachment(request);
+      expect(readRange).toHaveBeenCalledTimes(1);
+      expect(new TextDecoder().decode(destination.store.attachmentData.get(answer.contentHash))).toBe('hello world');
       for (const state of ['trash', 'active', 'trash', 'purged'] as const) {
         const at = destination.store.events.size + 1;
         const eventId = `lifecycle:${at}`;
@@ -1810,6 +1856,9 @@ it('forwards main chat text through a desktop after the source phone disconnects
         await expect(destination.sync()).resolves.toMatchObject({ complete: true });
         expect(middle.events.get(eventId)).toMatchObject({ patch: { lifecycle: { state, at } } });
       }
+      await destination.node.removeTrustedDevice(desktop.identity.peerId);
+      await expect(client.getAttachmentChunk({ conversationId: 'main', contentHash: answer.contentHash })).rejects.toThrow('device_not_trusted');
+      expect(readRange).toHaveBeenCalledTimes(1);
     } finally {
       await destination.node.stop();
     }

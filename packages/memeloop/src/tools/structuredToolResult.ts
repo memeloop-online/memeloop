@@ -1,3 +1,4 @@
+import { CONVERSATION_EVENT_LIMITS } from '../conversation/events.js';
 import type { AttachmentReference, DetailReference } from '../conversation/index.js';
 import { CanonicalJsonError, canonicalJsonString } from '../encoding/canonicalJson.js';
 
@@ -186,7 +187,7 @@ function validateAttachments(value: unknown): AttachmentReference[] {
       !isPlainRecord(reference) || !hasOnlyKeys(reference, ['contentHash', 'filename', 'mimeType', 'size']) ||
       typeof reference.contentHash !== 'string' || !/^sha256:[0-9a-f]{64}$/u.test(reference.contentHash) ||
       !boundedText(reference.filename, 1024, false) || !boundedText(reference.mimeType, 256, false) ||
-      typeof reference.size !== 'number' || !Number.isSafeInteger(reference.size) || reference.size <= 0 || reference.size > 64 * 1024 * 1024
+      typeof reference.size !== 'number' || !Number.isSafeInteger(reference.size) || reference.size <= 0 || reference.size > CONVERSATION_EVENT_LIMITS.attachmentBytes
     ) throw new ToolResultCanonicalizationError('invalid_structured_result');
     return { contentHash: reference.contentHash, filename: reference.filename, mimeType: reference.mimeType, size: reference.size };
   });

@@ -14,6 +14,7 @@ export {
 export type { ConversationEvent, ConversationEventCursor, ConversationLoopCheckpointEvent } from './conversation/events.js';
 export * from './device-network/agentDeviceRpc.js';
 export * from './device-network/agentDeviceRpcClient.js';
+export * from './device-network/artifactStream.js';
 export * from './device-network/attachmentUpload.js';
 export * from './device-network/cloudDeviceFetchClient.js';
 export * from './device-network/conversationToolsRpc.js';

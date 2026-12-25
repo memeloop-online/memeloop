@@ -652,6 +652,9 @@ function newestCompleteTurnSuffix(
 }
 
 export function isModelMessage(message: ChatMessage) {
+  // The tool receipt already informs the model. A published file is user-facing,
+  // not another input between an assistant tool call and its matching result.
+  if (message.role === 'assistant' && message.messageId.startsWith('artifact:') && message.parts.some(part => part.type === 'attachment')) return false;
   return !message.parts.some(part => (part.type === 'tool-call' || part.type === 'tool-result') && part.parentCallId !== undefined);
 }
 

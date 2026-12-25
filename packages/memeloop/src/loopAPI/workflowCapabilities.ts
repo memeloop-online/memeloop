@@ -1,4 +1,4 @@
-import type { LoopScriptCapabilities, WorkflowComposerAction, WorkflowSendMode, WorkflowSetting, WorkflowSettings } from './types.js';
+import type { LoopProfile, LoopScriptCapabilities, WorkflowComposerAction, WorkflowSendMode, WorkflowSetting, WorkflowSettings } from './types.js';
 
 /** Portable validation shared by static workflows, admitted scripts and wire declarations. */
 function record(value: unknown, keys?: readonly string[]): value is Record<string, unknown> {
@@ -62,24 +62,36 @@ function setting(value: unknown): value is WorkflowSetting {
 }
 
 /** Drop stale or mistyped host preferences when a profile switches workflows. */
-export function resolveWorkflowSettings(capabilities: LoopScriptCapabilities, values?: WorkflowSettings): WorkflowSettings {
+export function resolveWorkflowSettings(capabilities: LoopScriptCapabilities, values?: WorkflowSettings, overrides?: WorkflowSettings): WorkflowSettings {
   const result: Record<string, string | boolean | number> = {};
   for (const [key, declaration] of Object.entries(capabilities.settings ?? {})) {
-    const value = values?.[key];
-    const valid = declaration.type === 'number'
-      ? typeof value === 'number' && Number.isFinite(value) && (declaration.format !== 'percent' || (value > 0 && value <= 1))
-      : declaration.type === 'boolean'
-      ? typeof value === 'boolean'
-      : text(value) && (!declaration.options || declaration.options.some(option => option.id === value));
-    const selected = valid ? value : declaration.default;
+    const selected = [overrides?.[key], values?.[key]].find(value =>
+      declaration.type === 'number'
+        ? typeof value === 'number' && Number.isFinite(value) && (declaration.format !== 'percent' || (value > 0 && value <= 1))
+        : declaration.type === 'boolean'
+        ? typeof value === 'boolean'
+        : text(value) && (!declaration.options || declaration.options.some(option => option.id === value))
+    ) ?? declaration.default;
     if (selected !== undefined) result[key] = selected;
   }
   const modes = capabilities.sendModes;
   if (modes?.length) {
-    result.defaultSendMode = modes.find(mode => mode.id === values?.defaultSendMode)?.id ??
+    result.defaultSendMode = modes.find(mode => mode.id === overrides?.defaultSendMode)?.id ??
+      modes.find(mode => mode.id === values?.defaultSendMode)?.id ??
       modes.find(mode => mode.id === result.defaultSendMode)?.id ?? modes[0].id;
   }
   return Object.freeze(result);
+}
+
+/** A resumed turn uses its admitted settings, not a newly edited Persona or device preferences. */
+export async function workflowRunSettings(
+  capabilities: LoopScriptCapabilities,
+  profile?: LoopProfile,
+  getPreferences?: (profile: LoopProfile) => WorkflowSettings | Promise<WorkflowSettings>,
+  admitted?: WorkflowSettings,
+): Promise<WorkflowSettings> {
+  if (admitted || !profile) return resolveWorkflowSettings(capabilities, admitted);
+  return resolveWorkflowSettings(capabilities, await getPreferences?.(profile), (profile.contributions ?? profile.agentFrameworkConfig)?.settings);
 }
 
 function goalPolicy(value: unknown): boolean {
@@ -110,7 +122,7 @@ export function isLoopScriptCapabilities(value: unknown): value is LoopScriptCap
       (!('toolDisclosure' in value) || value.toolDisclosure === 'native' || value.toolDisclosure === 'script') &&
       (!('promptTemplate' in value) ||
         (list(value.promptTemplate, text) && value.promptTemplate.includes('profile') &&
-          value.promptTemplate.every(part => part === 'profile' || part === 'toolGuides') &&
+          value.promptTemplate.every(part => part === 'profile' || part === 'toolGuides' || /^persona:[a-zA-Z][\w.-]{0,127}$/u.test(part)) &&
           new Set(value.promptTemplate).size === value.promptTemplate.length)) &&
       (!('inbox' in value) || typeof value.inbox === 'boolean') &&
       (!('goal' in value) || typeof value.goal === 'boolean') &&

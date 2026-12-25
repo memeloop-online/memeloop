@@ -2,7 +2,7 @@ import {
   type ConversationToolsRpcHost,
   createAgentDeviceRpcClient,
   createConversationToolsRpcHandler,
-  getBuiltinLoopProfile,
+  getBuiltinPersonas,
   LocalTrustDeviceAuthorizer,
   type PortableLlmRequest,
   type PortableLlmStreamPart,
@@ -10,7 +10,7 @@ import {
   type TrustedDeviceRecord,
 } from 'memeloop';
 import { mainConversationSyncStorage } from 'memeloop/device-network/portable';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -26,7 +26,11 @@ const definitionId = 'memeloop:general-assistant';
 
 // No transport, accounts or network listeners. Exercise the daemon's actual RPC
 // authorizer, default MJS, script worker, managed execution and terminal manager.
-async function setup(tools?: ToolPermissionConfig, configureTools?: NodeRuntimeOptions['configureTools']) {
+async function setup(
+  tools?: ToolPermissionConfig,
+  configureTools?: NodeRuntimeOptions['configureTools'],
+  policy?: Pick<NodeRuntimeOptions, 'agentToolLoop' | 'toolExecution'>,
+) {
   const dataDir = mkdtempSync(join(tmpdir(), 'cli-script-'));
   const terminalManager = new TerminalSessionManager();
   const start = vi.spyOn(terminalManager, 'start');
@@ -83,6 +87,7 @@ async function setup(tools?: ToolPermissionConfig, configureTools?: NodeRuntimeO
     providerRegistry,
     llmProvider: provider,
     configureTools,
+    ...policy,
     config: { tools, defaultModelConfig: { providerId: provider.name, modelId: 'demo' } },
     pairedConversationTools: {
       getTrustedDevice,
@@ -139,6 +144,96 @@ async function setup(tools?: ToolPermissionConfig, configureTools?: NodeRuntimeO
 }
 
 describe('CLI script execution', () => {
+  it('publishes an artifact from the default script using source MIME and only authorizes the active chat', async () => {
+    const { dataDir, run, storage, chat } = await setup();
+    const bytes = Buffer.from('<p>local-artifact-bytes</p>');
+    writeFileSync(join(dataDir, 'report.HTML'), bytes);
+    const results = await run(`export default async ({ tools }) => {
+      const name = 'submitArtifact';
+      await tools.describe(name);
+      await tools.call(name, { path: 'report.HTML', filename: 'download.txt', caption: 'Report' });
+      return 'published';
+    }`);
+    expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({ isError: false, result: 'published' });
+    const page = await storage.getFullContentMessagePage(conversationId, { limit: 32, maxBytes: 128 * 1024 });
+    if (page.reset) throw new Error('Unexpected reset');
+    const messages = page.items.filter(m => m.role === 'assistant' && m.parts.some(p => p.type === 'attachment'));
+    expect(messages).toHaveLength(1);
+    const part = messages[0].parts.find(p => p.type === 'attachment')!;
+    expect(messages[0].content).toBe('Report');
+    expect(part.attachment).toMatchObject({ filename: 'download.txt', mimeType: 'text/html', size: bytes.length });
+    const { contentHash } = part.attachment;
+    expect(await storage.conversationReferencesAttachment(conversationId, contentHash)).toBe(true);
+    expect(await storage.conversationReferencesAttachment('other', contentHash)).toBe(false);
+    expect(await storage.readAttachmentData(contentHash)).toEqual(new Uint8Array(bytes));
+    expect(JSON.stringify(results)).not.toContain('local-artifact-bytes');
+  });
+
+  it.each(['host', 'conversation', 'agent', 'approval', 'managed', 'revoked', 'submit-disabled'])('rejects script artifact import before reading: %s', async scope => {
+    const { dataDir, run, storage, owner, chat } = await setup(
+      scope === 'host' ? { blocklist: ['file.read'] } : scope === 'submit-disabled' ? { blocklist: ['submitArtifact'] } : undefined,
+      undefined,
+      scope === 'agent' ? { agentToolLoop: { toolPermissions: { perAgent: { [definitionId]: { rules: [{ pattern: 'file.*', action: 'deny' }] } } } } }
+        : scope === 'approval' ? { agentToolLoop: { toolPermissions: { rules: [{ pattern: 'file.read', action: 'ask' }] } } }
+        : scope === 'managed' ? { toolExecution: { admission: { defaultAction: 'allow', rules: [{ toolPattern: 'file.read', effects: ['read'], action: 'deny' }] } } }
+        : undefined,
+    );
+    writeFileSync(join(dataDir, 'report.md'), 'private');
+    const read = vi.spyOn(storage, 'importAttachmentFromPath');
+    if (scope === 'conversation') {
+      await storage.appendLocalEvent({
+        kind: 'metadataPatch', conversationId, eventId: 'metadata:disable-read', originNodeId: 'cli',
+        timestamp: Date.now(), patch: { disabledTools: ['file.read'] },
+      });
+    }
+    if (scope === 'revoked') {
+      const original = chat.getMockImplementation()!;
+      chat.mockImplementationOnce(request => {
+        owner.revokedAt = Date.now();
+        return original(request);
+      });
+    }
+    const results = await run(`export default async ({ tools }) => {
+      const [attempt] = await Promise.allSettled([tools.call('submitArtifact', { path: 'report.md' })]);
+      return attempt.status;
+    }`);
+    expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({ isError: false, result: 'rejected' });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('rejects escaped and missing artifact paths without disclosing host paths', async () => {
+    const { dataDir, run } = await setup();
+    const results = await run(`export default async ({ tools }) => {
+      const attempts = await Promise.allSettled(['../escaped.txt', 'missing.txt'].map(path => tools.call('submitArtifact', { path })));
+      return attempts.map(attempt => attempt.status);
+    }`);
+    expect(results.find(row => row.toolCallId === 'script')).toMatchObject({ payload: ['rejected', 'rejected'] });
+    expect(results.map(row => row.result).join()).not.toContain(dataDir);
+  });
+
+  it('propagates cancellation of a managed script to an ongoing artifact import', async () => {
+    const { storage, runtime, send, dataDir } = await setup();
+    writeFileSync(join(dataDir, 'report.md'), 'private');
+    const original = storage.importAttachmentFromPath.bind(storage);
+    let release!: () => void;
+    const pause = new Promise<void>(resolve => { release = resolve; });
+    const read = vi.spyOn(storage, 'importAttachmentFromPath').mockImplementationOnce(async (path, options) => {
+      await pause;
+      return original(path, options);
+    });
+    const { runId } = await send('owner', `export default ({tools}) => tools.call('submitArtifact', {path: 'report.md'})`);
+    try {
+      const signal = await vi.waitUntil(() => read.mock.calls[0]?.[1].signal, { timeout: 10_000 });
+      expect(signal.aborted).toBe(false);
+      expect(await runtime.cancelRun(runId)).toBe(true);
+      await vi.waitFor(() => expect(signal.aborted).toBe(true));
+    } finally {
+      release();
+    }
+    await expect(read.mock.results[0].value).rejects.toThrow();
+  });
+
   it('applies synced tool-only patches to an existing paired conversation without clearing host denials', async () => {
     const { storage, run, command, search, start } = await setup({ blocklist: ['terminal.execute'] });
     const owner = new SQLiteAgentStorage({ filename: ':memory:' });
@@ -335,7 +430,7 @@ describe('CLI script execution', () => {
   });
 
   it('can call a known terminal name with no tools, plugins or agentTools on the general identity', async () => {
-    const identity = getBuiltinLoopProfile(definitionId)!;
+    const identity = getBuiltinPersonas().find(persona => persona.id === definitionId)!;
     for (const key of ['tools', 'plugins', 'agentTools']) expect(identity).not.toHaveProperty(key);
     const { command, run, start, chat, definitions } = await setup();
     expect(definitions.find(definition => definition.id === definitionId)?.tools).toEqual([]);

@@ -7,37 +7,43 @@
 
 import type { LoopRegistry } from '../loopAPI/registry.js';
 import type { LoopProfile } from '../loopAPI/types.js';
+import { normalizeWorkflowProfile, type Persona, workflowHostId } from '../loopAPI/workflowProfile.js';
 import { flattenPrompts } from '../promptUtilities/promptConcat.js';
 import { builtinProfileSources } from './builtinProfileSources.js';
 
-function loadProfile(name: string): LoopProfile {
+const builtinNames = ['general-assistant', 'code-assistant', 'frontend-ui-ux', 'git-master', 'playwright'];
+
+function loadPersona(name: string): Persona {
   const source = builtinProfileSources[name];
   if (!source) {
     throw new Error(`Builtin profile not found: ${name}`);
   }
-  const profile = JSON.parse(source) as LoopProfile;
-  // Older hosts require a plain string. The template remains the only source.
-  profile.systemPrompt = flattenPrompts(profile.agentFrameworkConfig?.prompts ?? [])
+  return JSON.parse(source) as Persona;
+}
+
+/** Fresh editable presets in public display order, without storage or host projections. */
+export function getBuiltinPersonas(): Persona[] {
+  return builtinNames.map(loadPersona);
+}
+
+/** Older hosts also need the loop selector and a plain system string. */
+function toLoopProfile(persona: Persona): LoopProfile {
+  const profile = normalizeWorkflowProfile(persona);
+  const systemPrompt = flattenPrompts(profile.agentFrameworkConfig?.prompts ?? [])
     .filter(message => message.role === 'system')
     .map(message => message.content)
     .join('\n\n');
-  return profile;
+  return { ...profile, loopId: workflowHostId(persona), systemPrompt };
 }
 
-/** Get all built-in Loop Profiles. */
 export function getBuiltinLoopProfiles(): LoopProfile[] {
-  return [
-    loadProfile('general-assistant'),
-    loadProfile('code-assistant'),
-    loadProfile('frontend-ui-ux'),
-    loadProfile('git-master'),
-    loadProfile('playwright'),
-  ];
+  return getBuiltinPersonas().map(toLoopProfile);
 }
 
 /** Get a built-in Loop Profile by id. */
 export function getBuiltinLoopProfile(id: string): LoopProfile | undefined {
-  return getBuiltinLoopProfiles().find((p) => p.id === id);
+  const name = builtinNames.find(candidate => `memeloop:${candidate}` === id);
+  return name === undefined ? undefined : toLoopProfile(loadPersona(name));
 }
 
 /** Register bundled profiles with the supplied loop registry. */

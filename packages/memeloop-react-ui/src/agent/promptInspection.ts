@@ -155,10 +155,13 @@ export function promptEntryLabel(entry: PromptPreviewAuditEntrySummary, labels: 
 
 export interface PromptInspectionNode {
   key: string;
+  promptId?: string;
   caption?: string;
   source?: PromptPreviewAuditEntrySource;
   entry?: PromptPreviewAuditEntrySummary;
   fieldPaths?: string[];
+  /** Flat view has no ancestors to display a message's provenance. */
+  sources?: { caption: string; fieldPaths?: string[] }[];
   gap?: { first: number; last: number };
   children: PromptInspectionNode[];
 }
@@ -179,10 +182,10 @@ export function buildPromptInspectionTree(entries: readonly PromptPreviewAuditEn
     }
     let children = root.children;
     for (const [depth, part] of (entry.promptPath ?? []).entries()) {
-      const key = `${depth}:${part.id}`;
       let branch = children.at(-1);
-      if (!branch || branch.key !== key || branch.entry) {
-        branch = { key, caption: part.caption ?? part.id, fieldPaths: part.fieldPaths, children: [] };
+      // A main tree and a named slot can legitimately reuse the same node ID.
+      if (!branch || branch.promptId !== part.id || JSON.stringify(branch.fieldPaths) !== JSON.stringify(part.fieldPaths)) {
+        branch = { key: `prompt-${entry.entryIndex}-${depth}`, promptId: part.id, caption: part.caption ?? part.id, fieldPaths: part.fieldPaths, children: [] };
         children.push(branch);
       }
       children = branch.children;
@@ -212,6 +215,16 @@ export function buildPromptInspectionTree(entries: readonly PromptPreviewAuditEn
 
 export function buildPromptInspectionFlat(entries: readonly PromptPreviewAuditEntrySummary[]): PromptInspectionNode[] {
   return buildPromptInspectionTree(entries).flatMap(function flatten(node): PromptInspectionNode[] {
-    return node.entry || node.gap ? [node] : node.children.flatMap(flatten);
+    if (node.gap) return [node];
+    if (!node.entry) return node.children.flatMap(flatten);
+    const { promptPath, inlineSources } = node.entry;
+    const sources: PromptInspectionNode['sources'] = [];
+    if (promptPath?.length) {
+      sources.push({ caption: promptPath.map(part => part.caption || part.id).join(' › '), fieldPaths: promptPath.at(-1)?.fieldPaths });
+    }
+    for (const part of inlineSources ?? []) {
+      if (part.fieldPaths?.length) sources.push({ caption: part.caption || part.id, fieldPaths: part.fieldPaths });
+    }
+    return sources.length ? [{ ...node, sources }] : [node];
   });
 }

@@ -11,7 +11,7 @@ import { Box, CircularProgress, Paper, Typography } from '@mui/material';
 import type { IChangeEvent } from '@rjsf/core';
 import type { ObjectFieldTemplateProps, RJSFSchema, RJSFValidationError, TemplatesType, UiSchema } from '@rjsf/utils';
 import validator from '@rjsf/validator-ajv8';
-import type { AgentFrameworkConfig } from 'memeloop';
+import type { AgentFrameworkConfig, PromptNode } from 'memeloop';
 import React, { useCallback, useMemo, useState } from 'react';
 import { ArrayItemProvider, buildUiSchema, Form, type PromptEditorLabels, promptEditorTemplates, promptEditorWidgets, resolvePromptEditorLabels } from '../../web/index.js';
 
@@ -56,6 +56,37 @@ interface PromptConfigFormContext extends Record<string, unknown> {
   promptEditorLabels: PromptEditorLabels;
 }
 
+function nestedUi(value: unknown, fallback: UiSchema): UiSchema {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as UiSchema : fallback;
+}
+
+/** Hosts can supply a shallow child schema. Reuse its fields and widgets for
+ * each populated level, plus an empty child list for the next insertion. */
+function promptFields(schema: RJSFSchema, ui: UiSchema, nodes: PromptNode[]): { schema: RJSFSchema; ui: UiSchema } {
+  const item = schema.items;
+  if (!item || typeof item !== 'object' || Array.isArray(item) || !item.properties || typeof ui.items === 'function') return { schema, ui };
+  const properties = { ...item.properties };
+  const itemUi: UiSchema = { ...ui.items, id: { 'ui:readonly': true, ...ui.items?.id }, enabled: { 'ui:widget': 'hidden' } };
+  if (properties.enabled && typeof properties.enabled === 'object') {
+    properties.enabled = { ...properties.enabled };
+    delete properties.enabled.default;
+  }
+  if (nodes.length) {
+    const children = properties.children;
+    const child = promptFields(
+      children && typeof children === 'object' ? children : { type: 'array', items: item },
+      nestedUi(itemUi.children, ui),
+      nodes.flatMap(node => node.children ?? []),
+    );
+    properties.children = child.schema;
+    itemUi.children = child.ui;
+  }
+  return {
+    schema: { ...schema, items: { ...item, properties } },
+    ui: { ...ui, 'ui:options': { ...ui['ui:options'], orderable: false, removable: false, copyable: false }, items: itemUi },
+  };
+}
+
 // ─── Inline error display ──────────────────────────────────────────
 
 function DefaultErrorDisplay({ errors, message, format }: { errors: RJSFValidationError[]; message: string; format?: (error: RJSFValidationError) => string }) {
@@ -92,18 +123,22 @@ export const PromptConfigForm: React.FC<PromptConfigFormProps> = ({
 }) => {
   const [validationErrors, setValidationErrors] = useState<RJSFValidationError[]>([]);
 
-  const resolvedUiSchema = useMemo(() => {
-    if (!schema) return undefined;
+  const [resolvedSchema, resolvedUiSchema] = useMemo(() => {
+    if (!schema) return [] as const;
     const base = buildUiSchema(schema, uiSchemaOverride);
-    if (!base || typeof base !== 'object') return base;
-    return {
+    const prompts = schema.properties?.prompts;
+    const fields = prompts && typeof prompts === 'object' && formData?.prompts && onChange
+      ? promptFields(prompts, nestedUi(base.prompts, {}), formData.prompts)
+      : undefined;
+    return [fields ? { ...schema, properties: { ...schema.properties, prompts: fields.schema } } : schema, {
       ...base,
+      ...(fields && { prompts: fields.ui }),
       'ui:options': {
         ...((base as Record<string, unknown>)['ui:options'] as Record<string, unknown>),
         label: true,
       },
-    } as UiSchema;
-  }, [schema, uiSchemaOverride]);
+    } as UiSchema] as const;
+  }, [schema, uiSchemaOverride, formData?.prompts, onChange]);
 
   const templates = useMemo(() => {
     const sharedTemplates: Partial<TemplatesType> = promptEditorTemplates;
@@ -151,7 +186,7 @@ export const PromptConfigForm: React.FC<PromptConfigFormProps> = ({
     );
   }
 
-  if (!schema || Object.keys(schema).length === 0) {
+  if (!resolvedSchema || Object.keys(resolvedSchema).length === 0) {
     return (
       <Box sx={{ width: '100%' }}>
         <Paper
@@ -180,7 +215,7 @@ export const PromptConfigForm: React.FC<PromptConfigFormProps> = ({
     <ArrayItemProvider isInArrayItem={false} arrayItemCollapsible={false} itemData={undefined} itemIndex={0} arrayFieldPath={''} arrayFieldPathSegments={undefined}>
       <Box data-testid='prompt-config-form'>
         <Form
-          schema={schema}
+          schema={resolvedSchema}
           uiSchema={resolvedUiSchema}
           formData={formData}
           formContext={formContext}

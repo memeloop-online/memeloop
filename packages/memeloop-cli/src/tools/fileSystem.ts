@@ -13,6 +13,7 @@ import { buildMemeloopFileUri } from 'memeloop';
 
 import { MEMELOOP_STRUCTURED_TOOL_KEY } from 'memeloop';
 import { searchFiles, searchLimits } from './fileSearch.js';
+import { resolveFileToolPath as resolvePath } from './fileToolPath.js';
 import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedToolRegistry.js';
 
 const FILE_READ_ID = 'file.read';
@@ -148,16 +149,6 @@ export function registerFileTools(
   return () => {
     disposeOwnedToolRegistrations(cleanups);
   };
-}
-
-function resolvePath(p: string, root: string): string {
-  const rootResolved = path.resolve(root);
-  const resolved = path.resolve(rootResolved, p);
-  const relative = path.relative(rootResolved, resolved);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error('Path escapes base directory');
-  }
-  return resolved;
 }
 
 function fileReadSummary(relativePath: string, byteLength: number, fileUri: string): string {

@@ -35,7 +35,7 @@ export const capabilities = {
   promptTemplate: ['profile', 'toolGuides'],
   inbox: true,
   goal: true,
-  defaultTools: ['conversation_send', 'conversation_readMessages', 'generateImage', 'updateAvatar'],
+  defaultTools: ['conversation_send', 'conversation_readMessages', 'generateImage', 'updateAvatar', 'submitArtifact'],
   goalPolicy: {
     systemPrompt: [
       'Work toward the active goal using conversation history and available tools.',

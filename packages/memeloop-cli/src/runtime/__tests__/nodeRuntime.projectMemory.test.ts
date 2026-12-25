@@ -55,7 +55,7 @@ it('projects local memory once after conversation overrides for both preview and
   const builtin = node.agentDefinitions.find(definition => definition.id === 'memeloop:general-assistant')!;
   const memory = { role: 'system', content: '--- Project Memory ---\nLocal project note' };
   const cases = [
-    { id: builtin.id, expected: builtin.agentFrameworkConfig!.prompts[0].text },
+    { id: builtin.id, expected: builtin.systemPrompt },
     { id: 'legacy', override: { plugins: [] }, expected: 'Legacy instructions' },
     { id: 'custom', override: { prompts: [{ id: 'edited', role: 'system', text: 'Edited instructions' }] }, expected: 'Edited instructions' },
     { id: 'legacy', override: { prompts: [] }, expected: undefined },

@@ -2,9 +2,21 @@ import { describe, expect, it } from 'vitest';
 
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import { resolveAgentLoopCapabilities } from '../../loopAPI/profileRunner.js';
-import { getBuiltinLoopProfile, getBuiltinLoopProfiles } from '../loadBuiltins.js';
+import { normalizeWorkflowProfile, workflowHostId } from '../../loopAPI/workflowProfile.js';
+import { flattenPrompts } from '../../promptUtilities/promptConcat.js';
+import { getBuiltinLoopProfile, getBuiltinLoopProfiles, getBuiltinPersonas } from '../loadBuiltins.js';
 
 describe('built-in loop profile tool configuration', () => {
+  it('uses a single authoring vocabulary and infers the host for bundled workflows', () => {
+    const persona = getBuiltinPersonas()[0];
+    expect(persona.contributions.prompts?.length).toBeGreaterThan(0);
+    expect(workflowHostId(persona)).toBe('agent-tool-loop');
+    expect(workflowHostId({ scriptReference: { kind: 'builtin', id: 'builtin:agent-agent-loop/quality-gate' } })).toBe('agent-agent-loop');
+    const { agentFrameworkConfig } = normalizeWorkflowProfile(persona);
+    expect(() => normalizeWorkflowProfile({ ...persona, agentFrameworkConfig })).toThrow(/only Persona contributions/);
+    expect(normalizeWorkflowProfile({ ...persona, contributions: {} }).agentFrameworkConfig).toStrictEqual({ prompts: [], plugins: [] });
+  });
+
   it.each(getBuiltinLoopProfiles())('$id delegates tool disclosure to the default MJS', async profile => {
     expect(profile.loopId).toBe('agent-tool-loop');
     expect(profile.scriptReference).toEqual({ kind: 'builtin', id: 'builtin:agent-tool-loop/default' });
@@ -34,11 +46,9 @@ describe('built-in loop profile tool configuration', () => {
     expect(defaultProfile?.systemPrompt).toContain('[[links]]');
     expect(defaultProfile?.systemPrompt).toContain("conversation workspace's board tool");
     expect(defaultProfile?.systemPrompt).not.toContain('wiki-search');
-    expect(
-      defaultProfile?.agentFrameworkConfig?.prompts?.find(
-        (prompt) => prompt.id === 'builtin-system',
-      )?.text,
-    ).toBe(defaultProfile?.systemPrompt);
+    expect(flattenPrompts(defaultProfile!.agentFrameworkConfig!.prompts)).toStrictEqual([
+      { role: 'system', content: defaultProfile?.systemPrompt },
+    ]);
   });
 
   it.each([

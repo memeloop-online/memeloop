@@ -21,7 +21,18 @@ export interface PromptPluginConfig {
   [key: string]: unknown;
 }
 
-export interface AgentFrameworkConfig {
+/** Saved values belonging to a Persona. Workflows need not use a prompt. */
+export interface PersonaContributions {
+  prompts?: PromptNode[];
+  /** Values are resolved against the selected MJS's settings declaration. */
+  settings?: Readonly<Record<string, string | boolean | number>>;
+  /** Additional prompt trees included only where the workflow requests them. */
+  promptTrees?: Readonly<Record<string, PromptNode[]>>;
+}
+
+/** Storage projection for existing conversation stores and prompt plugins.
+ * Tool policy and per-chat inputs are not part of a portable Persona. */
+export interface AgentFrameworkConfig extends PersonaContributions {
   /** User exclusions, applied to discovery and dispatch, never to stored history. */
   disabledTools?: string[];
   prompts: PromptNode[];
@@ -31,5 +42,6 @@ export interface AgentFrameworkConfig {
 }
 
 export interface AgentPromptDescription {
+  contributions?: PersonaContributions;
   agentFrameworkConfig?: AgentFrameworkConfig;
 }

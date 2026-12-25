@@ -1,3 +1,4 @@
 {
-  "item.label.开发指南": { "message": "Developer guide" }
+  "item.label.使用指南": { "message": "Guide" },
+  "item.label.工作流": { "message": "Workflows" }
 }

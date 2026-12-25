@@ -54,6 +54,8 @@ export {
   validateVisibleAttachmentHydrationResult,
 } from './visibleAttachmentHydration.js';
 export type {
+  MemeLoopAttachmentOpener,
+  MemeLoopAttachmentOpenRequest,
   MemeLoopMessageHydrationIdentity,
   MemeLoopVisibleAttachment,
   MemeLoopVisibleAttachmentHydrationRequest,

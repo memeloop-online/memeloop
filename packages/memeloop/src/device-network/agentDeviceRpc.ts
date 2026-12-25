@@ -4,6 +4,7 @@ import { isConversationMentionText } from '../agent-management/conversationMenti
 import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig } from '../agent/types.js';
 import {
   assertCanonicalChatMessageProjection,
+  CONVERSATION_EVENT_LIMITS,
   conversationEventToMessage,
   type ConversationMessageEvent,
   type ConversationTombstoneEvent,
@@ -114,7 +115,7 @@ export const AGENT_DEVICE_RPC_LIMITS = Object.freeze(
     messagePageBytes: MAX_CONVERSATION_MESSAGE_WINDOW_BYTES,
     detailChunkBytes: 3 * 1024 * 1024,
     messageDetailBytes: 64 * 1024 * 1024,
-    attachmentChunkBytes: 3 * 1024 * 1024,
+    attachmentChunkBytes: 512 * 1024,
     runLogPage: 50,
     runLogContentCharacters: 32 * 1024,
     runLogPageBytes: 256 * 1024,
@@ -1083,7 +1084,7 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
       assertOnlyKeys(record, ['conversationId', 'contentHash', 'offset'], 'request');
       assertIdentifier(record.conversationId, 'request.conversationId');
       assertIdentifier(record.contentHash, 'request.contentHash');
-      optionalBoundedInteger(record.offset, 'request.offset', 0, Number.MAX_SAFE_INTEGER);
+      optionalBoundedInteger(record.offset, 'request.offset', 0, CONVERSATION_EVENT_LIMITS.attachmentBytes);
       return;
     case AGENT_DEVICE_RPC_METHODS.pullAgentRunLog:
       assertOnlyKeys(record, ['conversationId', 'runId', 'cursor', 'limit', 'maxBytes'], 'request');
@@ -2206,11 +2207,13 @@ function assertAttachmentChunk(record: Record<string, unknown>, field: string): 
   if (record.found === false) return;
   if (record.found !== true || record.encoding !== 'base64') fail(`${field}.encoding`);
   assertAttachmentReference(record.reference, `${field}.reference`);
+  assertBoundedInteger(record.totalBytes, `${field}.totalBytes`, 0, CONVERSATION_EVENT_LIMITS.attachmentBytes);
+  if ((record.reference as AttachmentReference).size !== record.totalBytes) fail(`${field}.reference.size`);
   assertChunk(record, AGENT_DEVICE_RPC_LIMITS.attachmentChunkBytes, field);
 }
 
 function assertChunk(record: Record<string, unknown>, maximumBytes: number, field: string): void {
-  if (typeof record.data !== 'string' || !isCanonicalBase64(record.data)) fail(`${field}.data`);
+  if (typeof record.data !== 'string' || record.data.length > Math.ceil(maximumBytes / 3) * 4 || !isCanonicalBase64(record.data)) fail(`${field}.data`);
   const byteLength = decodedBase64ByteLength(record.data);
   if (byteLength > maximumBytes) fail(`${field}.data`);
   assertBoundedInteger(record.offset, `${field}.offset`, 0, Number.MAX_SAFE_INTEGER);
@@ -2360,14 +2363,17 @@ function assertArray(value: unknown, field: string): asserts value is unknown[] 
   if (!Array.isArray(value)) fail(field);
 }
 
+/** Opaque IDs are shared by RPC requests and binary artifact sessions. */
+export function isValidAgentRpcIdentifier(value: unknown): value is string {
+  return typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= AGENT_DEVICE_RPC_LIMITS.identifierCharacters &&
+    value === value.trim() &&
+    !hasAsciiControlText(value);
+}
+
 function assertIdentifier(value: unknown, field: string): asserts value is string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > AGENT_DEVICE_RPC_LIMITS.identifierCharacters ||
-    value !== value.trim() ||
-    hasAsciiControlText(value)
-  ) fail(field);
+  if (!isValidAgentRpcIdentifier(value)) fail(field);
 }
 
 function optionalIdentifier(value: unknown, field: string): void {
