@@ -271,6 +271,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   createBuiltinToolPlugin({
     id: PLUGIN_MCP_CLIENT,
     scriptCallable: true,
+    available: context => typeof context.mcpCallRemote === 'function',
     toolId: getMcpClientToolId(),
     schema: mcpClientConfigSchema,
     metadata: {
@@ -282,6 +283,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   createBuiltinToolPlugin({
     id: PLUGIN_MCP_FORWARD,
     scriptCallable: true,
+    available: context => typeof context.getPeers === 'function' && typeof context.sendRpcToNode === 'function',
     toolId: getMcpForwardToolId(),
     schema: mcpForwardConfigSchema,
     metadata: {

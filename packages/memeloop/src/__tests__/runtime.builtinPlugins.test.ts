@@ -5,9 +5,11 @@ import { ProviderRegistry } from '../llm/providerRegistry.js';
 import type { PortableLlmRequest } from '../llm/request.js';
 import { LoopRegistryImpl } from '../loopAPI/registry.js';
 import type { AgentDefinition, LoopPlugin } from '../loopAPI/types.js';
+import { getBuiltinPersona } from '../personas/loadBuiltins.js';
 import { MemoryAgentRunStateStore } from '../runState.js';
 import { createAgentLoopRunner, createMemeLoopRuntime, type MemeLoopRuntime } from '../runtime.js';
-import type { ILLMProvider, IToolRegistry, WorkflowContext } from '../types.js';
+import type { BuiltinToolContext } from '../tools/builtins/types.js';
+import type { ILLMProvider, IToolRegistry } from '../types.js';
 import { createTestStorage, type TestStorage } from './testStorage.js';
 
 const GENERAL_SCRIPT_TOOLS = ['mcpClient', 'mcpForward', 'spawnAgent', 'ask-question'];
@@ -28,7 +30,7 @@ function runtimeContext(options: {
   provider: ILLMProvider;
   tools?: IToolRegistry;
   loopRegistry?: LoopRegistryImpl;
-}): { context: WorkflowContext; storage: TestStorage } {
+}): { context: BuiltinToolContext; storage: TestStorage } {
   const storage = createTestStorage();
   const providers = new ProviderRegistry();
   providers.register(
@@ -67,6 +69,30 @@ async function waitForRun(runtime: MemeLoopRuntime, runId: string): Promise<void
 }
 
 describe('MemeLoopRuntime builtin plugin ownership', () => {
+  it.each([
+    { peers: false, rpc: false, proxy: false },
+    { peers: true, rpc: false, proxy: true },
+    { peers: false, rpc: true, proxy: false },
+    { peers: true, rpc: true, proxy: false },
+  ])('only discovers MCP operations supported by the host: %j', async ({ peers, rpc, proxy }) => {
+    const { context } = runtimeContext({ provider: { name: 'test', chat: async () => 'unused' } });
+    context.resolveAgentDefinition = async id => getBuiltinPersona(id) ?? null;
+    if (peers) context.getPeers = async () => [];
+    if (rpc) context.sendRpcToNode = async () => ({});
+    if (proxy) context.mcpCallRemote = async () => ({});
+    const runtime = createMemeLoopRuntime(context, { runStateStore: new MemoryAgentRunStateStore() });
+    try {
+      const conversationId = 'mcp-discovery';
+      await runtime.createAgent({ definitionId: 'memeloop:general-assistant', conversationId });
+      const { prepared } = await runtime.preparePromptPreview({ conversationId, signal: new AbortController().signal });
+      const names = prepared.executionTools.map(tool => tool.name);
+      expect(names.includes('mcpClient')).toBe(proxy);
+      expect(names.includes('mcpForward')).toBe(peers && rpc);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('gives a standalone profile runner a bounded builtin activation scope', async () => {
     let round = 0;
     const requests: PortableLlmRequest[] = [];
@@ -90,6 +116,8 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
     };
     const hostTools = emptyHostTools();
     const { context, storage } = runtimeContext({ provider, tools: hostTools });
+    context.getPeers = async () => [];
+    context.sendRpcToNode = async () => ({});
     storage.state.conversations.set('standalone-conversation', {
       conversationId: 'standalone-conversation',
       title: 'Standalone',
@@ -155,6 +183,9 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
     };
     const hostTools = emptyHostTools();
     const { context, storage } = runtimeContext({ provider, tools: hostTools });
+    context.mcpCallRemote = async () => 'ok';
+    context.getPeers = async () => [];
+    context.sendRpcToNode = async () => ({});
     context.runChildAgent = async function*({ prompt }) {
       yield { type: 'message', data: `Child: ${prompt}` };
     };
@@ -210,6 +241,8 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       },
     };
     const { context, storage } = runtimeContext({ provider });
+    context.getPeers = async () => [];
+    context.sendRpcToNode = async () => ({});
     const digestCalls: Array<{ envelope: string; signal?: AbortSignal }> = [];
     const sha256Hex = vi.fn((bytes: Uint8Array, signal?: AbortSignal) => {
       signal?.throwIfAborted();
