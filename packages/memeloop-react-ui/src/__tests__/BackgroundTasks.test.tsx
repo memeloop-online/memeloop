@@ -36,6 +36,69 @@ afterEach(() => {
 });
 
 describe('background task viewer', () => {
+  it('uses localized RPC titles in the list, search, details and child navigation', async () => {
+    const service = client();
+    const onOpenChild = vi.fn().mockResolvedValue(undefined);
+    service.listBackgroundTasks.mockResolvedValue({
+      items: [
+        { ...task, label: 'agent' },
+        { ...task, taskId: 'secret-join', kind: 'join', label: 'join', childConversationId: undefined },
+      ],
+    });
+    render(<BackgroundTasks client={service} conversationId={task.conversationId} locale='zh_CN' onOpenChild={onOpenChild} />);
+    await screen.findByText('后台任务 · 2');
+    click('后台任务 · 2');
+    await waitFor(() => {
+      expect(screen.queryByRole('status')).toBeNull();
+    });
+    expect(screen.getByText('汇总约定')).toBeVisible();
+    expect(screen.getByText('子代理')).toBeVisible();
+    const search = screen.getByLabelText('搜索当前页');
+    fireEvent.change(search, { target: { value: 'join' } });
+    expect(screen.getByText('当前页没有匹配的任务。')).toBeVisible();
+    fireEvent.change(search, { target: { value: '子代理' } });
+    expect(screen.queryByText('汇总约定')).toBeNull();
+    click(/子代理/);
+    expect(screen.getByText('子代理')).toBeVisible();
+    click('打开子会话');
+    expect(onOpenChild).toHaveBeenCalledWith(task.childConversationId, '子代理');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
+
+  it('recognizes SDK recovery follow-ups without renaming ordinary tasks with that title', () => {
+    const labels = getBackgroundTaskLabels('ja');
+    const recovery: BackgroundTaskView = {
+      ...task,
+      kind: 'join',
+      label: 'Recovery required',
+      state: 'finished',
+      delivery: 'pending',
+      childConversationId: undefined,
+    };
+    const title = (overrides: Partial<BackgroundTaskView>) => presentBackgroundTask({ ...recovery, ...overrides }, labels).title;
+    expect(title({})).toBe('要調整');
+    expect(title({ delivery: 'accepted' })).toBe('要調整');
+    expect(title({ ok: false })).toBe('Recovery required');
+    expect(title({ delivery: undefined })).toBe('Recovery required');
+    expect(title({ state: 'active', delivery: undefined })).toBe('Recovery required');
+    expect(title({ kind: 'terminal' })).toBe('Recovery required');
+    expect(title({ label: 'Recovery required later' })).toBe('Recovery required later');
+  });
+
+  it.each(
+    [
+      ['terminal', 'terminal'],
+      ['terminal', 'join'],
+      ['agent', 'join'],
+      ['join', 'Join'],
+      ['agent', 'agent review'],
+    ] as const,
+  )('keeps the custom %s title "%s"', (kind, label) => {
+    expect(presentBackgroundTask({ ...task, kind, label }, getBackgroundTaskLabels('zh_CN')).title).toBe(label);
+  });
+
   it('quietly refreshes only the open page, keeping its scroll, cursor, filter and query until tasks settle', async () => {
     vi.useFakeTimers();
     const service = client();
