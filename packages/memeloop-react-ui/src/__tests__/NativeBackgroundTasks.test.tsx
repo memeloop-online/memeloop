@@ -34,7 +34,15 @@ vi.mock('react-native-paper', () => ({
   useTheme: () => ({ colors: {} }),
   Button: nativeButton,
   IconButton: nativeButton,
-  TextInput: () => null,
+  TextInput: ({ accessibilityLabel, value, onChangeText }: { accessibilityLabel: string; value: string; onChangeText: (text: string) => void }) => (
+    <input
+      aria-label={accessibilityLabel}
+      value={value}
+      onChange={event => {
+        onChangeText(event.target.value);
+      }}
+    />
+  ),
 }));
 
 const task: BackgroundTaskView = {
@@ -52,6 +60,33 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('butto
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it('shows localized titles for redacted native tasks and passes the displayed title to the child', async () => {
+  const client = {
+    listBackgroundTasks: vi.fn().mockResolvedValue({
+      items: [
+        { ...task, kind: 'join', label: 'join' },
+        { ...task, taskId: 'private-agent', kind: 'agent', label: 'agent', childConversationId: 'private-child' },
+      ],
+    }),
+    cancelBackgroundTask: vi.fn(),
+  };
+  const onOpenChild = vi.fn().mockResolvedValue(undefined);
+  render(<NativeBackgroundTaskDialog client={client} conversationId={task.conversationId} locale='zh_TW' onOpenChild={onOpenChild} onClose={vi.fn()} />);
+  await screen.findByText('彙整約定');
+  click(/彙整約定/);
+  expect(screen.getByText('彙整約定')).toBeVisible();
+  click('返回');
+  const search = screen.getByLabelText('搜尋目前頁面');
+  fireEvent.change(search, { target: { value: 'agent' } });
+  expect(screen.getByText('此頁沒有符合的工作。')).toBeVisible();
+  fireEvent.change(search, { target: { value: '子代理' } });
+  click(/子代理/);
+  expect(screen.getByText('子代理')).toBeVisible();
+  expect(document.body).not.toHaveTextContent('private-');
+  click('開啟子對話');
+  expect(onOpenChild).toHaveBeenCalledWith('private-child', '子代理');
 });
 
 it('refreshes an active native dialog only in the foreground and stops on unmount', async () => {

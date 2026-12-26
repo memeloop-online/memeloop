@@ -61,7 +61,12 @@ function visibleText(text: string | undefined, task: BackgroundTaskView): string
 export function presentBackgroundTask(task: BackgroundTaskView, labels: BackgroundTaskLabels, locale?: string) {
   const group = taskGroup(task);
   const kind = labels.kind[task.kind];
-  const title = visibleText(task.label, task) || kind;
+  // RPC replaces private prompts with the exact kind. Command labels are never redacted this way.
+  const redacted = (task.kind === 'join' || task.kind === 'agent') && task.label === task.kind;
+  // Unlike ordinary completed joins, the SDK's recovery notice has a delivery but no outcome.
+  const recovery = task.kind === 'join' && task.label === 'Recovery required' && task.state === 'finished' &&
+    task.delivery !== undefined && task.ok === undefined;
+  const title = recovery ? labels.state.needsRepair : redacted ? kind : visibleText(task.label, task) || kind;
   const state = task.kind === 'join' && task.state === 'active' ? labels.waiting : labels.state[task.state];
   const outcome = task.state === 'finished' && task.ok !== undefined ? (task.ok ? labels.success : labels.failure) : undefined;
   const status = [state, outcome].filter(Boolean).join(' · ');
