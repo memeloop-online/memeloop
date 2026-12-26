@@ -366,7 +366,7 @@ describe('prepareModelRequest', () => {
     expect(Object.getPrototypeOf(inputSchema?.required as object)).toBe(Array.prototype);
   });
 
-  it('includes turn-scoped native tools contributed by a prompt plugin', async () => {
+  it.each(['mcp-read', 'dynamic-plugin'])('uses the registered native schema without exposing the hook group (%s)', async name => {
     const provider: ILLMProvider = {
       name: 'dynamic-provider',
       chat: vi.fn(async () => 'unused'),
@@ -396,7 +396,7 @@ describe('prepareModelRequest', () => {
           };
           if (hookContext.toolConfig.toolId === 'dynamic-plugin') {
             hookContext.registerModelTool({
-              name: 'mcp-read',
+              name,
               description: 'Read through MCP',
               inputSchema: {},
             });
@@ -409,6 +409,7 @@ describe('prepareModelRequest', () => {
         getTool: () => undefined,
         listTools: () => [],
         getToolParameterSchema: () => undefined,
+        getToolCallNames: (id: string) => id === 'dynamic-plugin' ? [name] : [],
       },
     } as unknown as WorkflowContext;
     const definition: AgentDefinition = {
@@ -416,7 +417,7 @@ describe('prepareModelRequest', () => {
       name: 'Dynamic schema',
       description: '',
       contributions: { prompts: [{ id: 'system', text: 'system' }] },
-      toolPolicy: { options: { 'dynamic-plugin': {} } },
+      toolPolicy: { allowedTools: ['dynamic-plugin'], options: { 'dynamic-plugin': {} } },
       version: '1',
     };
 
@@ -428,11 +429,18 @@ describe('prepareModelRequest', () => {
     });
 
     expect(prepared.request.tools).toEqual([{
-      name: 'mcp-read',
+      name,
       description: 'Read through MCP',
       inputSchema: {},
     }]);
     expect(prepared.request.toolChoice).toBe('auto');
+
+    if (name === 'mcp-read') {
+      const conflict = { ...definition, toolPolicy: { ...definition.toolPolicy, allowedTools: [name] } };
+      await expect(prepareAgentModelRequest(context, conflict, [], {
+        route, conversationId: 'native-conflict', stream: true,
+      })).rejects.toThrow('Dynamic model tool conflicts with configured tool');
+    }
   });
 
   it('prepares plugins once and pages the exact request with prompt ancestry and every history source', async () => {

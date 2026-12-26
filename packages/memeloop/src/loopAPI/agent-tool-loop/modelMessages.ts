@@ -301,12 +301,15 @@ export async function prepareAgentModelRequest(
   const messagesWithInput = options.inputText === undefined
     ? messages
     : [...messages, { role: 'user' as const, content: options.inputText }];
-  if (discover) {
-    const dynamicNames = new Set(projection.modelTools.map(tool => tool.name));
-    for (const toolId of configured) {
-      if (isToolDisabled(disabledTools, toolId)) continue;
-      const names = context.tools.getToolCallNames?.(toolId) ?? [];
-      if (names.length) selected.delete(toolId);
+  const dynamicNames = new Set(projection.modelTools.map(tool => tool.name));
+  for (const toolId of configured) {
+    if (isToolDisabled(disabledTools, toolId)) continue;
+    const names = context.tools.getToolCallNames?.(toolId) ?? [];
+    // A selected hook group is not itself a callable tool. Its registration
+    // owns the native schema, even if a call has exactly the group's name.
+    // Keep independent registry implementations subject to collision checks.
+    if (names.length) selected.delete(toolId);
+    if (discover) {
       for (const name of names) {
         if (!dynamicNames.has(name)) selected.add(name);
       }
@@ -391,7 +394,7 @@ function buildModelToolDefinitions(
           type: 'object',
           additionalProperties: true,
         }
-        : toolSchemaToJsonSchema(registeredSchema) as Record<string, PortableLlmJsonValue>,
+        : toolSchemaToJsonSchema(registeredSchema),
     };
   });
 }
