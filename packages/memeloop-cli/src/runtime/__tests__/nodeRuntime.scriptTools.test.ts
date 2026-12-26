@@ -29,7 +29,7 @@ const definitionId = 'memeloop:general-assistant';
 async function setup(
   tools?: ToolPermissionConfig,
   configureTools?: NodeRuntimeOptions['configureTools'],
-  policy?: Pick<NodeRuntimeOptions, 'agentToolLoop' | 'toolExecution'>,
+  policy?: Pick<NodeRuntimeOptions, 'agentToolLoop' | 'toolExecution' | 'allowBackgroundTasks'>,
 ) {
   const dataDir = mkdtempSync(join(tmpdir(), 'cli-script-'));
   const terminalManager = new TerminalSessionManager();
@@ -433,6 +433,50 @@ describe('CLI script execution', () => {
       payload: { matches: [], states: ['rejected', 'rejected'] },
     });
     expect(internal).not.toHaveBeenCalled();
+  });
+
+  it('waits for the process in one-shot hosts and refuses explicit background work without starting it', async () => {
+    const { run, dataDir, storage, start } = await setup(undefined, undefined, { allowBackgroundTasks: false });
+    const command = { command: process.execPath, args: ['-e', 'setTimeout(() => console.log("foreground-ok"), 50)'], cwd: dataDir };
+    const results = await run(`export default async ({tools}) => {
+      const command = ${JSON.stringify(command)};
+      const schema = (await tools.describe('terminal.start')).parameters;
+      const output = await tools.call('terminal.start', command);
+      const [attempt] = await Promise.allSettled([tools.call('terminal.start', {...command, background: true})]);
+      return { output, background: schema.properties.background, attempt: attempt.status };
+    }`);
+    expect(results.find(row => row.toolCallId === 'script')).toMatchObject({
+      isError: false,
+      payload: {
+        output: expect.stringContaining('exitCode: 0\n---\nforeground-ok'),
+        background: { default: false, enum: [false] },
+        attempt: 'rejected',
+      },
+    });
+    expect(start).toHaveBeenCalledOnce();
+    expect(start.mock.calls[0][0]).toMatchObject({ mode: 'await' });
+    expect((await storage.backgroundTaskStore.load(conversationId))?.tasks ?? []).toEqual([]);
+  });
+
+  it('returns the managed terminal receipt directly to MJS so receipt.taskId identifies the accepted job', async () => {
+    const { run, dataDir, storage, start } = await setup();
+    const command = { command: process.execPath, args: ['-e', 'console.log("background-ok")'], cwd: dataDir };
+    const results = await run(`export default async ({tools}) => {
+      const receipt = await tools.call('terminal.start', ${JSON.stringify(command)});
+      if (typeof receipt.taskId !== 'string') throw new Error('Expected a terminal receipt object');
+      return { taskId: receipt.taskId, kind: receipt.kind, revision: receipt.revision };
+    }`);
+    const task = (await storage.backgroundTaskStore.load(conversationId))?.tasks.find(item => item.kind === 'terminal');
+    expect(task?.taskId).toBeTruthy();
+    expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
+      isError: false,
+      payload: { taskId: task?.taskId, kind: 'terminal', revision: expect.any(Number) },
+    });
+    await vi.waitFor(async () => {
+      const completed = (await storage.backgroundTaskStore.load(conversationId))?.tasks.find(item => item.taskId === task?.taskId);
+      expect(completed).toMatchObject({ state: 'finished', exitCode: 0, result: { summary: expect.stringContaining('background-ok') } });
+    }, { timeout: 15_000 });
+    expect(start).toHaveBeenCalledOnce();
   });
 
   it('discovers and calls real CLI tools without adding them to the agent profile or native prompt', async () => {

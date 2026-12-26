@@ -313,6 +313,8 @@ export interface NodeRuntimeOptions {
   builtinToolContext?: NodeRuntimeBuiltinToolOverrides;
   /** If provided, managed terminal tools are registered. */
   terminalManager?: ITerminalSessionManager;
+  /** One-shot hosts can opt out. Enabling still requires trusted execution and SQLite storage. */
+  allowBackgroundTasks?: boolean;
   /** Base directory for file.* tools (default cwd) */
   fileBaseDir?: string;
   /**
@@ -1272,7 +1274,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       });
     }
     : undefined;
-  const backgroundTasks = storage instanceof SQLiteAgentStorage && workerTrustClass === 'trusted'
+  const backgroundTasks = options.allowBackgroundTasks !== false && storage instanceof SQLiteAgentStorage && workerTrustClass === 'trusted'
     ? new BackgroundTaskService({
       nodeId: syncNodeId,
       store: storage.backgroundTaskStore,

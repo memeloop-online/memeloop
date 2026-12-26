@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { canonicalizeToolResult } from '../../tools/structuredToolResult.js';
 import { BackgroundTaskService, MemoryBackgroundTaskStore, parseBackground } from '../backgroundTasks.js';
 import type { BackgroundDelivery, BackgroundResult, BackgroundWork } from '../backgroundTasks.js';
 
@@ -19,6 +20,36 @@ function setup() {
 }
 
 describe('execution node background work', () => {
+  it('does not recover or drain jobs belonging to another node in a shared CLI data directory', async () => {
+    const { service, store, deliver } = setup();
+    deliver.mockResolvedValue(false);
+    const receipt = await service.start({ ...input, background: { resume: 'Review' } }, async () => ok);
+    await vi.waitFor(() => {
+      expect(deliver).toHaveBeenCalledTimes(1);
+    });
+    const stranger = new BackgroundTaskService({ nodeId: 'other', store, deliver });
+    await stranger.restore();
+    await stranger.drain('c');
+    await expect(stranger.cancel('c', receipt.taskId)).rejects.toThrow('handoff');
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect((await service.get('c', receipt.taskId)).delivery).toBe('pending');
+  });
+
+  it('returns strict JSON receipts and rejects reuse of a call id for a different operation', async () => {
+    const { service } = setup();
+    const key = { ...input, toolCallId: 'call' };
+    const receipt = await service.start(key, async () => ({ ...ok, exitCode: 0, detailRef: undefined }));
+    expect(canonicalizeToolResult({ result: receipt }).payload).toEqual(receipt);
+    await expect(service.schedule({ ...key, afterTasks: [receipt.taskId], resume: 'Join' })).rejects.toThrow('request_conflict');
+    await vi.waitFor(async () => {
+      expect((await service.get('c', receipt.taskId)).state).toBe('finished');
+    });
+    const result = await service.get('c', receipt.taskId);
+    expect(canonicalizeToolResult({ result }).payload).toMatchObject({ result: { ...ok, exitCode: 0 } });
+    const page = await service.list('c');
+    expect(canonicalizeToolResult({ result: page }).payload).toEqual(page);
+  });
+
   it('does not start an accepted manifest before release; resumes interrupted activation once', async () => {
     const { service, deliver } = setup();
     const store = new MemoryBackgroundTaskStore();

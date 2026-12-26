@@ -47,23 +47,22 @@ export function workflowCancelled(input: AgentLoopInput, context: AgentWorkflowT
 }
 
 function childTool({ input, context, emit }: AgentWorkflowToolOptions) {
-  let sequence = 0;
   return {
     name: RUN_CHILD_AGENT_ID,
     description: RUN_CHILD_AGENT_DESCRIPTION,
     schema: workflowChildSchema,
-    async execute(arguments_: unknown, signal?: AbortSignal) {
+    async execute(arguments_: unknown, signal: AbortSignal | undefined, index: number) {
       const options = workflowChildSchema.parse(arguments_);
       const { runtime } = context;
       const { profileId, prompt = input.message } = options;
       const background = options.background === undefined && !context.backgroundTasks ? false : parseBackground(options.background);
       // The scoped runtime observes the parent cancellation markers. Detached work must use the independent host runner when available.
       const runChildAgent = background ? context.runChildAgent ?? runtime?.runChildAgent : runtime?.runChildAgent ?? context.runChildAgent;
-      const index = sequence++;
       const local = !options.nodeId && (runChildAgent || context.runLocalAgent);
       const runId = options.runId ?? (local ? runtime?.allocateChildRunId?.() : undefined);
       let conversationId = options.conversationId ?? (local ? `${input.conversationId}:child:${profileId}:${runId ?? index}` : undefined);
       const parentRunId = context.runId ?? context.activeToolRunId ?? input.runId;
+      const parentCallId = context.invocationId ?? context.activeToolCallId ?? (parentRunId ? 'workflow' : undefined);
       const checkCancelled = () => {
         if (workflowCancelled(input, context)) throw new Error('Agent workflow cancelled during child agent run');
       };
@@ -80,7 +79,7 @@ function childTool({ input, context, emit }: AgentWorkflowToolOptions) {
             operationSignal: signal,
             activeToolConversationId: input.conversationId,
             activeToolRunId: parentRunId,
-            activeToolCallId: context.invocationId ?? context.activeToolCallId ?? (parentRunId ? `workflow:child:${index}` : undefined),
+            activeToolCallId: parentCallId === undefined ? undefined : `${parentCallId}:child:${index}`,
           },
           { profileId, prompt, nodeId: options.nodeId, conversationId, runId, background },
           {
@@ -124,6 +123,7 @@ export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
       canRunChildAgent({ ...context, runChildAgent: runtime?.runChildAgent ?? context.runChildAgent, orchestration: runtime?.orchestration ?? context.orchestration })) &&
     !isToolDisabled(disabledToolNames(profile?.toolPolicy, context.tools), name) && permission(name) !== 'deny';
   const lookup = (name: string) => tools.find(tool => tool.name === name && available(name));
+  let childSequence = 0;
 
   async function execute(name: string, arguments_: Record<string, unknown>, signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -133,6 +133,9 @@ export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
     let call = normalizePendingToolCall({ found: true, toolId: name, parameters: arguments_, originalText: '' });
     if (call.argumentError) throw new Error(call.argumentError);
     tool.schema.parse(call.parameters);
+    // Reserve in dispatch order: concurrent approvals may finish in a different order on replay.
+    const childIndex = childSequence;
+    if (name === RUN_CHILD_AGENT_ID) childSequence += 1;
     if (context.storage && context.tools) {
       const runId = context.runId ?? context.activeToolRunId ?? input.runId ?? input.conversationId;
       const turnId = input.backgroundDelivery?.occurrenceId ?? input.persistedUserMessage?.turnId ?? runId;
@@ -167,7 +170,7 @@ export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
     if (isCancelled()) throw new Error('Agent workflow cancelled');
     if (!available(name)) throw new Error(`Unknown script tool: ${name}`);
     // Re-parse after PreToolUse: a hook can rewrite parameters, not the target.
-    return tool.execute(call.parameters, signal);
+    return tool.execute(call.parameters, signal, childIndex);
   }
 
   return {

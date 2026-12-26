@@ -38,6 +38,42 @@ describe('agent workflow tools', () => {
     await expect(host.call('runChildAgent', { profileId: 'worker', background: false })).resolves.toMatchObject({ summary: 'original task complete' });
   });
 
+  it.each([
+    { invocationId: 'launch', activeToolCallId: 'outer', prefix: 'launch' },
+    { invocationId: undefined, activeToolCallId: 'outer', prefix: 'outer' },
+    { invocationId: undefined, activeToolCallId: undefined, prefix: 'workflow' },
+  ])('keeps sibling IDs distinct and stable across reordered approvals and replay ($prefix)', async ({ invocationId, activeToolCallId, prefix }) => {
+    const { context, runChildAgent, emit } = fixture();
+    const backgroundTasks = new BackgroundTaskService({ nodeId: 'test', store: new MemoryBackgroundTaskStore() });
+    const start = vi.spyOn(backgroundTasks, 'start');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let holdFirst = true;
+    context.hooks.registerOwnedHook('PreToolUse', async () => {
+      if (holdFirst) {
+        holdFirst = false;
+        await pending;
+      }
+      return { allowed: true };
+    }, 'hold-first');
+    const createHost = () => createAgentWorkflowTools({ input, emit, context: { ...context, backgroundTasks, invocationId, activeToolCallId } });
+    const host = createHost();
+    const first = host.call('runChildAgent', { profileId: 'first' });
+    const second = await host.call('runChildAgent', { profileId: 'second' }) as { taskId: string };
+    release();
+    const original = await first as { taskId: string };
+    expect(original.taskId).not.toBe(second.taskId);
+    expect(start.mock.calls.map(([request]) => request.toolCallId)).toEqual([`${prefix}:child:1`, `${prefix}:child:0`]);
+
+    const replay = createHost();
+    await expect(replay.call('runChildAgent', { profileId: 'first' })).resolves.toMatchObject({ taskId: original.taskId });
+    await expect(replay.call('runChildAgent', { profileId: 'second' })).resolves.toMatchObject({ taskId: second.taskId });
+    expect(runChildAgent).toHaveBeenCalledTimes(2);
+    await backgroundTasks.shutdown();
+  });
+
   it('runs accepted work outside the parent cancellation scope and only delivers an explicit resume once', async () => {
     const { context, emit, runChildAgent } = fixture();
     const deliver = vi.fn(async () => true);

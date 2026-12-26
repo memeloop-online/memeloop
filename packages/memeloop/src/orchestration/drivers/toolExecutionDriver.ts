@@ -255,6 +255,7 @@ export function createInProcessToolExecutionDriver(
         ...options.context,
         conversationId: operation.spec.invocation?.conversationId,
         runId: operation.spec.invocation?.runId,
+        toolCallId: operation.spec.invocation?.toolCallId,
         signal,
         operationSignal: signal,
       };

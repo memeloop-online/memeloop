@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
 import { createNodeRuntime, type NodeRuntimeResult } from '../nodeRuntime.js';
 
 const transport = {
@@ -100,10 +101,12 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
     decidedAt: new Date().toISOString(),
   }));
   const dataDir = mkdtempSync(join(tmpdir(), 'memeloop-paired-route-'));
+  const messages = new SQLiteAgentStorage({ filename: ':memory:' });
   let node: NodeRuntimeResult | undefined;
   try {
     node = await createNodeRuntime({
       dataDir,
+      storage: messages,
       // The route under test is the real dataDir-backed ToolOperation
       // controller, not process workers or publication of synthetic models.
       workloadExecution: { enabled: false },
@@ -196,6 +199,7 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
     await executor.stop();
     await owner.stop();
     await node?.stop();
+    messages.close();
     rmSync(dataDir, { recursive: true, force: true });
   }
 });

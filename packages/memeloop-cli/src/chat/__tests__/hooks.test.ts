@@ -27,6 +27,7 @@ describe('chat hooks', () => {
     context.options = { print, config };
     expect(chatRuntimeOptions(context)).toMatchObject({
       localNodeId: print ? 'memeloop-cli-print' : 'memeloop-cli',
+      allowBackgroundTasks: !print,
       config,
       terminalManager: expect.any(TerminalSessionManager),
       wikiBasePath: path.resolve('fixture-wikis'),

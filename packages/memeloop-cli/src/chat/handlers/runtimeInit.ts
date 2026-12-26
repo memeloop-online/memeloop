@@ -42,6 +42,7 @@ export function chatRuntimeOptions(context: ChatHookContext) {
     localNodeId: localNodeId ?? (print ? 'memeloop-cli-print' : 'memeloop-cli'),
     dataDir: context.dataDir,
     config,
+    allowBackgroundTasks: !print,
     terminalManager: new TerminalSessionManager(),
     wikiBasePath: config?.wikiPath ? path.resolve(config.wikiPath) : undefined,
     wikiAgentDefinitionWikiIds: config?.wikiAgentDefinitionWikiIds,

@@ -25,7 +25,8 @@ async function handleSlashCommand(context: ChatHookContext): Promise<void> {
 
   if (result.exit) {
     context.tui.setStatus('Goodbye!');
-    process.exit(0);
+    context.requestExit?.();
+    return;
   }
   if (result.clearMessages) {
     context.tui.setStatus('Conversation cleared.');

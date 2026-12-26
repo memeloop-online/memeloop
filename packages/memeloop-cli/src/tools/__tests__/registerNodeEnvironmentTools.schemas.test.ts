@@ -44,7 +44,7 @@ describe('default Node environment managed-tool catalog', () => {
         env: { type: 'object', additionalProperties: { type: 'string' } },
         shell: { enum: ['bash'] },
         mode: { enum: ['interactive', 'service'] },
-        background: { anyOf: [{ type: 'boolean' }, { type: 'object', required: ['resume'] }] },
+        background: { type: 'boolean', enum: [false], default: false },
       },
     });
     for (const key of ['waitMode', 'parentConversationId', 'parentTurnId']) expect(start).not.toHaveProperty(`properties.${key}`);

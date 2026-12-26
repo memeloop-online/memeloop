@@ -159,7 +159,11 @@ interface LiveTask {
 }
 
 const settled = (task: BackgroundTaskView) => task.state === 'finished' || task.state === 'cancelled';
-const owned = (row: BackgroundLedger) => !row.transfer || row.transfer.phase === 'committed';
+// A CLI data directory can be opened by different execution identities.
+// Seeing a durable ledger is not permission to take over another owner's work.
+const owned = (row: BackgroundLedger, nodeId: string) =>
+  (!row.transfer || (row.transfer.phase === 'committed' && row.transfer.toNodeId === nodeId)) &&
+  row.tasks.every(task => task.ownerNodeId === nodeId);
 const newId = () => globalThis.crypto.randomUUID();
 const stamp = (task: BackgroundTaskRecord) => {
   task.revision++;
@@ -168,7 +172,21 @@ const stamp = (task: BackgroundTaskRecord) => {
 
 function view(task: BackgroundTaskRecord): BackgroundTaskView {
   const { taskId, conversationId, kind, label, state, revision, ownerNodeId, updatedAt, childConversationId, ok, exitCode, delivery, issue } = task;
-  return { taskId, conversationId, kind, label, state, revision, ownerNodeId, updatedAt, childConversationId, ok, exitCode, delivery, issue };
+  return {
+    taskId,
+    conversationId,
+    kind,
+    label,
+    state,
+    revision,
+    ownerNodeId,
+    updatedAt,
+    ...(childConversationId !== undefined && { childConversationId }),
+    ...(ok !== undefined && { ok }),
+    ...(exitCode !== undefined && { exitCode }),
+    ...(delivery !== undefined && { delivery }),
+    ...(issue !== undefined && { issue }),
+  };
 }
 
 function requireTask(row: BackgroundLedger, taskId: string, revision?: number) {
@@ -286,7 +304,7 @@ export class BackgroundTaskService {
   private async load(id: string, requireOwner = true): Promise<BackgroundLedger> {
     if (!id?.trim()) throw new Error('background_conversation_required');
     const row = await this.options.store.load(id) ?? { conversationId: id, version: 0, tasks: [] };
-    if (requireOwner && !owned(row)) throw new Error('background_handoff_in_progress');
+    if (requireOwner && !owned(row, this.options.nodeId)) throw new Error('background_handoff_in_progress');
     return row;
   }
 
@@ -330,7 +348,7 @@ export class BackgroundTaskService {
     }
     await Promise.all(discarded);
     for (const row of rows) {
-      if (!owned(row)) continue;
+      if (!owned(row, this.options.nodeId)) continue;
       const targets = row.tasks.filter(task => !settled(task) || task.delivery === 'pending');
       for (const task of targets.sort((a, b) => Number(b.kind === 'join') - Number(a.kind === 'join'))) {
         await this.cancel(row.conversationId, task.taskId);
@@ -349,7 +367,20 @@ export class BackgroundTaskService {
 
   async get(conversationId: string, taskId: string) {
     const task = requireTask(await this.load(conversationId), taskId);
-    return { ...view(task), result: task.result, afterTasks: task.afterTasks, resourceId: task.resourceId };
+    const { result, afterTasks, resourceId } = task;
+    return {
+      ...view(task),
+      ...(result && {
+        result: {
+          ok: result.ok,
+          summary: result.summary,
+          ...(result.detailRef !== undefined && { detailRef: result.detailRef }),
+          ...(result.exitCode !== undefined && { exitCode: result.exitCode }),
+        },
+      }),
+      ...(afterTasks && { afterTasks }),
+      ...(resourceId && { resourceId }),
+    };
   }
 
   consumeYield(conversationId: string, runId?: string) {
@@ -368,7 +399,12 @@ export class BackgroundTaskService {
       const row = await this.load(input.conversationId);
       const key = requestId(input);
       const existing = key && row.tasks.find(task => task.requestId === key);
-      if (existing) return view(existing);
+      if (existing) {
+        if (existing.kind !== fields.kind || JSON.stringify(existing.afterTasks) !== JSON.stringify(fields.afterTasks)) {
+          throw new Error('background_request_conflict');
+        }
+        return view(existing);
+      }
       if (fields.afterTasks) {
         for (const id of fields.afterTasks) {
           const member = requireTask(row, id);
@@ -454,7 +490,7 @@ export class BackgroundTaskService {
           }
           stamp(item);
           await this.save(row);
-          if (owned(row) && row.tasks.some(t => t.delivery === 'pending')) this.kick(conversationId);
+          if (owned(row, this.options.nodeId) && row.tasks.some(t => t.delivery === 'pending')) this.kick(conversationId);
         })
       ).catch(async (error: unknown) => {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'background_stop_unconfirmed') {
@@ -533,7 +569,7 @@ export class BackgroundTaskService {
     if (!deliver || this.shuttingDown) return;
     const pending = await this.serial(async () => {
       const row = await this.load(conversationId, false);
-      if (!owned(row)) return [];
+      if (!owned(row, this.options.nodeId)) return [];
       const entries = row.tasks.filter(t => t.delivery === 'pending' && t.event && !this.sending.has(t.taskId));
       for (const task of entries) this.sending.add(task.taskId);
       return entries;
@@ -566,11 +602,11 @@ export class BackgroundTaskService {
         await this.retryMove(row.transfer);
         continue;
       }
-      if (row.transfer?.phase === 'activating' && row.transfer.conversationId === id) {
+      if (row.transfer?.phase === 'activating' && row.transfer.conversationId === id && row.transfer.toNodeId === this.options.nodeId) {
         await this.commit(row.transfer);
         continue;
       }
-      if (!owned(row)) continue;
+      if (!owned(row, this.options.nodeId)) continue;
       await this.recover([id]);
     }
   }
@@ -597,7 +633,7 @@ export class BackgroundTaskService {
       const rows = await this.tree(conversationId);
       for (const row of rows) {
         if (row.retiredTransfers?.includes(transferId)) throw new Error('background_transfer_retired');
-        if (!owned(row) && (!sameTransfer(row, handoff) || row.transfer?.phase === 'released')) throw new Error('background_handoff_in_progress');
+        if (!owned(row, this.options.nodeId) && (!sameTransfer(row, handoff) || row.transfer?.phase === 'released')) throw new Error('background_handoff_in_progress');
         if (row.tasks.some(task => this.sending.has(task.taskId))) throw new Error('background_delivery_in_progress');
         if (
           row.tasks.some(task =>

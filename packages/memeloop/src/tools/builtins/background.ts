@@ -32,7 +32,7 @@ function define(
     implementation: async (arguments_: Record<string, unknown>, context: BuiltinToolContext) => {
       context.operationSignal?.throwIfAborted();
       if (!context.backgroundTasks || !context.activeToolConversationId) throw new Error('Background work requires a bound conversation');
-      return invoke(context.backgroundTasks, context.activeToolConversationId, arguments_, context);
+      return { result: await invoke(context.backgroundTasks, context.activeToolConversationId, arguments_, context) };
     },
   };
 }

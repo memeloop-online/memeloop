@@ -15,6 +15,7 @@ import {
 } from '../../terminal/index.js';
 
 const context = { conversationId: 'parent', runId: 'run-1', toolCallId: 'script:1' };
+type Accepted = { result: { taskId: string } };
 const node = (text: string) => ({ command: process.execPath, args: ['-e', text] });
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -50,7 +51,8 @@ afterEach(async () => {
 
 describe('terminal.start', () => {
   it('exposes one command schema with no model-supplied parent, and preserves replacement registrations', () => {
-    const { registry, dispose } = setup();
+    const backgroundTasks = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local' });
+    const { registry, dispose } = setup({ backgroundTasks, nodeId: 'local', storage: storageFixture() });
     expect(registry.listTools().sort()).toEqual([
       'terminal.cancel',
       'terminal.follow',
@@ -61,6 +63,7 @@ describe('terminal.start', () => {
       'terminal.start',
     ]);
     expect(registry.getToolParameterSchema('terminal.start')).toEqual(terminalStartSchema);
+    expect(terminalStartSchema.properties.background.anyOf).toMatchObject([{ type: 'boolean' }, { type: 'object', required: ['resume'] }]);
     expect(terminalStartSchema.properties).not.toHaveProperty('parentConversationId');
     const replacement = vi.fn();
     registry.replaceTool('terminal.start', replacement);
@@ -79,11 +82,29 @@ describe('terminal.start', () => {
     { command: 'x', timeoutMs: -1 },
     { command: 'x', shell: 'bash', args: [] },
     { command: 'x', parentConversationId: 'victim' },
-    { command: 'x', background: { resume: 'wake up' } },
   ])('rejects invalid or unavailable requests before launching: %j', async input => {
     const { manager, call } = setup();
     await expect(call('start', input)).resolves.toMatchObject({ error: expect.any(String) });
     expect(await manager.list()).toEqual([]);
+  });
+
+  it.each([true, { resume: 'wake up', yield: true }])('rejects explicit background %j without a service before launch', async background => {
+    const { registry, manager, call } = setup();
+    const start = vi.spyOn(manager, 'start');
+    expect(registry.getToolParameterSchema('terminal.start')).toMatchObject({
+      properties: { background: { enum: [false], default: false } },
+    });
+    await expect(call('start', { ...node(''), background })).resolves.toMatchObject({ error: expect.stringContaining('background task service') });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('defaults to a foreground result when there is no task service', async () => {
+    const { call, manager } = setup();
+    const start = vi.spyOn(manager, 'start');
+    const result = await call('start', node('console.log("progress");setTimeout(()=>console.log("finished"),100)'));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ mode: 'await' }));
+    expect(result).toMatchObject({ done: true, exitCode: 0, stdout: 'progress\nfinished\n' });
+    expect(result).not.toHaveProperty('taskId');
   });
 
   it('waits past progress for the last output and exit; argv, metacharacters and env stay literal', async () => {
@@ -147,11 +168,13 @@ describe('terminal.start', () => {
       return append(event);
     });
     const request = node('console.log("fast");console.error("stderr-tail");process.exitCode=13');
-    const accepted = await call('start', request, { ...context, signal: owner.signal }) as { taskId: string };
+    const envelope = await call('start', request, { ...context, signal: owner.signal }) as Accepted;
+    const accepted = envelope.result;
     try {
       owner.abort();
+      expect(Object.keys(envelope)).toEqual(['result']);
       expect(accepted).toMatchObject({ kind: 'terminal', state: 'active', conversationId: 'parent' });
-      expect(await call('start', request)).toMatchObject({ taskId: accepted.taskId });
+      expect(await call('start', { ...request, background: true })).toMatchObject({ result: { taskId: accepted.taskId } });
       expect(await manager.list()).toEqual([]);
     } finally {
       unblock();
@@ -176,7 +199,7 @@ describe('terminal.start', () => {
   it('prevents cross-conversation inspection and control, and cancels an accepted job via its owner', async () => {
     const service = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local' });
     const { call, manager } = setup({ backgroundTasks: service, storage: storageFixture(), nodeId: 'local' });
-    const { taskId } = await call('start', node('console.log("ready");setTimeout(()=>{},20000)')) as { taskId: string };
+    const { result: { taskId } } = await call('start', node('console.log("ready");setTimeout(()=>{},20000)')) as Accepted;
     await vi.waitFor(async () => {
       expect((await manager.list()).length).toBe(1);
     });
@@ -200,10 +223,10 @@ describe('terminal.start', () => {
     const deliver = vi.fn(async () => true);
     const service = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local', deliver });
     const { call } = setup({ backgroundTasks: service, storage, nodeId: 'local' });
-    const { taskId } = await call('start', {
+    const { result: { taskId } } = await call('start', {
       ...node('for (let i=0;i<20;i++) console.log(i); console.error("last error");process.exitCode = 19'),
       background: { resume: 'inspect', yield: true },
-    }) as { taskId: string };
+    }) as Accepted;
     expect(service.consumeYield('parent', 'run-1')).toBe(true);
     await vi.waitFor(() => {
       expect(deliver).toHaveBeenCalledOnce();
@@ -225,7 +248,7 @@ describe('terminal.start', () => {
     });
     const service = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local' });
     const { call } = setup({ backgroundTasks: service, storage, nodeId: 'local' });
-    const { taskId } = await call('start', node('console.log("hello")')) as { taskId: string };
+    const { result: { taskId } } = await call('start', node('console.log("hello")')) as Accepted;
     await vi.waitFor(async () => {
       expect((await service.get('parent', taskId)).state).toBe('finished');
     }, { timeout: 15_000 });
@@ -247,7 +270,7 @@ describe('terminal.start', () => {
       return { sessionId: 'resource' };
     });
     vi.spyOn(manager, 'waitForCompletion').mockRejectedValueOnce(unconfirmed);
-    const { taskId } = await call('start', node('')) as { taskId: string };
+    const { result: { taskId } } = await call('start', node('')) as Accepted;
     await vi.waitFor(() => {
       expect(onError).toHaveBeenCalledWith(unconfirmed);
     });

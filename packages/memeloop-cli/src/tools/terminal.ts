@@ -44,7 +44,7 @@ export interface NormalizedTerminalCommandRequest {
 
 export const terminalStartSchema = {
   type: 'object',
-  description: 'Start one managed command. Defaults to background. Use background:false for its result; interactive and service are independent of waiting.',
+  description: 'Start one command. With a task service, defaults to a background receipt (read .taskId). Otherwise waits. Mode is independent of waiting.',
   properties: {
     command: { type: 'string', minLength: 1, pattern: '\\S', description: 'Literal executable (no splitting), or Bash text only with shell:"bash".' },
     args: { type: 'array', items: { type: 'string' }, maxItems: 256, description: 'Literal argv. Use [] for an executable path with spaces. Not valid with shell.' },
@@ -60,6 +60,15 @@ export const terminalStartSchema = {
   },
   required: ['command'],
   additionalProperties: false,
+} as const;
+
+const foregroundTerminalStartSchema = {
+  ...terminalStartSchema,
+  description: 'Run a foreground command and wait for its result. This host has no background task service.',
+  properties: {
+    ...terminalStartSchema.properties,
+    background: { type: 'boolean', enum: [false], default: false, description: 'Foreground only. Omit or pass false.' },
+  },
 } as const;
 
 function validEnvironment(value: unknown): value is Record<string, string> {
@@ -191,7 +200,7 @@ export function createTerminalRestartWork(
   });
 }
 
-/** RPC without a task service keeps session-only semantics. Identity is never a model argument. */
+/** Only an owning task service can admit background work. Identity is never a model argument. */
 export async function runTerminalStart(
   input: Record<string, unknown>,
   manager: ITerminalSessionManager,
@@ -204,8 +213,8 @@ export async function runTerminalStart(
   if (error) return { error };
   const normalized = normalizeTerminalCommandRequest(input);
   if (!normalized.ok) return { error: normalized.error };
-  const background = parseBackground(input.background);
   const { backgroundTasks, storage } = options;
+  const background = !backgroundTasks && input.background === undefined ? false : parseBackground(input.background);
   const nodeId = options.nodeId?.trim();
   if (storage && !nodeId) throw new Error('Terminal persistence requires a stable nodeId');
   const interactive = input.mode === 'interactive';
@@ -222,14 +231,15 @@ export async function runTerminalStart(
     askQuestion: interactive ? options.askQuestion : undefined,
   };
 
-  if (background && backgroundTasks) {
+  if (background) {
+    if (!backgroundTasks) return { error: 'Terminal background execution requires a background task service' };
     if (!invocation?.conversationId) throw new Error('Terminal background tasks require an invoking conversation');
     if (!storage) throw new Error('Terminal background tasks require durable session storage');
     const { conversationId, runId, toolCallId } = invocation;
     const restart = { command: request.command, args: normalized.value.args, cwd: request.cwd };
     const canRestart = input.safeToRestart === true && !input.shell && !input.env && !interactive &&
       !request.timeoutMs && !request.idleTimeoutMs && portableArgv(restart);
-    return backgroundTasks.start({
+    const receipt = await backgroundTasks.start({
       conversationId,
       runId,
       toolCallId,
@@ -239,26 +249,14 @@ export async function runTerminalStart(
       signal,
       ...(canRestart ? { restart } : {}),
     }, terminalWork(manager, options, request));
+    return { result: receipt };
   }
-  if (typeof background === 'object') return { error: 'Terminal resume requires a background task service' };
 
-  const { sessionId } = await launch(manager, options, { ...request, startupSignal: signal, signal: background ? undefined : signal });
-  const info = manager.get(sessionId);
-  if (!info) throw new Error(`Session not found: ${sessionId}`);
+  const { sessionId } = await launch(manager, options, { ...request, signal });
   const terminalConversationId = `terminal:${sessionId}`;
   const detailReference = { type: 'terminal-session', sessionId, nodeId };
-  if (background && (info.status === 'running' || info.status === 'stopping')) {
-    return {
-      sessionId,
-      terminalConversationId,
-      status: info.status,
-      exitCode: null,
-      done: false,
-      [MEMELOOP_STRUCTURED_TOOL_KEY]: { summary: `[terminal.start] ${info.status}\nsessionId=${sessionId}`, detailRef: detailReference },
-    };
-  }
   const receipt = await manager.waitForCompletion(sessionId);
-  if (!background) signal?.throwIfAborted();
+  signal?.throwIfAborted();
   const result = terminalReceiptToBackgroundResult(receipt);
   const chunks = manager.getChunksSince(sessionId);
   const tail = (stream: 'stdout' | 'stderr') => {
@@ -371,7 +369,7 @@ export function registerTerminalTools(
       registry.registerOwnedTool(
         'terminal.start',
         (input, invocation) => runTerminalStart(input, manager, options, invocation?.signal, invocation),
-        terminalStartSchema,
+        options.backgroundTasks ? terminalStartSchema : foregroundTerminalStartSchema,
         'execute',
       ),
     );

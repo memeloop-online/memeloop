@@ -20,33 +20,39 @@ async function runPrintMode(context: ChatHookContext): Promise<void> {
   }
   if (!prompt) {
     process.stderr.write('Error: --print requires --prompt or piped stdin\n');
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
 
   mkdirSync(context.dataDir, { recursive: true });
   const runtime = await createNodeRuntime(chatRuntimeOptions(context));
 
-  const conversationId = `cli-print-${Date.now().toString(36)}`;
-  const runAgent = await createCliAgentRunner(runtime, conversationId);
-  if (!runAgent) {
-    process.stderr.write('Error: Agent loop runner not configured.\n');
-    process.exit(1);
-  }
-
-  const gen = runAgent({ conversationId, message: prompt });
-
-  for await (const step of gen) {
-    if (step.type === 'message') {
-      const data = typeof step.data === 'string'
-        ? step.data
-        : isContentRecord(step.data)
-        ? step.data.content
-        : '';
-      process.stdout.write(data);
+  try {
+    const conversationId = `cli-print-${Date.now().toString(36)}`;
+    const runAgent = await createCliAgentRunner(runtime, conversationId);
+    if (!runAgent) {
+      process.stderr.write('Error: Agent loop runner not configured.\n');
+      process.exitCode = 1;
+      return;
     }
-  }
 
-  process.stdout.write('\n');
+    const gen = runAgent({ conversationId, message: prompt });
+
+    for await (const step of gen) {
+      if (step.type === 'message') {
+        const data = typeof step.data === 'string'
+          ? step.data
+          : isContentRecord(step.data)
+          ? step.data.content
+          : '';
+        process.stdout.write(data);
+      }
+    }
+
+    process.stdout.write('\n');
+  } finally {
+    await runtime.stop();
+  }
 }
 
 function isContentRecord(value: unknown): value is { content: string } {

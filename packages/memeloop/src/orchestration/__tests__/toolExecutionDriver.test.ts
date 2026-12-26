@@ -81,22 +81,30 @@ describe('createInProcessToolExecutionDriver', () => {
     const operation = createToolOperationResource('identity', {
       toolRef: { kind: 'BuiltinTool', name: 'test' },
       effect: 'read',
-      invocation: { conversationId: 'conversation-1', runId: 'run-1' },
+      invocation: { conversationId: 'conversation-1', runId: 'run-1', toolCallId: 'script:child:2' },
     });
     await driver.execute(operation);
-    expect(tool).toHaveBeenLastCalledWith({}, expect.objectContaining({
-      conversationId: 'conversation-1',
-      runId: 'run-1',
-      signal: hostSignal,
-      operationSignal: hostSignal,
-      storage: context.storage,
-    }));
+    expect(tool).toHaveBeenLastCalledWith(
+      {},
+      expect.objectContaining({
+        conversationId: 'conversation-1',
+        runId: 'run-1',
+        toolCallId: 'script:child:2',
+        signal: hostSignal,
+        operationSignal: hostSignal,
+        storage: context.storage,
+      }),
+    );
     const executionSignal = new AbortController().signal;
     await driver.execute(operation, { signal: executionSignal });
-    expect(tool).toHaveBeenLastCalledWith({}, expect.objectContaining({
-      signal: executionSignal,
-      operationSignal: executionSignal,
-    }));
+    expect(tool).toHaveBeenLastCalledWith(
+      {},
+      expect.objectContaining({
+        toolCallId: 'script:child:2',
+        signal: executionSignal,
+        operationSignal: executionSignal,
+      }),
+    );
   });
 
   it('returns Failed when approval is required', async () => {
