@@ -106,7 +106,7 @@ tool: board_list
 
 ## 工作流：定制会话的执行步骤
 
-`Workflow.mjs.meta` 提供条目字段，`Workflow.mjs` 提供正文。声明条目必须同时带有 `$:/tags/AI/Workflow` 标签和 `ai-workflow: mjs@1` 字段。即使 `entry` 指向另一条源码，标记也放在声明条目上。这不是 TW 的 `module-type` 模块。也可以把下面的示例直接存成一个条目：
+`Workflow.mjs.meta` 提供条目字段，`Workflow.mjs` 提供正文。声明条目必须同时带有 `$:/tags/AI/Workflow` 标签和 `ai-workflow: mjs@1` 字段。即使 `entry` 指向另一条源码，标记也要放在声明条目的字段中，只写在 JSON 正文里不会生效。这不是 TW 的 `module-type` 模块。也可以把下面的示例直接存成一个条目：
 
 ```text
 title: $:/plugins/example/picnic/Workflow.mjs

@@ -4,12 +4,16 @@ import path from 'node:path';
 
 import { Libp2pDeviceNetworkService } from '@memeloop/libp2p';
 import { createDeviceIdentity, createSignedDevicePairingInvite } from '@memeloop/libp2p';
-import { AGENT_DEVICE_RPC_METHODS, encodeDevicePairingInvite, type TrustedDeviceRecord } from 'memeloop';
+import { AGENT_DEVICE_RPC_METHODS, type AgentDeviceRpcGetDefinitionsResponse, encodeDevicePairingInvite, type TrustedDeviceRecord } from 'memeloop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { confirmInbound, pairingCommand, pairingRoutes, startDaemonPairing } from '../daemonPairing.js';
 import { pairWithInviteFile } from '../pairingInviteFile.js';
 import { deviceTrustStorePath, FileDeviceTrustStore } from '../trustStore.js';
+
+function agentDirectory(id: string): AgentDeviceRpcGetDefinitionsResponse {
+  return { definitions: [{ id, name: id, description: `Public agent on ${id}` }] };
+}
 
 describe('CLI signed-invite pairing E2E', () => {
   const directories: string[] = [];
@@ -46,13 +50,17 @@ describe('CLI signed-invite pairing E2E', () => {
     ]);
     const localTrustPath = deviceTrustStorePath(localIdentity.peerId);
     const localTrustStore = new FileDeviceTrustStore(localTrustPath);
+    const cliRpc = vi.fn(async () => agentDirectory('cli'));
+    const desktopRpc = vi.fn(async () => agentDirectory('desktop'));
+    const restartedRpc = vi.fn(async () => agentDirectory('restarted-cli'));
+    const method = AGENT_DEVICE_RPC_METHODS.getDefinitions;
     const local = new Libp2pDeviceNetworkService({
       identity: localIdentity,
       trustStore: localTrustStore,
       enableMdns: false,
       enableCircuitRelay: false,
       listen: { addresses: [] },
-      rpcHandler: async ({ method }) => ({ from: 'cli', method }),
+      rpcHandler: cliRpc,
     });
     const remote = new Libp2pDeviceNetworkService({
       identity: remoteIdentity,
@@ -60,7 +68,7 @@ describe('CLI signed-invite pairing E2E', () => {
       enableMdns: false,
       enableCircuitRelay: false,
       listen: { addresses: ['/ip4/127.0.0.1/tcp/0/ws'] },
-      rpcHandler: async ({ method }) => ({ from: 'desktop', method }),
+      rpcHandler: desktopRpc,
     });
     services.push(local, remote);
     await remote.start();
@@ -99,28 +107,18 @@ describe('CLI signed-invite pairing E2E', () => {
       }),
     );
     expect(remoteTrustRecords.size).toBe(0);
+    await expect(local.sendRpc(remoteIdentity.peerId, method, {})).rejects.toThrow('device_not_trusted');
+    expect(desktopRpc).not.toHaveBeenCalled();
 
     await confirmInbound(remote, [inbound!], `accept ${localIdentity.peerId} ${evidence.confirmCode}`);
     expect(remoteTrustRecords.get(localIdentity.peerId)).toMatchObject({
       publicKeyMultibase: localIdentity.publicKeyMultibase,
       trustMode: 'local-pairing',
     });
-    await expect(local.sendRpc(
-      remoteIdentity.peerId,
-      AGENT_DEVICE_RPC_METHODS.getDefinitions,
-      {},
-    )).resolves.toEqual({
-      from: 'desktop',
-      method: AGENT_DEVICE_RPC_METHODS.getDefinitions,
-    });
-    await expect(remote.sendRpc(
-      localIdentity.peerId,
-      AGENT_DEVICE_RPC_METHODS.getDefinitions,
-      {},
-    )).resolves.toEqual({
-      from: 'cli',
-      method: AGENT_DEVICE_RPC_METHODS.getDefinitions,
-    });
+    await expect(local.sendRpc(remoteIdentity.peerId, method, {})).resolves.toStrictEqual(agentDirectory('desktop'));
+    expect(desktopRpc).toHaveBeenCalledWith(expect.objectContaining({ remotePeerId: localIdentity.peerId, method, parameters: {} }));
+    await expect(remote.sendRpc(localIdentity.peerId, method, {})).resolves.toStrictEqual(agentDirectory('cli'));
+    expect(cliRpc).toHaveBeenCalledWith(expect.objectContaining({ remotePeerId: remoteIdentity.peerId, method, parameters: {} }));
     await local.stop();
     const replacement = await createDeviceIdentity('cli', 'CLI worker');
     expect(await new FileDeviceTrustStore(deviceTrustStorePath(replacement.peerId)).loadTrustedDevices()).toEqual([]);
@@ -130,7 +128,7 @@ describe('CLI signed-invite pairing E2E', () => {
       enableMdns: false,
       enableCircuitRelay: false,
       listen: { addresses: [] },
-      rpcHandler: async ({ method }) => ({ from: 'restarted-cli', method }),
+      rpcHandler: restartedRpc,
     });
     services.push(restarted);
     await restarted.start();
@@ -138,9 +136,9 @@ describe('CLI signed-invite pairing E2E', () => {
     const stopReconnect = startDaemonPairing(restarted, () => records, false);
     try {
       await vi.waitFor(async () => {
-        expect(await remote.sendRpc(localIdentity.peerId, AGENT_DEVICE_RPC_METHODS.getDefinitions, {}))
-          .toMatchObject({ from: 'restarted-cli' });
+        expect(await remote.sendRpc(localIdentity.peerId, method, {})).toStrictEqual(agentDirectory('restarted-cli'));
       }, { timeout: 5_000 });
+      expect(restartedRpc).toHaveBeenCalledWith(expect.objectContaining({ remotePeerId: remoteIdentity.peerId, method, parameters: {} }));
       expect(await pairingCommand(restarted, [], 'list')).toContain(remoteIdentity.peerId);
       await pairingCommand(restarted, [], `unpair ${remoteIdentity.peerId}`);
       expect(await pairingCommand(restarted, [], 'list')).not.toContain(remoteIdentity.peerId);

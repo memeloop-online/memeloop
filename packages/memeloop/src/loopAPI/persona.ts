@@ -15,12 +15,13 @@ export interface Persona {
 export function toPersona(profile: Persona): Persona {
   const { id, name, description, version, workflow, contributions } = profile;
   if (workflow !== undefined) assertWorkflowReference(workflow);
-  if (contributions !== undefined) assertPersonaContributions(contributions);
+  if (contributions !== undefined) assertExecutionContributions(contributions);
+  const prompts = contributions?.prompts?.filter(node => node.source === undefined);
   return structuredClone({
     id, name, description,
     ...(version !== undefined && { version }),
     ...(workflow !== undefined && { workflow }),
-    ...(contributions !== undefined && { contributions }),
+    ...(contributions !== undefined && { contributions: { ...contributions, ...(prompts && { prompts }) } }),
   });
 }
 
@@ -64,11 +65,17 @@ export function assertToolPolicy(value: unknown): asserts value is ToolPolicy {
   ))) throw new TypeError('Invalid tool options');
 }
 
-function assertTree(nodes: unknown, ids = new Set<string>(), depth = 0): asserts nodes is PromptNode[] {
+// Provenance belongs to the compiled request. It must not survive a save or
+// let a portable preset redirect the inspector to an executor-owned field.
+const savedNodeFields = new Set(['id', 'text', 'caption', 'role', 'enabled', 'children']);
+
+function assertTree(nodes: unknown, ids = new Set<string>(), depth = 0, execution = false): asserts nodes is PromptNode[] {
   if (!Array.isArray(nodes) || depth > 64) throw new TypeError('Invalid Persona prompt tree');
   for (const node of nodes) {
     if (
-      !isObject(node) || typeof node.id !== 'string' || !node.id.trim() || ids.has(node.id) ||
+      !isObject(node) || Object.keys(node).some(key => !savedNodeFields.has(key) &&
+        !(execution && key === 'source' && Array.isArray(node.source) && node.source.length === 0)) ||
+      typeof node.id !== 'string' || !node.id.trim() || ids.has(node.id) ||
       (node.enabled !== undefined && typeof node.enabled !== 'boolean') ||
       (node.text !== undefined && typeof node.text !== 'string') ||
       (node.caption !== undefined && typeof node.caption !== 'string') ||
@@ -82,10 +89,19 @@ function assertTree(nodes: unknown, ids = new Set<string>(), depth = 0): asserts
 }
 
 export function assertPersonaContributions(value: unknown): asserts value is PersonaContributions {
+  checkContributions(value, false);
+}
+
+/** Only a host-resolved main tree may include read-only, top-level runtime entries. */
+export function assertExecutionContributions(value: unknown): asserts value is PersonaContributions {
+  checkContributions(value, true);
+}
+
+function checkContributions(value: unknown, execution: boolean): void {
   if (!isObject(value) || Object.keys(value).some(key => !['prompts', 'settings', 'promptTrees'].includes(key))) {
     throw new TypeError('Invalid Persona contributions');
   }
-  if (value.prompts !== undefined) assertTree(value.prompts);
+  if (value.prompts !== undefined) assertTree(value.prompts, new Set(), 0, execution);
   if (value.promptTrees !== undefined) {
     if (!isObject(value.promptTrees)) throw new TypeError('Invalid Persona prompt trees');
     for (const [key, nodes] of Object.entries(value.promptTrees)) {

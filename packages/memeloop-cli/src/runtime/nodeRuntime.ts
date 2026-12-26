@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   AGENT_RUN_KIND,
   type AgentDefinition,
+  agentDefinitionForRole,
   type WorkflowContext,
   type AgentModelConfig,
   AgentProfileRegistry,
@@ -1319,8 +1320,15 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       const resolved = options.getAgentDefinition
         ? await options.getAgentDefinition(definitionId)
         : definitionById.get(definitionId) ?? await storage.getAgentDefinition(definitionId);
-      if (!resolved) return null;
-      const definition = options.getAgentDefinition ? validateAgentDefinition(resolved) : resolved;
+      let definition: AgentDefinition;
+      if (resolved) {
+        definition = options.getAgentDefinition ? validateAgentDefinition(resolved) : resolved;
+      } else {
+        // Resolve registry roles here so the core fallback cannot bypass chat and host exclusions.
+        const role = agentProfileRegistry.getAgentProfile(definitionId);
+        if (!role) return null;
+        definition = agentDefinitionForRole(role);
+      }
       const conversation = resolution?.conversationId ? await storage.getConversationMeta(resolution.conversationId) : null;
       resolution?.signal?.throwIfAborted();
       if (conversation?.lifecycle && conversation.lifecycle.state !== 'active') return null;

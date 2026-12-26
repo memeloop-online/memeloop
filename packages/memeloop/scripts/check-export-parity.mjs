@@ -101,6 +101,10 @@ function assertConsumerTypeExports(moduleName, customConditions, names) {
           host.agentFrameworkConfig = {};
           // @ts-expect-error Removed adapter type must not leak through another barrel.
           type Retired = import('memeloop').AgentFrameworkConfig;
+          // @ts-expect-error Prompt nodes and host policy are independent contracts.
+          type RetiredPlugin = import('memeloop').PromptPluginConfig;
+          // @ts-expect-error PromptNode has no alternate name.
+          type RetiredPrompt = import('memeloop').IPrompt;
         ` : ''),
     );
     const options = {

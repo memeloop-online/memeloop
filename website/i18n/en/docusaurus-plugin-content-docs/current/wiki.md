@@ -106,7 +106,7 @@ tool: board_list
 
 ## Choose a workflow for the conversation
 
-`Workflow.mjs.meta` supplies the tiddler fields and `Workflow.mjs` supplies the body. The declaration tiddler needs both the `$:/tags/AI/Workflow` tag and the `ai-workflow: mjs@1` field. Keep the marker on the declaration even when `entry` points to a separate source tiddler. This is not a TW `module-type` module. You can also store the entire example as one tiddler:
+`Workflow.mjs.meta` supplies the tiddler fields and `Workflow.mjs` supplies the body. The declaration tiddler needs both the `$:/tags/AI/Workflow` tag and the `ai-workflow: mjs@1` field. Keep the marker on the declaration even when `entry` points to a separate source tiddler. A marker only in the JSON body does not count. This is not a TW `module-type` module. You can also store the entire example as one tiddler:
 
 ```text
 title: $:/plugins/example/picnic/Workflow.mjs

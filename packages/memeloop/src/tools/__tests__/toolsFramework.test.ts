@@ -48,7 +48,6 @@ describe('tools framework', () => {
       messages: [],
       toolConfig: {
         toolId: 'test-tool',
-        id: 'plugin-1',
         'test-toolParam': {},
       },
       workflowContext: {} as DefineToolWorkflowContext,

@@ -186,7 +186,7 @@ export * from './plugin/index.js';
 export { findPromptById, flattenPrompts, promptConcatStream } from './promptUtilities/promptConcat.js';
 export type { PromptConcatPluginPreview, PromptConcatStreamState } from './promptUtilities/promptConcat.js';
 export * from './promptUtilities/responsePatternUtility.js';
-export type { IPrompt, PromptNode, PromptPluginConfig, PromptSource, ToolPolicy } from './promptUtilities/types.js';
+export type { PromptNode, PromptSource, ToolPolicy } from './promptUtilities/types.js';
 export * from './tools/index.js';
 
 export { lightweightToolListProjectionSql } from './storage/toolListProjection.js';

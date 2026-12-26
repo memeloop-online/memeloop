@@ -44,7 +44,7 @@ describe('promptConcat', () => {
       promptPlugins,
       workflowCapabilities: { promptTemplate: ['persona', 'persona:rules', 'toolGuides'] },
     });
-    expect(seen).toEqual([{ limit: 2 }, { id: 'notes', toolId: 'notes', notesParam: { limit: 2 } }, source.workflowInputs, source.toolPolicy]);
+    expect(seen).toEqual([{ limit: 2 }, { toolId: 'notes', notesParam: { limit: 2 } }, source.workflowInputs, source.toolPolicy]);
     expect(source.toolPolicy.options.notes).toStrictEqual({ notesParam: { limit: 2 } });
     expect(compiled.modelTools.map(tool => tool.name)).toEqual(['readNote']);
     expect([...compiled.scriptTools]).toEqual(['readNote']);

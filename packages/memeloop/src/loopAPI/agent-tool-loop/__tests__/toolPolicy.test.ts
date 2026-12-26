@@ -5,11 +5,18 @@ import { createTestStorage } from '../../../__tests__/testStorage.js';
 import type { AgentDefinition } from '../../../agent/types.js';
 import type { PortableLlmRequest } from '../../../llm/request.js';
 import type { PortableLlmStreamPart } from '../../../llm/response.js';
+import { LoopRegistryImpl } from '../../registry.js';
+import type { AgentToolLoopContext } from '../contracts.js';
 import { createAgentToolLoopRunner } from '../directRunner.js';
 import { prepareAgentExecutionModelRequest } from '../executionModelContext.js';
 
 describe('tool selection at the request and dispatch boundaries', () => {
-  it.each(['native', 'script'] as const)('denies a selected group and its aliases in %s mode', async toolDisclosure => {
+  it.each([
+    { toolDisclosure: 'native', scoped: false },
+    { toolDisclosure: 'script', scoped: false },
+    { toolDisclosure: 'native', scoped: true },
+    { toolDisclosure: 'script', scoped: true },
+  ] as const)('denies a selected group and its aliases in $toolDisclosure mode (scoped=$scoped)', async ({ toolDisclosure, scoped }) => {
     const definition: AgentDefinition = {
       id: 'test:agent',
       name: 'Test',
@@ -34,7 +41,7 @@ describe('tool selection at the request and dispatch boundaries', () => {
       tools: {
         registerTool: vi.fn(),
         getTool: () => execute,
-        listTools: () => ['writeNote', 'readNote', 'runToolScript'],
+        listTools: () => ['writeNote', 'write-note', 'readNote', 'runToolScript'],
         hasTool: () => true,
         getToolCallNames: id => id === 'notes' ? ['writeNote'] : [],
         canCallFromScript: () => true,
@@ -46,9 +53,12 @@ describe('tool selection at the request and dispatch boundaries', () => {
           if (requests.length === 1) {
             const source = `export default async ({tools}) => {
               const names = (await tools.list()).map(tool => tool.name);
-              if (!names.includes('readNote') || names.includes('writeNote')) throw new Error('incorrect catalog');
-              try { await tools.call('writeNote', {}); } catch { return 'excluded'; }
-              throw new Error('unexpected dispatch');
+              if (!names.includes('readNote') || names.includes('writeNote') || names.includes('write-note')) throw new Error('incorrect catalog');
+              for (const id of ['writeNote', 'write-note']) {
+                try { await tools.call(id, {}); } catch { continue; }
+                throw new Error('unexpected dispatch');
+              }
+              return 'excluded';
             }`;
             if (toolDisclosure === 'script') {
               yield { type: 'tool-call', toolCallId: 'script', toolName: 'runToolScript', input: { source } };
@@ -69,7 +79,23 @@ describe('tool selection at the request and dispatch boundaries', () => {
     });
     expect(prepared.executionTools.map(tool => tool.name)).toEqual(['readNote', 'runToolScript']);
     for (const id of ['notes', 'writeNote', 'write-note']) expect(prepared.acceptsCall(id)).toBe(false);
-    const run = createAgentToolLoopRunner(context);
+    const registry = new LoopRegistryImpl();
+    registry.registerLoop({
+      id: 'agent-tool-loop',
+      name: 'Scoped test',
+      description: '',
+      createRunner(raw) {
+        const scopedContext = raw as unknown as AgentToolLoopContext;
+        expect(scopedContext.tools.getToolCallNames?.('notes')).toEqual([]);
+        expect(scopedContext.tools.listTools()).toEqual(['readNote', 'runToolScript']);
+        for (const name of ['writeNote', 'write-note']) {
+          expect(scopedContext.tools.getTool(name)).toBeUndefined();
+          expect(scopedContext.tools.canCallFromScript?.(name)).toBe(false);
+        }
+        return createAgentToolLoopRunner(scopedContext);
+      },
+    });
+    const run = scoped ? registry.createRunnerForProfile(definition, { ...context })! : createAgentToolLoopRunner(context);
     for await (const _ of run({ conversationId, runId: 'test-run', message: 'Read' })) { /* drain */ }
     expect(requests[0].tools).toEqual(prepared.request.tools);
     expect(storage.state.messages.find(message => message.role === 'tool')?.content)

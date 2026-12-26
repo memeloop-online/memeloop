@@ -41,7 +41,8 @@ Use `getBuiltinPersonas()` to populate a picker. Store the Persona as written.
 `AgentDefinition` extends it with host fields; share `reviewer`, not the host's
 `definition`. The optional `contributions` can supply main roots (`prompts`),
 named trees (`promptTrees`) and scalar `settings`. Omit a tree to inherit it;
-use `[]` to clear it. The workflow selects trees with `capabilities.promptTemplate`.
+use `[]` to clear it. In the workflow's `capabilities.promptTemplate`, `persona`
+selects the main tree and `persona:rules` selects `contributions.promptTrees.rules`.
 
 The default workflow uses script discovery when available. Its `runToolScript`
 module can delegate with `tools.call('spawnAgent', ...)` and deliver a file with

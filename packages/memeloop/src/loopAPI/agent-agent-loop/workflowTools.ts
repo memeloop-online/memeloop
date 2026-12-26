@@ -3,12 +3,11 @@ import { z } from 'zod';
 import { linkAbortSignals } from '../../agent-management/abortSignals.js';
 import { createAgentClient } from '../../orchestration/agentClient.js';
 import { agentClientTools } from '../../orchestration/agentClientTools.js';
-import { checkPermission } from '../../permission/index.js';
 import { safeErrorFromUnknown } from '../../safeError.js';
 import { runScript, type ScriptContext, type ScriptTools } from '../../scripts.js';
 import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
 import type { WorkflowContext } from '../../types.js';
-import { buildLayeredPermissions, gateToolCallsWithPreToolUse, normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
+import { createToolPermissionCheck, gateToolCallsWithPreToolUse, normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
 import type { AgentDefinition, AgentLoopInput, AgentLoopRuntime, AgentLoopStep } from '../types.js';
 
 export interface ChildAgentResult {
@@ -110,7 +109,7 @@ export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
     ...(runtime?.orchestration ? agentClientTools(createAgentClient(runtime.orchestration), isCancelled) : []),
   ];
   const definitionId = profile?.id ?? input.conversationId;
-  const permission = (name: string) => checkPermission(name, buildLayeredPermissions(context.agentToolLoop, definitionId));
+  const permission = (name: string) => createToolPermissionCheck(context, definitionId)(name);
   const available = (name: string) => !isToolDisabled(disabledToolNames(profile?.toolPolicy, context.tools), name) && permission(name) !== 'deny';
   const lookup = (name: string) => tools.find(tool => tool.name === name && available(name));
 

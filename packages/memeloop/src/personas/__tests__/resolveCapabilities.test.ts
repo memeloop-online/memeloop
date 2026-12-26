@@ -24,6 +24,19 @@ describe('resolvePersonaCapabilities', () => {
     }
   });
 
+  it('does not require missing tools selected through a disabled group or a spelling alias', () => {
+    const loopRegistry = new LoopRegistryImpl();
+    const profileId = 'notes';
+    loopRegistry.registerProfile({
+      id: profileId,
+      name: 'Notes',
+      description: '',
+      toolPolicy: { allowedTools: ['notes', 'writeNote', 'write-note', 'readNote'], disabledTools: ['notes'] },
+    });
+    const toolRegistry = { ...capabilities(['readNote']), getToolCallNames: (id: string) => id === 'notes' ? ['writeNote'] : [] };
+    expect(resolvePersonaCapabilities({ profileId, loopRegistry, toolRegistry }).id).toBe(profileId);
+  });
+
   it('fails closed with a typed error listing exact missing capabilities', () => {
     const loopRegistry = new LoopRegistryImpl();
     loopRegistry.registerProfile({

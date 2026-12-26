@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AgentProfileRegistry } from '../agent/agentProfileRegistry.js';
 import { ProviderRegistry } from '../llm/providerRegistry.js';
 import { createMemeLoopRuntime } from '../runtime.js';
+import { ToolApprovalBroker } from '../tools/approval.js';
 import type { FullAgentStorage, IToolRegistry, WorkflowContext } from '../types.js';
 import { AGENT_USER_MESSAGE_LIMITS } from '../userMessageAdmission.js';
 import { createTestStorage } from './testStorage.js';
@@ -12,6 +13,65 @@ function baseStorage(): FullAgentStorage {
 }
 
 describe('createMemeLoopRuntime with runAgentToolLoop', () => {
+  it.each([
+    { profileId: 'memeloop:plan', tool: 'file.write', host: 'allow', allowed: false },
+    { profileId: 'memeloop:plan', tool: 'file.read', host: 'allow', allowed: true },
+    { profileId: 'memeloop:plan', tool: 'file.read', host: 'deny', allowed: false },
+    { profileId: 'memeloop:plan', tool: 'file.read', host: 'ask', allowed: false },
+    { profileId: 'memeloop:build', tool: 'file.write', host: 'deny', allowed: false },
+  ] as const)('enforces $profileId and the host independently for $tool (host=$host)', async ({ profileId, tool, host, allowed }) => {
+    const storage = createTestStorage();
+    const execute = vi.fn(async () => 'stubbed');
+    const providers = new ProviderRegistry();
+    let round = 0;
+    providers.register({ ownerId: 'test', kind: 'host' }, {
+      name: 'test',
+      async *chat() {
+        if (++round === 1) {
+          yield { type: 'tool-call', toolCallId: 'child-call', toolName: tool, input: {} };
+          yield { type: 'finish', finishReason: 'tool-calls' };
+        } else {
+          yield { type: 'finish', finishReason: 'stop' };
+        }
+      },
+    }, { models: [{ modelId: 'test', wireModelId: 'test', apiMode: 'chat-completions' }] });
+    const agentToolLoop = host === 'allow' ? {} : { toolPermissions: { perAgent: { [profileId]: { default: host } } } };
+    const original = structuredClone(agentToolLoop);
+    const toolApprovals = new ToolApprovalBroker({ runtimeId: 'test' });
+    const asked: string[] = [];
+    toolApprovals.onApprovalRequest(request => {
+      asked.push(request.toolName);
+      toolApprovals.resolveApproval({ ...request, decision: 'deny' });
+    });
+    const runtime = createMemeLoopRuntime({
+      storage,
+      localNodeId: 'test',
+      runtimeId: 'test',
+      toolApprovals,
+      agentToolLoop,
+      llmProvider: providers.get('test')!,
+      modelProviderRegistry: providers,
+      defaultModelConfig: { providerId: 'test', modelId: 'test' },
+      tools: {
+        registerTool: vi.fn(),
+        getTool: name => name === tool ? execute : undefined,
+        listTools: () => [tool],
+        canCallFromScript: name => name === tool,
+      },
+    }, { allowEphemeralRunState: true });
+    try {
+      for await (const _ of runtime.runChildAgent({ profileId, prompt: 'test', conversationId: 'child' })) { /* drain */ }
+      expect(asked).toEqual(host === 'ask' ? [tool] : []);
+      expect(execute).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      const denial = host === 'ask' ? 'Tool approval denied' : 'Denied by tool permission';
+      expect(storage.state.messages.find(message => message.role === 'tool')?.content).toContain(allowed ? 'stubbed' : denial);
+      expect(agentToolLoop).toStrictEqual(original);
+    } finally {
+      await runtime.dispose();
+      toolApprovals.dispose();
+    }
+  });
+
   it('runs registry-backed agent profiles through the runtime child-agent capability', async () => {
     const providerRegistry = new ProviderRegistry();
     providerRegistry.register(

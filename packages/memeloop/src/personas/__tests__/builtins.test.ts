@@ -3,11 +3,45 @@ import { describe, expect, it } from 'vitest';
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import { resolveAgentLoopCapabilities } from '../../loopAPI/profileRunner.js';
 import type { AgentDefinition } from '../../loopAPI/types.js';
-import { toPersona, workflowHostId } from '../../loopAPI/persona.js';
+import { assertPersona, toPersona, workflowHostId } from '../../loopAPI/persona.js';
+import { validateAgentDefinition } from '../../loopAPI/registry.js';
 import { flattenPrompts } from '../../promptUtilities/promptConcat.js';
 import { getBuiltinPersona, getBuiltinPersonas } from '../loadBuiltins.js';
 
 describe('built-in Personas', () => {
+  it('keeps host-only roots out of a portable Persona without modifying the execution tree', () => {
+    const saved = { id: 'user', text: 'Hello' };
+    const runtime = { id: 'host', source: [], text: 'Local project notes' };
+    const definition = validateAgentDefinition({
+      id: 'test', name: 'Test', description: '',
+      contributions: { prompts: [saved, runtime] },
+    });
+    expect(() => {
+      assertPersona(definition);
+    }).toThrow(/prompt nodes/);
+    const portable = toPersona(definition);
+    assertPersona(portable);
+    expect(portable.contributions?.prompts).toStrictEqual([saved]);
+    expect(definition.contributions?.prompts).toEqual([saved, runtime]);
+    expect(() => validateAgentDefinition({
+      ...definition, contributions: { prompts: [{ ...saved, children: [runtime] }] },
+    })).toThrow(/prompt nodes/);
+  });
+
+  it.each([{ dynamicPosition: 'deferToEnd' }, { source: ['toolPolicy'] }, { toolPolicy: {} }])(
+    'rejects non-portable fields even in nested named trees: %o',
+    extra => {
+      const persona = {
+        id: 'test', name: 'Test', description: '',
+        contributions: { promptTrees: { rules: [{ id: 'group', children: [{ id: 'rule', ...extra }] }] } },
+      };
+      expect(() => {
+        assertPersona(persona);
+      }).toThrow(/prompt nodes/);
+      expect(() => toPersona(persona)).toThrow(/prompt nodes/);
+    },
+  );
+
   it('selects the host only from a builtin workflow namespace', () => {
     expect(workflowHostId({})).toBe('agent-tool-loop');
     expect(workflowHostId({ workflow: { kind: 'specifier', specifier: 'builtin:custom/demo' } })).toBe('agent-tool-loop');

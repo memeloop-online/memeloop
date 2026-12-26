@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createTestStorage } from '../../../__tests__/testStorage.js';
+import { AgentProfileRegistry } from '../../../agent/agentProfileRegistry.js';
 import { ToolApprovalBroker } from '../../../tools/approval.js';
 import { runWorkflow } from '../../agent-tool-loop/directRunner.js';
 import { HookRegistry } from '../../hooks/registry.js';
@@ -201,6 +202,24 @@ describe('agent workflow tools', () => {
     await expect(host.call('runChildAgent', { profileId: 'next' }, caller.signal)).rejects.toThrow('parent cancelled');
     expect(runChildAgent).toHaveBeenCalledTimes(1);
     expect(emit.mock.calls.map(([step]) => (step.data as { status: string }).status)).toEqual(['child-agent-started', 'child-agent-failed']);
+  });
+
+  it('does not let a host grant override a delegated role denying further delegation', async () => {
+    const { context, runChildAgent, emit } = fixture();
+    const host = createAgentWorkflowTools({
+      input,
+      emit,
+      context: {
+        ...context,
+        profile: { ...profile, id: 'memeloop:plan' },
+        agentProfiles: new AgentProfileRegistry(),
+        agentToolLoop: { toolPermissions: { rules: [{ pattern: 'runChildAgent', action: 'allow' }] } },
+      },
+    });
+    expect(host.list()).toEqual([]);
+    expect(host.get('runChildAgent')).toBeUndefined();
+    await expect(host.call('runChildAgent', { profileId: 'memeloop:build' })).rejects.toThrow('Unknown script tool');
+    expect(runChildAgent).not.toHaveBeenCalled();
   });
 
   it('rechecks disabled IDs and scoped permissions before starting a child', async () => {

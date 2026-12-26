@@ -142,21 +142,36 @@ export function buildLayeredPermissions(
   return mergePermissionSets(sets);
 }
 
-export function createPermissionPreToolUseHook(
-  options: WorkflowContext['agentToolLoop'],
+/** A delegated role can only restrict the executor's existing policy. Merging
+ * the two rule lists would allow an exact grant to override a wildcard denial. */
+export function createToolPermissionCheck(
+  context: Pick<WorkflowContext, 'agentProfiles' | 'agentToolLoop'>,
   definitionId: string,
+  options = context.agentToolLoop,
   userSet?: PermissionSet,
-): HookHandler {
-  const mergedPermissions = buildLayeredPermissions(options, definitionId, userSet);
+): (name: string) => PermissionAction {
+  const host = buildLayeredPermissions(options, definitionId, userSet);
+  const permissions = context.agentProfiles?.getAgentProfile(definitionId)?.permissions;
+  const role = permissions && buildLayeredPermissions({ toolPermissions: permissions }, definitionId);
+  return name => {
+    const hostAction = checkPermission(name, host);
+    if (!role || hostAction === 'deny') return hostAction;
+    const roleAction = checkPermission(name, role);
+    if (roleAction === 'deny') return 'deny';
+    return roleAction === 'ask' ? 'ask' : hostAction;
+  };
+}
+
+function createPermissionPreToolUseHook(permission: (name: string) => PermissionAction): HookHandler {
   return async (context, data) => {
     const toolId = typeof data.toolId === 'string' ? data.toolId : '';
-    let action = checkPermission(toolId, mergedPermissions);
+    let action = permission(toolId);
     const fallback = registryFallbackName(toolId);
     if (
       action !== 'deny' && fallback !== toolId && typeof data.conversationId === 'string' &&
       !scopedTools(context, data.conversationId)?.has(toolId) && !context.tools.hasTool?.(toolId)
     ) {
-      const target = checkPermission(fallback, mergedPermissions);
+      const target = permission(fallback);
       if (target !== 'allow' && context.tools.getTool(toolId) === undefined) action = target;
     }
     if (action === 'allow') {
@@ -301,7 +316,7 @@ export async function* gateToolCallsWithPreToolUse(
   acceptsCall?: (name: string) => boolean,
 ): AsyncGenerator<AgentLoopStep, PendingToolCall[], unknown> {
   const hookContext: WorkflowContext = { ...context, operationSignal: signal };
-  const permissionHook = createPermissionPreToolUseHook(options, definitionId);
+  const permissionHook = createPermissionPreToolUseHook(createToolPermissionCheck(context, definitionId, options));
   const allowedCalls: PendingToolCall[] = [];
 
   for (const [callIndex, originalCall] of calls.entries()) {

@@ -301,7 +301,7 @@ describe('defineTool deep behavior', () => {
     const baseCtx = {
       prompts,
       messages: [],
-      toolConfig: { toolId: 'proc-tool', id: 'p1', 'proc-toolParam': {} },
+      toolConfig: { toolId: 'proc-tool', 'proc-toolParam': {} },
       workflowContext: {} as any,
     };
     const out = await runProcessPromptsHooks(hooks as any, baseCtx);
@@ -311,7 +311,7 @@ describe('defineTool deep behavior', () => {
     // skip: wrong tool id / disabled / missing raw config
     await runProcessPromptsHooks(hooks as any, {
       ...baseCtx,
-      toolConfig: { toolId: 'other', id: 'x', 'proc-toolParam': {} },
+      toolConfig: { toolId: 'other', 'proc-toolParam': {} },
     });
     await runProcessPromptsHooks(hooks as any, {
       ...baseCtx,
@@ -319,7 +319,7 @@ describe('defineTool deep behavior', () => {
     });
     await runProcessPromptsHooks(hooks as any, {
       ...baseCtx,
-      toolConfig: { toolId: 'proc-tool', id: 'x' },
+      toolConfig: { toolId: 'proc-tool' },
     });
     expect(prompts[0].children).toHaveLength(1);
     expect(prompts).toHaveLength(2);
@@ -340,7 +340,7 @@ describe('defineTool deep behavior', () => {
       options: { 'post-tool': { 'post-toolParam': {} } },
     });
     const context: any = {
-      toolConfig: { toolId: 'post-tool', id: 'p1', 'post-toolParam': {} },
+      toolConfig: { toolId: 'post-tool', 'post-toolParam': {} },
       prompts: [],
       messages: [],
       workflowContext: {},
@@ -351,13 +351,13 @@ describe('defineTool deep behavior', () => {
 
     await runPostProcessHooks(hooks, {
       ...context,
-      toolConfig: { toolId: 'other', id: 'x', 'post-toolParam': {} },
+      toolConfig: { toolId: 'other', 'post-toolParam': {} },
     });
     await runPostProcessHooks(hooks, {
       ...context,
       toolPolicy: { disabledTools: ['post-tool'] },
     });
-    await runPostProcessHooks(hooks, { ...context, toolConfig: { toolId: 'post-tool', id: 'x' } });
+    await runPostProcessHooks(hooks, { ...context, toolConfig: { toolId: 'post-tool' } });
     expect(spy).toHaveBeenCalledOnce();
   });
 

@@ -6,7 +6,8 @@
  */
 
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
-import { conversationToolPolicy, disabledBuiltinToolIds, isOptionalHostTool, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
+import { conversationToolPolicy, isOptionalHostTool, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
+import { bindToolExclusions, disabledToolNames, isToolDisabled } from '../tools/toolPolicy.js';
 import { RUN_TOOL_SCRIPT_ID } from '../tools/toolScript/schema.js';
 import type {
   AgentLoopDefinition,
@@ -19,7 +20,7 @@ import type {
   LoopScriptCapabilities,
 } from './types.js';
 import { assertAgentModelConfig } from '../agent/types.js';
-import { assertPersonaContributions, assertToolPolicy, assertWorkflowReference, workflowHostId } from './persona.js';
+import { assertExecutionContributions, assertToolPolicy, assertWorkflowReference, workflowHostId } from './persona.js';
 
 export type LoopPluginSelection = string | WorkflowExtension;
 
@@ -179,7 +180,7 @@ export function validateAgentDefinition(value: unknown): AgentDefinition {
   requireString(profile.name, 'Persona name');
   requireString(profile.description, 'Persona description', true);
   if (profile.workflow !== undefined) assertWorkflowReference(profile.workflow);
-  if (profile.contributions !== undefined) assertPersonaContributions(profile.contributions);
+  if (profile.contributions !== undefined) assertExecutionContributions(profile.contributions);
   if (profile.toolPolicy !== undefined) assertToolPolicy(profile.toolPolicy);
   if (profile.workflowInputs !== undefined && (!isPlainRecord(profile.workflowInputs) || Object.values(profile.workflowInputs).some(v => typeof v !== 'string'))) {
     throw new TypeError('Invalid workflow inputs');
@@ -412,18 +413,21 @@ export class LoopRegistryImpl implements LoopRegistry {
     const definition = this.loops.get(engineId);
     if (!definition) return null;
     const installProfilePlugins = this.installPluginsForProfile.bind(this);
+    const resolveToolNames = this.resolveToolNames.bind(this);
     const assertProfileToolCapabilities = this.assertProfileToolCapabilities.bind(this);
     const scopeContextForProfile = this.scopeContextForProfile.bind(this);
     return async function* profileRunner(input: AgentLoopInput): AgentLoopGenerator {
       const dispose = installProfilePlugins(storedProfile, context);
       try {
-        assertProfileToolCapabilities(storedProfile, context);
+        const names = resolveToolNames(context);
+        const disabled = disabledToolNames(storedProfile.toolPolicy, names);
+        assertProfileToolCapabilities(storedProfile, context, disabled);
         const capabilities = await definition.resolveCapabilities?.({
           profile: storedProfile,
           scriptPolicy: (context.scriptPolicy ?? context.loopScriptPolicy) as AgentLoopScriptPolicy | undefined,
         }) ?? context.workflowCapabilities as LoopScriptCapabilities | undefined;
         const scopedContext = {
-          ...scopeContextForProfile(storedProfile, context, capabilities ?? {}),
+          ...scopeContextForProfile(storedProfile, context, capabilities ?? {}, disabled, names),
           profile: storedProfile,
         };
         const runner = definition.createRunner(scopedContext);
@@ -627,21 +631,38 @@ export class LoopRegistryImpl implements LoopRegistry {
     if (errors.length > 0) throw new AggregateError(errors, 'Loop plugin cleanup failed');
   }
 
+  private resolveToolNames(context: Record<string, unknown>) {
+    const lookups: Array<(id: string) => string[]> = [];
+    for (const candidate of new Set([context.tools, context.toolRegistry])) {
+      if (!candidate || typeof candidate !== 'object') continue;
+      const lookup = this.findDataMethod(candidate, 'getToolCallNames');
+      if (lookup) {
+        lookups.push(id => {
+          const names = lookup.call(candidate, id);
+          return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
+        });
+      }
+    }
+    return { getToolCallNames: (id: string) => lookups.flatMap(lookup => lookup(id)) };
+  }
+
   private scopeContextForProfile(
     profile: AgentDefinition,
     context: { [key: string]: unknown },
     capabilities: LoopScriptCapabilities,
+    disabled: ReadonlySet<string>,
+    names: { getToolCallNames(id: string): string[] },
   ): { [key: string]: unknown } {
-    const allowed = this.profileToolIds(profile);
-    for (const toolId of optionalHostToolIds(context, capabilities)) allowed.add(toolId);
-    const disabled = disabledBuiltinToolIds(profile);
-    for (const toolId of disabled) allowed.delete(toolId);
+    const selected = this.profileToolIds(profile);
+    for (const toolId of optionalHostToolIds(context, capabilities)) selected.add(toolId);
+    for (const id of selected) if (isToolDisabled(disabled, id)) selected.delete(id);
 
     const cache = new Map<object, object>();
     const scope = (candidate: unknown): unknown => {
       if (candidate === null || typeof candidate !== 'object') return candidate;
       const cached = cache.get(candidate);
       if (cached) return cached;
+      const allowed = new Set(selected);
       const getTool = this.findDataMethod(candidate, 'getTool');
       const listTools = this.findDataMethod(candidate, 'listTools');
       let scoped: object;
@@ -656,17 +677,13 @@ export class LoopRegistryImpl implements LoopRegistry {
         // exposed by the host. A prompt plugin is not itself a callable tool.
         if (capabilities.toolDisclosure === 'script' && canCallFromScript) {
           for (const id of listTools.call(candidate) as string[]) {
-            if (isOptionalHostTool(id) || disabled.has(id)) continue;
+            if (isOptionalHostTool(id) || isToolDisabled(disabled, id)) continue;
             if (canCallFromScript.call(candidate, id) === true && getTool.call(candidate, id) !== undefined) allowed.add(id);
           }
         }
-        for (const id of [...disabled]) {
-          for (const name of (getToolCallNames?.call(candidate, id) ?? []) as string[]) disabled.add(name);
-        }
-        for (const name of disabled) allowed.delete(name);
         for (const id of [...allowed]) {
           const names = getToolCallNames?.call(candidate, id);
-          if (Array.isArray(names)) for (const name of names) if (typeof name === 'string' && !disabled.has(name)) allowed.add(name);
+          if (Array.isArray(names)) for (const name of names) if (typeof name === 'string' && !isToolDisabled(disabled, name)) allowed.add(name);
         }
         if (!disabled.has(RUN_TOOL_SCRIPT_ID) && (capabilities.toolDisclosure === 'script' || [...allowed].some(id => canCallFromScript?.call(candidate, id) === true))) {
           allowed.add(RUN_TOOL_SCRIPT_ID);
@@ -721,6 +738,7 @@ export class LoopRegistryImpl implements LoopRegistry {
         }
         scoped = Object.freeze(map);
       }
+      bindToolExclusions(scoped, disabled, names);
       cache.set(candidate, scoped);
       return scoped;
     };
@@ -744,9 +762,10 @@ export class LoopRegistryImpl implements LoopRegistry {
   private assertProfileToolCapabilities(
     profile: AgentDefinition,
     context: { [key: string]: unknown },
+    disabled: ReadonlySet<string>,
   ): void {
     const required = this.profileToolIds(profile);
-    for (const toolId of disabledBuiltinToolIds(profile)) required.delete(toolId);
+    for (const id of required) if (isToolDisabled(disabled, id)) required.delete(id);
     if (required.size === 0) return;
     const candidate = context.toolRegistry ?? context.tools;
     if (candidate === null || typeof candidate !== 'object') {
