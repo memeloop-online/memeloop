@@ -66,7 +66,7 @@ describe('builtin tools', () => {
         getTool: vi.fn(),
         listTools: vi.fn().mockReturnValue([]),
       };
-      const context = createMinimalContext();
+      const context = createMinimalContext({ mcpCallRemote: async () => 'ok' });
       registerBuiltinTools(registry, context);
       expect(registry.registerTool).toHaveBeenCalledWith(
         'mcpClient',
