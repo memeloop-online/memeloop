@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AppState, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { Button, IconButton, TextInput, useTheme } from 'react-native-paper';
 import { type BackgroundTaskViewerProps, taskFilters } from '../agent/backgroundTaskView.js';
@@ -10,7 +10,8 @@ export function NativeBackgroundTaskDialog({ onClose, topInset = 0, bottomInset 
   bottomInset?: number;
 }) {
   const { colors } = useTheme();
-  const view = useBackgroundTasks(props);
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  const view = useBackgroundTasks(props, foreground);
   const { labels, busy, selected, select, refresh } = view;
   const back = selected
     ? () => {
@@ -22,12 +23,12 @@ export function NativeBackgroundTaskDialog({ onClose, topInset = 0, bottomInset 
   const row = { flexDirection: 'row', flexWrap: 'wrap', gap: 4 } as const;
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') void refresh();
+      setForeground(state === 'active');
     });
     return () => {
       subscription.remove();
     };
-  }, [refresh]);
+  }, []);
 
   return (
     <Modal visible animationType='slide' onRequestClose={back}>

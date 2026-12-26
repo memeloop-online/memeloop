@@ -9,9 +9,10 @@ interface Page extends BackgroundTaskPage {
 }
 
 const limit = 20;
+const refreshDelay = 4000;
 
 /** Keep only the current page and the opaque cursors needed to go back. */
-export function useBackgroundTasks({ client, conversationId, locale, source, onOpenChild }: BackgroundTaskViewerProps) {
+export function useBackgroundTasks({ client, conversationId, locale, source, onOpenChild }: BackgroundTaskViewerProps, visible: boolean) {
   const labels = getBackgroundTaskLabels(locale);
   const [page, setPage] = useState<Page>();
   const [busy, setBusy] = useState(false);
@@ -20,17 +21,32 @@ export function useBackgroundTasks({ client, conversationId, locale, source, onO
   const [confirmRevision, setConfirmRevision] = useState<number>();
   const [filter, setFilter] = useState<BackgroundTaskFilter>('all');
   const [query, setQuery] = useState('');
-  const inFlight = useRef(false);
+  const [interruptedPoll, setInterruptedPoll] = useState<number>();
+  const inFlight = useRef<'silent' | 'user' | undefined>(undefined);
   const scope = useRef(0);
+  const wasVisible = useRef(visible);
 
-  const load = useCallback(async (cursors: string[], initial = false) => {
+  // A late poll must not change the revision being confirmed or replace a newly selected page.
+  const interruptPoll = useCallback(() => {
+    if (inFlight.current === 'silent') {
+      // The transport cannot abort: defer further polling until this request settles.
+      setInterruptedPoll(scope.current);
+      scope.current++;
+      inFlight.current = undefined;
+    }
+  }, []);
+
+  const load = useCallback(async (cursors: string[], mode: 'initial' | 'refresh' | 'navigate' | 'silent' = 'refresh') => {
+    if (mode === 'navigate') interruptPoll();
     if (inFlight.current) return;
     const generation = scope.current;
-    inFlight.current = true;
-    setBusy(true);
-    setConfirmRevision(undefined);
-    setError(undefined);
-    if (initial && client.readCachedTasks) {
+    inFlight.current = mode === 'silent' ? 'silent' : 'user';
+    if (mode !== 'silent') {
+      setBusy(true);
+      setConfirmRevision(undefined);
+      setError(undefined);
+    }
+    if (mode === 'initial' && client.readCachedTasks) {
       void client.readCachedTasks(conversationId).then(cached => {
         if (cached && generation === scope.current && cached.items.every(task => task.conversationId === conversationId)) {
           setPage(current => current ?? { ...cached, cursors: [], cached: true });
@@ -44,25 +60,29 @@ export function useBackgroundTasks({ client, conversationId, locale, source, onO
       if (result.items.some(task => task.conversationId !== conversationId) || (result.nextCursor && cursors.includes(result.nextCursor))) {
         throw new Error('Invalid background task page');
       }
+      setError(undefined);
       setPage({ ...result, cursors, syncedAt: Date.now() });
       setSelection(id => result.items.some(task => task.taskId === id) ? id : undefined);
     } catch {
       if (generation === scope.current) setError('unavailable');
     } finally {
       if (generation === scope.current) {
-        inFlight.current = false;
-        setBusy(false);
+        inFlight.current = undefined;
+        if (mode !== 'silent') setBusy(false);
+      } else if (mode === 'silent') {
+        setInterruptedPoll(current => current === generation ? undefined : current);
       }
     }
-  }, [client, conversationId]);
+  }, [client, conversationId, interruptPoll]);
 
   useEffect(() => {
     setPage(undefined);
     setSelection(undefined);
-    void load([], true);
+    setInterruptedPoll(undefined);
+    void load([], 'initial');
     return () => {
       scope.current++;
-      inFlight.current = false;
+      inFlight.current = undefined;
     };
   }, [load]);
 
@@ -72,6 +92,22 @@ export function useBackgroundTasks({ client, conversationId, locale, source, onO
   const stale = page?.cached || error === 'unavailable' || error === 'unconfirmed';
   const canCancel = selected?.canCancel && !stale && !busy;
   const confirming = confirmRevision !== undefined && confirmRevision === selected?.task.revision;
+  useEffect(() => {
+    const resumed = visible && !wasVisible.current;
+    wasVisible.current = visible;
+    if (!visible || busy || confirming || interruptedPoll !== undefined) return;
+    if (resumed) {
+      void load(page?.cursors ?? [], 'silent');
+      return;
+    }
+    if (error || page?.cached || !page?.items.some(task => task.state === 'active' || task.state === 'stopping')) return;
+    // A successful response replaces `page` and schedules the next tick, even on slow hosts.
+    const timer = setTimeout(() => void load(page.cursors, 'silent'), refreshDelay);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [visible, busy, confirming, interruptedPoll, error, page, load]);
+
   const select = (id?: string) => {
     setSelection(id);
     setConfirmRevision(undefined);
@@ -79,14 +115,16 @@ export function useBackgroundTasks({ client, conversationId, locale, source, onO
   };
 
   async function cancel() {
-    if (!selected || !canCancel || inFlight.current) return;
+    if (!selected || !canCancel) return;
+    interruptPoll();
+    if (inFlight.current) return;
     const { task } = selected;
     if (!confirming) {
       setConfirmRevision(task.revision);
       return;
     }
     const generation = scope.current;
-    inFlight.current = true;
+    inFlight.current = 'user';
     setBusy(true);
     setConfirmRevision(undefined);
     setError(undefined);
@@ -106,7 +144,7 @@ export function useBackgroundTasks({ client, conversationId, locale, source, onO
       if (generation === scope.current) setError('unconfirmed');
     } finally {
       if (generation === scope.current) {
-        inFlight.current = false;
+        inFlight.current = undefined;
         setBusy(false);
       }
     }
@@ -140,8 +178,8 @@ export function useBackgroundTasks({ client, conversationId, locale, source, onO
     source: source && !tasks.some(item => item.task.ownerNodeId === source) ? `${labels.source}: ${source}` : undefined,
     synced: page && `${labels.synced} ${taskTime(page.syncedAt, locale)}`,
     empty: page && !busy && !stale && !items.length ? (tasks.length || page.cursors.length || page.nextCursor ? labels.noMatch : labels.empty) : undefined,
-    previous: page?.cursors.length ? () => load(page.cursors.slice(0, -1)) : undefined,
-    next: page && nextCursor ? () => load([...page.cursors, nextCursor]) : undefined,
+    previous: page?.cursors.length ? () => load(page.cursors.slice(0, -1), 'navigate') : undefined,
+    next: page && nextCursor ? () => load([...page.cursors, nextCursor], 'navigate') : undefined,
     pageIndex: page?.cursors.length ?? 0,
     openChild: child && selected && onOpenChild && !busy && !stale
       ? (close: () => void) =>

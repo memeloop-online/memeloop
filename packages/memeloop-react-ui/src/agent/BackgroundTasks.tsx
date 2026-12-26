@@ -5,16 +5,27 @@ import { useBackgroundTasks } from './useBackgroundTasks.js';
 
 export function BackgroundTasks(props: BackgroundTaskViewerProps) {
   const [open, setOpen] = useState(false);
-  const view = useBackgroundTasks(props);
+  const [foreground, setForeground] = useState(false);
+  const view = useBackgroundTasks(props, open && foreground);
   const { labels, busy, selected, refresh, select } = view;
   useEffect(() => {
     if (!open) return;
-    const sync = () => void refresh();
+    const sync = () => {
+      setForeground(!document.hidden);
+    };
+    const pause = () => {
+      setForeground(false);
+    };
+    sync();
     window.addEventListener('focus', sync);
+    window.addEventListener('blur', pause);
+    document.addEventListener('visibilitychange', sync);
     return () => {
       window.removeEventListener('focus', sync);
+      window.removeEventListener('blur', pause);
+      document.removeEventListener('visibilitychange', sync);
     };
-  }, [open, refresh]);
+  }, [open]);
   const close = () => {
     select();
     setOpen(false);
@@ -25,7 +36,7 @@ export function BackgroundTasks(props: BackgroundTaskViewerProps) {
         size='small'
         onClick={() => {
           setOpen(true);
-          void refresh();
+          setForeground(!document.hidden);
         }}
         sx={{ textTransform: 'none', maxWidth: '40%', whiteSpace: 'nowrap' }}
       >

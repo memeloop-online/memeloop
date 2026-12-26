@@ -20,6 +20,26 @@ function setup() {
 }
 
 describe('execution node background work', () => {
+  it('accepts the original cancellation receipt after the host binds its process handle', async () => {
+    const { service } = setup();
+    const bound = pending();
+    const receipt = await service.start({ ...input, kind: 'terminal' }, async ({ bindResource, signal }) => {
+      await bindResource('terminal-1');
+      bound.finish(ok);
+      await new Promise<void>(resolve => {
+        signal.addEventListener('abort', () => {
+          resolve();
+        }, { once: true });
+      });
+      return ok;
+    });
+    await bound.promise;
+    expect(await service.get('c', receipt.taskId)).toMatchObject({ resourceId: 'terminal-1' });
+    const cancelled = await service.cancel('c', receipt.taskId, receipt.revision, 'cancel-1');
+    expect(cancelled.state).toBe('cancelled');
+    expect(await service.cancel('c', receipt.taskId, receipt.revision, 'cancel-1')).toEqual(cancelled);
+  });
+
   it('does not recover or drain jobs belonging to another node in a shared CLI data directory', async () => {
     const { service, store, deliver } = setup();
     deliver.mockResolvedValue(false);

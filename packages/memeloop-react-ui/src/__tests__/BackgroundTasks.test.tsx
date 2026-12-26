@@ -24,9 +24,114 @@ const client = () => ({
 });
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 
-afterEach(cleanup);
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('background task viewer', () => {
+  it('quietly refreshes only the open page, keeping its scroll, cursor, filter and query until tasks settle', async () => {
+    vi.useFakeTimers();
+    const service = client();
+    service.listBackgroundTasks.mockResolvedValue({ items: [task], nextCursor: 'opaque' });
+    render(<BackgroundTasks client={service} conversationId={task.conversationId} />);
+    await advance(12000);
+    expect(service.listBackgroundTasks).toHaveBeenCalledTimes(1);
+    click('Background tasks · 1+');
+    await advance(0);
+    service.listBackgroundTasks.mockResolvedValue({ items: [{ ...task, state: 'stopping' }] });
+    click('Next page');
+    await advance(0);
+    click('Waiting');
+    const search = screen.getByLabelText('Search this page');
+    fireEvent.change(search, { target: { value: 'review' } });
+    const content = search.closest('.MuiDialogContent-root')!;
+    content.scrollTop = 80;
+    service.listBackgroundTasks.mockResolvedValue({ items: [{ ...task, state: 'cancelled', revision: 7 }] });
+    await advance(4000);
+    expect(service.listBackgroundTasks).toHaveBeenLastCalledWith(task.conversationId, { cursor: 'opaque', limit: 20 });
+    expect(screen.getByText('No matches on this page.')).toBeVisible();
+    expect(screen.getByLabelText('Search this page')).toBe(search);
+    expect(search).toHaveValue('review');
+    expect(content.scrollTop).toBe(80);
+    click('Ended');
+    expect(screen.getByText(/Cancelled/)).toBeVisible();
+    await advance(16000);
+    expect(service.listBackgroundTasks).toHaveBeenCalledTimes(4);
+  });
+
+  it('never overlaps a slow poll or lets a late response or refocus take over confirmation', async () => {
+    vi.useFakeTimers();
+    const service = client();
+    render(<BackgroundTasks client={service} conversationId={task.conversationId} />);
+    await advance(0);
+    click('Background tasks · 1');
+    await advance(0);
+    click(/Review patches/);
+    let finish!: (value: { items: BackgroundTaskView[] }) => void;
+    service.listBackgroundTasks.mockReturnValueOnce(
+      new Promise(resolve => {
+        finish = resolve;
+      }),
+    );
+    await advance(4000);
+    expect(screen.queryByRole('status')).toBeNull();
+    click('Refresh');
+    await advance(12000);
+    expect(service.listBackgroundTasks).toHaveBeenCalledTimes(3);
+    click('Cancel task');
+    click('Keep task');
+    await advance(8000);
+    expect(service.listBackgroundTasks).toHaveBeenCalledTimes(3);
+    click('Cancel task');
+    await act(async () => {
+      finish({ items: [{ ...task, state: 'finished', revision: 7 }] });
+    });
+    fireEvent.blur(window);
+    fireEvent.focus(window);
+    await advance(8000);
+    expect(service.listBackgroundTasks).toHaveBeenCalledTimes(3);
+    service.cancelBackgroundTask.mockResolvedValue({ ...task, state: 'stopping', revision: 7 });
+    click('Confirm cancellation');
+    await advance(0);
+    expect(service.cancelBackgroundTask).toHaveBeenCalledWith(task.conversationId, task.taskId, 6);
+    service.listBackgroundTasks.mockResolvedValue({ items: [{ ...task, state: 'cancelled', revision: 8 }] });
+    await advance(4000);
+    expect(screen.getByText(/Cancelled/)).toBeVisible();
+  });
+
+  it('pauses when hidden, stops after an error and clears the pending timer on close', async () => {
+    vi.useFakeTimers();
+    const service = client();
+    render(<BackgroundTasks client={service} conversationId={task.conversationId} />);
+    await advance(0);
+    click('Background tasks · 1');
+    await advance(0);
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    await advance(12000);
+    expect(service.listBackgroundTasks).toHaveBeenCalledTimes(2);
+    hidden.mockReturnValue(false);
+    fireEvent(document, new Event('visibilitychange'));
+    await advance(0);
+    service.listBackgroundTasks.mockRejectedValueOnce(new Error('offline'));
+    await advance(4000);
+    expect(screen.getByText(/Current status unknown/)).toBeVisible();
+    await advance(12000);
+    expect(service.listBackgroundTasks).toHaveBeenCalledTimes(4);
+    click('Refresh');
+    await advance(0);
+    click('Close');
+    await advance(12000);
+    expect(service.listBackgroundTasks).toHaveBeenCalledTimes(5);
+  });
+
   it('opens details by label and distinguishes stopping from a confirmed cancellation', async () => {
     const service = client();
     const onOpenChild = vi.fn().mockResolvedValue(undefined);

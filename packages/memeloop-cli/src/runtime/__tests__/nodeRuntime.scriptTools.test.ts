@@ -23,6 +23,10 @@ import { createNodeRuntime, type NodeRuntimeOptions } from '../nodeRuntime.js';
 
 const conversationId = 'script-discovery';
 const definitionId = 'memeloop:general-assistant';
+// On Windows the terminal deadline includes starting the PowerShell Job controller
+// and assigning the gated child. Leave time for the rest of the turn after that.
+const foregroundTimeoutMs = process.platform === 'win32' ? 15_000 : 5_000;
+const foregroundTurnTimeoutMs = foregroundTimeoutMs + 10_000;
 
 // No transport, accounts or network listeners. Exercise the daemon's actual RPC
 // authorizer, default MJS, script worker, managed execution and terminal manager.
@@ -122,12 +126,12 @@ async function setup(
     turn += 1;
     return client(peer).send({ conversationId, requestId: `request-${turn}`, turnId: `turn-${turn}`, message: 'test' });
   };
-  const run = async (script: string) => {
+  const run = async (script: string, timeout = 15_000) => {
     const { runId } = await send('owner', script);
     const status = await vi.waitUntil(async () => {
       const current = await node.runtime.getRunStatus(runId);
       return current?.state === 'completed' || current?.state === 'failed' ? current : undefined;
-    }, { timeout: 15_000 });
+    }, { timeout });
     expect(status.state, JSON.stringify(status.error)).toBe('completed');
     const page = await node.storage.getFullContentMessagePage(conversationId, { limit: 32, maxBytes: 128 * 1024 });
     if (page.reset) throw new Error('Unexpected reset');
@@ -139,7 +143,7 @@ async function setup(
     args: ['-e', 'process.stdout.write(process.env.CLI_SCRIPT_MARKER)'],
     env: { CLI_SCRIPT_MARKER: 'cli-ok' },
     cwd: dataDir,
-    timeoutMs: 5000,
+    timeoutMs: foregroundTimeoutMs,
   });
   return { dataDir, command, send, run, start, chat, search, owner, list, terminalManager, storage, runtime: node.runtime, definitions: node.agentDefinitions };
 }
@@ -481,7 +485,8 @@ describe('CLI script execution', () => {
 
   it('discovers and calls real CLI tools without adding them to the agent profile or native prompt', async () => {
     const { dataDir, command, run, start, chat, search } = await setup();
-    const results = await run(`export default async ({ tools }) => {
+    const results = await run(
+      `export default async ({ tools }) => {
       const names = (await tools.list()).map(tool => tool.name);
       const schema = (await tools.describe('terminal.start')).parameters;
       await tools.call('terminal.start', ${command});
@@ -489,7 +494,9 @@ describe('CLI script execution', () => {
       await tools.call('knowledge.wikiSearch', {query: 'Fixture'});
       const retired = ['summary', 'terminal.execute', 'bash', 'read_file', 'write_file', 'edit_file'];
       return {names, required: schema.required, retired: names.filter(name => retired.includes(name))};
-    }`);
+    }`,
+      foregroundTurnTimeoutMs,
+    );
     expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
     expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
       isError: false,
@@ -540,7 +547,7 @@ describe('CLI script execution', () => {
     expect(identity).not.toHaveProperty('toolPolicy');
     const { command, run, start, chat, definitions } = await setup();
     expect(definitions.find(definition => definition.id === definitionId)).toStrictEqual(identity);
-    const results = await run(`export default ({tools}) => tools.call('terminal.start', ${command})`);
+    const results = await run(`export default ({tools}) => tools.call('terminal.start', ${command})`, foregroundTurnTimeoutMs);
     expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
     expect(results.find(row => row.toolCallId === 'script')).toMatchObject({ isError: false, result: expect.stringContaining('exitCode: 0\n---\ncli-ok') });
     expect(start).toHaveBeenCalledOnce();

@@ -22,6 +22,7 @@ vi.mock('react-native', () => {
     View: Container,
     Pressable: nativeButton,
     AppState: {
+      currentState: 'active',
       addEventListener: (_event: string, listener: typeof app.change) => {
         app.change = listener;
         return app;
@@ -48,7 +49,39 @@ const task: BackgroundTaskView = {
 };
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+it('refreshes an active native dialog only in the foreground and stops on unmount', async () => {
+  vi.useFakeTimers();
+  const client = {
+    listBackgroundTasks: vi.fn().mockResolvedValue({ items: [task] }),
+    cancelBackgroundTask: vi.fn(),
+  };
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  const result = render(<NativeBackgroundTaskDialog client={client} conversationId={task.conversationId} onClose={vi.fn()} />);
+  await advance(0);
+  await advance(4000);
+  expect(client.listBackgroundTasks).toHaveBeenCalledTimes(2);
+  act(() => {
+    app.change('background');
+  });
+  await advance(12000);
+  expect(client.listBackgroundTasks).toHaveBeenCalledTimes(2);
+  act(() => {
+    app.change('active');
+  });
+  await advance(0);
+  expect(client.listBackgroundTasks).toHaveBeenCalledTimes(3);
+  result.unmount();
+  await advance(12000);
+  expect(client.listBackgroundTasks).toHaveBeenCalledTimes(3);
+});
 
 it('shows a read-only cached preview offline, then reloads on foreground and cancels only the fresh revision', async () => {
   const client = {
@@ -65,6 +98,9 @@ it('shows a read-only cached preview offline, then reloads on foreground and can
   click(/Build desktop/);
   expect(screen.queryByText('Cancel task')).toBeNull();
   expect(document.body).not.toHaveTextContent('private-');
+  act(() => {
+    app.change('background');
+  });
   await act(async () => {
     app.change('active');
   });

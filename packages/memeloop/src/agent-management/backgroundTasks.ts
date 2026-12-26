@@ -459,8 +459,9 @@ export class BackgroundTaskService {
         const row = await this.load(conversationId, false);
         const item = requireTask(row, taskId);
         if (settled(item)) return;
+        // The ledger CAS still advances. A private resource binding is not a
+        // user-visible state transition and must not invalidate the start receipt.
         item.resourceId = resourceId;
-        stamp(item);
         await this.save(row);
       });
     const done = Promise.resolve().then(() => work({ taskId, signal: controller.signal, bindResource }))
