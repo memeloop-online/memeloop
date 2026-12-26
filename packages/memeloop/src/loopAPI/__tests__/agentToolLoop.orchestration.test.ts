@@ -5,7 +5,7 @@ import { createTestStorage } from '../../__tests__/testStorage.js';
 import type { AgentOrchestrationClient } from '../../orchestration/client.js';
 import { OrchestrationError } from '../../orchestration/errors.js';
 import { TOOL_OPERATION_API_VERSION, TOOL_OPERATION_KIND, type ToolOperationResource } from '../../orchestration/resources.js';
-import type { AgentFrameworkContext, AgentToolLoopOptions, ILLMProvider, INetworkService, IToolRegistry } from '../../types.js';
+import type { AgentToolLoopOptions, ILLMProvider, INetworkService, IToolRegistry, WorkflowContext } from '../../types.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 
 function completedOperation(name: string, value: unknown): ToolOperationResource {
@@ -107,7 +107,7 @@ function createContext(options: {
     stop: vi.fn().mockResolvedValue(undefined),
   };
 
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage,
     llmProvider,
     tools,
@@ -425,8 +425,7 @@ describe('AgentToolLoop ToolOperation routing', () => {
     vi.useFakeTimers();
     try {
       const deadlines: number[] = [];
-      const apply = vi.fn(async (manifest: Parameters<typeof operationFromManifest>[0]) =>
-        operationFromManifest(manifest, { phase: 'Running', attempts: 1 }));
+      const apply = vi.fn(async (manifest: Parameters<typeof operationFromManifest>[0]) => operationFromManifest(manifest, { phase: 'Running', attempts: 1 }));
       const client = createClient({
         apply: vi.fn().mockImplementation(apply),
         get: vi.fn().mockImplementation(async (ref: { name: string }, options: { deadline: string }) => {
@@ -442,7 +441,9 @@ describe('AgentToolLoop ToolOperation routing', () => {
           // Drain the real tool loop, including persistence.
         }
       })();
-      await vi.waitFor(() => { expect(deadlines.length).toBeGreaterThan(0); });
+      await vi.waitFor(() => {
+        expect(deadlines.length).toBeGreaterThan(0);
+      });
       await vi.advanceTimersByTimeAsync(126_000);
       await run;
       expect(apply.mock.calls[0][0].spec).not.toHaveProperty('timeoutMs');

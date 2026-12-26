@@ -2,7 +2,7 @@
   "id": "memeloop:playwright",
   "name": "Playwright",
   "description": "Browser automation via Playwright for verification, browsing, information gathering, web scraping, testing, and screenshots.",
-  "scriptReference": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
+  "workflow": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
   "contributions": {
     "prompts": [
       {

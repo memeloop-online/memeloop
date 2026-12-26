@@ -12,7 +12,7 @@ import { createMemeLoopRuntime } from '../../runtime.js';
 import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool } from '../../tools/defineTool.js';
 import type { PromptConcatTool } from '../../tools/types.js';
-import type { AgentFrameworkContext, ToolInvocationContext } from '../../types.js';
+import type { ToolInvocationContext, WorkflowContext } from '../../types.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 import { projectSemanticModelContext } from '../agent-tool-loop/semanticModelContextProjection.js';
 
@@ -40,15 +40,14 @@ function setup(source: string, denied = false) {
     id: 'test:agent',
     name: 'Test',
     description: 'Run tool scripts',
-    systemPrompt: '',
+    contributions: { prompts: [] },
     version: '1',
-    tools: ['runToolScript', 'readNote', 'writeNote'],
-    agentFrameworkConfig: { prompts: [], plugins: [{ id: 'writeNote', toolId: 'writeNote' }] },
+    toolPolicy: { allowedTools: ['runToolScript', 'readNote', 'writeNote'], options: { writeNote: {} } },
   };
   const tails: unknown[] = [];
   const sent: PortableLlmRequest[] = [];
   let requests = 0;
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage,
     localNodeId: 'node',
     promptPlugins: plugins,
@@ -91,7 +90,7 @@ function setup(source: string, denied = false) {
   return { context: configureLoopTestContext(context), definition, messages, read, pluginCalls, requests: () => requests, tails, sent };
 }
 
-async function run(context: AgentFrameworkContext, signal?: AbortSignal) {
+async function run(context: WorkflowContext, signal?: AbortSignal) {
   for await (const _step of createAgentToolLoopRunner(context)({ conversationId: 'script-conversation', runId: 'script-run', message: 'Run the script', signal })) { /* drain */ }
 }
 
@@ -116,7 +115,7 @@ describe('tool script dispatch', () => {
         yieldToHuman();
       },
     }, { pluginRegistry: test.context.promptPlugins });
-    test.definition.agentFrameworkConfig!.plugins.push({ id: 'ask', toolId: 'askGroup', askGroupParam: {} });
+    test.definition.toolPolicy!.options!.askGroup = { askGroupParam: {} };
     await run(test.context);
     expect(test.requests()).toBe(1);
     expect(test.read).not.toHaveBeenCalled();
@@ -153,14 +152,16 @@ describe('tool script dispatch', () => {
     });
   });
 
-  it('rejects disabled tools even if a model remembers their exact names', async () => {
-    const test = setup(`return Promise.all([tools.list(), tools.call('writeNote',{value:1}).catch(()=>'blocked')]);`);
-    test.definition.agentFrameworkConfig!.disabledTools = ['writeNote'];
+  it.each(['writeNote', 'write-note'])('rejects disabled script tool %s even if the model remembers its name', async name => {
+    const test = setup(`return Promise.all([tools.list(), tools.search('write'), tools.call('${name}',{value:1}).catch(()=>'blocked')]);`);
+    test.definition.toolPolicy!.disabledTools = ['writeNote'];
+    test.definition.toolPolicy!.options!.writeNote = { approval: { mode: 'auto' } };
     await run(test.context);
     expect(test.pluginCalls).not.toHaveBeenCalled();
     const result = test.messages.find(message => message.role === 'tool')!.content;
     expect(result).toContain('blocked');
-    expect(result).not.toContain('writeNote');
+    expect(result).not.toMatch(/writeNote|write-note/);
+    expect(result).toContain('readNote');
   });
 
   it('reviews nested outcomes once and persists a single continuation under the original turn', async () => {
@@ -352,7 +353,7 @@ describe('tool script dispatch', () => {
 
   it('advertises the registered script tool when the turn has an approved application tool', async () => {
     const test = setup("return await tools.call('readNote', {value: 7});");
-    test.definition.tools = ['readNote', 'writeNote'];
+    test.definition.toolPolicy!.allowedTools = ['readNote', 'writeNote'];
     test.context.tools.hasTool = name => name === 'runToolScript';
     await run(test.context);
     expect(test.requests()).toBe(2);
@@ -440,7 +441,7 @@ describe('tool script dispatch', () => {
         tools.call('spawnAgent', { definitionId: 'test:agent', message })));
       return reports.map(report => report.summary).join(' / ');
     `);
-    test.definition.tools = ['spawnAgent'];
+    test.definition.toolPolicy!.allowedTools = ['spawnAgent'];
     const children = new Set<string>();
     let release!: () => void;
     const bothStarted = new Promise<void>(resolve => {
@@ -474,7 +475,7 @@ describe('tool script dispatch', () => {
       return Promise.all(['a', 'b'].map(message =>
         tools.call('spawnAgent', { definitionId: 'test:agent', message })));
     `);
-    test.definition.tools = ['spawnAgent'];
+    test.definition.toolPolicy!.allowedTools = ['spawnAgent'];
     const stopped: string[] = [];
     const started: string[] = [];
     test.context.runChildAgent = async function*({ prompt, signal }) {

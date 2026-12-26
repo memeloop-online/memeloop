@@ -61,6 +61,15 @@ describe('RPC operation lifetime vs frame deadlines', () => {
     await assertion;
   });
 
+  it('rejects a legacy directory in the raw transport before exposing it to the caller', async () => {
+    const { result } = call(AGENT_DEVICE_RPC_METHODS.getDefinitions, async function*(frame) {
+      const response = JSON.parse(new TextDecoder().decode(frame.subarray(4)));
+      response.result = { definitions: [{ id: 'agent', name: 'Agent', description: '', version: '1', systemPrompt: 'private', tools: [] }] };
+      yield encodeJsonFrame(response);
+    });
+    await expect(result).rejects.toThrow('response.definitions');
+  });
+
   it.each([['IDLE_TIMEOUT', 11_000], ['TOTAL_TIMEOUT', 8_000]] as const)(
     'enforces %s once an execution reply starts',
     async (code, interval) => {

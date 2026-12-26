@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createTestStorage } from '../../__tests__/testStorage.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { createInProcessLoopRuntimeDriver, type LoopRunHandle, type LoopRuntimeDriver } from '../loopRuntimeDriver.js';
 import {
   AGENT_RUN_API_VERSION,
@@ -25,7 +25,7 @@ import { createWorkloadExecutionController, type WorkloadExecutionControllerHand
 
 const actor = { id: 'controller/workload-execution-test', kind: 'controller' as const };
 
-function fakeContext(): AgentFrameworkContext {
+function fakeContext(): WorkflowContext {
   const storage = createTestStorage();
   return {
     storage,
@@ -74,6 +74,47 @@ describe('createInProcessLoopRuntimeDriver', () => {
     const outcome = await handle.wait();
     expect(outcome.phase).toBe('Completed');
     expect(outcome.summary).toContain('ok');
+  });
+
+  it('runs admitted source as a workflow and keeps the workload artifact reference out of the Persona', async () => {
+    const context = fakeContext();
+    const admitScriptLoad = vi.fn(() => ({ allowed: true, trustClass: 'trusted' as const }));
+    context.loopScriptPolicy = { allowSource: true, scriptLoadGate: { admitScriptLoad } };
+    const scriptSource = `export default async function* run({ persona, createState, input }) {
+      createState();
+      yield { type: 'message', data: JSON.stringify({ persona, message: input.message }) };
+    }`;
+    const handle = await createInProcessLoopRuntimeDriver(context).start({
+      workload: workloadResource('worker', { scriptReference: 'sha256:artifact' }),
+      run: runResource('run-worker'),
+      scriptSource,
+      message: 'task',
+    });
+    const outcome = await handle.wait();
+    expect(outcome.phase).toBe('Completed');
+    expect(JSON.parse(outcome.summary!)).toEqual({
+      persona: {
+        id: 'workload:worker', name: 'worker', description: 'AgentWorkload script execution',
+        workflow: { kind: 'source', source: scriptSource },
+      },
+      message: 'task',
+    });
+    expect(admitScriptLoad).toHaveBeenCalledWith(expect.objectContaining({ reference: { kind: 'source', source: scriptSource } }));
+  });
+
+  it('cannot use a resolved artifact or stored Persona to bypass the host source load gate', async () => {
+    const context = fakeContext();
+    const admitScriptLoad = vi.fn(() => ({ allowed: false, reason: 'blocked-by-host' }));
+    context.loopScriptPolicy = { allowSource: true, scriptLoadGate: { admitScriptLoad } };
+    context.resolveAgentDefinition = async id => ({
+      id, name: 'Private', description: '', workflow: { kind: 'source', source: OK_SCRIPT }, toolPolicy: { disabledTools: ['file.read'] },
+    });
+    const driver = createInProcessLoopRuntimeDriver(context);
+    for (const spec of [{ scriptReference: 'sha256:artifact' }, { profileId: 'worker' }]) {
+      const handle = await driver.start({ workload: workloadResource('worker', spec), run: runResource('run-worker'), scriptSource: OK_SCRIPT });
+      expect(await handle.wait()).toMatchObject({ phase: 'Failed', error: { message: expect.stringContaining('blocked-by-host') } });
+    }
+    expect(admitScriptLoad).toHaveBeenCalledTimes(2);
   });
 
   it('rejects a script workload without resolved source', async () => {

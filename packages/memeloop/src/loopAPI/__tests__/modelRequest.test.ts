@@ -12,25 +12,29 @@ import { ProviderRegistry } from '../../llm/providerRegistry.js';
 import type { PortableLlmMessage } from '../../llm/request.js';
 import type { PromptNode } from '../../promptUtilities/types.js';
 import { GOAL_SYSTEM_PROMPT } from '../../tools/builtins/goal.js';
-import type { AgentFrameworkContext, ILLMProvider } from '../../types.js';
+import type { ILLMProvider, WorkflowContext } from '../../types.js';
 import { buildLlmMessages, prepareAgentModelRequest } from '../agent-tool-loop/modelMessages.js';
 
+function policyPrompts(text: string, nested: boolean): PromptNode[] {
+  const node: PromptNode = { id: 'policy', role: 'system' };
+  return [nested ? { ...node, children: [{ id: 'paragraph', text }] } : { ...node, text }];
+}
+
 describe('prepareModelRequest', () => {
-  it.each([false, true])('repairs incomplete selected native history only on the wire (framework=%s)', async framework => {
+  it.each([false, true])('repairs incomplete selected native history only on the wire (nested prompt=%s)', async nested => {
     const provider: ILLMProvider = { name: 'repair-provider', chat: vi.fn(async () => 'unused') };
     const registry = new ProviderRegistry();
     registry.register({ ownerId: 'test/repair', kind: 'host' }, provider, {
       models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'responses' }],
     });
-    const context = { storage: createTestStorage(), promptPlugins: new Map(), tools: {} } as unknown as AgentFrameworkContext;
+    const context = { storage: createTestStorage(), promptPlugins: new Map(), tools: {} } as unknown as WorkflowContext;
     const definition: AgentDefinition = {
       id: 'definition',
       name: 'Definition',
       description: '',
-      systemPrompt: 'policy',
-      tools: [],
+      contributions: { prompts: policyPrompts('policy', nested) },
+      toolPolicy: { allowedTools: [] },
       version: '1',
-      ...(framework ? { agentFrameworkConfig: { prompts: [{ id: 'policy', role: 'system' as const, text: 'policy' }], plugins: [] } } : {}),
     };
     const message = (id: string, role: ChatMessage['role'], parts: ChatMessage['parts']): ChatMessage => ({
       messageId: id,
@@ -82,15 +86,15 @@ describe('prepareModelRequest', () => {
     expect(history).toEqual(original);
   });
 
-  it.each([false, true].flatMap(framework => [false, true].map(registered => ({ framework, registered }))))(
-    'compiles the same goal preview with framework=$framework and host goal registration=$registered',
-    async ({ framework, registered }) => {
+  it.each([false, true].flatMap(nested => [false, true].map(registered => ({ nested, registered }))))(
+    'compiles the same goal preview with nested prompt=$nested and host goal registration=$registered',
+    async ({ nested, registered }) => {
       const provider: ILLMProvider = { name: 'goal-provider', chat: vi.fn(async () => 'unused') };
       const registry = new ProviderRegistry();
       registry.register({ ownerId: 'test/goal', kind: 'host' }, provider, {
         models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'responses' }],
       });
-      const context: AgentFrameworkContext = {
+      const context: WorkflowContext = {
         storage: createTestStorage(),
         llmProvider: provider,
         promptPlugins: new Map(),
@@ -123,10 +127,9 @@ describe('prepareModelRequest', () => {
         id: 'definition',
         name: 'Definition',
         description: '',
-        systemPrompt: 'Base policy',
-        tools: [],
+        contributions: { prompts: policyPrompts('Base policy', nested) },
+        toolPolicy: { allowedTools: [] },
         version: '1',
-        ...(framework ? { agentFrameworkConfig: { prompts: [{ id: 'policy', role: 'system' as const, text: 'Base policy' }], plugins: [] } } : {}),
       };
       const history: ChatMessage[] = [{
         messageId: 'turn',
@@ -142,6 +145,7 @@ describe('prepareModelRequest', () => {
       }];
       const options = { route: resolveAgentModelRoute(registry, { providerId: provider.name, modelId: 'model' }), conversationId: 'conversation', stream: true };
       const prepared = await prepareAgentModelRequest(context, definition, history, options);
+      expect(prepared.request.messages).toContainEqual({ role: 'system', content: 'Base policy' });
       const index = prepared.request.messages.findIndex(message => message.content === GOAL_SYSTEM_PROMPT);
       expect(index).toBeGreaterThanOrEqual(0);
       expect(prepared.request.messages[index].role).toBe('system');
@@ -339,13 +343,13 @@ describe('prepareModelRequest', () => {
         listTools: () => ['foreign-tool'],
         getToolParameterSchema: () => foreignSchema,
       },
-    } as unknown as AgentFrameworkContext;
+    } as unknown as WorkflowContext;
     const definition: AgentDefinition = {
       id: 'foreign-schema-definition',
       name: 'Foreign schema',
       description: '',
-      systemPrompt: '',
-      tools: ['foreign-tool'],
+      contributions: { prompts: [] },
+      toolPolicy: { allowedTools: ['foreign-tool'] },
       version: '1',
     };
 
@@ -406,18 +410,14 @@ describe('prepareModelRequest', () => {
         listTools: () => [],
         getToolParameterSchema: () => undefined,
       },
-    } as unknown as AgentFrameworkContext;
+    } as unknown as WorkflowContext;
     const definition: AgentDefinition = {
       id: 'dynamic-schema-definition',
       name: 'Dynamic schema',
       description: '',
-      systemPrompt: '',
-      tools: [],
+      contributions: { prompts: [{ id: 'system', text: 'system' }] },
+      toolPolicy: { options: { 'dynamic-plugin': {} } },
       version: '1',
-      agentFrameworkConfig: {
-        prompts: [{ id: 'system', text: 'system' }],
-        plugins: [{ id: 'dynamic', toolId: 'dynamic-plugin' }],
-      },
     };
 
     const prepared = await prepareAgentModelRequest(context, definition, [], {
@@ -455,27 +455,25 @@ describe('prepareModelRequest', () => {
             caption: 'Generated',
             role: 'system',
             text: `plugin pass ${pluginCalls}`,
-            source: ['plugins', 'dynamic-config'],
+            source: ['toolPolicy', 'options', 'dynamic'],
           });
           done();
         });
       }]]),
       tools: {},
-    } as unknown as AgentFrameworkContext;
+    } as unknown as WorkflowContext;
     const definition: AgentDefinition = {
       id: 'preview-definition',
       name: 'Preview',
       description: '',
-      systemPrompt: '',
-      tools: [],
+      toolPolicy: { options: { dynamic: {} } },
       version: '1',
-      agentFrameworkConfig: {
+      contributions: {
         prompts: [{
           id: 'root',
           caption: 'Policy',
           children: [{ id: 'policy', caption: 'Instructions', role: 'system', text: 'policy' }],
         }, { id: 'example', role: 'user', text: 'example input' }],
-        plugins: [{ id: 'dynamic-config', toolId: 'dynamic' }],
       },
     };
     const historyMessage = (id: string, role: ChatMessage['role'], parts: ChatMessage['parts']): ChatMessage => ({
@@ -530,7 +528,7 @@ describe('prepareModelRequest', () => {
         },
       },
     });
-    const preview = await controller.generate(definition.agentFrameworkConfig!, 'conversation', 'unsent');
+    const preview = await controller.generate(definition.contributions, 'conversation', 'unsent');
     expect(preview).not.toBeNull();
     expect(pluginCalls).toBe(1);
     expect(rerun).not.toHaveBeenCalled();
@@ -549,7 +547,7 @@ describe('prepareModelRequest', () => {
       { id: 'root', caption: 'Policy', fieldPaths: ['prompts', 'root'] },
       { id: 'policy', caption: 'Instructions', fieldPaths: ['prompts', 'root', 'policy'] },
     ]);
-    expect(exact!.provenance[1].promptPath?.at(-1)?.fieldPaths).toEqual(['plugins', 'dynamic-config']);
+    expect(exact!.provenance[1].promptPath?.at(-1)?.fieldPaths).toEqual(['toolPolicy', 'options', 'dynamic']);
     expect(exact!.request.messages[3]).toEqual({ role: 'user', content: 'example input' });
     expect(exact!.provenance[3].promptPath?.at(-1)?.id).toBe('example');
     expect(exact!.provenance.flatMap(item => item.messageId ?? [])).toEqual(history.map(item => item.messageId));
@@ -596,15 +594,14 @@ describe('prepareModelRequest', () => {
       agentToolLoop: { readAttachmentFile },
       promptPlugins: new Map(),
       tools: {},
-    } as unknown as AgentFrameworkContext;
+    } as unknown as WorkflowContext;
     const definition: AgentDefinition = {
       id: 'definition',
       name: 'Definition',
       description: '',
-      systemPrompt: '',
-      tools: [],
+      contributions: { prompts: [{ id: 'configured-user', role: 'user', text: 'configured instruction' }] },
+      toolPolicy: { allowedTools: [] },
       version: '1',
-      agentFrameworkConfig: { prompts: [{ id: 'configured-user', role: 'user', text: 'configured instruction' }], plugins: [] },
     };
     const history: ChatMessage = {
       conversationId: 'conversation',
@@ -622,12 +619,12 @@ describe('prepareModelRequest', () => {
     const messages = await buildLlmMessages(context, definition, [history]);
     expect(readAttachmentFile).not.toHaveBeenCalled();
     expect(messages.map(message => message.content)).toEqual(['configured instruction', 'historical question']);
-    const legacy = { ...definition, systemPrompt: 'legacy', agentFrameworkConfig: undefined };
-    expect(await buildLlmMessages(context, legacy, [history])).toEqual([
-      { role: 'system', content: 'legacy' },
+    const configured = { ...definition, contributions: { prompts: policyPrompts('policy', false) } };
+    expect(await buildLlmMessages(context, configured, [history])).toEqual([
+      { role: 'system', content: 'policy' },
       { role: 'user', content: 'historical question' },
     ]);
-    const cleared = { ...legacy, agentFrameworkConfig: { prompts: [], plugins: [] } };
+    const cleared = { ...configured, contributions: { prompts: [] } };
     expect(await buildLlmMessages(context, cleared, [history])).toEqual([{ role: 'user', content: 'historical question' }]);
   });
 
@@ -650,13 +647,13 @@ describe('prepareModelRequest', () => {
       parts: [{ type: 'text', text: 'The user selected project Atlas.' }],
       metadata: { contextCompaction: boundary, compacted: true },
     };
-    const context = { agentToolLoop: {} } as unknown as AgentFrameworkContext;
+    const context = { agentToolLoop: {} } as unknown as WorkflowContext;
     const definition: AgentDefinition = {
       id: 'summary-definition',
       name: 'Summary definition',
       description: '',
-      systemPrompt: 'Original system policy.',
-      tools: [],
+      contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Original system policy.' }] },
+      toolPolicy: { allowedTools: [] },
       version: '1',
     };
 
@@ -692,13 +689,13 @@ describe('prepareModelRequest', () => {
     const context = {
       agentToolLoop: {},
       storage: { readAttachmentData },
-    } as unknown as AgentFrameworkContext;
+    } as unknown as WorkflowContext;
     const definition: AgentDefinition = {
       id: 'attachment-definition',
       name: 'Attachment definition',
       description: '',
-      systemPrompt: '',
-      tools: [],
+      contributions: { prompts: [] },
+      toolPolicy: { allowedTools: [] },
       version: '1',
     };
     const attachment = (suffix: string) => ({

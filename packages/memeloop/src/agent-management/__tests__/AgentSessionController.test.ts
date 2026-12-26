@@ -109,8 +109,7 @@ function instanceClient(
     cancelAgent: async () => {},
     deleteAgent: async () => {},
     subscribeToUpdates: () => () => {},
-    getAgentFrameworkId: async () => 'framework',
-    getFrameworkConfigSchema: async () => ({}),
+    getWorkflowSchema: async () => ({}),
     ...overrides,
   };
 }
@@ -1200,6 +1199,44 @@ describe('AgentSessionController listeners', () => {
     controller.stop();
     expect(secondCalls).toBe(secondCallsAfterUnsubscribe);
     unsubscribeThrowing();
+  });
+
+  it('keeps explicit session choices separate from immutable host permissions and named trees', async () => {
+    let update!: (change: Partial<AgentRuntimeView>) => void;
+    const controller = new AgentSessionController({
+      agentInstanceClient: instanceClient({
+        fetchAgent: async id => ({
+          ...agent(id),
+          definition: {
+            id: `definition-${id}`,
+            name: 'Worker',
+            description: '',
+            permissions: { default: 'deny' },
+            toolPolicy: { disabledTools: ['shell'] },
+            contributions: { promptTrees: { rules: [{ id: 'host', children: [{ id: 'child' }] }] } },
+          },
+        }),
+        subscribeToUpdates: (_id, listener) => {
+          update = listener;
+          return () => {};
+        },
+      }),
+      conversationClient: conversationClient(),
+    });
+    await controller.start(target('session'));
+    expect(controller.getSnapshot().agent?.toolPolicy).toBeUndefined();
+    update({ contributions: { prompts: [], promptTrees: { rules: [] } }, toolPolicy: { allowedTools: [], disabledTools: [] }, workflowInputs: { topic: '' } });
+    const view = controller.getSnapshot().agent!;
+    expect(view.contributions).toStrictEqual({ prompts: [], promptTrees: { rules: [] } });
+    expect(view.workflowInputs).toEqual({ topic: '' });
+    expect(view.toolPolicy).toStrictEqual({ allowedTools: [], disabledTools: [] });
+    expect(view.definition?.contributions?.promptTrees?.rules[0].children).toEqual([{ id: 'child' }]);
+    expect(Reflect.set(view.definition!.permissions!, 'default', 'allow')).toBe(false);
+    expect(Reflect.set(view.definition!.toolPolicy!, 'disabledTools', [])).toBe(false);
+    update({ toolPolicy: { allowedTools: ['shell'] } });
+    expect(controller.getSnapshot().agent?.definition?.toolPolicy?.disabledTools).toEqual(['shell']);
+    expect(controller.getSnapshot().agent?.definition?.permissions).toEqual({ default: 'deny' });
+    controller.stop();
   });
 
   it('returns a stable immutable snapshot that hostile consumers cannot corrupt', async () => {

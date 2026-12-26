@@ -285,15 +285,20 @@ describe('CLI script execution', () => {
     await select('disable', ['knowledge.wikiSearch']);
     await check(false);
     expect(search).toHaveBeenCalledOnce();
-    const instanceDelta = { agentFrameworkConfig: { disabledTools: ['knowledge.wikiSearch'], workflowInputs: { note: 'host-only' } } };
+    const instanceDelta = { toolPolicy: { disabledTools: ['knowledge.wikiSearch'] }, workflowInputs: { note: 'host-only' } };
     await storage.appendLocalEvent({
-      kind: 'metadataPatch', conversationId, eventId: 'legacy', originNodeId: 'cli', timestamp: Date.now(), patch: { instanceDelta },
+      kind: 'metadataPatch', conversationId, eventId: 'local-policy', originNodeId: 'cli', timestamp: Date.now(), patch: { instanceDelta },
     });
     await select('clear', []);
-    await check(true);
-    expect(search).toHaveBeenCalledTimes(2);
+    await check(false);
+    expect(search).toHaveBeenCalledOnce();
     expect(await storage.getConversationMeta(conversationId)).toMatchObject({ disabledTools: [], instanceDelta });
     expect(await storage.getConversationMeta(conversationId)).not.toHaveProperty('sourceChannel');
+    await storage.appendLocalEvent({
+      kind: 'metadataPatch', conversationId, eventId: 'clear-local', originNodeId: 'cli', timestamp: Date.now(), patch: { instanceDelta: {} },
+    });
+    await check(true);
+    expect(search).toHaveBeenCalledTimes(2);
   });
 
   it('names only the current conversation through a script child and protects a same-text manual title', async () => {
@@ -341,7 +346,7 @@ describe('CLI script execution', () => {
         eventId: 'metadata:settings:disable-naming',
         originNodeId: 'cli',
         timestamp: Date.now(),
-        patch: { instanceDelta: { agentFrameworkConfig: { disabledTools } } },
+        patch: { instanceDelta: { toolPolicy: { disabledTools } } },
       });
     }
     const results = await run(`export default async ({ tools }) => {
@@ -431,11 +436,11 @@ describe('CLI script execution', () => {
     expect(search).toHaveBeenCalledWith('default', 'Fixture');
   });
 
-  it('can call a known terminal name with no tools, plugins or agentTools on the general identity', async () => {
+  it('can call a known terminal name without a native selection on the general Persona', async () => {
     const identity = getBuiltinPersonas().find(persona => persona.id === definitionId)!;
-    for (const key of ['tools', 'plugins', 'agentTools']) expect(identity).not.toHaveProperty(key);
+    expect(identity).not.toHaveProperty('toolPolicy');
     const { command, run, start, chat, definitions } = await setup();
-    expect(definitions.find(definition => definition.id === definitionId)?.tools).toEqual([]);
+    expect(definitions.find(definition => definition.id === definitionId)).toStrictEqual(identity);
     const results = await run(`export default ({tools}) => tools.call('terminal.execute', ${command})`);
     expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
     expect(results.find(row => row.toolCallId === 'script')).toMatchObject({ isError: false, result: expect.stringContaining('exitCode: 0\n---\ncli-ok') });

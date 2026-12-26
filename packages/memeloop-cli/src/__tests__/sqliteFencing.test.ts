@@ -208,9 +208,6 @@ describe('SQLite single-writer fencing', () => {
         id: 'stale-writer',
         name: 'stale-writer',
         description: 'must not persist',
-        systemPrompt: 'none',
-        tools: [],
-        version: '1',
       }]);
     }).toThrowError(expect.objectContaining({ code: 'STALE_EPOCH' }) as Error);
 

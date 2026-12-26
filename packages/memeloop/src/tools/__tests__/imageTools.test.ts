@@ -42,7 +42,7 @@ describe('portable image tools', () => {
     expect(importArtifact).toHaveBeenCalledWith({ conversationId: 'conversation', path: 'movie.mp4', signal: undefined });
     await expect(submitArtifactImpl({ path: 'movie.mp4' }, { ...context, operationSignal: AbortSignal.abort() })).rejects.toThrow();
     expect(optionalHostToolIds(context, { defaultTools: ['submitArtifact'] })).toEqual(['submitArtifact']);
-    expect(disabledBuiltinToolIds({ agentFrameworkConfig: { prompts: [], plugins: [], disabledTools: ['submitArtifact'] } }).has('submitArtifact')).toBe(true);
+    expect(disabledBuiltinToolIds({ toolPolicy: { disabledTools: ['submitArtifact'] } }).has('submitArtifact')).toBe(true);
   });
 
   it('distinguishes older remote references from required new uploads when switching executors', async () => {
@@ -53,9 +53,7 @@ describe('portable image tools', () => {
       id: 'profile',
       name: 'Test',
       description: '',
-      tools: [],
       version: '1',
-      systemPrompt: 'stale',
       contributions: { prompts: [{ id: 's', text: 'current', role: 'system' as const }] },
     };
     const old = {
@@ -81,7 +79,7 @@ describe('portable image tools', () => {
   it('makes uploaded image references visible to the model for later image and avatar calls', async () => {
     const { context } = fixture();
     context.storage.readAttachmentData = vi.fn(async () => new Uint8Array(attachment.size));
-    const messages = await buildLlmMessages(context, { id: 'definition', name: 'Image assistant', description: '', systemPrompt: '', tools: [], version: '1' }, [{
+    const messages = await buildLlmMessages(context, { id: 'definition', name: 'Image assistant', description: '' }, [{
       messageId: 'uploaded-image',
       turnId: 'uploaded-image',
       conversationId: 'conversation',

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AgentProfileRegistry } from '../agent/agentProfileRegistry.js';
 import { ProviderRegistry } from '../llm/providerRegistry.js';
 import { createMemeLoopRuntime } from '../runtime.js';
-import type { AgentFrameworkContext, FullAgentStorage, IToolRegistry } from '../types.js';
+import type { FullAgentStorage, IToolRegistry, WorkflowContext } from '../types.js';
 import { AGENT_USER_MESSAGE_LIMITS } from '../userMessageAdmission.js';
 import { createTestStorage } from './testStorage.js';
 
@@ -67,7 +67,7 @@ describe('createMemeLoopRuntime with runAgentToolLoop', () => {
       getTool: vi.fn(),
       listTools: vi.fn().mockReturnValue([]),
     };
-    const ctx: AgentFrameworkContext = {
+    const ctx: WorkflowContext = {
       storage,
       llmProvider: {
         name: 'x',
@@ -156,7 +156,7 @@ describe('createMemeLoopRuntime with runAgentToolLoop', () => {
 
   it('cancelAgent publishes cancellation without mutating the caller-owned set', async () => {
     const cancel = new Set<string>();
-    const ctx: AgentFrameworkContext = {
+    const ctx: WorkflowContext = {
       storage: baseStorage(),
       llmProvider: {
         name: 'x',

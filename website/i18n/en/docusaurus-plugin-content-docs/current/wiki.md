@@ -106,19 +106,19 @@ tool: board_list
 
 ## Choose a workflow for the conversation
 
-`Workflow.mjs.meta` supplies the tiddler fields and `Workflow.mjs` supplies the body. This is not a TW `module-type` module. You can also store the entire example as one tiddler:
+`Workflow.mjs.meta` supplies the tiddler fields and `Workflow.mjs` supplies the body. The declaration tiddler needs both the `$:/tags/AI/Workflow` tag and the `ai-workflow: mjs@1` field. Keep the marker on the declaration even when `entry` points to a separate source tiddler. This is not a TW `module-type` module. You can also store the entire example as one tiddler:
 
 ```text
 title: $:/plugins/example/picnic/Workflow.mjs
 tags: $:/tags/AI/Workflow
+ai-workflow: mjs@1
 type: application/javascript
 caption: Picnic workflow
-loop-id: agent-tool-loop
 description: Handle tasks using the conversation's tools
 version: 1.0.0
 permissions: Model requests and conversation tools
 
-export const capabilities = { inbox: true };
+export const capabilities = { inbox: true, promptTemplate: ['persona', 'toolGuides'] };
 export default async function* run(ctx) {
   const state = ctx.createState();
   state.workflowSettings = ctx.input.workflowSettings ?? {};
@@ -132,7 +132,7 @@ export default async function* run(ctx) {
       if (iteration.action === 'stop') return;
     }
   } catch (error) {
-    await ctx.stopTurn(state, 'error');
+    await ctx.stopTurn(state, ctx.isCancelled() ? 'cancelled' : 'error');
     throw error;
   } finally {
     await ctx.stopTurn(state);
@@ -140,19 +140,19 @@ export default async function* run(ctx) {
 }
 ```
 
-`loop-id` selects the `ctx` API. This MJS module controls the loop: `yield*` forwards steps to the host and the script uses the iteration result to decide when to stop. This example omits `toolDisclosure`, so it uses native tools. Add `toolDisclosure: 'script'` to `capabilities` for on-demand discovery like the [default workflow](./workflows.md). The example uses the host's model calls and tool approvals. It does not reproduce the built-in goal, compaction policy or every send mode. Choosing the workflow does not run `board_set_status`.
+The host uses the approved source as this conversation's `workflow`. The MJS module controls the loop: `yield*` forwards steps to the host and the script uses the iteration result to decide when to stop. This example omits `toolDisclosure`, so it uses native tools. Add `toolDisclosure: 'script'` to `capabilities` for on-demand discovery like the [default workflow](./workflows.md). The example uses the host's model calls and tool approvals. It does not reproduce the built-in goal, compaction policy or every send mode. Choosing the workflow does not run `board_set_status`.
 
 **Switch back to the built-in default workflow to try the end-of-turn reminder.** The script above returns on `stop`. It neither declares nor calls `agent.beforeTurnEnd@1`. Adding a Wiki tiddler cannot insert a hook into an arbitrary workflow. The default workflow checks once after a final reply if the turn has not been cancelled. The handler receives only tool names and success/failure counts for this turn. See [the declaration, module and verification steps](./wiki-contributions.md).
 
-- **Entry.** `entry` names a source tiddler and defaults to the declaration itself. An `application/json` declaration is a manifest and needs a separate non-JSON entry. The tiddler named by `metadata` only needs a JSON object in its body, such as `{"entry":"Program"}`, even if its type is `text/plain`. Declaration fields override the manifest, which overrides metadata. The picker tracks the metadata and the effective entry. After a redirect, edits to the new source refresh the picker. Labels use `caption`, `name` or the title. `loop-id` is a compatibility field for Wiki declarations. This example uses `agent-tool-loop`.
-- **Discovery.** The host pages through saved declarations in title order and rechecks a selected workflow by title directly. Entry and metadata references are Wiki titles of up to 512 characters, excluding square brackets and control characters. Source is limited to 512 KiB. The picker deduplicates by workflow interface and normalized script and appears when there are multiple choices.
-- **Consent.** Discovery reads fields only. Choosing a Wiki workflow retains the assistant's prompt, tools and history, binding the conversation to the workspace, origin and source snapshot. `permissions` describes intent; it grants nothing. A pinned run keeps its snapshot. If code, override origin or the declaration changes, review the new choice or restore the base workflow before the next run. Changing workspace or assistant while idle clears the binding. The Wiki picker cannot switch a remote executor's workflow.
+- **Entry.** `entry` names a source tiddler and defaults to the declaration itself. An `application/json` declaration is a manifest and needs a separate non-JSON entry. The tiddler named by `metadata` only needs a JSON object in its body, such as `{"entry":"Program"}`, even if its type is `text/plain`. Declaration fields override the manifest, which overrides metadata. The picker tracks the metadata and the effective entry. After a redirect, edits to the new source refresh the picker. Labels use `caption`, `name` or the title.
+- **Discovery.** The host pages through saved declarations in title order and rechecks a selected workflow by title directly. Entry and metadata references are Wiki titles of up to 512 characters, excluding square brackets and control characters. Source is limited to 512 KiB. The workflow picker appears only when multiple distinct choices remain.
+- **Consent.** Discovery reads fields only. Choosing a Wiki workflow retains the Persona's prompt trees, host tool policy and conversation history, binding the conversation to the workspace, origin and source snapshot. `permissions` describes intent; it grants nothing. A pinned run keeps its snapshot. If code, override origin or the declaration changes, review the new choice or restore the Persona's workflow before the next run. Changing workspace or Persona while idle clears the binding. The Wiki picker cannot switch a remote executor's workflow.
 
 ## Prompt: introduce the plugin, then load details
 
-**Persona prompt trees and plugin guides are separate inputs.** Edit the main tree in `contributions.prompts` and named trees in `contributions.promptTrees`. The [workflow](./workflows.md) selects the trees. Preview and execution share a compiler. An empty main tree (`[]`) takes precedence over `systemPrompt`; only legacy definitions without a template import that text. Clearing the main tree does not erase history, disable tools or remove other selected trees.
+**Persona prompt trees and plugin guides are separate inputs.** Edit the main tree in `contributions.prompts` and named trees in `contributions.promptTrees`. The [workflow](./workflows.md) selects the trees. Preview and execution share a compiler. Omit the main tree from a conversation override to inherit it. Set it to `[]` to clear only that tree without erasing history, disabling tools or removing other selected trees.
 
-After applying conversation overrides, the CLI adds a `cli:project-memory` node to templates with active system text. It reads `memeloop.md` in the launch directory by default. Set `projectMemory: ''` to opt out. Hosts supplying `getAgentDefinition` must provide memory explicitly. The node is not saved back to the definition, but it does go to the model. Keep secrets out of it.
+After applying conversation overrides, the CLI appends project memory to the main tree if it has active system text and no `cli:project-memory` node. It reads `memeloop.md` in the launch directory by default. Set `projectMemory: ''` to opt out. Hosts supplying `getAgentDefinition` must provide memory explicitly. The node is not saved back to the Persona, but it does go to the model. Keep secrets out of it.
 
 Following [TW5 #9378](https://github.com/TiddlyWiki/TiddlyWiki5/issues/9378), all three entries under `prompts/` set `plugin: $:/plugins/linonetwo/board`. Use the full ID when calling the guide. Desktop checks ownership using TW's `getShadowSource()`. The `plugin` field is optional, but a conflicting value excludes the entire entry.
 

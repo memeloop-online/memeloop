@@ -2,28 +2,23 @@ import type { GoalScriptClient } from '../../agent-management/goal.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ResolvedAgentModelRoute } from '../../llm/prepareModelRequest.js';
 import type { ScriptContext } from '../../scripts.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import type { AgentStopData } from '../hooks/types.js';
-import type { AgentLoopScriptReference } from '../scriptLoader.js';
-import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, LoopProfile, WorkflowSettings } from '../types.js';
+import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, WorkflowReference, WorkflowSettings } from '../types.js';
 import type { WorkflowHooks } from '../workflowHooks.js';
-import type { Persona } from '../workflowProfile.js';
+import type { Persona } from '../persona.js';
 import type { ToolProgressGuardState } from './toolProgressGuard.js';
 import type { WorkflowCompactionPolicy } from './workflowCompaction.js';
 
-export type LoadAgentToolLoopScriptOptions = AgentLoopScriptPolicy;
-
-export type AgentToolLoopScriptReference = AgentLoopScriptReference;
-
-export interface AgentToolLoopContext extends AgentFrameworkContext {
-  profile?: LoopProfile;
+export interface AgentToolLoopContext extends WorkflowContext {
+  profile?: AgentDefinition;
   runtime?: Partial<AgentLoopRuntime>;
   script?: AgentToolLoopScript;
   loadScript?: (
-    script: AgentToolLoopScriptReference,
+    workflow: WorkflowReference,
     context: AgentToolLoopContext,
   ) => AgentToolLoopScript | Promise<AgentToolLoopScript>;
-  scriptPolicy?: LoadAgentToolLoopScriptOptions;
+  scriptPolicy?: AgentLoopScriptPolicy;
 }
 
 export interface AgentToolLoopState {
@@ -70,8 +65,8 @@ export interface AgentToolLoopScriptContext {
   /** Full host context for advanced integrations. Prefer the primitive helpers below. */
   context: AgentToolLoopContext;
   /** Active profile selected by the registry/runtime. */
-  profile?: LoopProfile;
-  /** Portable contributions, without host tool grants, for a workflow with an explicit script reference. */
+  profile?: AgentDefinition;
+  /** Detached portable preset, including for an injected workflow. */
   readonly persona?: Persona;
   /** Create mutable loop state for one turn. Scripts can store it in checkpoints if they implement resume. */
   createState: () => AgentToolLoopState;

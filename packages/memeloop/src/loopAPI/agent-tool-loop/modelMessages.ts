@@ -1,4 +1,5 @@
 import type { PromptPreviewEntryProvenance } from '../../agent-management/types.js';
+import { agentDefinitionForRole } from '../../agent/agentProfiles.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import { type AttachmentReference, type ChatMessage, getChatMessageParts, isContextCompactionSummary } from '../../conversation/index.js';
 import { type PreparedModelRequest, prepareModelRequest, type ResolvedAgentModelRoute } from '../../llm/prepareModelRequest.js';
@@ -9,22 +10,23 @@ import { matchAllToolCallings } from '../../promptUtilities/responsePatternUtili
 import type { PromptNode } from '../../promptUtilities/types.js';
 import { filterOldMessagesByDuration } from '../../promptUtilities/utilities.js';
 import { GOAL_SYSTEM_PROMPT, GOAL_TOOL_ID, goalConfigSchema } from '../../tools/builtins/goal.js';
-import { defaultHostToolIds, disabledBuiltinToolIds, isOptionalHostTool, unavailableHostTools } from '../../tools/defaultToolCapabilities.js';
+import { defaultHostToolIds, isOptionalHostTool, unavailableHostTools } from '../../tools/defaultToolCapabilities.js';
 import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
+import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
 import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import { hasScriptWorker } from '../../tools/toolScript/scriptWorker.js';
-import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../../types.js';
-import type { LoopProfile, LoopScriptCapabilities } from '../types.js';
-import { normalizeWorkflowProfile, workflowHostId } from '../workflowProfile.js';
+import type { ResolveAgentDefinitionOptions, WorkflowContext } from '../../types.js';
+import type { LoopScriptCapabilities } from '../types.js';
+import { workflowHostId } from '../persona.js';
 import { isModelMessage } from './boundedModelContext.js';
-import { bindConversationTools, conversationScriptRegistered, conversationToolPrompts, registryFallbackName, scopedTools } from './conversationTools.js';
+import { bindConversationTools, conversationScriptRegistered, conversationToolPrompts, scopedTools } from './conversationTools.js';
 import { defaultWorkflowCapabilities } from './defaultWorkflow.js';
 import { compileConversationInboxModelContent } from './inboxModelContent.js';
 
 export type LlmRequestMessage = PortableLlmMessage;
 
 export async function resolveAgentDefinitionModel(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   definitionId: string,
   options?: ResolveAgentDefinitionOptions,
 ): Promise<AgentDefinition | null> {
@@ -37,24 +39,16 @@ export async function resolveAgentDefinitionModel(
   const resolved = context.resolveAgentDefinition
     ? await context.resolveAgentDefinition(definitionId, options)
     : null;
-  if (resolved) return normalizeWorkflowProfile(resolved);
-  const activeProfile = (context as AgentFrameworkContext & { profile?: LoopProfile }).profile;
-  if (activeProfile?.id === definitionId) {
-    return {
-      ...normalizeWorkflowProfile(activeProfile),
-      systemPrompt: activeProfile.systemPrompt ?? '',
-      tools: activeProfile.tools ?? [],
-      version: activeProfile.version ?? '1',
-    };
-  }
-  const definition = context.agentProfiles?.getAgentProfile(definitionId)?.protocolDef ??
-    await context.storage.getAgentDefinition(definitionId);
-  return definition && normalizeWorkflowProfile(definition);
+  if (resolved) return resolved;
+  const activeProfile = (context as WorkflowContext & { profile?: AgentDefinition }).profile;
+  if (activeProfile?.id === definitionId) return activeProfile;
+  const role = context.agentProfiles?.getAgentProfile(definitionId);
+  return role ? agentDefinitionForRole(role) : context.storage.getAgentDefinition(definitionId);
 }
 
 /** Conversation ids are opaque. Only explicit durable metadata may select a definition. */
 export async function inferDefinitionId(
-  storage: AgentFrameworkContext['storage'],
+  storage: WorkflowContext['storage'],
   conversationId: string,
 ): Promise<string> {
   const meta = await storage.getConversationMeta(conversationId);
@@ -70,28 +64,29 @@ interface LlmPromptProjection {
   goalScoped: boolean;
 }
 
-async function resolveRequestCapabilities(context: AgentFrameworkContext, definition: AgentDefinition): Promise<LoopScriptCapabilities> {
+async function resolveRequestCapabilities(context: WorkflowContext, definition: AgentDefinition): Promise<LoopScriptCapabilities> {
   return context.workflowCapabilities ??
     await context.loopRegistry?.getLoop(workflowHostId(definition))?.resolveCapabilities?.({
       profile: definition,
       scriptPolicy: context.loopScriptPolicy,
-    }) ?? (definition.scriptReference ? {} : defaultWorkflowCapabilities);
+    }) ?? (definition.workflow ? {} : defaultWorkflowCapabilities);
 }
 
 async function buildLlmPromptProjection(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   definition: AgentDefinition,
   history: ChatMessage[],
   capabilities: LoopScriptCapabilities,
   signal?: AbortSignal,
   inputText?: string,
-  contributions?: (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) => PromptNode[],
+  guides?: (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) => PromptNode[],
 ): Promise<LlmPromptProjection> {
   signal?.throwIfAborted();
-  const fw = normalizeWorkflowProfile(definition).agentFrameworkConfig;
+  const { toolPolicy, workflowInputs, contributions } = definition;
+  const disabled = disabledToolNames(toolPolicy, context.tools);
   // Inbox deliveries are quoted conversation data, not a new user turn.
   const latestUser = [...history].reverse().find(message => message.role === 'user' && message.metadata?.conversationInbox === undefined);
-  const goal = inputText === undefined && latestUser && context.goals && capabilities.goal === true && !disabledBuiltinToolIds(definition).has(GOAL_TOOL_ID)
+  const goal = inputText === undefined && latestUser && context.goals && capabilities.goal === true && !isToolDisabled(disabled, GOAL_TOOL_ID)
     ? await context.goals.get(latestUser.conversationId)
     : null;
   // Supplements have their own durable user roots but still belong to the target run.
@@ -142,22 +137,16 @@ async function buildLlmPromptProjection(
 
   reconcileNativeToolHistory(historyMessages, historyProvenance);
 
-  // A saved empty template is intentional. Only legacy definitions without a
-  // template import their text as a node, through the same compiler as MJS.
-  const prompts: PromptNode[] = fw?.prompts ?? (definition.systemPrompt.trim()
-    ? [{ id: 'system', role: 'system', text: definition.systemPrompt }]
-    : []);
-  // Plugins can edit their working copy, never the frozen profile.
-  const disabled = disabledBuiltinToolIds(definition);
-  const template = structuredClone({ prompts, plugins: (fw?.plugins ?? []).filter(plugin => !disabled.has(plugin.toolId)) });
   // A coordinator freezes the workflow's instructions in the admitted turn.
   // Only native hosts without such a snapshot supply an ephemeral system node.
-  if (goalPrompt && capabilities.toolDisclosure !== 'script' && !round?.instructions) template.prompts.push(goalPrompt);
+  const template = goalPrompt && capabilities.toolDisclosure !== 'script' && !round?.instructions
+    ? { ...contributions, prompts: [...contributions?.prompts ?? [], goalPrompt] }
+    : contributions;
   const compiled = await compilePromptTemplate(
-    { agentFrameworkConfig: { ...template, promptTrees: fw?.promptTrees } },
+    { contributions: template, toolPolicy, workflowInputs },
     historyForPrompt,
     { ...context, workflowCapabilities: { ...capabilities, promptTemplate: capabilities.promptTemplate ?? defaultWorkflowCapabilities.promptTemplate } },
-    contributions,
+    guides,
   );
   signal?.throwIfAborted();
   // Guides and examples are conversation data. System instructions (including
@@ -222,7 +211,7 @@ function reconcileNativeToolHistory(
 }
 
 export async function buildLlmMessages(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   definition: AgentDefinition,
   history: ChatMessage[],
   signal?: AbortSignal,
@@ -231,7 +220,7 @@ export async function buildLlmMessages(
   return (await buildLlmPromptProjection(context, definition, history, capabilities, signal)).messages;
 }
 
-function discoverHostTools(context: AgentFrameworkContext, capabilities: LoopScriptCapabilities) {
+function discoverHostTools(context: WorkflowContext, capabilities: LoopScriptCapabilities) {
   const ids = new Set(defaultHostToolIds(capabilities));
   if (capabilities.toolDisclosure === 'script') {
     for (const id of context.tools.listTools()) {
@@ -242,7 +231,7 @@ function discoverHostTools(context: AgentFrameworkContext, capabilities: LoopScr
 }
 
 /** Settings need names only. No history, provider route, credentials or plugin argument schemas. */
-export async function conversationToolGroups(context: AgentFrameworkContext, conversationId: string): Promise<string[]> {
+export async function conversationToolGroups(context: WorkflowContext, conversationId: string): Promise<string[]> {
   const definitionId = await inferDefinitionId(context.storage, conversationId);
   const definition = await resolveAgentDefinitionModel(context, definitionId, { conversationId });
   if (!definition) return [];
@@ -259,7 +248,7 @@ export async function conversationToolGroups(context: AgentFrameworkContext, con
 
 /** Execution/preview entry point: one prompt projection and one request builder. */
 export async function prepareAgentModelRequest(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   definition: AgentDefinition,
   history: ChatMessage[],
   options: {
@@ -280,30 +269,25 @@ export async function prepareAgentModelRequest(
   }
 > {
   options.signal?.throwIfAborted();
-  definition = normalizeWorkflowProfile(definition);
   if (context.resolveConversationTools && !scopedTools(context, options.conversationId)) {
     context = await bindConversationTools(context, options.conversationId, undefined, options.signal);
   }
   const capabilities = await resolveRequestCapabilities(context, definition);
-  const disabledTools = disabledBuiltinToolIds(definition);
+  const disabledTools = disabledToolNames(definition.toolPolicy, context.tools);
   if (!hasScriptWorker(context.createScriptWorker)) disabledTools.add(RUN_TOOL_SCRIPT_ID);
-  const selected = new Set(definition.tools);
+  const selected = new Set(definition.toolPolicy?.allowedTools);
+  const configured = Object.keys(definition.toolPolicy?.options ?? {});
   const discover = capabilities.toolDisclosure === 'script' && !disabledTools.has(RUN_TOOL_SCRIPT_ID) &&
     (selected.has(RUN_TOOL_SCRIPT_ID) || context.tools.hasTool?.(RUN_TOOL_SCRIPT_ID) === true || conversationScriptRegistered(context));
-  for (const id of [...disabledTools]) {
-    for (const alias of context.tools.getToolCallNames?.(id) ?? []) disabledTools.add(alias);
-  }
   for (const id of discover ? discoverHostTools(context, capabilities) : defaultHostToolIds(capabilities)) selected.add(id);
   const extensions = scopedTools(context, options.conversationId);
   const contributionNodes = (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) =>
     conversationToolPrompts(context, options.conversationId, [
       ...selected,
-      ...disabledTools,
       GOAL_TOOL_ID,
       ...modelTools.map(tool => tool.name),
-      ...(definition.agentTools ?? []).map(tool => tool.toolId),
-      ...(definition.agentFrameworkConfig?.plugins ?? []).flatMap(plugin => typeof plugin.toolId === 'string' ? [plugin.toolId] : []),
-    ], includeGuides && !discover);
+      ...configured,
+    ], includeGuides && !discover, disabledTools);
   const projection = await buildLlmPromptProjection(
     context,
     definition,
@@ -319,18 +303,18 @@ export async function prepareAgentModelRequest(
     : [...messages, { role: 'user' as const, content: options.inputText }];
   if (discover) {
     const dynamicNames = new Set(projection.modelTools.map(tool => tool.name));
-    for (const plugin of definition.agentFrameworkConfig?.plugins ?? []) {
-      if (!plugin.toolId || plugin.enabled === false || disabledTools.has(plugin.toolId)) continue;
-      const names = context.tools.getToolCallNames?.(plugin.toolId) ?? [];
-      if (names.length) selected.delete(plugin.toolId);
+    for (const toolId of configured) {
+      if (isToolDisabled(disabledTools, toolId)) continue;
+      const names = context.tools.getToolCallNames?.(toolId) ?? [];
+      if (names.length) selected.delete(toolId);
       for (const name of names) {
         if (!dynamicNames.has(name)) selected.add(name);
       }
     }
   }
-  const requested = new Set([...selected, ...projection.modelTools.map(tool => tool.name)].filter(name => !disabledTools.has(name)));
+  const requested = new Set([...selected, ...projection.modelTools.map(tool => tool.name)].filter(name => !isToolDisabled(disabledTools, name)));
   const missing = await unavailableHostTools(context, requested);
-  const available = (name: string) => name !== GOAL_TOOL_ID && !disabledTools.has(name) && !missing.has(name);
+  const available = (name: string) => name !== GOAL_TOOL_ID && !isToolDisabled(disabledTools, name) && !isToolDisabled(missing, name);
   const toolNames = [...selected].filter(available);
   if (projection.goalScoped) toolNames.push(GOAL_TOOL_ID);
   const tools = mergeModelToolDefinitions(
@@ -370,7 +354,7 @@ export async function prepareAgentModelRequest(
     executionTools: tools,
     scriptTools: projection.scriptTools,
     acceptsCall: name =>
-      !missing.has(name) && !disabledTools.has(name) && !disabledTools.has(registryFallbackName(name)) &&
+      !isToolDisabled(missing, name) && !isToolDisabled(disabledTools, name) &&
       (!scriptMode || accepted.has(name)) && (name !== GOAL_TOOL_ID || projection.goalScoped),
     provenance: options.inputText === undefined
       ? projection.provenance
@@ -393,7 +377,7 @@ function mergeModelToolDefinitions(
 }
 
 function buildModelToolDefinitions(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   toolNames: readonly string[],
 ) {
   return toolNames.map(name => {
@@ -429,7 +413,7 @@ function parsePromptMessages(value: unknown): PortableLlmMessage[] {
 }
 
 async function chatMessageToModelMessage(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   message: ChatMessage,
   attachmentBudget: { totalBytes: number },
   signal?: AbortSignal,
@@ -566,7 +550,7 @@ async function chatMessageToModelMessage(
 }
 
 async function attachmentToModelPart(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   reference: AttachmentReference,
   attachmentBudget: { totalBytes: number },
   signal?: AbortSignal,

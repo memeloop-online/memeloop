@@ -1,7 +1,7 @@
+import type { AgentDefinition } from '../agent/types.js';
 import type { ProviderRegistryResolver } from '../llm/providerRegistry.js';
-import type { LoopProfile } from '../loopAPI/types.js';
 import { safeErrorMessageFromUnknown } from '../safeError.js';
-import type { AgentFrameworkContext, ILLMProvider } from '../types.js';
+import type { ILLMProvider, WorkflowContext } from '../types.js';
 
 import { OrchestrationError } from './errors.js';
 import type { AgentRunResource, AgentWorkloadResource, ModelEndpointResource, NetworkAttachmentResource } from './resources.js';
@@ -114,17 +114,16 @@ function routeProvidersThrough(
   });
 }
 
-/**
- * In-process LoopRuntimeDriver: executes profile workloads through the
- * definition store and script workloads through a synthesized AgentAgent
- * profile whose source was resolved (and admitted) upstream.
- */
 export function loopRunConversationId(name: string, namespace = 'default'): string {
   return `looprun:${namespace}:${name}`;
 }
 
+/**
+ * Script workloads use host-resolved source, not a caller-selected engine.
+ * The workflow runner still applies the host's load policy.
+ */
 export function createInProcessLoopRuntimeDriver(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   options: InProcessLoopRuntimeDriverOptions = {},
 ): LoopRuntimeDriver {
   return {
@@ -209,14 +208,13 @@ export function createInProcessLoopRuntimeDriver(
             retryable: false,
           });
         }
-        const profile: LoopProfile = {
+        const definition: AgentDefinition = {
           id: `workload:${workload.metadata.name}`,
           name: workload.metadata.name,
           description: 'AgentWorkload script execution',
-          loopId: 'agent-agent-loop',
-          scriptReference: { kind: 'source', source: request.scriptSource },
+          workflow: { kind: 'source', source: request.scriptSource },
         };
-        runner = await createAgentLoopScriptRunner(executionContext, profile, conversationId);
+        runner = await createAgentLoopScriptRunner(executionContext, definition, conversationId);
       } else if (workload.spec.profileId) {
         runner = await createAgentLoopRunner(executionContext, { definitionId: workload.spec.profileId, conversationId });
       } else {

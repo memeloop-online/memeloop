@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID } from '../../../loops/agent-agent-loop/builtinLoopSources.js';
 import type { AgentOrchestrationClient } from '../../../orchestration/index.js';
-import type { AgentLoopGenerator, AgentLoopRuntime, AgentLoopStep } from '../../types.js';
-import { type AgentAgentLoopScriptArguments, createAgentAgentLoopDefinition } from '../loop.js';
+import { loadAgentToolLoopScript } from '../../agent-tool-loop/scriptLoader.js';
+import type { AgentLoopGenerator, AgentLoopRuntime, AgentLoopStep, WorkflowReference } from '../../types.js';
+import { type AgentAgentScriptContext, type ChildAgentResult, createAgentAgentLoopDefinition, loadAgentAgentLoopScript } from '../index.js';
 
 async function collect(generator: AgentLoopGenerator): Promise<AgentLoopStep[]> {
   const steps: AgentLoopStep[] = [];
@@ -14,10 +15,19 @@ async function collect(generator: AgentLoopGenerator): Promise<AgentLoopStep[]> 
 }
 
 describe('AgentAgent_Loop', () => {
+  it('requires a structured workflow reference in both loaders', async () => {
+    expectTypeOf(loadAgentAgentLoopScript).parameter(0).toEqualTypeOf<WorkflowReference>();
+    expectTypeOf(loadAgentToolLoopScript).parameter(0).toEqualTypeOf<WorkflowReference>();
+    for (const load of [loadAgentAgentLoopScript, loadAgentToolLoopScript]) {
+      // @ts-expect-error Exercise the JavaScript boundary too.
+      await expect(load('./workflow.mjs')).rejects.toThrow(TypeError);
+    }
+  });
+
   it('delegates control flow to a provided loop script', async () => {
     const definition = createAgentAgentLoopDefinition();
     const runner = definition.createRunner({
-      script: async function*({ input }: AgentAgentLoopScriptArguments) {
+      script: async function*({ input }: AgentAgentScriptContext) {
         yield { type: 'message', data: `script:${input.message}` };
       },
     });
@@ -38,7 +48,7 @@ describe('AgentAgent_Loop', () => {
     });
     const definition = createAgentAgentLoopDefinition();
     const runner = definition.createRunner({
-      script: async (ctx: AgentAgentLoopScriptArguments) => {
+      script: async (ctx: AgentAgentScriptContext) => {
         ctx.emit({ type: 'thinking', data: { status: 'first' } });
         await gate;
         ctx.emit({ type: 'message', data: 'after-gate' });
@@ -62,17 +72,16 @@ describe('AgentAgent_Loop', () => {
 
   it('loads a script from the active profile when a loader is provided', async () => {
     const definition = createAgentAgentLoopDefinition();
-    const loadedScripts: string[] = [];
+    const loadedScripts: WorkflowReference[] = [];
     const runner = definition.createRunner({
       profile: {
         id: 'profile:sub',
         name: 'Sub',
         description: 'Sub',
-        loopId: 'agent-agent-loop',
-        scriptReference: './loop.mjs',
+        workflow: { kind: 'specifier', specifier: './loop.mjs' },
       },
-      loadScript: (scriptPath: string) => {
-        loadedScripts.push(scriptPath);
+      loadScript: (workflow: WorkflowReference) => {
+        loadedScripts.push(workflow);
         return async function*() {
           yield { type: 'message', data: 'loaded-script' };
         };
@@ -81,7 +90,7 @@ describe('AgentAgent_Loop', () => {
 
     const steps = await collect(runner({ conversationId: 'c2', message: 'run' }));
 
-    expect(loadedScripts).toEqual(['./loop.mjs']);
+    expect(loadedScripts).toEqual([{ kind: 'specifier', specifier: './loop.mjs' }]);
     expect(steps).toContainEqual({ type: 'message', data: 'loaded-script' });
   });
 
@@ -97,8 +106,7 @@ describe('AgentAgent_Loop', () => {
         id: 'profile:sub-module',
         name: 'Sub Module',
         description: 'Sub module',
-        loopId: 'agent-agent-loop',
-        scriptReference: `data:text/javascript,${encodeURIComponent(source)}`,
+        workflow: { kind: 'specifier', specifier: `data:text/javascript,${encodeURIComponent(source)}` },
       },
       scriptPolicy: { allowSource: true, scriptLoadGate: { admitScriptLoad: () => ({ allowed: true, trustClass: 'trusted' as const }) } },
     });
@@ -116,8 +124,7 @@ describe('AgentAgent_Loop', () => {
         id: 'profile:bundled-quality-gate',
         name: 'Bundled Quality Gate',
         description: 'Bundled quality gate',
-        loopId: 'agent-agent-loop',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
         metadata: {
           workers: ['profile:worker'],
           reviewers: ['profile:reviewer'],
@@ -184,8 +191,7 @@ describe('AgentAgent_Loop', () => {
         id: 'profile:resume-quality-gate',
         name: 'Resume Quality Gate',
         description: 'Resume quality gate',
-        loopId: 'agent-agent-loop',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
         metadata: { workers: ['profile:worker'], reviewers: ['profile:reviewer'], fixers: ['profile:fixer'], maxIterations: 2 },
       },
       runtime: {
@@ -214,8 +220,7 @@ describe('AgentAgent_Loop', () => {
         id: 'profile:source-denied',
         name: 'Source Denied',
         description: 'Source denied',
-        loopId: 'agent-agent-loop',
-        scriptReference: { kind: 'source', source },
+        workflow: { kind: 'source', source },
       },
     });
 
@@ -231,8 +236,7 @@ describe('AgentAgent_Loop', () => {
         id: 'profile:source-allowed',
         name: 'Source Allowed',
         description: 'Source allowed',
-        loopId: 'agent-agent-loop',
-        scriptReference: { kind: 'source', source, name: 'source-allowed.mjs' },
+        workflow: { kind: 'source', source, name: 'source-allowed.mjs' },
       },
       scriptPolicy: { allowSource: true, scriptLoadGate: { admitScriptLoad: () => ({ allowed: true, trustClass: 'trusted' as const }) } },
     });
@@ -247,7 +251,7 @@ describe('AgentAgent_Loop', () => {
     const stateValues = new Map<string, unknown>();
     const checkpoints = new Map<string, unknown>();
     const runner = definition.createRunner({
-      script: async (ctx: AgentAgentLoopScriptArguments) => {
+      script: async (ctx: AgentAgentScriptContext) => {
         await ctx.state.set('seen', ctx.input.message);
         await ctx.state.update('count', previous => Number(previous ?? 0) + 1);
         await ctx.checkpoint('after-state', await ctx.state.get('seen'));
@@ -285,7 +289,7 @@ describe('AgentAgent_Loop', () => {
       }),
     } as unknown as AgentOrchestrationClient;
     const runner = definition.createRunner({
-      script: async (ctx: AgentAgentLoopScriptArguments) => {
+      script: async (ctx: AgentAgentScriptContext) => {
         expect(ctx.orchestration).toBe(orchestration);
         const capabilities = await ctx.orchestration?.getCapabilities();
         ctx.finish(capabilities?.resourceKinds.join(',') ?? 'missing');
@@ -298,7 +302,7 @@ describe('AgentAgent_Loop', () => {
     expect(steps).toContainEqual({ type: 'message', data: 'AgentWorkload' });
   });
 
-  it('injects a typed agentClient when orchestration is available', async () => {
+  it('exposes scheduling tools when orchestration is available', async () => {
     const definition = createAgentAgentLoopDefinition();
     const orchestration = {
       getCapabilities: async () => ({
@@ -314,23 +318,24 @@ describe('AgentAgent_Loop', () => {
       }),
     } as unknown as AgentOrchestrationClient;
     const runner = definition.createRunner({
-      script: async (ctx: AgentAgentLoopScriptArguments) => {
-        expect(ctx.agentClient).toBeDefined();
-        const workload = await ctx.agentClient?.createWorkload({ name: 'child', profileId: 'worker' });
-        ctx.finish(workload?.metadata.name ?? 'missing');
+      script: async (ctx: AgentAgentScriptContext) => {
+        expect((await ctx.tools.list()).map(tool => tool.name)).toEqual(['createAgentWorkload', 'createAgentRun', 'waitForAgentRunCondition']);
+        const workload = await ctx.tools.call('createAgentWorkload', { name: 'child', profileId: 'worker' });
+        expect(workload).toMatchObject({ kind: 'AgentWorkload', metadata: { name: 'child' } });
+        ctx.finish('scheduled');
       },
       runtime: { orchestration },
     });
 
     const steps = await collect(runner({ conversationId: 'agent-client', message: 'deploy' }));
 
-    expect(steps).toContainEqual({ type: 'message', data: 'child' });
+    expect(steps).toContainEqual({ type: 'message', data: 'scheduled' });
   });
 
   it('injects a host-bound scriptClient when scriptDeployment is configured (24.14)', async () => {
     const definition = createAgentAgentLoopDefinition();
     const runner = definition.createRunner({
-      script: async (ctx: AgentAgentLoopScriptArguments) => {
+      script: async (ctx: AgentAgentScriptContext) => {
         expect(ctx.scriptClient).toBeDefined();
         const result = await ctx.scriptClient!.deploy({
           source: 'export default async function* remote(ctx) { yield "hi"; }',
@@ -350,7 +355,7 @@ describe('AgentAgent_Loop', () => {
   it('leaves scriptClient undefined when no scriptDeployment is configured', async () => {
     const definition = createAgentAgentLoopDefinition();
     const runner = definition.createRunner({
-      script: async (ctx: AgentAgentLoopScriptArguments) => {
+      script: async (ctx: AgentAgentScriptContext) => {
         ctx.finish(ctx.scriptClient === undefined ? 'absent' : 'present');
       },
       runtime: {},
@@ -361,14 +366,18 @@ describe('AgentAgent_Loop', () => {
     expect(steps).toContainEqual({ type: 'message', data: 'absent' });
   });
 
-  it('runs an async .mjs-style script with ctx.runAgents and ctx.finish', async () => {
+  it('runs child tools concurrently from MJS while preserving the requested result order', async () => {
     const definition = createAgentAgentLoopDefinition();
     const childRuns: Array<{ profileId: string; prompt: string; conversationId: string }> = [];
+    let releaseFirst!: () => void;
+    const secondStarted = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
     const source = `
       export default async function run(ctx) {
-        const results = await ctx.runAgents([
-          { profile: 'worker:a', prompt: ctx.input.message, conversationId: 'child-a' },
-          { profileId: 'worker:b', prompt: ctx.input.message, conversationId: 'child-b' },
+        const results = await Promise.all([
+          ctx.tools.call('runChildAgent', { profileId: 'worker:a', prompt: ctx.input.message, conversationId: 'child-a' }),
+          ctx.tools.call('runChildAgent', { profileId: 'worker:b', prompt: ctx.input.message, conversationId: 'child-b' }),
         ]);
         ctx.finish(results.map(result => result.text).join('|'));
       }
@@ -378,13 +387,14 @@ describe('AgentAgent_Loop', () => {
         id: 'profile:script-api',
         name: 'Script API',
         description: 'Script API',
-        loopId: 'agent-agent-loop',
-        scriptReference: `data:text/javascript,${encodeURIComponent(source)}`,
+        workflow: { kind: 'specifier', specifier: `data:text/javascript,${encodeURIComponent(source)}` },
       },
       scriptPolicy: { allowSource: true, scriptLoadGate: { admitScriptLoad: () => ({ allowed: true, trustClass: 'trusted' as const }) } },
       runtime: {
         async *runChildAgent(input: Parameters<AgentLoopRuntime['runChildAgent']>[0]) {
           childRuns.push(input);
+          if (input.profileId === 'worker:a') await secondStarted;
+          else releaseFirst();
           yield { type: 'message', data: `result:${input.profileId}` };
         },
         log: () => undefined,
@@ -396,10 +406,36 @@ describe('AgentAgent_Loop', () => {
     const steps = await collect(runner({ conversationId: 'parent-script', message: 'task' }));
 
     expect(childRuns).toEqual([
-      { profileId: 'worker:a', prompt: 'task', conversationId: 'child-a' },
-      { profileId: 'worker:b', prompt: 'task', conversationId: 'child-b' },
+      { profileId: 'worker:a', prompt: 'task', conversationId: 'child-a', signal: expect.any(AbortSignal) },
+      { profileId: 'worker:b', prompt: 'task', conversationId: 'child-b', signal: expect.any(AbortSignal) },
     ]);
     expect(steps).toContainEqual({ type: 'message', data: 'result:worker:a|result:worker:b' });
+  });
+
+  it('chains child output in script order and forwards explicit run identities', async () => {
+    const requests: Array<Parameters<AgentLoopRuntime['runChildAgent']>[0]> = [];
+    const runner = createAgentAgentLoopDefinition().createRunner({
+      script: async (ctx: AgentAgentScriptContext) => {
+        let prompt = ctx.input.message;
+        for (const profileId of ['writer', 'reviewer']) {
+          const child = await ctx.tools.call('runChildAgent', { profileId, prompt, runId: `run:${profileId}` }) as ChildAgentResult;
+          prompt = child.text;
+        }
+        ctx.finish(prompt);
+      },
+      runtime: {
+        async *runChildAgent(input: Parameters<AgentLoopRuntime['runChildAgent']>[0]) {
+          requests.push(input);
+          yield { type: 'message', data: `${input.profileId}:${input.prompt}` };
+        },
+      },
+    });
+    const steps = await collect(runner({ conversationId: 'parent', message: 'draft' }));
+    expect(requests).toMatchObject([
+      { profileId: 'writer', prompt: 'draft', runId: 'run:writer' },
+      { profileId: 'reviewer', prompt: 'writer:draft', runId: 'run:reviewer' },
+    ]);
+    expect(steps).toContainEqual({ type: 'message', data: 'reviewer:writer:draft' });
   });
 
   it('does not infer a workflow from agents without an explicit script', async () => {
@@ -421,7 +457,7 @@ describe('AgentAgent_Loop', () => {
     expect(childRuns).toEqual([]);
     expect(steps).toContainEqual({
       type: 'message',
-      data: 'AgentAgentLoop requires an explicit loop script. Configure profile.scriptReference or provide context.script.',
+      data: 'AgentAgentLoop requires profile.workflow or an injected context.script.',
     });
   });
 
@@ -432,7 +468,6 @@ describe('AgentAgent_Loop', () => {
         id: 'profile:missing-script',
         name: 'Missing Script',
         description: 'Missing Script',
-        loopId: 'agent-agent-loop',
       },
     });
 
@@ -440,15 +475,22 @@ describe('AgentAgent_Loop', () => {
 
     expect(steps).toContainEqual({
       type: 'message',
-      data: 'AgentAgentLoop requires an explicit loop script. Configure profile.scriptReference or provide context.script.',
+      data: 'AgentAgentLoop requires profile.workflow or an injected context.script.',
     });
   });
 
   it('aggregates child agent failures without dropping successful child output', async () => {
     const definition = createAgentAgentLoopDefinition();
     const runner = definition.createRunner({
-      script: async (ctx: AgentAgentLoopScriptArguments) => {
-        ctx.finishAgentResults(await ctx.runParallel({ agents: ['profile:ok', 'profile:fail'] }));
+      script: async (ctx: AgentAgentScriptContext) => {
+        const ids = ['profile:ok', 'profile:fail'];
+        const outcomes = await Promise.allSettled(ids.map(profileId => ctx.tools.call('runChildAgent', { profileId })));
+        const report = outcomes.map((outcome, index) => {
+          if (outcome.status === 'fulfilled') return (outcome.value as ChildAgentResult).text;
+          const error = outcome.reason instanceof Error ? outcome.reason.message : 'unknown failure';
+          return `Failed child agents:\n${ids[index]}: ${error}`;
+        });
+        ctx.finish(report.join('\n\n'));
       },
       runtime: {
         async *runChildAgent(input: Parameters<AgentLoopRuntime['runChildAgent']>[0]) {
@@ -466,14 +508,17 @@ describe('AgentAgent_Loop', () => {
     expect(message).toContain('child:profile:ok');
     expect(message).toContain('Failed child agents:');
     expect(message).toContain('profile:fail: boom');
+    expect(steps).toContainEqual({ type: 'thinking', data: expect.objectContaining({ status: 'child-agent-failed', profileId: 'profile:fail', error: 'boom' }) });
   });
 
   it('stops configured agent execution when cancelled', async () => {
     const definition = createAgentAgentLoopDefinition();
     const signal = { cancelled: true };
     const runner = definition.createRunner({
-      script: async (ctx: AgentAgentLoopScriptArguments) => {
-        ctx.finishAgentResults(await ctx.runParallel({ agents: ['profile:a'] }));
+      script: async (ctx: AgentAgentScriptContext) => {
+        expect(ctx.isCancelled()).toBe(true);
+        await expect(ctx.tools.call('runChildAgent', { profileId: 'profile:a' })).rejects.toThrow('cancelled');
+        ctx.emit({ type: 'thinking', data: { status: 'cancelled', conversationId: ctx.input.conversationId } });
       },
       runtime: {
         async *runChildAgent() {
@@ -491,5 +536,6 @@ describe('AgentAgent_Loop', () => {
       data: { status: 'cancelled', conversationId: 'parent-cancel' },
     });
     expect(steps.some(step => step.type === 'message' && step.data === 'should-not-run')).toBe(false);
+    expect(steps).not.toContainEqual({ type: 'thinking', data: expect.objectContaining({ status: 'child-agent-started' }) });
   });
 });

@@ -5,7 +5,7 @@ const packageRoot = process.cwd();
 
 const scriptGroups = [
   {
-    loopId: 'agent-agent-loop',
+    engineId: 'agent-agent-loop',
     scriptsDir: path.join(packageRoot, 'src/loops/agent-agent-loop'),
     mapName: 'builtinAgentAgentLoopSources',
     getterName: 'getBuiltinAgentAgentLoopSource',
@@ -13,7 +13,7 @@ const scriptGroups = [
     moduleGetterName: 'getBuiltinAgentAgentLoopModule',
   },
   {
-    loopId: 'agent-tool-loop',
+    engineId: 'agent-tool-loop',
     scriptsDir: path.join(packageRoot, 'src/loops/agent-tool-loop'),
     mapName: 'builtinAgentToolLoopSources',
     getterName: 'getBuiltinAgentToolLoopSource',
@@ -22,8 +22,8 @@ const scriptGroups = [
   },
 ];
 
-function toScriptId(loopId, fileName) {
-  return `builtin:${loopId}/${fileName.replace(/\.mjs$/, '')}`;
+function toScriptId(engineId, fileName) {
+  return `builtin:${engineId}/${fileName.replace(/\.mjs$/, '')}`;
 }
 
 function toConstName(scriptId) {
@@ -67,7 +67,7 @@ for (const group of scriptGroups) {
   const entries = [];
   for (const fileName of files) {
     const source = await readFile(path.join(group.scriptsDir, fileName), 'utf8');
-    const scriptId = toScriptId(group.loopId, fileName);
+    const scriptId = toScriptId(group.engineId, fileName);
     entries.push({
       constName: toConstName(scriptId),
       aliasName: toAliasName(scriptId),

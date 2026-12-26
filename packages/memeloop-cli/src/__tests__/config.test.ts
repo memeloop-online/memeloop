@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { getAuthPath, setInputSecret } from '../auth/authStore.js';
-import { getCloudAccessTokenSecretId, getDefaultConfigPath, loadConfig, type NodeConfig, normalizeAgentDefinition, resolveAgentPrompts, saveConfig } from '../config.js';
+import { getCloudAccessTokenSecretId, getDefaultConfigPath, loadConfig, type NodeConfig, saveConfig } from '../config.js';
 
 describe('config', () => {
   const tmpDirs: string[] = [];
@@ -34,7 +34,30 @@ describe('config', () => {
     const data: NodeConfig = {
       name: 'node-a',
       cloudUrl: 'https://cloud.example.com',
-      agents: [{ id: 'empty', systemPrompt: 'Old instructions', agentFrameworkConfig: { prompts: [] } }],
+      agents: [
+        { id: 'minimal', name: 'Minimal', description: '' },
+        { id: 'empty', name: 'Empty', description: '', contributions: { prompts: [] } },
+        {
+          id: 'reviewer',
+          name: 'Reviewer',
+          description: 'Portable preset',
+          workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+          contributions: {
+            prompts: [{ id: 'system', role: 'system', children: [{ id: 'rule', text: 'Check spelling' }] }],
+            promptTrees: { review: [{ id: 'note', text: 'Only for review', enabled: false }] },
+            settings: { defaultSendMode: 'queue', count: 3, strict: false },
+          },
+        },
+        {
+          id: 'local',
+          name: 'Local',
+          description: 'Host bindings',
+          workflow: { kind: 'specifier', specifier: './local.mjs' },
+          workflowInputs: { project: 'notes' },
+          modelConfig: { providerId: 'x', modelId: 'default' },
+          toolPolicy: { allowedTools: ['file.read'], disabledTools: ['file.write'], options: { 'file.read': { limit: 5 } } },
+        },
+      ],
       providers: [{
         providerId: 'x',
         providerType: 'openai',
@@ -46,13 +69,35 @@ describe('config', () => {
     const loaded = loadConfig(p);
     expect(loaded.name).toBe('node-a');
     expect(loaded.cloudUrl).toBe('https://cloud.example.com');
-    expect(normalizeAgentDefinition(loaded.agents![0])).toMatchObject({
-      systemPrompt: '',
-      agentFrameworkConfig: { prompts: [], plugins: [] },
-    });
+    expect(loaded.agents).toStrictEqual(data.agents);
     if (process.platform !== 'win32') {
       expect(fs.statSync(p).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it.each([
+    { systemPrompt: 'obsolete' },
+    { agentFrameworkConfig: {} },
+    { loopId: 'obsolete' },
+    { scriptReference: { kind: 'source', source: 'export default () => {}' } },
+    { tools: [] },
+    { contributions: { plugins: [] } },
+    { contributions: { prompts: [{ id: 'same' }, { id: 'same' }] } },
+    { workflow: { kind: 'builtin', id: 'id', source: 'other' } },
+    { toolPolicy: { options: { read: { enabled: true } } } },
+    { workflowInputs: { invalid: 1 } },
+    { modelConfig: { providerId: 'incomplete' } },
+  ])('rejects invalid agent fields on both read and write: %j', fields => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-agents-'));
+    tmpDirs.push(dir);
+    const p = getDefaultConfigPath(dir);
+    const config = { agents: [{ id: 'bad', name: 'Bad', description: '', ...fields }] };
+    expect(() => {
+      saveConfig(config as NodeConfig, p);
+    }).toThrow(/invalid agents\[0\]/);
+    expect(fs.existsSync(p)).toBe(false);
+    fs.writeFileSync(p, JSON.stringify(config));
+    expect(() => loadConfig(p)).toThrow(/invalid agents\[0\]/);
   });
 
   it('returns empty config when yaml root is not object', () => {
@@ -61,69 +106,6 @@ describe('config', () => {
     const p = path.join(dir, 'memeloop-cli.yaml');
     fs.writeFileSync(p, '- a\n- b\n', 'utf8');
     expect(loadConfig(p)).toEqual({});
-  });
-
-  it('normalizes agent definition defaults', () => {
-    const normalized = normalizeAgentDefinition({ id: 'agent-x' });
-    expect(normalized).toEqual({
-      id: 'agent-x',
-      name: 'agent-x',
-      description: '',
-      systemPrompt: '',
-      tools: [],
-      modelConfig: undefined,
-      promptSchema: undefined,
-      agentFrameworkConfig: undefined,
-      version: '1',
-    });
-  });
-
-  it('projects Persona contributions once and keeps named trees out of the default prompt', () => {
-    const contributions = {
-      prompts: [{ id: 'system', role: 'system' as const, children: [{ id: 'rule', text: 'Current rule' }] }],
-      promptTrees: { review: [{ id: 'review', text: 'Only in review' }] },
-      settings: { defaultSendMode: 'queue' },
-    };
-    const agent = { id: 'custom', systemPrompt: 'stale', contributions };
-    const normalized = normalizeAgentDefinition(agent);
-    expect(normalized.systemPrompt).toBe('Current rule');
-    expect(normalized.agentFrameworkConfig).toStrictEqual({ ...contributions, plugins: [] });
-    expect(normalized).not.toHaveProperty('contributions');
-    expect(normalizeAgentDefinition({ ...agent, contributions: {} })).toMatchObject({
-      systemPrompt: '',
-      agentFrameworkConfig: { prompts: [], plugins: [] },
-    });
-    expect(() => normalizeAgentDefinition({ ...agent, agentFrameworkConfig: {} })).toThrow(/only Persona contributions/);
-  });
-
-  it('imports legacy instructions only when the YAML template is missing', () => {
-    const legacy = { id: 'custom', systemPrompt: 'Legacy instructions' };
-    const plugins = [{ id: 'custom-modifier', toolId: 'customModifier' }];
-    expect(normalizeAgentDefinition({ ...legacy, agentFrameworkConfig: { plugins } }).agentFrameworkConfig).toEqual({
-      plugins,
-      prompts: [{ id: 'system', role: 'system', text: legacy.systemPrompt }],
-    });
-    const prompts = [
-      { id: 'active', role: 'system' as const, text: 'Edited', children: [{ id: 'inline', text: ' instructions' }] },
-      { id: 'disabled', role: 'system' as const, text: 'Not active', enabled: false },
-      { id: 'reference', role: 'user' as const, text: 'Not a system message' },
-    ];
-    expect(normalizeAgentDefinition({ ...legacy, agentFrameworkConfig: { prompts } })).toMatchObject({
-      systemPrompt: 'Edited instructions',
-      agentFrameworkConfig: { prompts, plugins: [] },
-    });
-  });
-
-  it('does not duplicate seeded memory or re-enable a disabled project memory node', () => {
-    const systemPrompt = 'Instructions\n\n--- Project Memory ---\nNote';
-    expect(resolveAgentPrompts({ systemPrompt }, 'Note').agentFrameworkConfig?.prompts).toEqual([
-      { id: 'system', role: 'system', text: systemPrompt },
-    ]);
-    const prompts = [
-      { id: 'system', role: 'system' as const, text: 'Instructions' },
-      { id: 'cli:project-memory', role: 'system' as const, text: 'Saved note', enabled: false },
-    ];
-    expect(resolveAgentPrompts({ agentFrameworkConfig: { prompts } }, 'Note').agentFrameworkConfig?.prompts).toEqual(prompts);
   });
 
   it('rejects inline provider apiKey instead of silently migrating secrets', () => {

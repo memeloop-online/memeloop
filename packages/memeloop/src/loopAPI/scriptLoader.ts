@@ -20,8 +20,8 @@ import { defaultAgentLoopModuleImporter } from './nodeAgentLoopModuleImporter.js
 import { LOOP_CHECKPOINT_API_VERSION, LOOP_CHECKPOINT_SCHEMA_VERSION } from './types.js';
 import type {
   AgentLoopScriptPolicy,
-  LoopProfile,
-  LoopProfileScriptReference,
+  AgentDefinition,
+  WorkflowReference,
   LoopScriptCapabilities,
   LoopScriptCheckpointBinding,
   LoopScriptCheckpointDeclaration,
@@ -29,8 +29,7 @@ import type {
 } from './types.js';
 import { isLoopScriptCapabilities, snapshotWorkflowCapabilities } from './workflowCapabilities.js';
 import type { WorkflowContributionPoints } from './workflowHooks.js';
-
-export type AgentLoopScriptReference = string | LoopProfileScriptReference;
+import { assertWorkflowReference } from './persona.js';
 
 export interface LoadAgentLoopScriptOptions extends AgentLoopScriptPolicy {
   getBuiltinScriptModule?: (id: string) => unknown;
@@ -52,12 +51,12 @@ export interface BuiltinAgentLoopScriptLoaderOptions {
  */
 export function createBuiltinAgentLoopScriptLoader<TScript>(
   loaderOptions: BuiltinAgentLoopScriptLoaderOptions,
-): (scriptReference: AgentLoopScriptReference, policy?: AgentLoopScriptPolicy) => Promise<TScript> {
+): (workflow: WorkflowReference, policy?: AgentLoopScriptPolicy) => Promise<TScript> {
   let builtinDigestsRegistered: Promise<unknown> | undefined;
-  return async (scriptReference, policy = {}) => {
+  return async (workflow, policy = {}) => {
     builtinDigestsRegistered ??= registerBuiltinScriptSources(loaderOptions.sources);
     await builtinDigestsRegistered;
-    return loadAgentLoopScript<TScript>(scriptReference, {
+    return loadAgentLoopScript<TScript>(workflow, {
       ...policy,
       getBuiltinScriptModule: loaderOptions.getBuiltinScriptModule,
       getBuiltinScriptSource: loaderOptions.getBuiltinScriptSource,
@@ -253,7 +252,7 @@ export function getLoadedScriptMetadata(script: unknown): LoadedScriptMetadata |
  */
 export function getLoadedScriptCheckpointBinding(
   script: unknown,
-  profile: Pick<LoopProfile, 'id' | 'version'> | undefined,
+  profile: Pick<AgentDefinition, 'id' | 'version'> | undefined,
   runId?: string,
 ): LoopScriptCheckpointBinding | undefined {
   const metadata = getLoadedScriptMetadata(script);
@@ -374,12 +373,6 @@ function sourceToDataSpecifier(source: string, name = 'agent-loop-script.mjs'): 
   return `data:text/javascript;charset=utf-8,${encodeURIComponent(`${source}\n//# sourceURL=${name}`)}`;
 }
 
-function normalizeScriptReference(scriptReference: AgentLoopScriptReference): LoopProfileScriptReference {
-  if (typeof scriptReference !== 'string') return scriptReference;
-  if (scriptReference.startsWith('builtin:')) return { kind: 'builtin', id: scriptReference };
-  return { kind: 'specifier', specifier: scriptReference };
-}
-
 function isFileSpecifier(specifier: string): boolean {
   return specifier.startsWith('file:') || specifier.startsWith('/') || specifier.startsWith('./') || specifier.startsWith('../');
 }
@@ -434,12 +427,13 @@ function assertSpecifierAllowed(specifier: string, policy: Required<Pick<LoadAge
  * host's {@link ScriptLoadGate} and is denied when no gate is configured.
  */
 export async function loadAgentLoopScript<TScript>(
-  scriptReference: AgentLoopScriptReference,
+  reference: WorkflowReference,
   options: LoadAgentLoopScriptOptions = {},
 ): Promise<TScript> {
   const policy = { ...DEFAULT_POLICY, ...options };
   const importModule = options.importModule ?? defaultAgentLoopModuleImporter;
-  const normalized = normalizeScriptReference(scriptReference);
+  assertWorkflowReference(reference);
+  const normalized = structuredClone(reference);
   const scriptType = options.scriptType ?? 'Agent loop script';
   let scriptSpecifier: string;
   let staticBuiltinModule: unknown;

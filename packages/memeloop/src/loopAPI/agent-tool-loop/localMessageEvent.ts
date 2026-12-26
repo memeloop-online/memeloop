@@ -1,22 +1,22 @@
 import { type ChatMessage, conversationEventToMessage, type ConversationMessagePayload } from '../../conversation/index.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { normalizeGeneratedConversationMessageForAdmission } from '../../userMessageAdmission.js';
 
 /** Carried by context spreads into script children; installed only for a reviewed turn. */
 export const turnToolActivity = Symbol('turnToolActivity');
 export type ToolActivity = Map<string, { name: string; succeeded: number; failed: number }>;
 
-export function requireLocalNodeId(context: AgentFrameworkContext): string {
+export function requireLocalNodeId(context: WorkflowContext): string {
   const localNodeId = context.localNodeId?.trim();
   if (!localNodeId) {
-    throw new Error('Local conversation events require a stable AgentFrameworkContext.localNodeId');
+    throw new Error('Local conversation events require a stable WorkflowContext.localNodeId');
   }
   return localNodeId;
 }
 
 /** Atomically append and project one locally originated message event. */
 export async function appendLocalMessageEvent(
-  context: AgentFrameworkContext & { [turnToolActivity]?: ToolActivity },
+  context: WorkflowContext & { [turnToolActivity]?: ToolActivity },
   input: {
     conversationId: string;
     timestamp?: number;

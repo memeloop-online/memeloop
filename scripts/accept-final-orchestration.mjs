@@ -74,7 +74,7 @@ async function acceptPackagesAndSuites() {
     {
       label: "core-profile-source-generation",
       command: process.execPath,
-      arguments_: ["scripts/generate-profile-sources.mjs"],
+      arguments_: ["scripts/generate-persona-sources.mjs"],
       cwd: path.join(root, "packages/memeloop"),
     },
     {

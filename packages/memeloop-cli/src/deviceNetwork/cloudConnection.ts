@@ -85,7 +85,7 @@ function createDefaultHeartbeatSigner(identity: CliDeviceIdentity): HeartbeatSig
 
 /** CLI host wiring over the portable, generation-safe Cloud lifecycle. */
 export class CliCloudConnection {
-  private readonly coordinator: DeviceCloudConnectionCoordinator<DeviceCloudClient>;
+  private readonly coordinator: DeviceCloudConnectionCoordinator<CoreCloudDeviceClient>;
 
   constructor(options: CliCloudConnectionOptions) {
     const backgroundSyncWithDevice = options.network.syncWithDevice?.bind(options.network);

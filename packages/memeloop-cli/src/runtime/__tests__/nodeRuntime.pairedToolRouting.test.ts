@@ -110,7 +110,14 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
       providerRegistry: registry,
       config: {
         defaultModelConfig: { providerId: provider.name, modelId: 'demo' },
-        agents: [{ id: 'agent', name: 'Test', description: 'Test', systemPrompt: 'Read a page', tools: ['audit_write'], version: '1' }],
+        agents: [{
+          id: 'agent',
+          name: 'Test',
+          description: 'Test',
+          workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+          contributions: { prompts: [{ id: 'system', role: 'system', text: 'Read a page' }] },
+          toolPolicy: { allowedTools: ['audit_write'] },
+        }],
       },
       pairedConversationTools: route === 'owner-callback' ? paired : executor,
       agentToolLoop: {

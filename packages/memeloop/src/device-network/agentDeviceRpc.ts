@@ -8,10 +8,12 @@ import {
   conversationEventToMessage,
   type ConversationMessageEvent,
   type ConversationTombstoneEvent,
+  isAttachmentReference,
   isConversationDisabledTools,
   isConversationEvent,
   MAX_CONVERSATION_EVENT_BYTES,
 } from '../conversation/events.js';
+import { isConversationLifecycle } from '../conversation/lifecycle.js';
 import type { MessageDetailPageRequest } from '../conversation/messageDetail.js';
 import { buildCanonicalChatMessageParts } from '../conversation/parts.js';
 import { validateMessageDetailRequest } from '../conversation/sqliteMessageDetail.js';
@@ -39,7 +41,6 @@ import type {
   ConversationTimelineEntry,
   ConversationTimelinePage,
 } from '../storage/ports.js';
-import type { ConversationMeta } from '../sync/protocol.js';
 import { AGENT_USER_MESSAGE_LIMITS, assertAgentUserMessageWithinLimits } from '../userMessageAdmission.js';
 import {
   AGENT_INSPECTION_RPC_METHODS,
@@ -49,6 +50,7 @@ import {
   assertAgentInspectionRpcResponse,
   isAgentInspectionRpcMethod,
 } from './agentInspectionRpc.js';
+import { conversationFields, type RpcConversationMeta } from './agentRpcConversation.js';
 import {
   assertAttachmentUploadRpcRequest,
   assertAttachmentUploadRpcResponseCorrelation,
@@ -302,7 +304,8 @@ export function getAgentDeviceRpcGrantResources<M extends AgentDeviceRpcMethod>(
 export type AgentDeviceRpcGetDefinitionsRequest = Record<string, never>;
 
 export interface AgentDeviceRpcGetDefinitionsResponse {
-  definitions: AgentDefinition[];
+  /** A remote picker selects by id. Only the execution host resolves the definition. */
+  definitions: Pick<AgentDefinition, 'id' | 'name' | 'description'>[];
 }
 
 export interface AgentDeviceRpcCreateRequest {
@@ -360,7 +363,7 @@ export function agentDeviceRpcPendingUserMessageFromChatMessage(
 
 export interface AgentDeviceRpcRunTurnRequest extends AgentDeviceRpcSendRequest {
   definitionId: string;
-  conversation?: ConversationMeta;
+  conversation?: RpcConversationMeta;
 }
 
 export interface AgentDeviceRpcTurnAcceptedResponse {
@@ -437,7 +440,7 @@ export interface AgentDeviceRpcListConversationsRequest {
 }
 
 export interface AgentDeviceRpcListConversationsResponse {
-  items: ConversationMeta[];
+  items: RpcConversationMeta[];
   nextCursor?: string;
   previousCursor?: string;
   hasMoreBefore: boolean;
@@ -450,7 +453,7 @@ export interface AgentDeviceRpcGetConversationMetaRequest {
 }
 
 export interface AgentDeviceRpcGetConversationMetaResponse {
-  meta: ConversationMeta | null;
+  meta: RpcConversationMeta | null;
 }
 
 export type AgentDeviceRpcTurnDetailState = 'summary' | 'full' | 'notLoaded';
@@ -679,11 +682,11 @@ export interface AgentDeviceRpcContract extends AgentInspectionRpcContract {
   };
   [AGENT_DEVICE_RPC_METHODS.setMainConversation]: {
     request: { conversationId: string };
-    response: { conversation: ConversationMeta };
+    response: { conversation: RpcConversationMeta };
   };
   [AGENT_DEVICE_RPC_METHODS.getMainConversation]: {
     request: Record<string, never>;
-    response: { conversation: ConversationMeta | null };
+    response: { conversation: RpcConversationMeta | null };
   };
   [AGENT_DEVICE_RPC_METHODS.loadConversationEditSource]: {
     request: { conversationId: string; messageId: string };
@@ -895,7 +898,12 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
         'conversation',
       ], 'request');
       assertSendRequest(record, true);
-      optionalConversationMeta(record.conversation, 'request.conversation');
+      if (record.conversation !== undefined) {
+        assertConversationMeta(record.conversation, 'request.conversation');
+        if (record.conversation.conversationId !== record.conversationId || record.conversation.definitionId !== record.definitionId) {
+          fail('request.conversation');
+        }
+      }
       return;
     case AGENT_DEVICE_RPC_METHODS.getRunStatus:
     case AGENT_DEVICE_RPC_METHODS.cancel:
@@ -1237,13 +1245,23 @@ export function parseAgentDeviceRpcResponse<M extends AgentDeviceRpcMethod>(
       }
       break;
     }
-    case AGENT_DEVICE_RPC_METHODS.getDefinitions:
+    case AGENT_DEVICE_RPC_METHODS.getDefinitions: {
       assertOnlyKeys(record, ['definitions'], 'response');
       assertArray(record.definitions, 'response.definitions');
       if (record.definitions.length > AGENT_DEVICE_RPC_LIMITS.definitions) fail('response.definitions');
-      for (const definition of record.definitions) assertAgentDefinition(definition, 'response.definitions[]');
       assertJsonBytes(record, AGENT_DEVICE_RPC_LIMITS.definitionsBytes, 'response');
+      const seen = new Set<string>();
+      for (const definition of record.definitions) {
+        const item = asRecord(definition, 'response.definitions[]');
+        assertOnlyKeys(item, ['id', 'name', 'description'], 'response.definitions[]');
+        assertIdentifier(item.id, 'response.definitions[].id');
+        if (seen.has(item.id) || typeof item.name !== 'string' || !item.name.trim() || typeof item.description !== 'string') {
+          fail('response.definitions[]');
+        }
+        seen.add(item.id);
+      }
       break;
+    }
     case AGENT_DEVICE_RPC_METHODS.create:
       assertOnlyKeys(record, ['conversationId'], 'response');
       assertIdentifier(record.conversationId, 'response.conversationId');
@@ -1456,7 +1474,7 @@ export function assertAgentDeviceRpcResponseCorrelation<M extends AgentDeviceRpc
       if (responseRecord.conversationId !== requestRecord.conversationId) fail('response.conversationId');
       return;
     case AGENT_DEVICE_RPC_METHODS.setMainConversation:
-      if ((responseRecord.conversation as ConversationMeta).conversationId !== requestRecord.conversationId) fail('response.conversation.conversationId');
+      if ((responseRecord.conversation as RpcConversationMeta).conversationId !== requestRecord.conversationId) fail('response.conversation.conversationId');
       return;
     case AGENT_DEVICE_RPC_METHODS.forkConversation:
       if (responseRecord.conversationId !== requestRecord.targetConversationId) fail('response.conversationId');
@@ -1521,7 +1539,7 @@ export function assertAgentDeviceRpcResponseCorrelation<M extends AgentDeviceRpc
       return;
     }
     case AGENT_DEVICE_RPC_METHODS.getConversationMeta: {
-      const meta = responseRecord.meta as ConversationMeta | null;
+      const meta = responseRecord.meta as RpcConversationMeta | null;
       if (meta && meta.conversationId !== requestRecord.conversationId) fail('response.meta.conversationId');
       return;
     }
@@ -2243,18 +2261,12 @@ function assertRunLog(record: Record<string, unknown>, field: string): void {
   assertJsonBytes(record, AGENT_DEVICE_RPC_LIMITS.runLogPageBytes, field);
 }
 
-function assertAgentDefinition(value: unknown, field: string): void {
+function assertConversationMeta(value: unknown, field: string): asserts value is RpcConversationMeta {
   const record = asRecord(value, field);
-  assertIdentifier(record.id, `${field}.id`);
-  if (typeof record.name !== 'string' || typeof record.description !== 'string' || typeof record.systemPrompt !== 'string') fail(field);
-  assertArray(record.tools, `${field}.tools`);
-  if (!record.tools.every(tool => typeof tool === 'string')) fail(`${field}.tools`);
-  if (typeof record.version !== 'string') fail(`${field}.version`);
-}
-
-function assertConversationMeta(value: unknown, field: string): asserts value is ConversationMeta {
-  const record = asRecord(value, field);
+  assertOnlyKeys(record, conversationFields, field);
   assertIdentifier(record.conversationId, `${field}.conversationId`);
+  if (record.lifecycle !== undefined && !isConversationLifecycle(record.lifecycle)) fail(`${field}.lifecycle`);
+  if (record.avatar !== undefined && record.avatar !== null && !isAttachmentReference(record.avatar)) fail(`${field}.avatar`);
   if (record.executionPeerId !== undefined) assertIdentifier(record.executionPeerId, `${field}.executionPeerId`);
   if (record.disabledTools !== undefined && !isConversationDisabledTools(record.disabledTools)) fail(`${field}.disabledTools`);
   if (

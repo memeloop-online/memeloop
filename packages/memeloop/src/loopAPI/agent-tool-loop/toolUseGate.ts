@@ -3,11 +3,11 @@ import type { MergedPermissions, PermissionAction, PermissionSet } from '../../p
 import { checkPermission, mergePermissionSets } from '../../permission/index.js';
 import type { ToolCallingMatch } from '../../promptUtilities/responsePatternUtility.js';
 import { canonicalizePreToolUseHookResult, canonicalizeToolCallIdentity, ToolArgumentNormalizationError } from '../../tools/structuredToolArguments.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import { registryFallbackName } from '../../tools/toolPolicy.js';
+import type { WorkflowContext } from '../../types.js';
 import type { HookHandler, HookResult, PreToolUseData } from '../hooks/types.js';
-
 import type { AgentLoopStep } from '../types.js';
-import { registryFallbackName, scopedTools } from './conversationTools.js';
+import { scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
 
 export const TOOL_ARGUMENT_NORMALIZATION_ERROR_KEY = '__memeloopToolArgumentError';
@@ -89,7 +89,7 @@ function buildPendingToolCall(
  * trusted workers keep the historical allow default.
  */
 export function buildLayeredPermissions(
-  options: AgentFrameworkContext['agentToolLoop'],
+  options: WorkflowContext['agentToolLoop'],
   definitionId: string,
   userSet?: PermissionSet,
 ): MergedPermissions {
@@ -143,7 +143,7 @@ export function buildLayeredPermissions(
 }
 
 export function createPermissionPreToolUseHook(
-  options: AgentFrameworkContext['agentToolLoop'],
+  options: WorkflowContext['agentToolLoop'],
   definitionId: string,
   userSet?: PermissionSet,
 ): HookHandler {
@@ -200,7 +200,7 @@ function normalizePreToolUseResult(result: HookResult): {
 }
 
 async function persistDeniedToolResult(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   conversationId: string,
   turnId: string,
   messageIdentity: string,
@@ -237,7 +237,7 @@ async function persistDeniedToolResult(
 }
 
 async function* resolveAskAction(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   runId: string,
   conversationId: string,
   call: PendingToolCall,
@@ -270,7 +270,7 @@ async function* resolveAskAction(
 }
 
 async function runPreToolUseHook(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   data: PreToolUseData,
 ): Promise<HookResult> {
   const hooks = context.hooks;
@@ -289,8 +289,8 @@ async function runPreToolUseHook(
 }
 
 export async function* gateToolCallsWithPreToolUse(
-  context: AgentFrameworkContext,
-  options: AgentFrameworkContext['agentToolLoop'],
+  context: WorkflowContext,
+  options: WorkflowContext['agentToolLoop'],
   definitionId: string,
   conversationId: string,
   turnId: string,
@@ -300,7 +300,7 @@ export async function* gateToolCallsWithPreToolUse(
   signal?: AbortSignal,
   acceptsCall?: (name: string) => boolean,
 ): AsyncGenerator<AgentLoopStep, PendingToolCall[], unknown> {
-  const hookContext: AgentFrameworkContext = { ...context, operationSignal: signal };
+  const hookContext: WorkflowContext = { ...context, operationSignal: signal };
   const permissionHook = createPermissionPreToolUseHook(options, definitionId);
   const allowedCalls: PendingToolCall[] = [];
 

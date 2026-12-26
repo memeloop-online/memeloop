@@ -13,8 +13,9 @@
 import type { AgentDefinition } from '../agent/types.js';
 import type { AttachmentReference } from '../conversation/index.js';
 import type { PortableLlmMessage } from '../llm/request.js';
+import type { WorkflowReference } from '../loopAPI/types.js';
 import type { PromptFlatModelMessage } from '../promptUtilities/promptConcat.js';
-import type { AgentFrameworkConfig, PromptNode } from '../promptUtilities/types.js';
+import type { PersonaContributions, PromptNode } from '../promptUtilities/types.js';
 import type { ConversationMessageListProjection } from '../storage/conversationPaging.js';
 import type { ConversationTimelineCompactionEntry } from '../storage/ports.js';
 import type { AgentInstanceMetadata } from '../types.js';
@@ -100,9 +101,7 @@ export interface AgentDefinitionRepository {
 
 /** Observable agent runtime metadata exposed to the UI layer. */
 export interface AgentRuntimeView extends AgentInstanceMetadata {
-  /** Synced conversation selection. Use local configuration only when absent, never for []. */
-  disabledTools?: string[];
-  /** If applicable, the agent definition merged with instance overrides. */
+  /** Resolved definition. Conversation tool selections cannot grant permissions denied by the host. */
   definition?: AgentDefinition;
 }
 
@@ -132,11 +131,12 @@ export interface AgentInstanceClient {
   fetchAgent(agentId: string, options?: AgentManagementCallOptions): Promise<AgentRuntimeView>;
 
   /**
-   * Update an agent instance with partial data.
+   * Update conversation overrides. Host permission rules are not editable
+   * through a session, and host denials always bound the requested selection.
    */
   updateAgent(
     agentId: string,
-    data: Partial<AgentDefinition>,
+    data: Partial<Pick<AgentDefinition, 'name' | 'modelConfig' | 'avatarUrl' | 'contributions' | 'toolPolicy' | 'workflowInputs'>>,
     options?: AgentManagementCallOptions,
   ): Promise<AgentRuntimeView>;
 
@@ -156,16 +156,9 @@ export interface AgentInstanceClient {
    */
   subscribeToUpdates(agentId: string, listener: AgentUpdateListener): () => void;
 
-  /**
-   * Get the framework (handler) ID for an agent instance.
-   */
-  getAgentFrameworkId(agentId: string, options?: AgentManagementCallOptions): Promise<string>;
-
-  /**
-   * Get the JSON Schema for the framework configuration.
-   */
-  getFrameworkConfigSchema(
-    frameworkId: string,
+  /** Resolve a contribution schema from the workflow itself, without selecting an executor. */
+  getWorkflowSchema(
+    workflow: WorkflowReference,
     options?: AgentManagementCallOptions,
   ): Promise<Record<string, unknown>>;
 }
@@ -402,7 +395,7 @@ export type PromptPreviewStepCode =
   | 'idle'
   | 'starting'
   | 'preparing'
-  | 'plugin'
+  | 'tool'
   | 'flatten'
   | 'finalize'
   | 'completing'
@@ -412,10 +405,10 @@ export type PromptPreviewStepCode =
 export interface PromptPreviewProgress {
   progress: number;
   /** Stable localization key; Core never emits human-language status text. */
-  stepCode: Extract<PromptPreviewStepCode, 'plugin' | 'flatten' | 'finalize' | 'completing'>;
-  /** Optional bounded host/plugin detail, rendered as untrusted text by the UI. */
+  stepCode: Extract<PromptPreviewStepCode, 'tool' | 'flatten' | 'finalize' | 'completing'>;
+  /** Optional bounded host/tool detail, rendered as untrusted text by the UI. */
   stepDisplay?: string;
-  currentPlugin?: string;
+  currentTool?: string;
 }
 
 /** Maximum number of message summaries transferred in one prompt-audit page. */
@@ -557,10 +550,6 @@ export interface PromptPreviewAuditReleaseRequest {
 
 /** Result of a bounded prompt-tree preview plus its opaque exact-request audit handle. */
 export interface PromptPreviewResult {
-  /** @deprecated Inspect audit pages; these compatibility arrays are empty. */
-  flatPrompts: PromptFlatModelMessage[];
-  /** @deprecated Tree ancestry is carried by audit entries' promptPath. */
-  processedPrompts: PromptNode[];
   /** No full request, messages, or context segments cross the renderer boundary. */
   audit: PromptPreviewPreparedExecution;
 }
@@ -580,13 +569,13 @@ export interface PromptPreviewCallOptions {
 export interface PromptPreviewClient {
   /**
    * Generate a preview of the prompt tree for the given agent state.
-   * @param agentFrameworkConfig  The agent's framework configuration
+   * @param contributions         Portable prompt edits. The host resolves permissions and workflow inputs.
    * @param execution             Opaque exact-request audit session retained by the host
    * @param onProgress            Optional progress callback
-   * @param options               Required cancellation fence for host/plugin work
+   * @param options               Required cancellation fence for host/tool work
    */
   generatePreview?(
-    agentFrameworkConfig: AgentFrameworkConfig,
+    contributions: PersonaContributions | undefined,
     execution: PromptPreviewPreparedExecution,
     onProgress: ((progress: PromptPreviewProgress) => void) | undefined,
     options: PromptPreviewCallOptions,
@@ -733,7 +722,7 @@ export interface AgentCreationState {
   previewAgentId: string | null;
   /** Whether a loading operation is in progress. */
   isLoading: boolean;
-  /** JSON Schema for the selected agent framework, if loaded. */
+  /** Contribution schema for the selected workflow, if loaded. */
   promptSchema: Record<string, unknown> | null;
 }
 
@@ -751,7 +740,7 @@ export interface AgentDefinitionEditorState {
   isLoading: boolean;
   /** Whether a save operation is in progress. */
   isSaving: boolean;
-  /** JSON Schema for the selected agent framework, if loaded. */
+  /** Contribution schema for the selected workflow, if loaded. */
   promptSchema: Record<string, unknown> | null;
 }
 
@@ -769,7 +758,7 @@ export interface PromptPreviewDialogState {
   lastRequestUnavailable?: boolean;
   /** Optional bounded untrusted detail associated with currentStep. */
   currentStepDisplay: string | null;
-  currentPlugin: string | null;
+  currentTool: string | null;
   result: PromptPreviewResult | null;
   lastUpdated: Date | null;
   formFieldsToScrollTo: string[];

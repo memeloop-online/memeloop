@@ -13,7 +13,7 @@ An application chooses a conversation and an executor. The executor runs a workf
 
 ## Trace one request
 
-1. The host calls `createMemeLoopRuntime` and submits a message. [Runtime admission](../packages/memeloop/src/runtime.ts) binds the request to a run and resolves the profile and model route.
+1. The host calls `createMemeLoopRuntime` and submits a message. [Runtime admission](../packages/memeloop/src/runtime.ts) binds the request to a run and resolves the [host's agent definition](WORKFLOWS.md#store-the-definition-and-expose-only-the-persona) and model route.
 2. The [workflow](WORKFLOWS.md) chooses the next operation. A model request can lead to several tool calls or a delegated conversation. A tool schema describes input, not authority.
 3. Core records canonical events through the host's storage port. The local session, the next model request and another device may each see a different projection of the same events. Do not rebuild history from rendered text.
 4. Hosts can use the paired-device protocol for remote execution or sync. Neither a model provider nor a relay is the source of truth for conversation history.

@@ -3,7 +3,6 @@ export * from './builtins/index.js';
 export { conversationIdentityTool } from './conversationIdentity.js';
 export * from './defineTool.js';
 export * from './defineToolTypes.js';
-export { mergeAgentToolsIntoFrameworkConfig } from './hostAgentTools.js';
 export * from './parallelExecution.js';
 export * from './pluginRegistry.js';
 export * from './schemaRegistry.js';

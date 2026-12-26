@@ -9,13 +9,23 @@ import {
   ProviderRegistry,
 } from 'memeloop';
 
-const definition = {
+const persona = {
   id: 'shop:assistant',
   name: 'Shop assistant',
   description: 'Answer inventory questions.',
-  systemPrompt: 'Call lookupStock for stock counts. Report the returned count.',
-  tools: ['lookupStock'],
-  version: '1.0.0',
+  workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+  contributions: {
+    prompts: [{
+      id: 'system', role: 'system',
+      text: 'Call lookupStock for stock counts. Report the returned count.',
+    }],
+  },
+};
+
+// This host wants to test the native tool round trip, not script discovery.
+const definition = {
+  ...persona,
+  toolPolicy: { allowedTools: ['lookupStock'], disabledTools: ['runToolScript'] },
 };
 
 // A single-node, append-only subset of FullAgentStorage for this demo.

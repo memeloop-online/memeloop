@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Pressable, View } from 'react-native';
 import { Button, Card, IconButton, Text, TextInput, useTheme } from 'react-native-paper';
-import { promptEditorSource, type PromptTreeEditorProps, usePromptBranch } from '../agent/promptTreeEditing.js';
+import { type PromptTreeEditorProps, usePromptBranch } from '../agent/promptTreeEditing.js';
 
 function Branch({ editor, parent }: { editor: PromptTreeEditorProps; parent: number[] }) {
   const { colors } = useTheme();
@@ -149,5 +149,5 @@ function Branch({ editor, parent }: { editor: PromptTreeEditorProps; parent: num
 }
 
 export function NativePromptTreeEditor(props: PromptTreeEditorProps) {
-  return <Branch key={props.slot} editor={{ ...props, ...promptEditorSource(props) }} parent={[]} />;
+  return <Branch key={props.slot} editor={props} parent={[]} />;
 }

@@ -1,5 +1,5 @@
 import type { ConversationMessagePayload } from '../conversation/index.js';
-import type { AgentFrameworkContext } from '../types.js';
+import type { WorkflowContext } from '../types.js';
 import { appendLocalMessageEvent } from './agent-tool-loop/localMessageEvent.js';
 import type { AgentLoopInput, AgentLoopStep } from './types.js';
 
@@ -17,7 +17,7 @@ export interface ScriptExecutionCursor {
 }
 
 /** Checkpointed output and child-invocation sequences for one durable user turn. */
-export function createScriptMessagePersistence(context: AgentFrameworkContext, input: AgentLoopInput): ScriptMessagePersistence {
+export function createScriptMessagePersistence(context: WorkflowContext, input: AgentLoopInput): ScriptMessagePersistence {
   let nextOutputSequence = 0;
   let nextChildSequence = 0;
   let pending = Promise.resolve();

@@ -51,7 +51,7 @@ describe('single-request prompt inspection', () => {
       ...entries[0],
       promptPath: [{ id: 'root', fieldPaths: [] }],
       inlineSources: [
-        { id: 'one', depth: 1, caption: 'First source', fieldPaths: ['plugins', 'one'] },
+        { id: 'one', depth: 1, caption: 'First source', fieldPaths: ['toolPolicy', 'options', 'one'] },
         { id: 'nested', depth: 2, caption: 'Nested source' },
         { id: 'two', depth: 1, caption: 'Second source', fieldPaths: [] },
       ],
@@ -70,7 +70,7 @@ describe('single-request prompt inspection', () => {
       />,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Edit source' }));
-    expect(select).toHaveBeenCalledWith(['plugins', 'one']);
+    expect(select).toHaveBeenCalledWith(['toolPolicy', 'options', 'one']);
     expect(screen.getByText('… +3')).toBeVisible();
     const order = () => screen.getAllByTestId('prompt-preview-entry').map(button => button.textContent);
     const snapshot = () => Array.from(document.querySelectorAll('[data-prompt-entry-id]'), node => [node.getAttribute('data-prompt-entry-id'), node.textContent]);
@@ -87,7 +87,7 @@ describe('single-request prompt inspection', () => {
     expect(snapshot()).toEqual(tree);
     expect(screen.queryByText('Second source')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Edit source: First source' }));
-    expect(select).toHaveBeenLastCalledWith(['plugins', 'one']);
+    expect(select).toHaveBeenLastCalledWith(['toolPolicy', 'options', 'one']);
     expect(select).toHaveBeenCalledTimes(2);
     fireEvent.click(sources);
     expect(screen.queryByText('First source')).not.toBeInTheDocument();

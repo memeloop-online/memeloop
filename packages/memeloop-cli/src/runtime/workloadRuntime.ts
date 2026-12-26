@@ -5,7 +5,7 @@ import {
   AGENT_RUN_API_VERSION,
   AGENT_RUN_KIND,
   AGENT_WORKLOAD_KIND,
-  type AgentFrameworkContext,
+  type WorkflowContext,
   type AgentRunResource,
   type AgentVolumeClaimResource,
   type AgentVolumeResource,
@@ -120,7 +120,7 @@ export interface WorkloadRuntimeOptions {
   nodeId: string;
   trustClass: import('memeloop').ScriptTrustClass;
   runtime: import('memeloop').MemeLoopRuntime;
-  context: AgentFrameworkContext;
+  context: WorkflowContext;
   toolRegistry: import('memeloop').IToolRegistry;
   advertisedModels: ModelClassSpec[];
   modelGateway?: NodeModelGateway;
@@ -128,7 +128,7 @@ export interface WorkloadRuntimeOptions {
   scriptArtifactStore?: import('../orchestration/scriptArtifactStore.js').ScriptArtifactStoreReader;
   managedPolicyDriver: import('memeloop').PolicyApprovalManagementDriver;
   createManagedPolicyRequest: ManagedPolicyRequestFactory;
-  logger: NonNullable<AgentFrameworkContext['logger']>;
+  logger: NonNullable<WorkflowContext['logger']>;
 }
 
 export interface WorkloadRuntimeResult {

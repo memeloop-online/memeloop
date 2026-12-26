@@ -88,7 +88,7 @@ For containers without systemd, use on-demand startup.
 
 ## Configuration
 
-The CLI reads YAML configuration files (e.g. `memeloop-cli.yaml`) for node identity, relay endpoints, and profile selection.
+The CLI reads YAML configuration files (e.g. `memeloop-cli.yaml`) for node identity, relay endpoints, and Personas.
 
 Configure each provider as a credential-free account with an array of model
 routes. `modelId` is the local name used by agents; `wireModelId` is the model
@@ -116,6 +116,51 @@ defaultModelConfig:
 
 Run `memeloop config` in the configuration directory to store credentials
 separately from YAML. Provider entries do not accept `name` or `apiKey`.
+
+### Personas and local execution
+
+An `agents` entry can be just a portable Persona. Only `id`, `name`, and
+`description` are required. For example, add this to the same YAML file:
+
+```yaml
+agents:
+  - id: notes-reviewer
+    name: Notes reviewer
+    description: Review a draft and identify missing sources.
+    workflow:
+      kind: builtin
+      id: builtin:agent-tool-loop/default
+    contributions:
+      prompts:
+        - id: system
+          role: system
+          children:
+            - id: instructions
+              text: Flag unsupported claims and cite the relevant note.
+      settings:
+        defaultSendMode: queue
+```
+
+`workflow` is the only workflow selector. Use `kind: builtin` with `id`,
+`kind: specifier` with `specifier`, or `kind: source` with `source` and
+an optional `name`. Local script admission still applies. Omit `workflow`
+when the host supplies the script or no MJS is needed. `version` is optional.
+`contributions.promptTrees` holds named trees used only when a workflow
+requests them. A conversation inherits omitted prompts; `prompts: []`
+intentionally clears them. Project memory is added only at execution and
+preview time, never written back into the Persona.
+
+For a local `AgentDefinition`, put optional `modelConfig`, `workflowInputs`
+(string values), and `toolPolicy` alongside `contributions`, not inside it.
+`toolPolicy.allowedTools` selects native tools, `disabledTools` excludes
+tools from discovery and execution, and `options` is keyed by tool ID.
+Session choices can narrow a host selection, but cannot lift exclusions or
+change the host's approval rules. These bindings are not part of the
+portable Persona exposed to MJS.
+
+Wiki tiddlers tagged `$:/tags/MemeLoop/AgentDefinition` use the same shape
+as JSON. Older definition formats must be converted outside the CLI before
+use; configuration, Wiki and SQLite readers do not migrate them.
 
 ### Pair a LAN node with a Desktop invite
 
@@ -242,7 +287,7 @@ Results retain `{ pattern, path, matches, count }` and line numbers. Omit
 `maxMatches` stops at the requested number of output rows across files.
 The hard limits are 10,000 rows and 2 MiB combined stdout/stderr. To limit
 access to specific inputs, use a separate read-only root containing only
-those files, with both the agent's tools and the CLI `tools.allowlist` set
+those files, with both `toolPolicy.allowedTools` and the CLI `tools.allowlist` set
 to `[file.search, runToolScript]`. Do not enable shell tools for this use.
 
 ### Quorum control plane

@@ -1,4 +1,4 @@
-import type { PromptNode } from 'memeloop';
+import type { PersonaContributions, PromptNode } from 'memeloop';
 import { useEffect, useState } from 'react';
 
 export interface PromptTreeEditorLabels {
@@ -38,8 +38,8 @@ export const defaultPromptTreeEditorLabels: PromptTreeEditorLabels = {
 };
 
 export interface PromptTreeEditorProps {
-  prompts: PromptNode[];
-  onChange: (prompts: PromptNode[]) => void;
+  contributions?: PersonaContributions;
+  onChange: (contributions: PersonaContributions) => void;
   /** Omit for the main tree. Named trees have a separate ID namespace. */
   slot?: string;
   disabled?: boolean;
@@ -49,11 +49,17 @@ export interface PromptTreeEditorProps {
   onFieldReveal?: (path: string[]) => void;
 }
 
-/** The form has a single `prompts` tab even when editing a named Persona slot. */
-export function promptEditorSource({ slot, formFieldsToScrollTo: path, onFieldReveal }: PromptTreeEditorProps) {
-  if (slot === undefined) return { formFieldsToScrollTo: path, onFieldReveal };
-  if (path?.[0] !== 'promptTrees' || path[1] !== slot) return { formFieldsToScrollTo: undefined, onFieldReveal: undefined };
-  return { formFieldsToScrollTo: ['prompts', ...path.slice(2)], onFieldReveal: () => onFieldReveal?.(path) };
+/** Read an absent tree as empty for display only; never persist it until an edit. */
+export function promptTree(contributions?: PersonaContributions, slot?: string): PromptNode[] {
+  if (slot === undefined) return contributions?.prompts ?? [];
+  const trees = contributions?.promptTrees;
+  return trees && Object.hasOwn(trees, slot) ? trees[slot] : [];
+}
+
+export function withPromptTree(contributions: PersonaContributions | undefined, slot: string | undefined, nodes: PromptNode[]): PersonaContributions {
+  return slot === undefined
+    ? { ...contributions, prompts: nodes }
+    : { ...contributions, promptTrees: { ...contributions?.promptTrees, [slot]: nodes } };
 }
 
 export type PromptEdit =
@@ -124,11 +130,13 @@ export function editPromptTree(roots: PromptNode[], parent: readonly number[], e
 }
 
 /** A stale or ambiguous preview path must never reveal a different sibling. */
-export function promptSelection(roots: PromptNode[], path?: readonly string[]): number[] | undefined {
-  if (!path || path[0] !== 'prompts' || path.length < 2) return;
+export function promptSelection(roots: PromptNode[], path?: readonly string[], slot?: string): number[] | undefined {
+  if (!path || (slot === undefined ? path[0] !== 'prompts' : path[0] !== 'promptTrees' || path[1] !== slot)) return;
+  const ids = path.slice(slot === undefined ? 1 : 2);
+  if (!ids.length) return;
   const indices: number[] = [];
   let nodes = roots;
-  for (const id of path.slice(1)) {
+  for (const id of ids) {
     const index = nodes.findIndex(node => node.id === id);
     if (index < 0 || nodes.some((node, position) => position > index && node.id === id)) return;
     indices.push(index);
@@ -138,10 +146,11 @@ export function promptSelection(roots: PromptNode[], path?: readonly string[]): 
 }
 
 export function usePromptBranch(props: PromptTreeEditorProps, parent: number[]) {
-  const { prompts, formFieldsToScrollTo, disabled, onChange } = props;
+  const { contributions, slot, formFieldsToScrollTo, disabled, onChange } = props;
+  const prompts = promptTree(contributions, slot);
   const labels = { ...defaultPromptTreeEditorLabels, ...props.labels };
   const nodes = parent.reduce((list, index) => list[index]?.children ?? [], prompts);
-  const selection = promptSelection(prompts, formFieldsToScrollTo);
+  const selection = promptSelection(prompts, formFieldsToScrollTo, slot);
   const selected = selection && parent.every((index, depth) => index === selection[depth]) ? selection[parent.length] : undefined;
   const target = selected !== undefined && selection?.length === parent.length + 1;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -168,7 +177,7 @@ export function usePromptBranch(props: PromptTreeEditorProps, parent: number[]) 
       const inserted = parent.reduce((list, index) => list[index].children!, next)[action.index];
       setExpanded(previous => new Set(previous).add(inserted.id));
     }
-    onChange(next);
+    onChange(withPromptTree(contributions, slot, next));
   }
   return { nodes, labels, selected, target, expanded, toggle, edit, canNest: parent.length < MAX_PROMPT_DEPTH, canInsert: parent.length <= MAX_PROMPT_DEPTH };
 }

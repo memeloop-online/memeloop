@@ -5,7 +5,7 @@ sidebar_label: Plugins and workflow hooks
 
 If an assistant gives a final answer after a tool failed, you can ask it to double-check the answer once before ending the turn. The two TiddlyWiki (TW) tiddlers below do this without changing the workflow, installing a board or exposing a new tool to the model.
 
-**Current implementation:** Core provides the invocation protocol. Each MJS workflow can declare its own versioned contribution points. Desktop discovers matching handlers in the running Wiki. The built-in default `agent-tool-loop` uses `agent.beforeTurnEnd@1` as an example. A CLI with paired hook support can run the workflow while the handler stays on the originating Desktop. The last section covers proposed workspace and replica policies.
+**Current implementation:** Core provides the invocation protocol. Each MJS workflow can declare its own versioned contribution points. Desktop discovers matching handlers in the running Wiki. The built-in workflow `builtin:agent-tool-loop/default` declares `agent.beforeTurnEnd@1`. A CLI with paired hook support can run the workflow while the handler stays on the originating Desktop. The last section covers proposed workspace and replica policies.
 
 ## Add a reminder to the default workflow
 
@@ -35,7 +35,7 @@ exports.execute = function ({ tools }) {
 };
 ```
 
-1. Restart the Wiki so TW registers the module. Bind an active, saved conversation to this Wiki, choose local execution and select the built-in default workflow. The minimal MJS in the [picnic board guide](./wiki.md) does not call this hook.
+1. Restart the Wiki so TW registers the module. Bind an active, saved conversation to this Wiki, choose local execution and use a Persona with the built-in default workflow. The minimal MJS in the [picnic board guide](./wiki.md) does not call this hook.
 2. Send a message that needs no tools. If prompted, review the workspace, calling device, handler title, point and revision. Consent comes **before** running the handler, even if it returns no reminder.
 3. In a test environment, have a tool with no side effects return an error, then let the assistant answer normally. Inspect the next model request in the same turn: a review prompt should follow the original answer. A run that fails or is cancelled without producing a final reply does not take this path.
 
@@ -58,11 +58,11 @@ The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('
 
 **Code and data.** TW calls `exports.execute({ tools }, { $tw, workspaceId, signal })`. The second argument is local to the owner and does not cross RPC. Modules can access the real Wiki. Install trusted code only and honor `signal` during async operations. Cancellation cannot undo writes. Returned reminders enter persistent history and model requests. Keep credentials, private text and unchecked tool output out of reminders.
 
-**Prompts.** A reminder is distinct from the [assistant template and plugin guides](./wiki.md). It goes into history. Preview does not run the end-of-turn hook. Do not repeat the reminder in every system prompt.
+**Prompts.** A reminder is distinct from the [Persona prompt tree](./workflows.md) and [plugin guides](./wiki.md). It goes into history. Preview does not run the end-of-turn hook. Do not repeat the reminder in every system prompt.
 
 With [script discovery](./workflows.md) active in the default workflow, the request preview lists only `runToolScript` under `tools`. Even if the MJS `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Scripts read guides on demand with `await tools.describe(name)` so catalog changes do not rewrite the request prefix.
 
-In native mode, `['profile', 'toolGuides']` places authorized guides after the persona template and examples, before conversation history. Use `['toolGuides', 'profile']` to put the guides before examples, or `['profile']` to omit guides while retaining tool permissions. Include `profile` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position.
+In native mode, `['persona', 'toolGuides']` places authorized guides after the persona template and examples, before conversation history. Use `['toolGuides', 'persona']` to put the guides before examples, or `['persona']` to omit guides while retaining tool permissions. Include `persona` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position.
 
 ### Inspect a model request in the prompt editor
 
@@ -76,9 +76,12 @@ Use the tree to find a source and the message view to see model order. For insta
 For an embedded application, ask the `runtime` executing this conversation for a preview. It uses installed tool schemas, plugins and workflow capabilities, and reads history without submitting the draft. `prepared.request` is the model adapter input. `prepared.provenance` describes each message in the same order.
 
 ```ts
-const { prepared } = await runtime.preparePromptPreview({
-  conversationId, inputText: draft, signal: controller.signal,
-});
+import type { MemeLoopRuntime } from 'memeloop';
+
+export async function preview(runtime: MemeLoopRuntime, conversationId: string, draft: string, signal: AbortSignal) {
+  const { prepared } = await runtime.preparePromptPreview({ conversationId, inputText: draft, signal });
+  return prepared;
+}
 ```
 
 ## Core dispatch rules

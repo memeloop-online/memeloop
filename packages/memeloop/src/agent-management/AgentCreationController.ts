@@ -17,8 +17,6 @@ export type CreationStateListener = (state: AgentCreationState) => void;
 export interface AgentCreationControllerOptions {
   definitionRepository: AgentDefinitionRepository;
   agentInstanceClient: AgentInstanceClient;
-  /** Default framework ID for new agents. */
-  defaultFrameworkId?: string;
   /** Receives failures from best-effort cleanup operations. */
   onError?: (error: unknown, phase: 'cleanup') => void;
 }
@@ -30,7 +28,7 @@ export interface AgentCreationControllerOptions {
  * the wizard. Subscribe via {@link subscribe} for state updates.
  */
 export class AgentCreationController {
-  private readonly options: AgentCreationControllerOptions & { defaultFrameworkId: string };
+  private readonly options: AgentCreationControllerOptions;
   private listener: CreationStateListener | null = null;
   private state: AgentCreationState = {
     currentStep: 0,
@@ -43,10 +41,7 @@ export class AgentCreationController {
   };
 
   constructor(options: AgentCreationControllerOptions) {
-    this.options = {
-      defaultFrameworkId: 'memeloopAgentToolLoop',
-      ...options,
-    };
+    this.options = options;
   }
 
   /** Initialize the creation wizard, optionally from a saved tab state. */
@@ -61,7 +56,7 @@ export class AgentCreationController {
           this.state = {
             ...this.state,
             temporaryAgentDefinition: temporaryDefinition,
-            agentName: temporaryDefinition.name ?? '',
+            agentName: temporaryDefinition.name,
             isLoading: false,
           };
           this.emit(this.state);
@@ -122,7 +117,7 @@ export class AgentCreationController {
     this.emit(this.state);
   }
 
-  /** Set the prompt schema for the selected framework. */
+  /** Set the contribution schema for the selected workflow. */
   setPromptSchema(schema: Record<string, unknown> | null): void {
     this.state = { ...this.state, promptSchema: schema };
     this.emit(this.state);

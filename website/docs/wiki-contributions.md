@@ -5,7 +5,7 @@ sidebar_label: 插件与工作流 Hook
 
 如果助手在调用工具失败后仍给出了最终答复，可以请它在结束前复核一次。下面用两个 TiddlyWiki（TW）条目实现这个提醒，不需要修改工作流、安装看板或向模型开放新工具。
 
-**当前实现**：Core 提供调用协议。每个 MJS 可以声明自己的版本化贡献点，Desktop 从已加载的 Wiki 收集对应的处理函数。内置默认 `agent-tool-loop` 以 `agent.beforeTurnEnd@1` 为例。支持配对 Hook 的 CLI 也能运行该工作流，处理函数仍在来源 Desktop 上执行。其他工作区和副本策略见文末规划。
+**当前实现**：Core 提供调用协议。每个 MJS 可以声明自己的版本化贡献点，Desktop 从已加载的 Wiki 收集对应的处理函数。内置工作流 `builtin:agent-tool-loop/default` 声明了 `agent.beforeTurnEnd@1`。支持配对 Hook 的 CLI 也能运行该工作流，处理函数仍在来源 Desktop 上执行。其他工作区和副本策略见文末规划。
 
 ## 给默认工作流加一个提醒
 
@@ -35,7 +35,7 @@ exports.execute = function ({ tools }) {
 };
 ```
 
-1. 重启该 Wiki，让 TW 注册模块。打开已保存的活动会话，绑定此 Wiki，选择本机执行和内置默认工作流。[野餐看板实战](./wiki.md)里的精简 MJS 没有调用这个 Hook。
+1. 重启该 Wiki，让 TW 注册模块。打开已保存的活动会话，绑定此 Wiki，选择本机执行，使用带内置默认工作流的身份。[野餐看板实战](./wiki.md)里的精简 MJS 没有调用这个 Hook。
 2. 先发一条无需工具的消息。若弹出授权，核对工作区、调用设备、处理条目、贡献点和修订。授权发生在执行处理函数**之前**，即使它最终不返回提醒。
 3. 在测试环境让一个无副作用的工具返回失败，随后让助手正常答复。检查同一回合的后续模型请求：原答复之后应多一条复核提示。若整轮因异常或取消而中止，没有最终回复，就不会走这条路径。
 
@@ -58,11 +58,11 @@ exports.execute = function ({ tools }) {
 
 **代码与数据。** TW 调用 `exports.execute({ tools }, { $tw, workspaceId, signal })`。第二个参数是来源端的本地上下文，不经 RPC 传输。模块能访问真实 Wiki，只安装可信代码；异步操作应响应 `signal`。取消不能回滚写入。返回的提醒会进入持久历史和模型请求，不要把凭证、私有正文或未经检查的工具输出塞进提醒。
 
-**提示词。** [助手模板和插件说明](./wiki.md)与回合提醒是不同的输入。提醒写入历史，预览不会执行结束 Hook。不要把提醒再复制到每次请求的系统提示中。
+**提示词。** [身份提示词树](./workflows.md)和[插件指南](./wiki.md)与回合提醒是不同的输入。提醒写入历史，预览不会执行结束 Hook。不要把提醒再复制到每次请求的系统提示中。
 
 默认工作流启用[脚本发现](./workflows.md)时，预览请求的 `tools` 里只有 `runToolScript`。即使 MJS 的 `capabilities.promptTemplate` 包含 `toolGuides`，该片段也为空。脚本用 `await tools.describe(name)` 按需读取指南，目录变动不会改写请求前缀。
 
-原生模式下，`['profile', 'toolGuides']` 把获准的指南放在身份模板和示例之后、历史之前。用 `['toolGuides', 'profile']` 可把指南放在示例之前，`['profile']` 则省略指南，工具权限保持原样。`profile` 必须出现一次，每个片段最多一次。系统消息和压缩记忆始终在前，指南是带来源的 `user` 引用，无法借排序提升权限。
+原生模式下，`['persona', 'toolGuides']` 把获准的指南放在身份模板和示例之后、历史之前。用 `['toolGuides', 'persona']` 可把指南放在示例之前，`['persona']` 则省略指南，工具权限保持原样。`persona` 必须出现一次，每个片段最多一次。系统消息和压缩记忆始终在前，指南是带来源的 `user` 引用，无法借排序提升权限。
 
 ### 在提示词编辑器里核对模型请求
 
@@ -76,9 +76,12 @@ exports.execute = function ({ tools }) {
 嵌入应用时，直接向当前执行会话的 `runtime` 请求预览。它使用已安装的工具参数、插件和工作流，读取历史但不提交草稿。`prepared.request` 是模型适配器的输入，`prepared.provenance` 按相同顺序说明每条消息的来源。
 
 ```ts
-const { prepared } = await runtime.preparePromptPreview({
-  conversationId, inputText: draft, signal: controller.signal,
-});
+import type { MemeLoopRuntime } from 'memeloop';
+
+export async function preview(runtime: MemeLoopRuntime, conversationId: string, draft: string, signal: AbortSignal) {
+  const { prepared } = await runtime.preparePromptPreview({ conversationId, inputText: draft, signal });
+  return prepared;
+}
 ```
 
 ## Core 的调用约定

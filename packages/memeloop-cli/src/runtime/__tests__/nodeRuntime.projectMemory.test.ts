@@ -1,4 +1,4 @@
-import { type ILLMProvider, prepareAgentExecutionModelRequest, ProviderRegistry } from 'memeloop';
+import { type AgentDefinition, flattenPrompts, type ILLMProvider, prepareAgentExecutionModelRequest, ProviderRegistry } from 'memeloop';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,12 +32,13 @@ async function setup(options: Partial<NodeRuntimeOptions> = {}) {
       config: {
         defaultModelConfig: { providerId: provider.name, modelId: 'model' },
         agents: [
-          { id: 'legacy', name: 'Legacy', description: 'Legacy', systemPrompt: 'Legacy instructions' },
+          { id: 'blank', name: 'Blank', description: '', workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' } },
           {
             id: 'custom',
+            name: 'Custom',
             description: 'Custom',
-            systemPrompt: 'Obsolete instructions',
-            agentFrameworkConfig: { prompts: [{ id: 'custom', role: 'system', text: 'Custom instructions' }] },
+            workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+            contributions: { prompts: [{ id: 'custom', role: 'system', text: 'Custom instructions' }] },
           },
         ],
       },
@@ -55,10 +56,11 @@ it('projects local memory once after conversation overrides for both preview and
   const builtin = node.agentDefinitions.find(definition => definition.id === 'memeloop:general-assistant')!;
   const memory = { role: 'system', content: '--- Project Memory ---\nLocal project note' };
   const cases = [
-    { id: builtin.id, expected: builtin.systemPrompt },
-    { id: 'legacy', override: { plugins: [] }, expected: 'Legacy instructions' },
+    { id: builtin.id, expected: flattenPrompts(builtin.contributions!.prompts!)[0].content },
+    { id: 'custom', override: { settings: { strict: true } }, expected: 'Custom instructions' },
     { id: 'custom', override: { prompts: [{ id: 'edited', role: 'system', text: 'Edited instructions' }] }, expected: 'Edited instructions' },
-    { id: 'legacy', override: { prompts: [] }, expected: undefined },
+    { id: 'custom', override: { prompts: [] }, expected: undefined },
+    { id: 'blank', expected: undefined },
     { id: 'custom', expected: 'Custom instructions' },
   ];
   for (const [index, { id, override, expected }] of cases.entries()) {
@@ -70,7 +72,7 @@ it('projects local memory once after conversation overrides for both preview and
         conversationId,
         originNodeId: 'local',
         timestamp: Date.now(),
-        patch: { instanceDelta: { agentFrameworkConfig: override } },
+        patch: { instanceDelta: { contributions: override } },
       });
     }
     const inputText = `Hello ${index}`;
@@ -95,17 +97,20 @@ it('projects local memory once after conversation overrides for both preview and
 
 it.each(['', 'Injected note'])('honors an explicit projectMemory override (%s) instead of the cwd file', async projectMemory => {
   const { node } = await setup({ projectMemory });
-  const definition = await node.context.resolveAgentDefinition!('legacy', { conversationId: 'new-conversation' });
-  expect(definition?.agentFrameworkConfig?.prompts.map(prompt => prompt.text)).toEqual([
-    'Legacy instructions',
+  const definition = await node.context.resolveAgentDefinition!('custom', { conversationId: 'new-conversation' });
+  expect(definition?.contributions?.prompts?.map(prompt => prompt.text)).toEqual([
+    'Custom instructions',
     ...(projectMemory ? [`--- Project Memory ---\n${projectMemory}`] : []),
   ]);
 });
 
 it('does not leak the CLI working directory into live host definitions', async () => {
-  const host = { id: 'host', name: 'Host', description: 'Host', systemPrompt: 'Host policy', tools: [], version: '1' };
+  const host: AgentDefinition = {
+    id: 'host', name: 'Host', description: 'Host',
+    contributions: { prompts: [{ id: 'system', role: 'system', text: 'Host policy' }] },
+  };
   const { node } = await setup({ getAgentDefinition: async () => host });
   const resolved = await node.context.resolveAgentDefinition!(host.id, { conversationId: 'host-conversation' });
-  expect(resolved?.agentFrameworkConfig?.prompts).toEqual([{ id: 'system', role: 'system', text: 'Host policy' }]);
-  expect(host).not.toHaveProperty('agentFrameworkConfig');
+  expect(resolved?.contributions).toStrictEqual(host.contributions);
+  expect(host.contributions?.prompts).toStrictEqual([{ id: 'system', role: 'system', text: 'Host policy' }]);
 });

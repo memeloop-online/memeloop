@@ -69,10 +69,10 @@ export function asAgentToolLoopContext(rawContext: unknown): AgentToolLoopContex
 
 export async function resolveAgentToolLoopScript(context: AgentToolLoopContext): Promise<AgentToolLoopScript | undefined> {
   if (context.script) return context.script;
-  const scriptReference = context.profile?.scriptReference;
-  if (!scriptReference) return undefined;
-  if (context.loadScript) return context.loadScript(scriptReference, context);
-  return loadAgentToolLoopScript(scriptReference, context.scriptPolicy);
+  const workflow = context.profile?.workflow;
+  if (!workflow) return undefined;
+  if (context.loadScript) return context.loadScript(workflow, context);
+  return loadAgentToolLoopScript(workflow, context.scriptPolicy);
 }
 
 export async function* runAgentToolLoopScript(

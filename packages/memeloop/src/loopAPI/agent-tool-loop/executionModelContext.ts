@@ -1,8 +1,8 @@
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ChatMessage, ContextCompactionProgress } from '../../conversation/index.js';
 import { type ResolvedAgentModelRoute, resolveExecutionModelRoute } from '../../llm/prepareModelRequest.js';
-import type { DefineToolAgentFrameworkContext } from '../../tools/types.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { DefineToolWorkflowContext } from '../../tools/types.js';
+import type { WorkflowContext } from '../../types.js';
 import { type ContextCompactionWorkBudget, loadBoundedModelContext } from './boundedModelContext.js';
 import { summarizeModelContext } from './modelContextSummarizer.js';
 import { inferDefinitionId, prepareAgentModelRequest, resolveAgentDefinitionModel } from './modelMessages.js';
@@ -59,7 +59,7 @@ export interface PreparedAgentExecutionModelRequest extends AgentExecutionModelC
  * they never provide their own summarizer or load a resident UI snapshot.
  */
 export async function loadAgentExecutionModelContext(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   options: LoadAgentExecutionModelContextOptions,
 ): Promise<AgentExecutionModelContext> {
   const { conversationId, signal } = options;
@@ -110,7 +110,7 @@ export async function loadAgentExecutionModelContext(
 
 /** Read-only preview, even when callers reuse a foreground/background options object. */
 export async function prepareAgentExecutionModelRequest(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   options: PrepareAgentExecutionModelRequestOptions,
 ): Promise<PreparedAgentExecutionModelRequest> {
   const loaded = await loadAgentExecutionModelContext(context, { ...options, workMode: undefined });
@@ -119,7 +119,7 @@ export async function prepareAgentExecutionModelRequest(
 
 /** Prepare an already fenced load result without re-resolving its route. */
 export async function prepareLoadedAgentExecutionModelRequest(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   loaded: AgentExecutionModelContext,
   options: PrepareLoadedAgentExecutionModelRequestOptions,
 ): Promise<PreparedAgentExecutionModelRequest> {
@@ -128,9 +128,9 @@ export async function prepareLoadedAgentExecutionModelRequest(
     ? await context.resolveAgentRuntimeView(options.conversationId, loaded.messages)
     : undefined;
   options.signal.throwIfAborted();
-  const requestContext: AgentFrameworkContext = runtimeAgent === undefined
+  const requestContext: WorkflowContext = runtimeAgent === undefined
     ? { ...context, operationSignal: options.signal }
-    : { ...context, operationSignal: options.signal, agent: runtimeAgent } as DefineToolAgentFrameworkContext;
+    : { ...context, operationSignal: options.signal, agent: runtimeAgent } as DefineToolWorkflowContext;
   const prepared = await prepareAgentModelRequest(
     requestContext,
     loaded.definition,

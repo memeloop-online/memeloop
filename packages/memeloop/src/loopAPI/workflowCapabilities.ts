@@ -1,4 +1,4 @@
-import type { LoopProfile, LoopScriptCapabilities, WorkflowComposerAction, WorkflowSendMode, WorkflowSetting, WorkflowSettings } from './types.js';
+import type { AgentDefinition, LoopScriptCapabilities, WorkflowComposerAction, WorkflowSendMode, WorkflowSetting, WorkflowSettings } from './types.js';
 
 /** Portable validation shared by static workflows, admitted scripts and wire declarations. */
 function record(value: unknown, keys?: readonly string[]): value is Record<string, unknown> {
@@ -86,12 +86,12 @@ export function resolveWorkflowSettings(capabilities: LoopScriptCapabilities, va
 /** A resumed turn uses its admitted settings, not a newly edited Persona or device preferences. */
 export async function workflowRunSettings(
   capabilities: LoopScriptCapabilities,
-  profile?: LoopProfile,
-  getPreferences?: (profile: LoopProfile) => WorkflowSettings | Promise<WorkflowSettings>,
+  profile?: AgentDefinition,
+  getPreferences?: (profile: AgentDefinition) => WorkflowSettings | Promise<WorkflowSettings>,
   admitted?: WorkflowSettings,
 ): Promise<WorkflowSettings> {
   if (admitted || !profile) return resolveWorkflowSettings(capabilities, admitted);
-  return resolveWorkflowSettings(capabilities, await getPreferences?.(profile), (profile.contributions ?? profile.agentFrameworkConfig)?.settings);
+  return resolveWorkflowSettings(capabilities, await getPreferences?.(profile), profile.contributions?.settings);
 }
 
 function goalPolicy(value: unknown): boolean {
@@ -121,8 +121,8 @@ export function isLoopScriptCapabilities(value: unknown): value is LoopScriptCap
     return record(value, ['goal', 'inbox', 'composerActions', 'sendModes', 'settings', 'goalPolicy', 'defaultTools', 'promptTemplate', 'toolDisclosure']) &&
       (!('toolDisclosure' in value) || value.toolDisclosure === 'native' || value.toolDisclosure === 'script') &&
       (!('promptTemplate' in value) ||
-        (list(value.promptTemplate, text) && value.promptTemplate.includes('profile') &&
-          value.promptTemplate.every(part => part === 'profile' || part === 'toolGuides' || /^persona:[a-zA-Z][\w.-]{0,127}$/u.test(part)) &&
+        (list(value.promptTemplate, text) && value.promptTemplate.includes('persona') &&
+          value.promptTemplate.every(part => part === 'persona' || part === 'toolGuides' || /^persona:[a-zA-Z][\w.-]{0,127}$/u.test(part)) &&
           new Set(value.promptTemplate).size === value.promptTemplate.length)) &&
       (!('inbox' in value) || typeof value.inbox === 'boolean') &&
       (!('goal' in value) || typeof value.goal === 'boolean') &&

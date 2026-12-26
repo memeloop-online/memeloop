@@ -29,13 +29,13 @@ import {
   installRuntimePlugins,
   resolveAgentLoopCapabilities,
   resolveDefinitionId,
-  resolveLoopProfile,
+  resolveAgentDefinition,
 } from './loopAPI/profileRunner.js';
 import { LoopRegistryImpl } from './loopAPI/registry.js';
 import { createScriptMessagePersistence } from './loopAPI/scriptMessagePersistence.js';
-import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep, LoopProfile, LoopScriptCheckpoint, WorkflowSettings } from './loopAPI/types.js';
+import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep, AgentDefinition, LoopScriptCheckpoint, WorkflowSettings } from './loopAPI/types.js';
 import { workflowRunSettings } from './loopAPI/workflowCapabilities.js';
-import { workflowHostId } from './loopAPI/workflowProfile.js';
+import { workflowHostId } from './loopAPI/persona.js';
 import type { ControlLeaseIdentity } from './orchestration/controlStore.js';
 import { agentRunErrorFromUnknown, AgentRunFailure, AgentRunRequestConflictError, MemoryAgentRunStateStore } from './runState.js';
 import type { AgentRunError, AgentRunExecutionLease, AgentRunRecord, AgentRunState, AgentRunStateStore } from './runState.js';
@@ -54,7 +54,7 @@ import { ToolApprovalBroker } from './tools/approval.js';
 import { QuestionWaitBroker } from './tools/builtins/questionWaitRegistry.js';
 import { RuntimeToolRegistry } from './tools/runtimeToolRegistry.js';
 import { ToolSchemaRegistry } from './tools/schemaRegistry.js';
-import type { AgentFrameworkContext } from './types.js';
+import type { WorkflowContext } from './types.js';
 import { assertPendingAgentUserMessageWithinLimits } from './userMessageAdmission.js';
 
 export interface CreateAgentOptions {
@@ -198,7 +198,7 @@ export interface MemeLoopRuntime {
   ackCheckpoint(checkpoint: MemeLoopCheckpoint): boolean;
   /** Runtime-scoped nested-agent execution capability for trusted host adapters. */
   runChildAgent(
-    input: Parameters<NonNullable<AgentFrameworkContext['runChildAgent']>>[0],
+    input: Parameters<NonNullable<WorkflowContext['runChildAgent']>>[0],
   ): AgentLoopGenerator;
   /** Stop active work and release runtime-owned listeners, timers, and state. */
   dispose(): Promise<void>;
@@ -235,7 +235,7 @@ async function drainAgentLoop(
     opened?(iterator: AsyncIterator<AgentLoopStep>): void;
     closed?(): void;
   },
-  logger?: Pick<NonNullable<AgentFrameworkContext['logger']>, 'error'>,
+  logger?: Pick<NonNullable<WorkflowContext['logger']>, 'error'>,
 ): Promise<void> {
   try {
     if (lifecycle && (!(await lifecycle.owned?.() ?? true) || !(await lifecycle.running()))) return;
@@ -320,7 +320,7 @@ function safeErrorStackFrames(error: unknown): { stackFrames?: string[] } {
 }
 
 function safeLogLoopFailure(
-  logger: Pick<NonNullable<AgentFrameworkContext['logger']>, 'error'> | undefined,
+  logger: Pick<NonNullable<WorkflowContext['logger']>, 'error'> | undefined,
   metadata: Record<string, unknown>,
 ): void {
   try {
@@ -356,7 +356,7 @@ async function digestRunPayload(
 }
 
 export function createMemeLoopRuntime(
-  callerContext: AgentFrameworkContext,
+  callerContext: WorkflowContext,
   options: CreateMemeLoopRuntimeOptions = {},
 ): MemeLoopRuntime {
   // Runtime-owned registries, brokers, and callbacks must never leak through
@@ -365,7 +365,7 @@ export function createMemeLoopRuntime(
   // Explicit host services (notably storage, network, model providers, and the
   // host tool registry) remain caller-owned and are never disposed here. Core
   // tools are installed into a runtime-local overlay over the host registry.
-  const context: AgentFrameworkContext = { ...callerContext };
+  const context: WorkflowContext = { ...callerContext };
   const MAX_TRACKED_RUNS = 1024;
   const MAX_TRACKED_CHECKPOINTS = 1024;
   const MAX_CHECKPOINT_WAITERS = 1024;
@@ -403,7 +403,7 @@ export function createMemeLoopRuntime(
   const runWorkflowSettings = new Map<string, WorkflowSettings>();
   const runDrains = new Map<string, Promise<void>>();
   const runGenerators = new Map<string, AsyncIterator<AgentLoopStep>>();
-  const runProfiles = new Map<string, LoopProfile>();
+  const runProfiles = new Map<string, AgentDefinition>();
   const runModelRoutes = new Map<string, ResolvedAgentModelRoute>();
   const runAbortControllers = new Map<string, AbortController>();
   const runExecutionLeases = new Map<string, AgentRunExecutionLease>();
@@ -1250,7 +1250,7 @@ export function createMemeLoopRuntime(
 
   function runAgentLoop(
     input: AgentLoopInput,
-    profile: LoopProfile | undefined,
+    profile: AgentDefinition | undefined,
     runId?: string,
   ): Promise<void> | null {
     const injectedRun = context.runAgentToolLoop;
@@ -1562,7 +1562,7 @@ export function createMemeLoopRuntime(
     modelConfig?: AgentModelConfig,
   ): Promise<{
     definitionId: string;
-    resolvedProfile: LoopProfile | undefined;
+    resolvedProfile: AgentDefinition | undefined;
     resolvedModelRoute: ResolvedAgentModelRoute | undefined;
     goalRound: boolean;
   }> {
@@ -1573,7 +1573,7 @@ export function createMemeLoopRuntime(
     );
     let resolvedProfile = context.runAgentToolLoop
       ? undefined
-      : await resolveLoopProfile(context, definitionId, { conversationId });
+      : await resolveAgentDefinition(context, definitionId, { conversationId });
     const goal = requestId ? await context.goals?.get(conversationId) : undefined;
     if (resolvedProfile && goal?.status === 'active' && goal.pendingRound && goal.pendingRound.requestId === requestId) {
       if (context.goals?.prepareRound && !await context.goals.prepareRound(conversationId, requestId)) {
@@ -1581,8 +1581,8 @@ export function createMemeLoopRuntime(
       }
       resolvedProfile = {
         ...resolvedProfile,
-        tools: [...new Set([...(resolvedProfile.tools ?? []), 'goal'])],
-        plugins: [...(resolvedProfile.plugins ?? []).filter(plugin => plugin.id !== 'builtin:goal'), { id: 'builtin:goal' }],
+        toolPolicy: { ...resolvedProfile.toolPolicy, allowedTools: [...new Set([...(resolvedProfile.toolPolicy?.allowedTools ?? []), 'goal'])] },
+        extensions: [...(resolvedProfile.extensions ?? []).filter(plugin => plugin.id !== 'builtin:goal'), { id: 'builtin:goal' }],
       };
     }
     if (!context.runAgentToolLoop && !resolvedProfile) {
@@ -1620,7 +1620,7 @@ export function createMemeLoopRuntime(
     };
   }
 
-  async function resolveWorkflow(profile: LoopProfile, definitionId: string, conversationId: string) {
+  async function resolveWorkflow(profile: AgentDefinition, definitionId: string, conversationId: string) {
     const capabilities = await resolveAgentLoopCapabilities(context, { definitionId, conversationId }, profile);
     const settings = await workflowRunSettings(capabilities, profile, context.getWorkflowSettings);
     return { modes: capabilities.sendModes, settings };
@@ -1701,10 +1701,10 @@ export function createMemeLoopRuntime(
       if (existing) assertMatchingUserRoot(assertRetryUserRoot(existing, options.conversationId, proposedTurnId), options);
     }
     // A host may inject a test/alternate executor while still declaring a profile.
-    const workflowProfile = resolvedProfile ?? (context.runAgentToolLoop && (context.resolveAgentDefinition || localLoopRegistry.getProfile(definitionId))
-      ? await resolveLoopProfile(context, definitionId, { conversationId: options.conversationId })
+    const workflowDefinition = resolvedProfile ?? (context.runAgentToolLoop && (context.resolveAgentDefinition || localLoopRegistry.getProfile(definitionId))
+      ? await resolveAgentDefinition(context, definitionId, { conversationId: options.conversationId })
       : undefined);
-    const workflow = workflowProfile ? await resolveWorkflow(workflowProfile, definitionId, options.conversationId) : undefined;
+    const workflow = workflowDefinition ? await resolveWorkflow(workflowDefinition, definitionId, options.conversationId) : undefined;
     const modes = workflow?.modes;
     const mode = goalRound || continuation ? undefined : modes?.find(mode => mode.id === (options.sendMode ?? workflow?.settings.defaultSendMode));
     const active = conversationRunQueues.active(options.conversationId);
@@ -2029,7 +2029,7 @@ export function createMemeLoopRuntime(
   }
 
   async function* runChildAgent(
-    input: Parameters<NonNullable<AgentFrameworkContext['runChildAgent']>>[0],
+    input: Parameters<NonNullable<WorkflowContext['runChildAgent']>>[0],
   ): AgentLoopGenerator {
     const runtime = createScriptRuntime(context, cancellation, new Map<string, unknown>(), input.conversationId);
     yield* runtime.runChildAgent!(input);
@@ -2045,7 +2045,7 @@ export function createMemeLoopRuntime(
     const conversationId = requestedConversationId || nextDurableId('conversation');
     const profile = context.runAgentToolLoop
       ? undefined
-      : await resolveLoopProfile(context, definitionId, { conversationId });
+      : await resolveAgentDefinition(context, definitionId, { conversationId });
     if (!context.runAgentToolLoop && !profile) {
       throw new Error(`RUNNER_UNAVAILABLE:${definitionId}`);
     }

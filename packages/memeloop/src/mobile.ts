@@ -64,10 +64,10 @@ export type { WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflo
 export { AgentLoopModuleImportUnavailableError } from './loopAPI/mobileAgentLoopModuleImporter.js';
 export type * from './loopAPI/types.js';
 export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
-export { normalizeWorkflowProfile as toStoredPersona, type Persona, toPersona } from './loopAPI/workflowProfile.js';
-export { getBuiltinLoopProfile, getBuiltinLoopProfiles, getBuiltinPersonas } from './loopProfiles/loadBuiltins.js';
-export * from './loopProfiles/resolveCapabilities.js';
-export type { PersonaContributions } from './promptUtilities/types.js';
+export { assertPersona, assertPersonaContributions, assertToolPolicy, assertWorkflowReference, type Persona, toPersona, workflowHostId } from './loopAPI/persona.js';
+export { getBuiltinPersona, getBuiltinPersonas } from './personas/loadBuiltins.js';
+export * from './personas/resolveCapabilities.js';
+export { effectiveToolPolicy, resolvePromptSource } from './agent/promptSource.js';
 export type * from './promptUtilities/types.js';
 export * from './runState.js';
 export { createMemeLoopRuntime, resolveAgentLoopCapabilities } from './runtime.js';
@@ -158,7 +158,7 @@ export type {
 export { readConversationToolActivity } from './storage/toolActivity.js';
 export type { ConversationToolActivity } from './storage/toolActivity.js';
 export { conversationIdentityTool } from './tools/conversationIdentity.js';
-export type { AgentFrameworkContext as WorkflowContext } from './types.js';
+export type { WorkflowContext } from './types.js';
 export type * from './types.js';
 export * from './userMessageAdmission.js';
 

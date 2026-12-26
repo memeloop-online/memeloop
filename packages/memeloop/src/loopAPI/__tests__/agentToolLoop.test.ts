@@ -8,7 +8,7 @@ import { AgentRunFailure } from '../../runState.js';
 import { InMemoryCheckpointStore } from '../../storage/sessionStorage.js';
 import { MAX_TOOL_ARGUMENT_CANONICAL_BYTES } from '../../tools/structuredToolArguments.js';
 import { MAX_TOOL_RESULT_CANONICAL_BYTES, MEMELOOP_STRUCTURED_TOOL_KEY } from '../../tools/structuredToolResult.js';
-import type { AgentFrameworkContext, IChatSyncAdapter, ILLMProvider, INetworkService, IToolRegistry } from '../../types.js';
+import type { IChatSyncAdapter, ILLMProvider, INetworkService, IToolRegistry, WorkflowContext } from '../../types.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 import { asAgentToolLoopContext } from '../agent-tool-loop/scriptRunner.js';
 import { createAgentToolLoopState, refreshAgentToolLoopDefinition, TRANSIENT_MESSAGE_STREAM_LIMITS } from '../agent-tool-loop/turnPrimitives.js';
@@ -19,9 +19,9 @@ function textDelta(text: string, id = 'test-text'): PortableLlmStreamPart {
 }
 
 function withModelRoute(
-  context: Omit<AgentFrameworkContext, 'modelProviderRegistry' | 'defaultModelConfig'>,
+  context: Omit<WorkflowContext, 'modelProviderRegistry' | 'defaultModelConfig'>,
   provider: ILLMProvider,
-): AgentFrameworkContext {
+): WorkflowContext {
   const finishedProvider: ILLMProvider = {
     name: provider.name,
     async *chat(request) {
@@ -74,8 +74,8 @@ function createLoopTestStorage(messages: ChatMessage[] = []) {
         id,
         name: 'Loop test agent',
         description: 'Loop test agent',
-        systemPrompt: 'You are a test agent.',
-        tools: [],
+        contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'You are a test agent.' }] },
+        toolPolicy: { allowedTools: [] },
         version: '1.0.0',
       }),
     },
@@ -100,8 +100,8 @@ describe('createAgentToolLoopRunner', () => {
       id,
       name: 'Live prompt agent',
       description: 'Exercises the refresh primitive',
-      systemPrompt: `prompt-${version}`,
-      tools: [],
+      contributions: { prompts: [{ id: 'system', role: 'system' as const, text: `prompt-${version}` }] },
+      toolPolicy: { allowedTools: [] },
       version: String(version),
     }));
     context.resolveAgentDefinition = resolveAgentDefinition;
@@ -115,11 +115,11 @@ describe('createAgentToolLoopRunner', () => {
     };
 
     await expect(refreshAgentToolLoopDefinition(context, input, state)).resolves.toMatchObject({
-      systemPrompt: 'prompt-1',
+      contributions: { prompts: [{ id: 'system', role: 'system', text: 'prompt-1' }] },
     });
     version = 2;
     await expect(refreshAgentToolLoopDefinition(context, input, state)).resolves.toMatchObject({
-      systemPrompt: 'prompt-2',
+      contributions: { prompts: [{ id: 'system', role: 'system', text: 'prompt-2' }] },
     });
 
     expect(state.definition?.version).toBe('2');
@@ -145,7 +145,7 @@ describe('createAgentToolLoopRunner', () => {
       stop: vi.fn().mockResolvedValue(undefined),
     };
 
-    const context: AgentFrameworkContext = withModelRoute(
+    const context: WorkflowContext = withModelRoute(
       {
         storage,
         llmProvider,
@@ -483,8 +483,8 @@ describe('createAgentToolLoopRunner', () => {
       created: new Date(),
       messages: runtimeMessages,
       description: 'Transient failure test',
-      systemPrompt: 'Test',
-      tools: [],
+      contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Test' }] },
+      toolPolicy: { allowedTools: [] },
       version: '1.0.0',
     });
     const transients: ChatMessage[] = [];
@@ -539,7 +539,7 @@ describe('createAgentToolLoopRunner', () => {
       listTools: vi.fn().mockReturnValue(['echo']),
     };
 
-    const context: AgentFrameworkContext = withModelRoute(
+    const context: WorkflowContext = withModelRoute(
       {
         storage,
         llmProvider,
@@ -659,7 +659,7 @@ describe('createAgentToolLoopRunner', () => {
       listTools: vi.fn().mockReturnValue(['echo']),
     };
     const checkpointStore = new InMemoryCheckpointStore();
-    const context: AgentFrameworkContext = withModelRoute(
+    const context: WorkflowContext = withModelRoute(
       {
         storage,
         llmProvider,
@@ -840,7 +840,7 @@ describe('createAgentToolLoopRunner', () => {
       listTools: vi.fn().mockReturnValue(['big']),
     };
 
-    const context: AgentFrameworkContext = withModelRoute(
+    const context: WorkflowContext = withModelRoute(
       {
         storage,
         llmProvider,
@@ -997,7 +997,7 @@ describe('createAgentToolLoopRunner', () => {
       truncatedOutput: 'final output',
     });
 
-    const context: AgentFrameworkContext = withModelRoute(
+    const context: WorkflowContext = withModelRoute(
       {
         storage,
         llmProvider,
@@ -1042,7 +1042,7 @@ describe('createAgentToolLoopRunner', () => {
       getTool: vi.fn(),
       listTools: vi.fn().mockReturnValue([]),
     };
-    const context: AgentFrameworkContext = withModelRoute(
+    const context: WorkflowContext = withModelRoute(
       {
         storage,
         llmProvider,
@@ -1090,7 +1090,7 @@ describe('createAgentToolLoopRunner', () => {
       getTool: vi.fn().mockReturnValue(async () => ({ result: 'should-not-run' })),
       listTools: vi.fn().mockReturnValue(['terminal.execute']),
     };
-    const context: AgentFrameworkContext = withModelRoute(
+    const context: WorkflowContext = withModelRoute(
       {
         storage,
         llmProvider,
@@ -1139,7 +1139,7 @@ describe('createAgentToolLoopRunner', () => {
       getTool: vi.fn().mockReturnValue(async () => ({ result: 'should-not-run' })),
       listTools: vi.fn().mockReturnValue(['terminal.execute']),
     };
-    const context: AgentFrameworkContext = withModelRoute(
+    const context: WorkflowContext = withModelRoute(
       {
         storage,
         llmProvider,

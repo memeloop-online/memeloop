@@ -2,19 +2,29 @@
 
 Use one `MemeLoopRuntime` per ownership domain. The host's `WorkflowContext` supplies storage, a model provider registry, a permission-aware tool service and any required device or workspace adapters. Keep credentials in the trusted host. Start with the [inventory walkthrough](../website/i18n/en/docusaurus-plugin-content-docs/current/embed.md) for a runnable, deliberately ephemeral example.
 
+## Resolve the current definition
+
+Return an `AgentDefinition` from `storage.getAgentDefinition(id)`. It extends the [portable Persona](WORKFLOWS.md#what-belongs-in-a-persona) directly. Apply conversation overrides for the target conversation only. Keep named trees independent, preserve explicit empty arrays and keep text inputs separate from saved workflow settings. Apply host exclusions even when the session requests a tool or a user approves a call. See the [field layout](WORKFLOWS.md#store-the-definition-and-expose-only-the-persona).
+
+Persist the native shape. Reject unsupported preset formats at import. If existing data needs conversion, do it offline with a separate script and verify the result before opening it in the host.
+
 ## Run lifetime and recovery
 
 The [workflow](WORKFLOWS.md) chooses what to do. The host manages lifetime through the [runtime](../packages/memeloop/src/runtime.ts), including cancellation and recovery. Do not implement another scheduler in a widget or use a script's local variables as a recovery log.
 
 ```ts
-import { createMemeLoopRuntime } from 'memeloop';
+import { createMemeLoopRuntime, type AgentRunStateStore, type WorkflowContext } from 'memeloop';
 
-// The host supplies these ports and stable identifiers.
-const runtime = createMemeLoopRuntime(context, { runStateStore });
-const handle = await runtime.sendMessage({
-  conversationId, definitionId, message, requestId, turnId,
-});
-const status = await runtime.getRunStatus(handle.runId);
+export function startHost(context: WorkflowContext, runStateStore: AgentRunStateStore) {
+  const runtime = createMemeLoopRuntime(context, { runStateStore });
+  return {
+    runtime,
+    async send(conversationId: string, message: string, requestId: string, turnId: string) {
+      const handle = await runtime.sendMessage({ conversationId, message, requestId, turnId });
+      return runtime.getRunStatus(handle.runId);
+    },
+  };
+}
 ```
 
 - **Admission:** `conversationId` identifies history. `requestId` identifies a submission; reuse it for a retry of that submission, not a new user action. `turnId` identifies the turn. A returned handle confirms admission, not completion.

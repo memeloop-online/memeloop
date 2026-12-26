@@ -1,5 +1,5 @@
 import type {
-  AgentFrameworkContext,
+  WorkflowContext,
   AgentWorkloadResource,
   BuiltinToolContext,
   ControlStore,
@@ -33,9 +33,9 @@ export interface ToolOperationRuntimeOptions {
   controlStore: ControlStore;
   nodeId: string;
   trustClass: ScriptTrustClass;
-  toolRegistry: NonNullable<AgentFrameworkContext['tools']>;
+  toolRegistry: NonNullable<WorkflowContext['tools']>;
   builtinToolContext: BuiltinToolContext;
-  logger: NonNullable<AgentFrameworkContext['logger']>;
+  logger: NonNullable<WorkflowContext['logger']>;
   toolExecution?: {
     enabled?: boolean;
     maxConcurrent?: number;

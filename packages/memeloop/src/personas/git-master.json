@@ -2,7 +2,7 @@
   "id": "memeloop:git-master",
   "name": "Git Master",
   "description": "Expert git workflow management with safety-first approach.",
-  "scriptReference": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
+  "workflow": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
   "contributions": {
     "prompts": [
       {

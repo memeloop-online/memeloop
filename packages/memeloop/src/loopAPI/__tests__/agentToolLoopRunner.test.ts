@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { resolveAgentToolLoopTerminalState, runAgentToolLoopTurn } from '../agent-tool-loop/runner.js';
 
-const unusedContext: AgentFrameworkContext = {
+const unusedContext: WorkflowContext = {
   storage: undefined as never,
   llmProvider: undefined as never,
   tools: undefined as never,

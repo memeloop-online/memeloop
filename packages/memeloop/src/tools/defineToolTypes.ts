@@ -4,8 +4,8 @@
 import type { PortableLlmJsonValue } from '../llm/request.js';
 import type { findPromptById } from '../promptUtilities/promptConcat.js';
 import type { ToolCallingMatch } from '../promptUtilities/responsePatternUtility.js';
-import type { IPrompt } from '../promptUtilities/types.js';
-import type { AIResponseContext, DefineToolAgentFrameworkContext, PromptConcatHookContext, PromptConcatHooks, PromptConcatTool } from './types.js';
+import type { PromptNode, PromptSource } from '../promptUtilities/types.js';
+import type { AIResponseContext, DefineToolWorkflowContext, PromptConcatHookContext, PromptConcatHooks, PromptConcatTool } from './types.js';
 
 /**
  * Structural parser contract used at the public tool boundary.
@@ -56,12 +56,12 @@ export interface ToolDefinition<
   onPostProcess?: (context: PostProcessHandlerContext<TConfigSchema>) => Promise<void> | void;
 }
 
-export interface ToolHandlerContext<TConfigSchema extends ToolSchema> {
+export interface ToolHandlerContext<TConfigSchema extends ToolSchema> extends PromptSource {
   config: InferToolSchema<TConfigSchema>;
   toolConfig: PromptConcatHookContext['toolConfig'];
-  prompts: IPrompt[];
+  prompts: PromptNode[];
   messages: PromptConcatHookContext['messages'];
-  agentFrameworkContext: DefineToolAgentFrameworkContext;
+  workflowContext: DefineToolWorkflowContext;
   findPrompt: (id: string) => ReturnType<typeof findPromptById>;
   injectToolList: (options: InjectToolListOptions) => void;
   injectContent: (options: InjectContentOptions) => void;
@@ -77,7 +77,6 @@ export interface ResponseHandlerContext<
   toolCall: ToolCallingMatch | null;
   allToolCalls: Array<ToolCallingMatch & { found: true }>;
   isParallel: boolean;
-  agentFrameworkConfig: AIResponseContext['agentFrameworkConfig'];
   executeToolCall: <TToolName extends keyof TLLMToolSchemas>(
     toolName: TToolName,
     executor: (

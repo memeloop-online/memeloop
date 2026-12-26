@@ -20,7 +20,7 @@ import { defineTool as defineToolForRegistry } from '../../tools/defineTool.js';
 import type { ToolDefinition } from '../../tools/defineToolTypes.js';
 import { MAX_TOOL_ARGUMENT_CANONICAL_BYTES } from '../../tools/structuredToolArguments.js';
 import type { PostProcessContext, PromptConcatTool } from '../../tools/types.js';
-import type { AgentFrameworkContext, IToolRegistry } from '../../types.js';
+import type { IToolRegistry, WorkflowContext } from '../../types.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 import { HookRegistry } from '../hooks/registry.js';
 import type { HookHandler, HookType } from '../hooks/types.js';
@@ -47,7 +47,7 @@ function createBase(
   llmChat?: Parameters<typeof typedTextChat>[0],
 ) {
   const storage = createTestStorage({ messages: storageMessages });
-  const llmProvider: AgentFrameworkContext['llmProvider'] = {
+  const llmProvider: WorkflowContext['llmProvider'] = {
     name: 'mock',
     model: undefined,
     chat: typedTextChat(
@@ -62,7 +62,7 @@ function createBase(
     getTool: vi.fn().mockReturnValue(async () => ({ result: 'ok' })),
     listTools: vi.fn().mockReturnValue(['echo']),
   };
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage,
     llmProvider,
     tools,
@@ -90,15 +90,13 @@ function createBase(
 
 function makeDefinition(
   id: string,
-  agentFrameworkConfig: NonNullable<AgentDefinition['agentFrameworkConfig']>,
+  fields: Pick<AgentDefinition, 'contributions' | 'toolPolicy'>,
 ): AgentDefinition {
   return {
     id,
     name: id,
     description: 'test definition',
-    systemPrompt: '',
-    tools: [],
-    agentFrameworkConfig,
+    ...fields,
     version: 'test',
   };
 }
@@ -526,8 +524,8 @@ describe('agentToolLoop branch coverage', () => {
     };
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
-        prompts: [],
-        plugins: [...promptPlugins.keys()].map(toolId => ({ id: toolId, toolId })),
+        contributions: { prompts: [] },
+        toolPolicy: { options: Object.fromEntries([...promptPlugins.keys()].map(id => [id, {}])) },
       });
     context.agentToolLoop = { fallbackRegistryTools };
     const steps: AgentLoopStep[] = [];
@@ -581,9 +579,8 @@ describe('agentToolLoop branch coverage', () => {
     });
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
-        prompts: [],
-        disabledTools: ['excluded'],
-        plugins: [{ id: 'p1', toolId: 'decision' }, { id: 'p2', toolId: 'disabled', enabled: false }, { id: 'p3', toolId: 'excluded' }],
+        contributions: { prompts: [] },
+        toolPolicy: { disabledTools: ['disabled', 'excluded'], options: { decision: {}, disabled: {}, excluded: {} } },
       });
     const steps: AgentLoopStep[] = [];
     for await (const step of createAgentToolLoopRunner(context)({ conversationId: 'yield:chat', message: 'hi' })) steps.push(step);
@@ -608,8 +605,8 @@ describe('agentToolLoop branch coverage', () => {
     });
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
-        prompts: [],
-        plugins: [{ toolId: 'yield-human-plugin', id: 'p1', 'yield-human-pluginParam': {} }],
+        contributions: { prompts: [] },
+        toolPolicy: { options: { 'yield-human-plugin': { 'yield-human-pluginParam': {} } } },
       });
     const steps: AgentLoopStep[] = [];
     for await (
@@ -636,20 +633,14 @@ describe('agentToolLoop branch coverage', () => {
       description: 'reads the live agent during prompt processing',
       configSchema: z.object({}),
       onProcessPrompts(ctx) {
-        promptAgentId = ctx.agentFrameworkContext.agent.id;
+        promptAgentId = ctx.workflowContext.agent.id;
       },
     });
     const { context } = createBase();
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
-        prompts: [{ id: 'system', role: 'system', text: 'system' }],
-        plugins: [
-          {
-            toolId: 'agent-aware-prompt-plugin',
-            id: 'p1',
-            'agent-aware-prompt-pluginParam': {},
-          },
-        ],
+        contributions: { prompts: [{ id: 'system', role: 'system', text: 'system' }] },
+        toolPolicy: { options: { 'agent-aware-prompt-plugin': { 'agent-aware-prompt-pluginParam': {} } } },
       });
 
     for await (
@@ -681,8 +672,8 @@ describe('agentToolLoop branch coverage', () => {
     });
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
-        prompts: [],
-        plugins: [{ toolId: 'doom-loop-plugin', id: 'p1', 'doom-loop-pluginParam': {} }],
+        contributions: { prompts: [] },
+        toolPolicy: { options: { 'doom-loop-plugin': { 'doom-loop-pluginParam': {} } } },
       });
     context.agentToolLoop = {
       doomLoopThreshold: 3,
@@ -746,14 +737,8 @@ describe('agentToolLoop branch coverage', () => {
     context.tools.getTool = vi.fn().mockReturnValue(execute);
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
-        prompts: [],
-        plugins: [
-          {
-            toolId: 'fallback-noop-plugin',
-            id: 'p1',
-            'fallback-noop-pluginParam': {},
-          },
-        ],
+        contributions: { prompts: [] },
+        toolPolicy: { options: { 'fallback-noop-plugin': { 'fallback-noop-pluginParam': {} } } },
       });
     context.agentToolLoop = {
       doomLoopThreshold: 3,

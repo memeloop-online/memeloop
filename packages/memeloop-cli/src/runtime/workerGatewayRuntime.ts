@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import {
   AGENT_RUN_API_VERSION,
   AGENT_RUN_KIND,
-  type AgentFrameworkContext,
+  type WorkflowContext,
   type AgentLoopStep,
   type AgentRunResource,
   type AgentWorkloadResource,
@@ -31,7 +31,7 @@ import {
 } from '../orchestration/workerGatewayHttpHandler.js';
 import { createDriverRequestBuilder } from './envelopeBuilders.js';
 
-type RuntimeChildAgent = NonNullable<AgentFrameworkContext['runChildAgent']>;
+type RuntimeChildAgent = NonNullable<WorkflowContext['runChildAgent']>;
 
 /** Runtime-owned worker gateway configuration (kept independent of NodeRuntimeOptions). */
 export interface WorkerGatewayRuntimeConfig {
@@ -55,10 +55,10 @@ export interface WorkerGatewayRuntimeOptions {
   sessionTtlMs: number;
   config?: WorkerGatewayRuntimeConfig;
   runtime: { runChildAgent: RuntimeChildAgent };
-  loopCheckpoints: NonNullable<AgentFrameworkContext['loopCheckpoints']> | undefined;
+  loopCheckpoints: NonNullable<WorkflowContext['loopCheckpoints']> | undefined;
   /** Resolve the current checkpoint port for hosts that can reconfigure it at runtime. */
-  getLoopCheckpoints?: () => NonNullable<AgentFrameworkContext['loopCheckpoints']> | undefined;
-  logger: NonNullable<AgentFrameworkContext['logger']>;
+  getLoopCheckpoints?: () => NonNullable<WorkflowContext['loopCheckpoints']> | undefined;
+  logger: NonNullable<WorkflowContext['logger']>;
   audit?: WorkerGatewayAuditSink;
 }
 

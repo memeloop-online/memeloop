@@ -13,9 +13,10 @@ const profileByCategory: Record<string, string> = {
   librarian: "memeloop:librarian",
 };
 
-if (!Object.hasOwn(profileByCategory, category)) throw new Error("Unknown category");
-const agent = profileByCategory[category];
-await taskToolImpl({ agent, prompt }, context);
+export function taskArguments(category: string, prompt: string) {
+  if (!Object.hasOwn(profileByCategory, category)) throw new Error("Unknown category");
+  return { agent: profileByCategory[category], prompt };
+}
 ```
 
 ## Possible Future Shape

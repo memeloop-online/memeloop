@@ -1,8 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
-import type { AgentDefinitionToolConfig } from '../agent/types.js';
-import { mergeAgentToolsIntoFrameworkConfig } from '../tools-entry.js';
+import { disabledBuiltinToolIds, isConversationInboxDisabled } from '../tools-entry.js';
 
 describe('memeloop/tools public entry', () => {
   it('declares the browser-safe package subpath', async () => {
@@ -17,21 +16,14 @@ describe('memeloop/tools public entry', () => {
     });
   });
 
-  it('exports the pure host-tool merge without importing the runtime entry', () => {
-    const tools: AgentDefinitionToolConfig[] = [{
-      toolId: 'wiki-search',
-      enabled: true,
-      parameters: { workspace: 'notes' },
-    }];
-
-    expect(mergeAgentToolsIntoFrameworkConfig(undefined, tools)).toMatchObject({
-      prompts: [],
-      plugins: [{
-        id: 'wiki-search-agent-tool',
-        toolId: 'wiki-search',
-        enabled: true,
-        workspace: 'notes',
-      }],
-    });
+  it('exports detached host exclusions without importing the runtime entry', () => {
+    const disabledTools = ['conversation_send', 'conversation_readMessages'];
+    const selection = { toolPolicy: { allowedTools: ['conversation_send'], disabledTools } };
+    const exclusions = disabledBuiltinToolIds(selection);
+    expect(exclusions).toEqual(new Set(disabledTools));
+    exclusions.clear();
+    expect(isConversationInboxDisabled(selection)).toBe(true);
+    expect(isConversationInboxDisabled({ toolPolicy: { disabledTools: ['conversation_send'] } })).toBe(false);
+    expect(disabledBuiltinToolIds({})).toEqual(new Set());
   });
 });

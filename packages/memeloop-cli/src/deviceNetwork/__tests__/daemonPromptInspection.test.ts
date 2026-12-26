@@ -25,7 +25,7 @@ const pairedOwner: TrustedDeviceRecord = {
 
 async function setup(
   mode: WorkerMode = 'ordinary',
-  options: Pick<NodeRuntimeOptions, 'pairedConversationTools' | 'imageTools'> & Pick<AgentDefinition, 'scriptReference'> = {},
+  options: Pick<NodeRuntimeOptions, 'pairedConversationTools' | 'imageTools'> & Pick<AgentDefinition, 'workflow'> = {},
 ) {
   const storage = new SQLiteAgentStorage({ filename: ':memory:' });
   const chat = vi.fn<ILLMProvider['chat']>(async function*() {
@@ -53,7 +53,13 @@ async function setup(
     projectMemory: 'Private project context',
     config: {
       defaultModelConfig: { providerId: 'test', modelId: 'model' },
-      agents: [{ id: 'assistant', description: 'Test assistant', systemPrompt: 'Original policy', scriptReference: options.scriptReference }],
+      agents: [{
+        id: 'assistant',
+        name: 'Assistant',
+        description: 'Test assistant',
+        contributions: { prompts: [{ id: 'system', role: 'system', text: 'Original policy' }] },
+        ...(options.workflow && { workflow: options.workflow }),
+      }],
     },
   });
   onTestFinished(async () => {
@@ -87,7 +93,7 @@ async function setup(
 
 it('previews only the default script entry point even with optional host tools installed', async () => {
   const { node, owner, conversationId, chat, send } = await setup('ordinary', {
-    scriptReference: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+    workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
     imageTools: { canGenerateImage: () => false, generateImage: vi.fn(), updateAvatar: vi.fn() },
   });
   const inputText = 'First draft';
@@ -110,7 +116,7 @@ it('previews only the default script entry point even with optional host tools i
 
 it('rejects an invalid custom MJS template on cold preview just as on send', async () => {
   const source = `export const capabilities = { promptTemplate: ['toolGuides'] }; export default async function* run() {}`;
-  const { owner, conversationId, chat, node } = await setup('ordinary', { scriptReference: { kind: 'source', source } });
+  const { owner, conversationId, chat, node } = await setup('ordinary', { workflow: { kind: 'source', source } });
   const preview = owner.preparePromptPreviewExecutionModelRequest({ conversationId, requestId: 'invalid-template', inputText: 'Hello' });
   await expect(preview).rejects.toThrow('Invalid agent workflow capabilities');
   await expect(node.runtime.sendMessage({ conversationId, message: 'Hello' })).rejects.toThrow('Invalid agent workflow capabilities');

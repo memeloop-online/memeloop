@@ -14,7 +14,8 @@ const cases = [
 ];
 const requiredRootTypes = [
   'AgentDefinition',
-  'AgentFrameworkConfig',
+  'ToolPolicy',
+  'WorkflowReference',
   'PersonaContributions',
   'WorkflowContext',
   'Persona',
@@ -31,11 +32,14 @@ const requiredRootTypes = [
 
 for (const entry of cases) {
   assertRuntimeValueExports('memeloop', entry.conditions, [
-    'assertAgentModelConfig', 'resolveAgentModelConfig', 'getBuiltinPersonas', 'toStoredPersona', 'toPersona', 'ensureLocalAttachment',
+    'assertAgentModelConfig', 'resolveAgentModelConfig', 'getBuiltinPersonas', 'getBuiltinPersona', 'assertPersona', 'toPersona', 'ensureLocalAttachment',
   ]);
   assertConsumerTypeExports('memeloop', entry.conditions, requiredRootTypes);
   const declared = declaredValueExports(entry.conditions);
   const runtime = runtimeExports(entry.conditions);
+  if (runtime.includes('toStoredPersona') || runtime.includes('getBuiltinLoopProfiles')) {
+    throw new Error(`${entry.name} exposes an obsolete profile conversion API`);
+  }
   const missingAtRuntime = declared.filter(name => !runtime.includes(name));
   const missingInTypes = runtime.filter(name => !declared.includes(name));
   if (missingAtRuntime.length > 0 || missingInTypes.length > 0) {
@@ -81,7 +85,23 @@ function assertConsumerTypeExports(moduleName, customConditions, names) {
       sourcePath,
       `import type { ${names.join(', ')} } from '${moduleName}';\n` +
         `type Required = ${names.join(' & ')};\n` +
-        'declare const required: Required;\nvoid required;\n',
+        'declare const required: Required;\nvoid required;\n' +
+        (moduleName === 'memeloop' ? `
+          const persona: Persona = {
+            id: 'review', name: 'Reviewer', description: 'Example',
+            workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+            contributions: { prompts: [], promptTrees: { goal: [{ id: 'root', children: [] }] } },
+          };
+          const host: AgentDefinition = { ...persona, toolPolicy: { disabledTools: ['shell'] } };
+          // @ts-expect-error Host policy cannot be configured on a portable Persona.
+          persona.toolPolicy = host.toolPolicy;
+          // @ts-expect-error A workflow must not have a second selector.
+          host.loopId = 'other';
+          // @ts-expect-error No second format for persisted prompts.
+          host.agentFrameworkConfig = {};
+          // @ts-expect-error Removed adapter type must not leak through another barrel.
+          type Retired = import('memeloop').AgentFrameworkConfig;
+        ` : ''),
     );
     const options = {
       customConditions,

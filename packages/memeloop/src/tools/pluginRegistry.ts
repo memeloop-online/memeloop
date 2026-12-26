@@ -1,3 +1,6 @@
+import type { ToolPolicy } from '../promptUtilities/types.js';
+import type { WorkflowContext } from '../types.js';
+import { disabledToolNames, isToolDisabled, type ToolHookBinding, toolHookBinding } from './toolPolicy.js';
 import type { HookSlot, PromptConcatHooks, PromptConcatTool, TapAsyncHandler } from './types.js';
 
 /** Run taps in registration order, stopping on the first error. */
@@ -22,7 +25,7 @@ export function createHookSlot<TContext = unknown>(): HookSlot<TContext> {
   };
 }
 
-export function createAgentFrameworkHooks(): PromptConcatHooks {
+export function createWorkflowHooks(): PromptConcatHooks {
   return {
     processPrompts: createHookSlot(),
     finalizePrompts: createHookSlot(),
@@ -64,9 +67,6 @@ export async function runToolExecutedHooks(
   await hooks.toolExecuted.promise(context);
 }
 
-/**
- * TidGi `createHooksWithPlugins`：按 agentFrameworkConfig.plugins 把插件注册表里的工具挂到 hooks。
- */
 /** Resolve the prompt-plugin registry owned by this runtime. */
 export function resolvePromptPluginMap(context: {
   promptPlugins?: Map<string, PromptConcatTool>;
@@ -97,31 +97,28 @@ export class PromptPluginNotFoundError extends Error {
 }
 
 export async function createHooksWithPlugins(
-  agentFrameworkConfig: {
-    plugins?: Array<{ toolId: string; [key: string]: unknown }>;
-  },
-  options: { pluginRegistry: Map<string, PromptConcatTool> },
+  policy: ToolPolicy | undefined,
+  options: { pluginRegistry: Map<string, PromptConcatTool> } | Pick<WorkflowContext, 'tools' | 'promptPlugins'>,
 ): Promise<{
   hooks: PromptConcatHooks;
-  pluginConfigs: Array<{ toolId: string; [key: string]: unknown }>;
+  pluginConfigs: ToolHookBinding[];
 }> {
-  const reg = options.pluginRegistry;
-  const hooks = createAgentFrameworkHooks();
-  if (agentFrameworkConfig.plugins) {
-    for (const pluginConfig of agentFrameworkConfig.plugins) {
-      const { toolId } = pluginConfig;
-      if (pluginConfig.enabled === false) continue;
-      const plugin = reg.get(toolId);
-      if (!plugin) {
-        if (pluginConfig.optional === true) continue;
-        throw new PromptPluginNotFoundError(toolId);
-      }
-      if (typeof plugin !== 'function') throw new TypeError(`Prompt plugin is not callable: ${toolId}`);
-      plugin(hooks);
+  const hooks = createWorkflowHooks();
+  const pluginConfigs: ToolHookBinding[] = [];
+  const disabled = disabledToolNames(policy, 'tools' in options ? options.tools : undefined);
+  let registry: Map<string, PromptConcatTool> | undefined;
+  for (const toolId of Object.keys(policy?.options ?? {})) {
+    if (isToolDisabled(disabled, toolId)) continue;
+    const binding = toolHookBinding(policy, toolId)!;
+    registry ??= 'pluginRegistry' in options ? options.pluginRegistry : resolvePromptPluginMap(options);
+    const plugin = registry.get(toolId);
+    if (!plugin) {
+      if (binding.optional === true) continue;
+      throw new PromptPluginNotFoundError(toolId);
     }
+    if (typeof plugin !== 'function') throw new TypeError(`Prompt plugin is not callable: ${toolId}`);
+    plugin(hooks);
+    pluginConfigs.push(binding);
   }
-  return {
-    hooks,
-    pluginConfigs: agentFrameworkConfig.plugins ?? [],
-  };
+  return { hooks, pluginConfigs };
 }

@@ -5,7 +5,7 @@
 import type { AgentProfile } from '../agent/agentProfiles.js';
 import type { ProviderConfig } from '../llm/providerRegistry.js';
 import type { HookHandler, HookType } from '../loopAPI/hooks/types.js';
-import type { AgentLoopDefinition, LoopPlugin, LoopProfile } from '../loopAPI/types.js';
+import type { AgentLoopDefinition, LoopPlugin, AgentDefinition } from '../loopAPI/types.js';
 import type { ToolOperationEffect } from '../orchestration/resources.js';
 import type { ILLMProvider } from '../types.js';
 
@@ -38,8 +38,8 @@ export interface PluginExports {
   agentProfiles?: readonly string[];
   /** Loop-definition IDs registered into this runtime. */
   loopDefinitions?: readonly string[];
-  /** Loop-profile IDs registered into this runtime. */
-  loopProfiles?: readonly string[];
+  /** Persona IDs registered into this runtime. */
+  personas?: readonly string[];
   /** Loop-plugin IDs registered into this runtime. */
   loopPlugins?: readonly string[];
   /** Model-provider IDs registered into this runtime. */
@@ -101,8 +101,8 @@ export interface PluginAPI {
   /** Register an unloadable loop definition. */
   registerLoopDefinition(definition: AgentLoopDefinition): void;
 
-  /** Register an unloadable loop profile. */
-  registerLoopProfile(profile: LoopProfile): void;
+  /** Register an unloadable Persona. */
+  registerPersona(profile: AgentDefinition): void;
 
   /** Register an unloadable loop plugin. */
   registerLoopPlugin(plugin: LoopPlugin): void;

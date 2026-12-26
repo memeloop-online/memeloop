@@ -6,11 +6,11 @@ Add an inventory assistant to a product page. When someone asks “How many A1 a
 
 ## 1. Run it locally
 
-Use Node.js 24 or later. Save the [complete embed.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/embed.mjs) in an empty directory, or copy `website/examples/embed.mjs` from a checkout. In that directory, run:
+Use Node.js 24 or later and the SDK from the same checkout as the example. The npm release may not yet support this Persona format. [Build the workspace](https://github.com/memeloop-online/memeloop#repository), then copy [`website/examples/embed.mjs`](https://github.com/memeloop-online/memeloop/blob/master/website/examples/embed.mjs) into an empty directory. In that directory, run the following with the path to your built package:
 
 ```sh
 npm init -y
-npm install --save-exact memeloop@0.3.29
+npm install /path/to/memeloop/packages/memeloop
 node embed.mjs
 ```
 
@@ -26,7 +26,7 @@ The three requests select a tool, answer from its result, then handle the follow
 
 ## 2. Choose the model and expose one tool
 
-`definition` holds the assistant’s prompt and tool list. `storage.getAgentDefinition(id)` returns it by ID. The host binds the model when it creates the runtime:
+`persona.workflow` selects the default MJS. `persona.contributions.prompts` holds the inventory assistant’s system node. The host spreads the Persona into `definition` and adds `toolPolicy`. `storage.getAgentDefinition(id)` returns this definition by ID. The host binds the model when it creates the runtime:
 
 ```js
 const route = { modelId: 'stock', wireModelId: 'local-stock-v1', apiMode: 'chat-completions' };
@@ -41,9 +41,9 @@ const runtime = createMemeLoopRuntime({
 
 The assistant has no model override, so it uses `defaultModelConfig`. `providerId` selects the registered provider. `modelId` is your app’s name for the model, `wireModelId` is the name the upstream service accepts, and `apiMode` selects the protocol. Changing a display name alone won’t switch models.
 
-This pinned example demonstrates native calls: the model sees `lookupStock` directly. With script discovery active in the current [default workflow](./workflows.md), the model sees only `runToolScript`. If the host allows scripts to call the inventory tool, use `await tools.call('lookupStock', { sku: 'A1' })` inside the script.
+The demo disables `runToolScript` in `toolPolicy.disabledTools` so the [default workflow](./workflows.md) uses native calls. With script discovery active the model only sees `runToolScript`, so the scripted provider cannot request `lookupStock` directly as it does here. If authorized, the script can use `await tools.call('lookupStock', { sku: 'A1' })`.
 
-In the native example, three things agree on `lookupStock`: `definition.tools` lists it, `tools.getToolParameterSchema` describes its input, and `tools.getTool` returns the function your host runs. Follow one round trip:
+In the native example, three things agree on `lookupStock`: `definition.toolPolicy.allowedTools` selects it, `tools.getToolParameterSchema` describes its input, and `tools.getTool` returns the function your host runs. Follow one round trip:
 
 1. `provider.chat(request)` finds the tool in `request.tools`, emits a structured call and ends this generation with `tool-calls`.
 

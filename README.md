@@ -10,7 +10,7 @@ The [inventory assistant](website/examples/embed.mjs) asks a host tool how many 
 
 [![Embedded agent demo in the MemeLoop documentation](website/screenshots/embedded-agent.png)](https://memeloop-online.github.io/memeloop/en/embed)
 
-Follow the [embedding tutorial](website/i18n/en/docusaurus-plugin-content-docs/current/embed.md) or [中文教程](website/docs/embed.md) for the exact demo version, expected output and instructions for connecting a real provider. This example deliberately uses native tool calls.
+Follow the [embedding tutorial](website/i18n/en/docusaurus-plugin-content-docs/current/embed.md) or [中文教程](website/docs/embed.md) to run the example with the matching SDK, check the output and connect a real provider. This example deliberately uses native tool calls.
 
 ## Run a script without a model
 
@@ -29,9 +29,9 @@ console.log(total); // 10
 
 Pass `tools: { list, call }` to expose host operations. `list()` describes the available tools; `call(name, args, signal)` validates the request and forwards cancellation to the operation. Self-contained module source runs in a disposable worker. An imported function runs on the caller’s thread and must check `signal` itself. A worker is not a security sandbox.
 
-## Choose a Persona and workflow
+## Customize a Persona
 
-A [Persona](docs/WORKFLOWS.md) supplies reusable prompt trees and settings. Its `scriptReference` selects the JavaScript workflow that decides how a turn proceeds. Start with `getBuiltinPersonas()` or use `toPersona(profile)` on a profile with an explicit `scriptReference`. `toStoredPersona(persona)` prepares the preset for host storage. The host controls tool access.
+Start with `getBuiltinPersona('memeloop:general-assistant')`. A [Persona](docs/WORKFLOWS.md) selects one MJS module with `workflow` and supplies prompt trees and settings in `contributions`. Edit the tree to change what the assistant says, or the module to change what it does next. The host can add `toolPolicy` and conversation-specific `workflowInputs` to the same definition without sharing them with the preset.
 
 In a conversation, the default workflow can expose `runToolScript` to the model. Its script calls authorized tools such as `spawnAgent` for a subtask or `submitArtifact` to deliver a file as a separate assistant message. See [Workflows, subagents and artifacts](website/i18n/en/docusaurus-plugin-content-docs/current/workflows.md) · [工作流、子代理与制品](website/docs/workflows.md) for examples, host requirements and sync behavior.
 

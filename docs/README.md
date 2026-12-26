@@ -2,6 +2,8 @@
 
 Start with the [guide](../website/i18n/en/docusaurus-plugin-content-docs/current/index.md) · [中文使用指南](../website/docs/index.md). The guides describe tasks; this directory explains the contracts a host or contributor must preserve. For a particular release, check its exported types and installed tools. The default branch can describe changes not yet on npm.
 
+The Persona examples target the planned `memeloop` 0.6.0 release and companion CLI, libp2p and React UI 0.5.0 releases. Until published, use a build from the same checkout as the examples.
+
 | Question | Maintain the answer here |
 | --- | --- |
 | How do I select tools, delegate or deliver a file? | [Workflows, subagents and artifacts](../website/i18n/en/docusaurus-plugin-content-docs/current/workflows.md) · [中文](../website/docs/workflows.md) |
@@ -9,7 +11,7 @@ Start with the [guide](../website/i18n/en/docusaurus-plugin-content-docs/current
 | Which package owns a change? | [Architecture](ARCHITECTURE.md) |
 | Should I edit a Persona or change the workflow? | [Persona API, prompt trees and workflow execution](WORKFLOWS.md) |
 | Who owns cancellation, recovery, storage and attachment access? | [Host integration](HOST_INTEGRATION.md) |
-| How do I register a delegation profile? | [Definitions and profiles](AGENTS.md) |
+| How do I register a Persona or a `task` role? | [Persona plugins and tool checks](PLUGINS.md#register-a-persona) · [Delegation profiles](AGENTS.md) |
 | How do I extend the runtime? | [Plugins](PLUGINS.md) and [lifecycle hooks](HOOKS.md) |
 | How do I contribute Wiki content or handlers? | [Wiki client](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki.md) and [workflow hooks](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki-contributions.md) · [中文](../website/docs/wiki.md) |
 | How do I run a node or embed the UI? | [CLI](../packages/memeloop-cli/README.md) and [React UI](../packages/memeloop-react-ui/README.md) |

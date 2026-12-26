@@ -52,7 +52,10 @@ describe('paired attachment cache', () => {
     const data = new Uint8Array(size).fill(57);
     const { request, cached, sendRpc, source, storage } = fixture(data);
     const { conversationId, reference } = request;
-    const meta = { conversationId, definitionId: 'general', originNodeId: 'origin', originClock: 1, title: '', lastMessagePreview: '', lastMessageTimestamp: 1, messageCount: 1 };
+    const meta = {
+      conversationId, definitionId: 'general', isUserInitiated: true, originNodeId: 'origin', originClock: 1,
+      title: '', lastMessagePreview: '', lastMessageTimestamp: 1, messageCount: 1,
+    };
     const allow = vi.fn(async () => true);
     const provider = createConversationArtifactProvider({ ...source, getConversationMeta: async () => meta }, allow);
     const access = { remotePeerId: 'paired-viewer', sessionId: conversationId, artifactId: reference.contentHash, offset: 0, signal: new AbortController().signal };

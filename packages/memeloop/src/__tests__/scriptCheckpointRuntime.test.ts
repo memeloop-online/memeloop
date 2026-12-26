@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import { orchestrationWorkflow } from './testWorkflows.js';
 
 import { ProviderRegistry } from '../llm/providerRegistry.js';
 import { createScriptCheckpointRuntime } from '../loopAPI/scriptCheckpointRuntime.js';
 import {
+  type AgentDefinition,
   type AgentLoopGenerator,
   type AgentLoopStep,
   type LoopCheckpointRecord,
   type LoopCheckpointScope,
-  type LoopProfile,
   type LoopScriptCheckpointBinding,
   type LoopScriptCheckpointStore,
   scopedLoopCheckpointKey,
@@ -15,7 +16,7 @@ import {
 import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import { MemoryAgentRunStateStore } from '../runState.js';
 import { createAgentLoopScriptRunner, createMemeLoopRuntime, LoopCheckpointIdentityMismatchError } from '../runtime.js';
-import type { AgentFrameworkContext } from '../types.js';
+import type { WorkflowContext } from '../types.js';
 import { createTestStorage } from './testStorage.js';
 
 async function collect(generator: AgentLoopGenerator): Promise<AgentLoopStep[]> {
@@ -125,7 +126,7 @@ function checkpointBinding(profileId: string, runId?: string): LoopScriptCheckpo
   };
 }
 
-function context(loopCheckpoints: LoopScriptCheckpointStore): AgentFrameworkContext {
+function context(loopCheckpoints: LoopScriptCheckpointStore): WorkflowContext {
   return {
     storage: createTestStorage(),
     localNodeId: 'checkpoint-test-node',
@@ -143,14 +144,13 @@ function context(loopCheckpoints: LoopScriptCheckpointStore): AgentFrameworkCont
   };
 }
 
-function profile(source: string): LoopProfile {
+function profile(source: string): AgentDefinition {
   return {
     id: 'profile:checkpoint-test',
     name: 'Checkpoint test',
     description: 'Exercises durable script checkpoints.',
-    loopId: 'agent-agent-loop',
+    workflow: orchestrationWorkflow(source),
     version: 'profile-v1',
-    scriptReference: { kind: 'source', source, name: 'checkpoint-test.mjs' },
   };
 }
 

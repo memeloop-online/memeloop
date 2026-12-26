@@ -3,11 +3,12 @@ import type { PromptNode } from 'memeloop';
 const GENERATED_TOOL_GROUP_ID = 'memeloop-generated-tools';
 
 function isGeneratedToolPrompt(prompt: PromptNode): boolean {
-  return Array.isArray(prompt.source) && prompt.source[0] === 'plugins';
+  const path = prompt.source;
+  return Array.isArray(path) && path[0] === 'toolPolicy' && path[1] === 'options' && typeof path[2] === 'string';
 }
 
 /**
- * Plugin hooks inject model-visible tool descriptions as prompt siblings so
+ * Tool hooks inject model-visible descriptions as prompt siblings so
  * flattening preserves exact wire order. Tree renderers can use this pure
  * projection to present those siblings as one navigable tool group without
  * mutating the runtime prompt tree.
@@ -23,7 +24,7 @@ export function groupGeneratedToolPrompts(prompts: PromptNode[], caption: string
     caption,
     role: 'tool',
     enabled: true,
-    source: ['plugins'],
+    source: ['toolPolicy'],
     children: generatedTools,
   });
   return withoutTools;

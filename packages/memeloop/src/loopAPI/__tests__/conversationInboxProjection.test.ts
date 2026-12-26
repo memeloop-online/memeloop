@@ -4,7 +4,7 @@ import { createConversationInbox } from '../../agent-management/conversationInbo
 import { ProviderRegistry } from '../../llm/providerRegistry.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import run from '../../loops/agent-tool-loop/default.mjs';
-import type { AgentFrameworkContext, ILLMProvider } from '../../types.js';
+import type { ILLMProvider, WorkflowContext } from '../../types.js';
 import type { AgentToolLoopScript } from '../agent-tool-loop/contracts.js';
 import { compileConversationInboxModelContent } from '../agent-tool-loop/inboxModelContent.js';
 import { freezeConversationInbox } from '../agent-tool-loop/inboxProjection.js';
@@ -45,7 +45,7 @@ it.each([['default MJS', run], ['custom primitive workflow', customScript]] as c
     };
     const registry = new ProviderRegistry();
     registry.register({ ownerId: 'host', kind: 'host' }, provider, { models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'chat-completions' }] });
-    const context: AgentFrameworkContext = {
+    const context: WorkflowContext = {
       storage,
       conversationInbox: inbox,
       llmProvider: provider,
@@ -96,7 +96,7 @@ it('recovers a claimed batch after projection failure without absorbing later ar
   await fixture.addSource('late', 'late');
   const request = { sourceConversationId: 'source', targetConversationId: 'target', deliveryId: 'early', messageIds: ['early'] };
   await fixture.inbox.send(request);
-  const context = { storage: fixture.storage, conversationInbox: fixture.inbox, localNodeId: 'node' } as unknown as AgentFrameworkContext;
+  const context = { storage: fixture.storage, conversationInbox: fixture.inbox, localNodeId: 'node' } as unknown as WorkflowContext;
   const input = { conversationId: 'target', runId: 'retry-run', message: 'continue' };
   vi.spyOn(fixture.storage, 'appendLocalEventsAtomic').mockRejectedValueOnce(new Error('temporary storage failure'));
   await expect(freezeConversationInbox(context, input, { iteration: 0 })).rejects.toThrow('temporary storage failure');
@@ -121,7 +121,7 @@ it('shows the summary while retaining frozen source references exclusively in me
     messageIds: ['source-message'],
     summary: 'A short summary',
   });
-  const context = { storage: fixture.storage, conversationInbox: fixture.inbox, localNodeId: 'node' } as unknown as AgentFrameworkContext;
+  const context = { storage: fixture.storage, conversationInbox: fixture.inbox, localNodeId: 'node' } as unknown as WorkflowContext;
   await freezeConversationInbox(context, { conversationId: 'target', runId: 'summary-run', message: 'continue' }, { iteration: 0 });
   const projected = fixture.storage.state.messages.find(message => message.conversationId === 'target')!;
   expect(projected.content).toBe('A short summary');
@@ -149,7 +149,7 @@ it('does not consume inbox deliveries in a custom workflow that only runs iterat
   };
   const registry = new ProviderRegistry();
   registry.register({ ownerId: 'host', kind: 'host' }, provider, { models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'chat-completions' }] });
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage: fixture.storage,
     conversationInbox: fixture.inbox,
     llmProvider: provider,

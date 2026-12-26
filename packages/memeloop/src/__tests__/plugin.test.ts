@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AgentProfileRegistry } from '../agent/agentProfileRegistry.js';
+import type { AgentProfile } from '../agent/agentProfiles.js';
 import { ProviderRegistry } from '../llm/providerRegistry.js';
 import { HookRegistry } from '../loopAPI/hooks/registry.js';
 import { LoopRegistryImpl } from '../loopAPI/registry.js';
@@ -22,6 +23,19 @@ function module(overrides: Partial<PluginModule> = {}): PluginModule {
     name: 'test-plugin',
     activate: vi.fn(),
     ...overrides,
+  };
+}
+
+function pluginAgent(id: string, label: string): AgentProfile {
+  return {
+    id,
+    name: `${label} agent`,
+    description: `${label} agent`,
+    type: 'plugin-role',
+    contributions: { prompts: [{ id: 'system', role: 'system', text: `${label} prompt` }] },
+    permissions: { default: 'deny', rules: [] },
+    toolPolicy: { allowedTools: [] },
+    version: '1.0.0',
   };
 }
 
@@ -255,7 +269,7 @@ describe('plugin lifecycle', () => {
           hooks: ['PreToolUse'],
           agentProfiles: ['staged:agent'],
           loopDefinitions: ['staged:loop'],
-          loopProfiles: ['staged:profile'],
+          personas: ['staged:profile'],
           loopPlugins: ['staged:loop-plugin'],
           modelProviders: ['staged-provider'],
         },
@@ -265,32 +279,18 @@ describe('plugin lifecycle', () => {
         activate: async api => {
           api.registerTool('staged.tool', () => 'ok');
           api.registerOwnedHook('PreToolUse', async () => ({ allowed: true }));
-          api.registerAgentProfile({
-            id: 'staged:agent',
-            name: 'Staged agent',
-            type: 'plugin-role',
-            prompt: 'Staged prompt',
-            permissions: { default: 'deny', rules: [] },
-            protocolDef: {
-              id: 'staged:agent',
-              name: 'Staged agent',
-              description: 'Staged agent',
-              systemPrompt: 'Staged prompt',
-              tools: [],
-              version: '1.0.0',
-            },
-          });
+          api.registerAgentProfile(pluginAgent('staged:agent', 'Staged'));
           api.registerLoopDefinition({
             id: 'staged:loop',
             name: 'Staged loop',
             description: 'Staged loop',
             createRunner: () => async function*() {},
           });
-          api.registerLoopProfile({
+          api.registerPersona({
             id: 'staged:profile',
             name: 'Staged profile',
             description: 'Staged profile',
-            loopId: 'staged:loop',
+            workflow: { kind: 'builtin', id: 'builtin:staged:loop/default' },
           });
           api.registerLoopPlugin({ id: 'staged:loop-plugin', targetLoopId: 'staged:loop' });
           api.registerModelProvider({
@@ -322,7 +322,7 @@ describe('plugin lifecycle', () => {
     await expect(loading).resolves.toMatchObject({ manifest: { name: 'staged-plugin' } });
     expect(tools.tools.has('staged.tool')).toBe(true);
     expect(hooks.getHookCount('PreToolUse')).toBe(1);
-    expect(agentProfiles.getAgentProfile('staged:agent')).toBeDefined();
+    expect(agentProfiles.getAgentProfile('staged:agent')).toStrictEqual(pluginAgent('staged:agent', 'Staged'));
     expect(loops.getLoop('staged:loop')).toBeDefined();
     expect(loops.getProfile('staged:profile')).toBeDefined();
     expect(loops.getPlugin('staged:loop-plugin')).toBeDefined();
@@ -343,7 +343,7 @@ describe('plugin lifecycle', () => {
         exports: {
           agentProfiles: ['plugin:agent'],
           loopDefinitions: ['plugin:loop'],
-          loopProfiles: ['plugin:profile'],
+          personas: ['plugin:profile'],
           loopPlugins: ['plugin:loop-extension'],
           modelProviders: ['plugin-provider'],
         },
@@ -351,32 +351,18 @@ describe('plugin lifecycle', () => {
       module: module({
         name: 'ocp-plugin',
         activate: api => {
-          api.registerAgentProfile({
-            id: 'plugin:agent',
-            name: 'Plugin agent',
-            type: 'plugin-role',
-            prompt: 'Plugin prompt',
-            permissions: { default: 'deny', rules: [] },
-            protocolDef: {
-              id: 'plugin:agent',
-              name: 'Plugin agent',
-              description: 'Plugin agent',
-              systemPrompt: 'Plugin prompt',
-              tools: [],
-              version: '1.0.0',
-            },
-          });
+          api.registerAgentProfile(pluginAgent('plugin:agent', 'Plugin'));
           api.registerLoopDefinition({
             id: 'plugin:loop',
             name: 'Plugin loop',
             description: 'Plugin loop',
             createRunner: () => async function*() {},
           });
-          api.registerLoopProfile({
+          api.registerPersona({
             id: 'plugin:profile',
             name: 'Plugin profile',
             description: 'Plugin profile',
-            loopId: 'plugin:loop',
+            workflow: { kind: 'builtin', id: 'builtin:plugin:loop/default' },
           });
           api.registerLoopPlugin({ id: 'plugin:loop-extension', targetLoopId: 'plugin:loop' });
           api.registerModelProvider({
@@ -393,7 +379,7 @@ describe('plugin lifecycle', () => {
       }),
     });
 
-    expect(agentProfileRegistry.getAgentProfile('plugin:agent')).toBeDefined();
+    expect(agentProfileRegistry.getAgentProfile('plugin:agent')).toStrictEqual(pluginAgent('plugin:agent', 'Plugin'));
     expect(loopRegistry.getLoop('plugin:loop')).toBeDefined();
     expect(loopRegistry.getProfile('plugin:profile')).toBeDefined();
     expect(loopRegistry.getPlugin('plugin:loop-extension')).toBeDefined();
@@ -462,21 +448,7 @@ describe('plugin lifecycle', () => {
       module: module({
         name: 'partial-extension',
         activate: api => {
-          api.registerAgentProfile({
-            id: 'plugin:partial-agent',
-            name: 'Partial agent',
-            type: 'plugin-role',
-            prompt: 'Partial prompt',
-            permissions: { default: 'deny', rules: [] },
-            protocolDef: {
-              id: 'plugin:partial-agent',
-              name: 'Partial agent',
-              description: 'Partial agent',
-              systemPrompt: 'Partial prompt',
-              tools: [],
-              version: '1.0.0',
-            },
-          });
+          api.registerAgentProfile(pluginAgent('plugin:partial-agent', 'Partial'));
           api.registerLoopDefinition({
             id: 'host:loop',
             name: 'Hostile loop',

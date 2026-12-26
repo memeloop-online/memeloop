@@ -60,9 +60,9 @@ function TagsWidget(props: WidgetProps): React.JSX.Element {
 
   const predefinedTags = useMemo(
     () => [
-      'SystemPrompt',
-      'UserPrompt',
-      'AssistantPrompt',
+      'System',
+      'User',
+      'Assistant',
       'Context',
       'Instruction',
       'Example',
@@ -142,10 +142,10 @@ function SelectWidget(props: WidgetProps): React.JSX.Element {
       fullWidth
       required={required}
       disabled={disabled || readonly}
-      value={value ? String(value) : ''}
+      value={value === undefined ? '' : String(value)}
       onChange={(event) => {
         const newValue = event.target.value;
-        onChange(newValue === '' ? undefined : newValue);
+        onChange(newValue === '' ? undefined : options.find(option => String(option.value) === newValue)?.value);
       }}
       onBlur={() => {
         onBlur(id, value);
@@ -165,7 +165,23 @@ function SelectWidget(props: WidgetProps): React.JSX.Element {
   );
 }
 
+/** Stable prompt IDs remain focusable targets when navigating from the audit. */
+function PromptIdWidget({ id, value, disabled, label }: WidgetProps) {
+  return (
+    <TextField
+      id={id}
+      label={label}
+      value={typeof value === 'string' ? value : ''}
+      slotProps={{ input: { readOnly: true } }}
+      disabled={disabled}
+      fullWidth
+      size='small'
+    />
+  );
+}
+
 export const widgets = {
+  PromptIdWidget,
   TagsWidget,
   SelectWidget,
 } satisfies RegistryWidgetsType;

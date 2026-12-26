@@ -1,4 +1,4 @@
-import { type AgentFrameworkContext, ChatSyncEngine, type ChatSyncPeer, createMemeLoopRuntime } from 'memeloop';
+import { type WorkflowContext, ChatSyncEngine, type ChatSyncPeer, createMemeLoopRuntime } from 'memeloop';
 import { mkdtempSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -93,7 +93,7 @@ it('accepts an edited branch through the durable runtime and synchronizes SQLite
       targetConversationId: 'branch',
       replacementMessageId: 'replacement',
     }, 'host');
-    const context: AgentFrameworkContext = {
+    const context: WorkflowContext = {
       storage: host,
       localNodeId: 'host',
       llmProvider: { name: 'test', chat: async () => '' },

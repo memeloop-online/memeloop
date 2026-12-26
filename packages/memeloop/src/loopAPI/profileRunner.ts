@@ -2,25 +2,25 @@
  * Resolves host definitions and constructs profile runners with their plugin,
  * checkpoint, cancellation, and nested-script execution context.
  */
-import { assertAgentModelConfig } from '../agent/types.js';
+import { agentDefinitionForRole } from '../agent/agentProfiles.js';
 import { domainSeparatedCanonicalJsonBytes } from '../encoding/canonicalJson.js';
-import { getBuiltinLoopProfile } from '../loopProfiles/loadBuiltins.js';
+import { getBuiltinPersona } from '../personas/loadBuiltins.js';
 import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import { portableSha256Hex } from '../storage/atomicAgentRetry.js';
 import { ToolApprovalBroker } from '../tools/approval.js';
 import { QuestionWaitBroker } from '../tools/builtins/questionWaitRegistry.js';
 import { RuntimeToolRegistry } from '../tools/runtimeToolRegistry.js';
 import { ToolSchemaRegistry } from '../tools/schemaRegistry.js';
-import type { AgentFrameworkContext, ResolveAgentDefinitionOptions } from '../types.js';
+import type { WorkflowContext, ResolveAgentDefinitionOptions } from '../types.js';
 import { appendLocalMessageEvent, requireLocalNodeId } from './agent-tool-loop/localMessageEvent.js';
 import { HookRegistry } from './hooks/registry.js';
 import { registerBuiltinLoops } from './plugins/builtinLoopsPlugin.js';
 import { registerBuiltinToolPlugins } from './plugins/builtinToolsPlugin.js';
-import { type LoopRegistry, LoopRegistryImpl } from './registry.js';
+import { type LoopRegistry, LoopRegistryImpl, validateAgentDefinition } from './registry.js';
 import { createScriptCheckpointRuntime } from './scriptCheckpointRuntime.js';
 import { createScriptMessagePersistence, type ScriptMessagePersistence } from './scriptMessagePersistence.js';
-import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, LoopCheckpointRecord, LoopProfile, LoopScriptCapabilities, LoopScriptCheckpoint } from './types.js';
-import { normalizeWorkflowProfile, workflowHostId } from './workflowProfile.js';
+import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, LoopCheckpointRecord, AgentDefinition, LoopScriptCapabilities, LoopScriptCheckpoint } from './types.js';
+import { workflowHostId } from './persona.js';
 
 export interface CreateAgentLoopRunnerOptions {
   definitionId: string;
@@ -28,7 +28,7 @@ export interface CreateAgentLoopRunnerOptions {
 }
 
 export async function resolveDefinitionId(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   conversationId: string,
   explicitDefinitionId?: string,
 ): Promise<string> {
@@ -49,7 +49,7 @@ export async function resolveDefinitionId(
 
 /** Persist the immutable profile identity before a script starts a child loop. */
 async function ensureConversationDefinition(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   conversationId: string,
   definitionId: string,
 ): Promise<void> {
@@ -73,158 +73,29 @@ async function ensureConversationDefinition(
   });
 }
 
-export async function resolveLoopProfile(
-  context: Pick<AgentFrameworkContext, 'loopRegistry' | 'agentProfiles' | 'resolveAgentDefinition' | 'storage'>,
+export async function resolveAgentDefinition(
+  context: Pick<WorkflowContext, 'loopRegistry' | 'agentProfiles' | 'resolveAgentDefinition' | 'storage'>,
   definitionId: string,
   options?: ResolveAgentDefinitionOptions,
-): Promise<LoopProfile | null> {
+): Promise<AgentDefinition | null> {
   const registered = context.loopRegistry?.getProfile(definitionId);
   if (registered) return registered;
   const agentProfile = context.agentProfiles?.getAgentProfile(definitionId);
-  if (agentProfile) return normalizeResolvedLoopProfile(agentProfile.protocolDef);
+  if (agentProfile) return validateAgentDefinition(agentDefinitionForRole(agentProfile));
   const definition = (context.resolveAgentDefinition
     ? await context.resolveAgentDefinition(definitionId, options)
     : null) ?? await context.storage.getAgentDefinition(definitionId);
-  if (definition) return normalizeResolvedLoopProfile(definition);
-  return getBuiltinLoopProfile(definitionId) ?? null;
-}
-
-function normalizeResolvedLoopProfile(value: unknown): LoopProfile {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Invalid resolved loop profile');
-  }
-  const definition = normalizeWorkflowProfile(Object.fromEntries(Object.entries(value))) as Record<string, unknown>;
-  for (const field of ['id', 'name', 'description'] as const) {
-    if (typeof definition[field] !== 'string' || definition[field].trim().length === 0) {
-      throw new Error(`Invalid ${field} in resolved loop profile`);
-    }
-  }
-  if (
-    definition.systemPrompt !== undefined && typeof definition.systemPrompt !== 'string' ||
-    definition.version !== undefined && typeof definition.version !== 'string' ||
-    definition.tools !== undefined && (
-        !Array.isArray(definition.tools) ||
-        definition.tools.some(tool => typeof tool !== 'string' || tool.length === 0)
-      )
-  ) {
-    throw new Error(`Invalid resolved loop profile ${String(definition.id)}`);
-  }
-  const loopId = definition.loopId;
-  if (loopId !== undefined && (typeof loopId !== 'string' || loopId.trim().length === 0)) {
-    throw new Error(`Invalid loopId in resolved loop profile ${String(definition.id)}`);
-  }
-  const plugins = normalizeLoopProfilePlugins(definition.plugins, String(definition.id));
-  const scriptReference = normalizeLoopScriptReference(
-    definition.scriptReference,
-    String(definition.id),
-  );
-  let modelConfig: LoopProfile['modelConfig'];
-  if (definition.modelConfig !== undefined) {
-    assertAgentModelConfig(definition.modelConfig);
-    modelConfig = { ...definition.modelConfig };
-  }
-  const tools = Array.isArray(definition.tools)
-    ? (definition.tools as unknown[]).map(tool => tool as string)
-    : undefined;
-  if (
-    definition.metadata !== undefined &&
-    (definition.metadata === null || typeof definition.metadata !== 'object' ||
-      Array.isArray(definition.metadata))
-  ) {
-    throw new Error(`Invalid metadata in resolved loop profile ${String(definition.id)}`);
-  }
-  const metadata = definition.metadata === undefined
-    ? undefined
-    : { ...(definition.metadata as Record<string, unknown>) };
-  return {
-    id: definition.id as string,
-    name: definition.name as string,
-    description: definition.description as string,
-    ...(typeof definition.systemPrompt === 'string'
-      ? { systemPrompt: definition.systemPrompt }
-      : {}),
-    ...(tools ? { tools } : {}),
-    ...(Array.isArray(definition.agentTools) ? { agentTools: definition.agentTools as LoopProfile['agentTools'] } : {}),
-    ...(modelConfig ? { modelConfig } : {}),
-    ...(definition.agentFrameworkConfig && typeof definition.agentFrameworkConfig === 'object'
-      ? { agentFrameworkConfig: definition.agentFrameworkConfig as LoopProfile['agentFrameworkConfig'] }
-      : {}),
-    ...(scriptReference ? { scriptReference } : {}),
-    ...(typeof definition.version === 'string' ? { version: definition.version } : {}),
-    ...(typeof loopId === 'string' ? { loopId } : {}),
-    ...(plugins ? { plugins } : {}),
-    ...(metadata ? { metadata } : {}),
-  };
-}
-
-function normalizeLoopScriptReference(
-  value: unknown,
-  profileId: string,
-): LoopProfile['scriptReference'] | undefined {
-  if (value === undefined) return undefined;
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`Invalid scriptReference in resolved loop profile ${profileId}`);
-  }
-  const reference = Object.fromEntries(Object.entries(value)) as Record<string, unknown>;
-  if (reference.kind === 'builtin' && typeof reference.id === 'string' && reference.id.length > 0) {
-    return { kind: 'builtin', id: reference.id };
-  }
-  if (
-    reference.kind === 'specifier' &&
-    typeof reference.specifier === 'string' && reference.specifier.length > 0
-  ) {
-    return { kind: 'specifier', specifier: reference.specifier };
-  }
-  if (reference.kind === 'source' && typeof reference.source === 'string') {
-    return {
-      kind: 'source',
-      source: reference.source,
-      ...(typeof reference.name === 'string' ? { name: reference.name } : {}),
-    };
-  }
-  throw new Error(`Invalid scriptReference in resolved loop profile ${profileId}`);
-}
-
-function normalizeLoopProfilePlugins(
-  value: unknown,
-  definitionId: string,
-): LoopProfile['plugins'] | undefined {
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value)) throw new Error(`Invalid plugins in agent definition ${definitionId}`);
-  return value.map((entry) => {
-    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-      throw new Error(`Invalid plugins entry in agent definition ${definitionId}`);
-    }
-    const item = Object.fromEntries(
-      Object.entries(entry as Record<string, unknown>),
-    ) as Record<string, unknown>;
-    if (typeof item.id !== 'string' || item.id.trim().length === 0) {
-      throw new Error(`Invalid plugins id in agent definition ${definitionId}`);
-    }
-    if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
-      throw new Error(`Invalid plugins enabled flag in agent definition ${definitionId}`);
-    }
-    if (
-      item.config !== undefined &&
-      (item.config === null || typeof item.config !== 'object' || Array.isArray(item.config))
-    ) {
-      throw new Error(`Invalid plugins config in agent definition ${definitionId}`);
-    }
-    return {
-      id: item.id,
-      ...(typeof item.enabled === 'boolean' ? { enabled: item.enabled } : {}),
-      ...(item.config !== undefined ? { config: item.config as Record<string, unknown> } : {}),
-    };
-  });
+  if (definition) return validateAgentDefinition(definition);
+  return getBuiltinPersona(definitionId) ?? null;
 }
 
 async function createProfileRunner(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   definitionId: string,
   runtime?: Partial<AgentLoopRuntime>,
   conversationId?: string,
 ): Promise<((input: AgentLoopInput) => AgentLoopGenerator) | null> {
-  const profile = await resolveLoopProfile(
+  const profile = await resolveAgentDefinition(
     context,
     definitionId,
     conversationId === undefined ? undefined : { conversationId },
@@ -287,8 +158,8 @@ export function installRuntimePlugins(
  * like the definition-based path.
  */
 export async function createAgentProfileRunner(
-  context: AgentFrameworkContext,
-  profile: LoopProfile,
+  context: WorkflowContext,
+  profile: AgentDefinition,
   runtime?: Partial<AgentLoopRuntime>,
 ): Promise<((input: AgentLoopInput) => AgentLoopGenerator) | null> {
   const preparedRuntime = context.tools instanceof RuntimeToolRegistry;
@@ -330,7 +201,7 @@ export async function createAgentProfileRunner(
       `${context.localNodeId ?? 'standalone'}:runner:${globalThis.crypto.randomUUID()}`;
     const ownsApprovalBroker = context.toolApprovals === undefined;
     const ownsQuestionWaits = context.questionWaits === undefined;
-    const runnerContext: AgentFrameworkContext = {
+    const runnerContext: WorkflowContext = {
       ...context,
       tools,
       loopRegistry,
@@ -374,8 +245,8 @@ export async function createAgentProfileRunner(
  * a resource rather than resolved from the definition store.
  */
 export async function createAgentLoopScriptRunner(
-  context: AgentFrameworkContext,
-  profile: LoopProfile,
+  context: WorkflowContext,
+  profile: AgentDefinition,
   conversationId: string,
 ): Promise<((input: AgentLoopInput) => AgentLoopGenerator) | null> {
   const cancellation = context.conversationCancellation ??= new Set<string>();
@@ -388,7 +259,7 @@ export async function createAgentLoopScriptRunner(
 }
 
 export function createScriptRuntime(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   cancellation: Set<string>,
   scriptState: Map<string, unknown>,
   conversationId: string,
@@ -491,12 +362,12 @@ export function createScriptRuntime(
 
 /** Inspect the effective workflow without running its turn or installing plugins. */
 export async function resolveAgentLoopCapabilities(
-  context: Pick<AgentFrameworkContext, 'loopRegistry' | 'agentProfiles' | 'resolveAgentDefinition' | 'storage' | 'loopScriptPolicy'>,
+  context: Pick<WorkflowContext, 'loopRegistry' | 'agentProfiles' | 'resolveAgentDefinition' | 'storage' | 'loopScriptPolicy'>,
   options: CreateAgentLoopRunnerOptions,
-  resolvedProfile?: LoopProfile,
+  resolvedProfile?: AgentDefinition,
 ): Promise<LoopScriptCapabilities> {
   const profile = resolvedProfile ??
-    await resolveLoopProfile(context, options.definitionId, options.conversationId === undefined ? undefined : { conversationId: options.conversationId });
+    await resolveAgentDefinition(context, options.definitionId, options.conversationId === undefined ? undefined : { conversationId: options.conversationId });
   if (!profile) return {};
   const registry = context.loopRegistry ?? new LoopRegistryImpl();
   registerBuiltinLoops(registry);
@@ -505,7 +376,7 @@ export async function resolveAgentLoopCapabilities(
 }
 
 export async function createAgentLoopRunner(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   options: CreateAgentLoopRunnerOptions,
 ): Promise<((input: AgentLoopInput) => AgentLoopGenerator) | null> {
   const cancellation = context.conversationCancellation ?? new Set<string>();

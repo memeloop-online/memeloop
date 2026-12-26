@@ -43,6 +43,7 @@ function createFakeAgentInstanceClient(): AgentInstanceClient {
       agentState = { ...agentState, status: { state: 'canceled' } };
     },
     deleteAgent: async () => {},
+    getWorkflowSchema: async () => ({}),
     subscribeToUpdates: (_id, listener) => {
       // Simulate an update after 50ms
       const timer = setTimeout(() => {
@@ -52,8 +53,6 @@ function createFakeAgentInstanceClient(): AgentInstanceClient {
         clearTimeout(timer);
       };
     },
-    getAgentFrameworkId: async () => 'memeloopTaskAgent',
-    getFrameworkConfigSchema: async () => ({}),
   };
 }
 

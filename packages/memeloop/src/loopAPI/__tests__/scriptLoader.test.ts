@@ -61,8 +61,14 @@ describe('fail-closed default gate', () => {
 
   it('denies data: URL specifiers when no gate is configured', async () => {
     const specifier = `data:text/javascript,${encodeURIComponent(VALID_SOURCE)}`;
-    await expect(loadAgentLoopScript(specifier, { allowSource: true }))
+    await expect(loadAgentLoopScript({ kind: 'specifier', specifier }, { allowSource: true }))
       .rejects.toThrowError(ScriptLoadDeniedError);
+  });
+
+  it('rejects untyped strings before invoking a module importer', async () => {
+    const importModule = vi.fn();
+    await expect(loadAgentLoopScript('builtin:test/allowed' as never, { importModule })).rejects.toThrow('Invalid workflow reference');
+    expect(importModule).not.toHaveBeenCalled();
   });
 
   it('produces a structured denial error with digest and reason', async () => {

@@ -58,8 +58,7 @@ export function pagedToolConversation(children = 32, includeParentResult = true)
     cancelAgent: async () => {},
     deleteAgent: async () => {},
     subscribeToUpdates: () => () => {},
-    getAgentFrameworkId: async () => 'framework',
-    getFrameworkConfigSchema: async () => ({}),
+    getWorkflowSchema: async () => ({}),
   };
   const conversation: AgentConversationClient = {
     getMessagePage,

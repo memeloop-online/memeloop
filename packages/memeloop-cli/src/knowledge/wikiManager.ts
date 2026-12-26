@@ -4,12 +4,9 @@
  * force consumers to install TiddlyWiki's incomplete ambient type bundle.
  * Wiki folder must exist and contain tiddlywiki.info (e.g. created with `npx tiddlywiki <path> --init`).
  */
-import type { AgentDefinition, MemeLoopLogger } from 'memeloop';
+import { type AgentDefinition, type MemeLoopLogger, validateAgentDefinition } from 'memeloop';
 import fs from 'node:fs';
 import path from 'node:path';
-
-import type { AgentDefinitionYaml } from '../config.js';
-import { normalizeAgentDefinition } from '../config.js';
 
 /** Minimal stable TiddlyWiki field surface exposed by the CLI runtime API. */
 export interface TiddlerFields {
@@ -173,10 +170,7 @@ export class TiddlyWikiWikiManager implements IWikiManager {
       const text = typeof t.text === 'string' ? t.text : '';
       if (!text.trim()) continue;
       try {
-        const raw = JSON.parse(text) as AgentDefinitionYaml;
-        if (raw && typeof raw.id === 'string') {
-          out.push(normalizeAgentDefinition(raw));
-        }
+        out.push(validateAgentDefinition(JSON.parse(text)));
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         this.logger?.warn?.(`wiki agent definition tiddler '${t.title ?? '<untitled>'}' contains invalid JSON: ${detail}`, error);

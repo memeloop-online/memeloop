@@ -77,9 +77,11 @@ describe('wikiManager', () => {
     const wikiDir = path.join(basePath, wikiId);
     fs.mkdirSync(wikiDir, { recursive: true });
 
+    const persona = { id: 'agent-x', name: 'X', description: '', contributions: { prompts: [] } };
     const getTiddlerMap: Record<string, Fields | undefined> = {
       t1: { title: 't1', type: 'text/plain', tags: ['tag1'], text: 'hello', modified: '2026-01-01' },
-      t2: { title: 't2', type: 'text/plain', tags: ['$:/tags/MemeLoop/AgentDefinition'], text: JSON.stringify({ id: 'agent-x' }), modified: '2026-02-01' },
+      t2: { title: 't2', type: 'text/plain', tags: ['$:/tags/MemeLoop/AgentDefinition'], text: JSON.stringify(persona), modified: '2026-02-01' },
+      incomplete: { title: 'incomplete', type: 'text/plain', tags: ['$:/tags/MemeLoop/AgentDefinition'], text: '{"id":"incomplete"}' },
       invalid: { title: 'invalid', type: 'text/plain', tags: ['$:/tags/MemeLoop/AgentDefinition'], text: 'not-json', modified: '2026-03-01' },
     };
 
@@ -90,7 +92,7 @@ describe('wikiManager', () => {
         if (filterStr.includes('tag[')) return ['t1'];
         if (filterStr.includes('type[')) return ['t1'];
         if (filterStr.includes('search:title,text')) return ['t1'];
-        return ['t1', 't2', 'invalid'];
+        return ['t1', 't2', 'invalid', 'incomplete'];
       },
       boot: {
         bootCb: () => {
@@ -129,7 +131,7 @@ describe('wikiManager', () => {
 
     // listAgentDefinitionsFromWiki parses valid JSON only
     const agents = await manager.listAgentDefinitionsFromWiki(wikiId);
-    expect(agents.map((a) => a.id)).toEqual(['agent-x']);
+    expect(agents).toStrictEqual([persona]);
     expect(warn).toHaveBeenCalledWith(
       expect.stringContaining("wiki agent definition tiddler 'invalid' contains invalid JSON"),
       expect.any(Error),

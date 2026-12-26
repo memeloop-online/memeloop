@@ -5,7 +5,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd';
 import { Box, Button, Card, CardContent, IconButton, Switch, Tab, Tabs, Typography } from '@mui/material';
 import type { ArrayFieldTemplateProps, FieldTemplateProps, ObjectFieldTemplateProps, TemplatesType } from '@rjsf/utils';
-import type { AgentFrameworkConfig } from 'memeloop';
+import type { PersonaContributions } from 'memeloop';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import { usePromptBranch } from '../agent/promptTreeEditing.js';
@@ -13,8 +13,8 @@ import { HelpTooltip } from './HelpTooltip.js';
 import { type PromptEditorLabels, resolvePromptEditorLabels } from './labels.js';
 
 type PromptEditorFormContext = {
-  rootFormData?: AgentFrameworkConfig;
-  onFormDataChange?: (data: AgentFrameworkConfig) => void;
+  rootFormData?: PersonaContributions;
+  onFormDataChange?: (data: PersonaContributions) => void;
   formFieldsToScrollTo?: string[];
   onFieldReveal?: (fieldPath: string[]) => void;
   promptEditorLabels?: Partial<PromptEditorLabels>;
@@ -155,16 +155,17 @@ const RootObjectFieldTemplate: NonNullable<TemplatesType['ObjectFieldTemplate']>
 
 type PromptBranch = ReturnType<typeof usePromptBranch>;
 
-function PromptArray({ props, data, context }: { props: ArrayFieldTemplateProps; data: AgentFrameworkConfig; context: PromptEditorFormContext }) {
+function PromptArray({ props, slot, context }: { props: ArrayFieldTemplateProps; slot?: string; context: PromptEditorFormContext }) {
   const branch = usePromptBranch({
-    prompts: data.prompts,
+    contributions: context.rootFormData,
+    slot,
     labels: context.promptEditorLabels?.tree,
-    disabled: props.disabled || props.readonly,
+    disabled: props.disabled || props.readonly || !context.onFormDataChange,
     formFieldsToScrollTo: context.formFieldsToScrollTo,
-    onChange: prompts => context.onFormDataChange?.({ ...data, prompts }),
+    onChange: data => context.onFormDataChange?.(data),
   }, props.fieldPathId.path.filter((part): part is number => typeof part === 'number'));
   if (!branch.canInsert && !branch.nodes.length) return null;
-  return <ArrayCards {...props} branch={branch} />;
+  return <ArrayCards {...props} readonly={props.readonly || !context.onFormDataChange} branch={branch} />;
 }
 
 function PromptActions({ branch, index, disabled }: { branch: PromptBranch; index: number; disabled?: boolean }) {
@@ -208,10 +209,13 @@ function PromptActions({ branch, index, disabled }: { branch: PromptBranch; inde
 const ArrayFieldTemplate: NonNullable<TemplatesType['ArrayFieldTemplate']> = (props: ArrayFieldTemplateProps) => {
   const context = props.registry.formContext as PromptEditorFormContext | undefined;
   const path = props.fieldPathId.path;
-  const isPrompts = path[0] === 'prompts' && path.length % 2 === 1 &&
-    path.slice(1).every((part, index) => index % 2 === 0 ? typeof part === 'number' : part === 'children');
-  if (isPrompts && context?.rootFormData?.prompts && context.onFormDataChange) {
-    return <PromptArray props={props} data={context.rootFormData} context={context} />;
+  const slot = path[0] === 'promptTrees' && typeof path[1] === 'string' ? path[1] : undefined;
+  const tail = path.slice(slot === undefined ? 1 : 2);
+  if (
+    context && (path[0] === 'prompts' || slot !== undefined) && tail.length % 2 === 0 &&
+    tail.every((part, index) => index % 2 === 0 ? typeof part === 'number' : part === 'children')
+  ) {
+    return <PromptArray props={props} slot={slot} context={context} />;
   }
   return <ArrayCards {...props} />;
 };

@@ -89,7 +89,13 @@ describe('ordinary paired conversation tools', () => {
       providerRegistry: registry,
       config: {
         defaultModelConfig: { providerId: 'synthetic', modelId: 'demo' },
-        agents: [{ id: 'agent', name: 'Demo', description: 'Demo', systemPrompt: 'Read a page', tools: [], version: '1' }],
+        agents: [{
+          id: 'agent',
+          name: 'Demo',
+          description: 'Demo',
+          workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+          contributions: { prompts: [{ id: 'system', role: 'system', text: 'Read a page' }] },
+        }],
       },
       pairedConversationTools: { getTrustedDevice: f.getTrustedDevice, sendRpc: f.sendRpc },
     });

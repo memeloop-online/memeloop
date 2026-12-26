@@ -16,11 +16,15 @@ export type {
   OrchestrationResourceList,
   OrchestrationResourceQuery,
   OrchestrationResourceReference,
+  Persona,
+  PersonaContributions,
+  PromptNode,
   RemoteOrchestrationRequest,
   RemoteOrchestrationResponse,
   RemoteOrchestrationTransport,
   RemoteOrchestrationTransportOptions,
   TrustedDeviceRecord,
+  WorkflowReference,
 } from 'memeloop';
 
 import type {

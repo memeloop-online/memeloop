@@ -106,19 +106,19 @@ tool: board_list
 
 ## 工作流：定制会话的执行步骤
 
-`Workflow.mjs.meta` 提供条目字段，`Workflow.mjs` 提供正文。这不是 TW 的 `module-type` 模块。最小可运行版本也能直接存成一个条目：
+`Workflow.mjs.meta` 提供条目字段，`Workflow.mjs` 提供正文。声明条目必须同时带有 `$:/tags/AI/Workflow` 标签和 `ai-workflow: mjs@1` 字段。即使 `entry` 指向另一条源码，标记也放在声明条目上。这不是 TW 的 `module-type` 模块。也可以把下面的示例直接存成一个条目：
 
 ```text
 title: $:/plugins/example/picnic/Workflow.mjs
 tags: $:/tags/AI/Workflow
+ai-workflow: mjs@1
 type: application/javascript
 caption: 野餐工作流
-loop-id: agent-tool-loop
 description: 通过当前会话工具处理任务
 version: 1.0.0
 permissions: 模型请求和会话工具
 
-export const capabilities = { inbox: true };
+export const capabilities = { inbox: true, promptTemplate: ['persona', 'toolGuides'] };
 export default async function* run(ctx) {
   const state = ctx.createState();
   state.workflowSettings = ctx.input.workflowSettings ?? {};
@@ -132,7 +132,7 @@ export default async function* run(ctx) {
       if (iteration.action === 'stop') return;
     }
   } catch (error) {
-    await ctx.stopTurn(state, 'error');
+    await ctx.stopTurn(state, ctx.isCancelled() ? 'cancelled' : 'error');
     throw error;
   } finally {
     await ctx.stopTurn(state);
@@ -140,19 +140,19 @@ export default async function* run(ctx) {
 }
 ```
 
-`loop-id` 选择 `ctx` API，循环由这段 MJS 控制。`yield*` 把步骤交还宿主，脚本根据迭代结果决定何时结束。这个示例没有声明 `toolDisclosure`，因此使用原生工具。要像[默认工作流](./workflows.md)一样按需发现工具，给 `capabilities` 加上 `toolDisclosure: 'script'`。示例沿用宿主的模型调用和工具审批，不复制内置工作流的目标、压缩策略或全部发送模式。切换工作流本身不会执行 `board_set_status`。
+选中条目后，宿主把已确认的源码作为本会话的 `workflow`。这段 MJS 自己控制循环：`yield*` 把步骤交还宿主，脚本根据迭代结果决定何时结束。示例没有声明 `toolDisclosure`，因此使用原生工具。要像[默认工作流](./workflows.md)一样按需发现工具，给 `capabilities` 加上 `toolDisclosure: 'script'`。示例沿用宿主的模型调用和工具审批，不复制内置工作流的目标、压缩策略或全部发送模式。切换工作流本身不会执行 `board_set_status`。
 
 **试用回合结束提醒时，先切回内置默认工作流。** 上面的脚本在 `stop` 时直接返回，既没声明也没调用 `agent.beforeTurnEnd@1`。添加 Wiki 条目不会给任意工作流自动插入 Hook。默认工作流才会在拿到最终回复且未取消时检查一次；处理函数只收到本轮工具的名称与成功、失败次数。见[声明、模块和验证步骤](./wiki-contributions.md)。
 
-- **入口。** `entry` 可指向另一条源码条目，默认是声明自身。`type: application/json` 的声明正文是清单，需另指非 JSON 源码。`metadata` 引用的条目只需正文为 JSON 对象，例如 `{"entry":"Program"}`，即使类型是 `text/plain` 也会解析。声明字段优先于清单，清单优先于元数据。选择器跟踪元数据及最终生效的入口；改指其他入口后，后续修改新源码会触发刷新。标签名取 `caption`、`name` 或标题。`loop-id` 是旧版 Wiki 声明的兼容字段；此示例使用 `agent-tool-loop`。
-- **发现。** 宿主按标题分页读取已保存的声明，复核已选工作流时直接按标题定位。入口和元数据使用 Wiki 标题，最长 512 个字符，方括号和控制字符除外。源码上限 512 KiB。选择器按工作流接口和规范化脚本去重，有多种选择时才显示。
-- **授权。** 发现只读字段。选择 Wiki 工作流时保留当前助手的提示词、工具和历史，绑定该会话、工作区、来源和源码快照。`permissions` 仅供审阅，不是权限授予。已固定的运行继续用原快照；源码、覆盖来源或声明变化后，下一次运行需重新选择确认，或恢复基础工作流。空闲时切换工作区或助手会解除绑定。Wiki 选择器不切换远端执行中的工作流。
+- **入口。** `entry` 可指向另一条源码条目，默认是声明自身。`type: application/json` 的声明正文是清单，需另指非 JSON 源码。`metadata` 引用的条目只需正文为 JSON 对象，例如 `{"entry":"Program"}`，即使类型是 `text/plain` 也会解析。声明字段优先于清单，清单优先于元数据。选择器跟踪元数据及最终生效的入口；改指其他入口后，后续修改新源码会触发刷新。标签名取 `caption`、`name` 或标题。
+- **发现。** 宿主按标题分页读取已保存的声明，复核已选工作流时直接按标题定位。入口和元数据使用 Wiki 标题，最长 512 个字符，方括号和控制字符除外。源码上限 512 KiB。工作流选择器去重后有多种选择时才显示。
+- **授权。** 发现只读字段。选择 Wiki 工作流时保留当前身份的提示词树、宿主工具策略和会话历史，绑定该会话、工作区、来源和源码快照。`permissions` 仅供审阅，不是权限授予。已固定的运行继续用原快照；源码、覆盖来源或声明变化后，下一次运行需重新选择确认，或恢复身份自带的工作流。空闲时切换工作区或身份会解除绑定。Wiki 选择器不切换远端执行中的工作流。
 
 ## Prompt：先说明用途，按需给细节
 
-**Persona 提示词树和插件说明是两种输入。** 主树在 `contributions.prompts`，其他树在 `contributions.promptTrees`，由[工作流](./workflows.md)选择。预览和执行共用模板编译器。主树为 `[]` 时不会再拼接 `systemPrompt`；只有缺少模板的旧定义才导入旧文本。清空主树不会删除历史、禁用工具或移除其他已选树。
+**身份提示词树和插件说明是两种输入。** 主树在 `contributions.prompts`，具名树在 `contributions.promptTrees`，由[工作流](./workflows.md)选择。预览和执行共用模板编译器。会话覆盖省略主树时继承身份的主树，设为 `[]` 时只清空主树，不会删除历史、禁用工具或移除其他已选树。
 
-CLI 先合并会话覆盖，再为有有效系统文本的模板添加一个 `cli:project-memory` 节点。默认读取启动目录的 `memeloop.md`；`projectMemory: ''` 关闭读取，自带 `getAgentDefinition` 的宿主需要显式提供记忆。这个节点不写回助手定义，但会随请求发给模型，不要放入密钥。
+CLI 先合并会话覆盖。若主树中有生效的系统文本且没有 `cli:project-memory` 节点，CLI 会把项目记忆追加到主树。默认读取启动目录的 `memeloop.md`；`projectMemory: ''` 关闭读取，自带 `getAgentDefinition` 的宿主需要显式提供记忆。这个节点不写回身份，但会随请求发给模型，不要放入密钥。
 
 按 [TW5 #9378](https://github.com/TiddlyWiki/TiddlyWiki5/issues/9378) 的约定，`prompts/` 下三条都设置 `plugin: $:/plugins/linonetwo/board`。调用时使用完整 ID。Desktop 以 TW 的 `getShadowSource()` 确认插件归属；`plugin` 可以省略，但填写后若与来源不符，整条说明会被忽略。
 

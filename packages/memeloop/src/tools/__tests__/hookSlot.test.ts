@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { createAgentFrameworkHooks, runProcessPromptsHooks } from '../pluginRegistry.js';
+import { createWorkflowHooks, runProcessPromptsHooks } from '../pluginRegistry.js';
 
 describe('hook slots', () => {
   it.each(['throw', 'reject', 'callback'] as const)('stops the series on %s and preserves the error', async failure => {
-    const hooks = createAgentFrameworkHooks();
+    const hooks = createWorkflowHooks();
     const error = new Error('tap failed');
     const next = vi.fn((_context: unknown, done: () => void) => {
       done();
@@ -22,7 +22,7 @@ describe('hook slots', () => {
   });
 
   it('waits for each callback even when a returned promise fulfills first', async () => {
-    const hooks = createAgentFrameworkHooks();
+    const hooks = createWorkflowHooks();
     const order: string[] = [];
     hooks.processPrompts.tapAsync('first', (context: string[], done) => {
       setImmediate(() => {

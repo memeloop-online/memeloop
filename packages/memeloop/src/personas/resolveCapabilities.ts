@@ -1,22 +1,22 @@
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
 import type { LoopRegistry } from '../loopAPI/registry.js';
-import type { LoopProfile } from '../loopAPI/types.js';
+import type { AgentDefinition } from '../loopAPI/types.js';
 import type { IToolRegistry } from '../types.js';
 
-export const LOOP_PROFILE_NOT_FOUND = 'LOOP_PROFILE_NOT_FOUND' as const;
-export const LOOP_PROFILE_TOOL_CAPABILITY_MISSING = 'LOOP_PROFILE_TOOL_CAPABILITY_MISSING' as const;
+export const PERSONA_NOT_FOUND = 'PERSONA_NOT_FOUND' as const;
+export const PERSONA_TOOL_CAPABILITY_MISSING = 'PERSONA_TOOL_CAPABILITY_MISSING' as const;
 
-export class LoopProfileNotFoundError extends Error {
-  readonly code = LOOP_PROFILE_NOT_FOUND;
+export class PersonaNotFoundError extends Error {
+  readonly code = PERSONA_NOT_FOUND;
 
   constructor(readonly profileId: string) {
-    super(`Loop profile is not registered: ${profileId}`);
-    this.name = 'LoopProfileNotFoundError';
+    super(`Persona is not registered: ${profileId}`);
+    this.name = 'PersonaNotFoundError';
   }
 }
 
-export class MissingLoopProfileToolCapabilityError extends Error {
-  readonly code = LOOP_PROFILE_TOOL_CAPABILITY_MISSING;
+export class MissingPersonaToolCapabilityError extends Error {
+  readonly code = PERSONA_TOOL_CAPABILITY_MISSING;
   readonly missingToolIds: readonly string[];
 
   constructor(
@@ -25,20 +25,20 @@ export class MissingLoopProfileToolCapabilityError extends Error {
   ) {
     const immutableMissingToolIds = Object.freeze([...missingToolIds]);
     super(
-      `Loop profile ${profileId} requires unavailable tools: ${immutableMissingToolIds.join(', ')}`,
+      `Persona ${profileId} requires unavailable tools: ${immutableMissingToolIds.join(', ')}`,
     );
-    this.name = 'MissingLoopProfileToolCapabilityError';
+    this.name = 'MissingPersonaToolCapabilityError';
     this.missingToolIds = immutableMissingToolIds;
   }
 }
 
-export interface ResolveLoopProfileCapabilitiesOptions {
+export interface ResolvePersonaCapabilitiesOptions {
   profileId: string;
   loopRegistry: Pick<LoopRegistry, 'getProfile'>;
   toolRegistry: Pick<IToolRegistry, 'hasTool' | 'listTools'>;
 }
 
-const LOOP_PROFILE_SNAPSHOT_LIMITS = Object.freeze({
+const PERSONA_SNAPSHOT_LIMITS = Object.freeze({
   maxDepth: 32,
   maxNodes: 16_384,
   maxStringCodeUnits: 65_536,
@@ -50,12 +50,9 @@ function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function requiredToolIds(profile: LoopProfile): string[] {
-  const ids = new Set<string>();
-  for (const toolId of profile.tools ?? []) ids.add(toolId);
-  for (const entry of profile.agentTools ?? []) {
-    if (entry.enabled !== false) ids.add(entry.toolId);
-  }
+function requiredToolIds(profile: AgentDefinition): string[] {
+  const ids = new Set(profile.toolPolicy?.allowedTools);
+  for (const toolId of profile.toolPolicy?.disabledTools ?? []) ids.delete(toolId);
   return [...ids].sort(compareCodeUnits);
 }
 
@@ -65,9 +62,9 @@ function deepFreeze<T>(value: T): T {
   return Object.freeze(value);
 }
 
-function snapshotLoopProfile(profile: LoopProfile): LoopProfile {
+function snapshotPersona(profile: AgentDefinition): AgentDefinition {
   return deepFreeze(
-    JSON.parse(canonicalJsonString(profile, LOOP_PROFILE_SNAPSHOT_LIMITS)) as LoopProfile,
+    JSON.parse(canonicalJsonString(profile, PERSONA_SNAPSHOT_LIMITS)) as AgentDefinition,
   );
 }
 
@@ -77,15 +74,15 @@ function snapshotLoopProfile(profile: LoopProfile): LoopProfile {
  * Return a detached, deeply immutable profile snapshot after resolving every
  * declared tool.
  */
-export function resolveLoopProfileCapabilities(
-  options: ResolveLoopProfileCapabilitiesOptions,
-): Readonly<LoopProfile> {
+export function resolvePersonaCapabilities(
+  options: ResolvePersonaCapabilitiesOptions,
+): Readonly<AgentDefinition> {
   const registeredProfile = options.loopRegistry.getProfile(options.profileId);
-  if (!registeredProfile) throw new LoopProfileNotFoundError(options.profileId);
+  if (!registeredProfile) throw new PersonaNotFoundError(options.profileId);
   // LoopRegistry is a host port, not necessarily the built-in implementation.
   // Canonicalize before inspecting capabilities so third-party registries cannot
   // smuggle accessors, exotic prototypes, cycles, or unbounded profile data.
-  const profile = snapshotLoopProfile(registeredProfile);
+  const profile = snapshotPersona(registeredProfile);
 
   const listedTools = new Set(options.toolRegistry.listTools());
   const hasTool = options.toolRegistry.hasTool
@@ -93,7 +90,7 @@ export function resolveLoopProfileCapabilities(
     : (toolId: string): boolean => listedTools.has(toolId);
   const missingToolIds = requiredToolIds(profile).filter(toolId => !hasTool(toolId));
   if (missingToolIds.length > 0) {
-    throw new MissingLoopProfileToolCapabilityError(profile.id, missingToolIds);
+    throw new MissingPersonaToolCapabilityError(profile.id, missingToolIds);
   }
 
   return profile;

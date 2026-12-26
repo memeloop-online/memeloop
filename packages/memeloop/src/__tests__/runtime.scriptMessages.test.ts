@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { inlineWorkflow, orchestrationWorkflow, workflowFixtures } from './testWorkflows.js';
+
 import type { AgentGoal, GoalStore } from '../agent-management/goal.js';
 import { GoalCoordinator } from '../agent-management/GoalCoordinator.js';
 import type { AgentDefinition } from '../agent/types.js';
@@ -6,19 +8,18 @@ import { ProviderRegistry } from '../llm/providerRegistry.js';
 import type { LoopScriptCheckpointStore } from '../loopAPI/types.js';
 import { MemoryAgentRunStateStore } from '../runState.js';
 import { createMemeLoopRuntime } from '../runtime.js';
-import type { AgentFrameworkContext } from '../types.js';
+import type { WorkflowContext } from '../types.js';
 import { createTestStorage } from './testStorage.js';
 
-function fixture(source: string, loopId = 'agent-tool-loop') {
+function fixture(source: string, workflow = inlineWorkflow) {
   const definition: AgentDefinition = {
     id: 'saved-script',
     name: 'Saved script',
     description: 'Saved loop script',
-    systemPrompt: '',
-    tools: [],
+    contributions: { prompts: [] },
+    toolPolicy: { allowedTools: [] },
     version: '1',
-    loopId,
-    scriptReference: { kind: 'source', source },
+    workflow: workflow(source),
   };
   const definitions = new Map([[definition.id, definition]]);
   const storage = createTestStorage(undefined, { getAgentDefinition: async id => definitions.get(id) ?? null });
@@ -27,7 +28,7 @@ function fixture(source: string, loopId = 'agent-tool-loop') {
   registry.register({ ownerId: 'test', kind: 'host' }, provider, {
     models: [{ modelId: 'script-model', wireModelId: 'script-model', apiMode: 'chat-completions' }],
   });
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage,
     llmProvider: provider,
     modelProviderRegistry: registry,
@@ -58,10 +59,10 @@ function checkpointFixture() {
 }
 
 describe('durable script message outputs', () => {
-  it.each(['agent-tool-loop', 'agent-agent-loop'])('persists %s finish output alongside explicit goal evidence', async loopId => {
+  it.each(workflowFixtures)('persists $engine finish output alongside explicit goal evidence', async ({ workflow }) => {
     const { definition, storage, context } = fixture(
       'export default async function run(ctx) { await ctx.goal.complete("MJS_GOAL_EVIDENCE"); ctx.finish("MJS_GOAL_RESULT"); }',
-      loopId,
+      workflow,
     );
     let goal: AgentGoal | null = null;
     const store: GoalStore = {
@@ -150,7 +151,7 @@ describe('durable script message outputs', () => {
     const { definition, definitions, storage, context } = fixture(
       `
       export default async function run(ctx) {
-        const child = await ctx.runAgent({ profileId: "child", prompt: "Build the draft." });
+        const child = await ctx.tools.call('runChildAgent', { profileId: "child", prompt: "Build the draft." });
         ctx.emit({ type: "message", data: { type: "text-delta", text: "transient" } });
         ctx.finish({ type: "message", data: {
           content: "Parent: " + child.text,
@@ -159,13 +160,12 @@ describe('durable script message outputs', () => {
           metadata: { checked: true }
         } });
       }`,
-      'agent-agent-loop',
+      orchestrationWorkflow,
     );
     definitions.set('child', {
       ...definition,
       id: 'child',
-      loopId: 'agent-tool-loop',
-      scriptReference: { kind: 'source', source: 'export default function run(ctx) { ctx.finish("child draft"); }' },
+      workflow: { kind: 'source', source: 'export default function run(ctx) { ctx.finish("child draft"); }' },
     });
     const runtime = createMemeLoopRuntime(context, { runStateStore: new MemoryAgentRunStateStore() });
     try {
@@ -213,7 +213,7 @@ describe('durable script message outputs', () => {
         }
         ctx.finish('${final}');
       }`,
-      'agent-agent-loop',
+      orchestrationWorkflow,
     );
     const { values, checkpoints } = checkpointFixture();
     context.loopCheckpoints = checkpoints;
@@ -274,18 +274,16 @@ describe('durable script message outputs', () => {
       `
       export default async function run(ctx) {
         const child = { profileId: 'child', conversationId: 'retried-child', runId: 'retried-child-run', prompt: 'Check both phases' };
-        try { await ctx.runAgent(child); } catch {}
-        const result = await ctx.runAgent(child);
+        try { await ctx.tools.call('runChildAgent', child); } catch {}
+        const result = await ctx.tools.call('runChildAgent', child);
         ctx.finish(result.text);
       }`,
-      'agent-agent-loop',
+      orchestrationWorkflow,
     );
     definitions.set('child', {
       ...definition,
       id: 'child',
-      scriptReference: {
-        kind: 'source',
-        source: `
+      workflow: orchestrationWorkflow(`
           export const checkpoint = { id: 'child-output-resume', version: '1' };
           export default async function run(ctx) {
             if (!(await ${kind === 'checkpoint' ? "ctx.loadCheckpoint('checked')" : "ctx.state.get('checked')"})) {
@@ -295,8 +293,7 @@ describe('durable script message outputs', () => {
             }
             ctx.finish('Checked');
           }
-        `,
-      },
+        `),
     });
     context.loopCheckpoints = checkpointFixture().checkpoints;
     context.loopScriptPolicy = {
@@ -331,19 +328,18 @@ describe('durable script message outputs', () => {
       export default async function run(ctx) {
         const child = { profileId: 'child', ${sharedConversation ? "conversationId: 'same-child'," : ''} prompt: 'Same request' };
         if (!${checkpointed ? "await ctx.loadCheckpoint('first-child')" : 'false'}) {
-          await ctx.runAgent(child);
+          await ctx.tools.call('runChildAgent', child);
           ${checkpointed ? "await ctx.checkpoint('first-child', true); throw new Error('Restart after first child');" : ''}
         }
-        await ctx.runAgent(child);
+        await ctx.tools.call('runChildAgent', child);
         ctx.finish('Both child invocations completed');
       }`,
-      'agent-agent-loop',
+      orchestrationWorkflow,
     );
     definitions.set('child', {
       ...definition,
       id: 'child',
-      loopId: 'agent-tool-loop',
-      scriptReference: { kind: 'source', source: "export default function run(ctx) { ctx.finish('Same result'); }" },
+      workflow: { kind: 'source', source: "export default function run(ctx) { ctx.finish('Same result'); }" },
     });
     context.loopCheckpoints = checkpointFixture().checkpoints;
     context.loopScriptPolicy = {
@@ -395,7 +391,7 @@ describe('durable script message outputs', () => {
         ${write(2)}
         yield { type: 'message', data: 'C' };
       }`,
-      'agent-agent-loop',
+      orchestrationWorkflow,
     );
     context.loopCheckpoints = checkpointFixture().checkpoints;
     context.loopScriptPolicy = {
@@ -445,18 +441,17 @@ describe('durable script message outputs', () => {
     const { definition, definitions, storage, context } = fixture(
       `
       export default async function run(ctx) {
-        await ctx.runAgent({ profileId: "child", conversationId: "shared-child", prompt: "First task" });
-        await ctx.runAgent({ profileId: "child", conversationId: "shared-child", prompt: "Second task" });
+        await ctx.tools.call('runChildAgent', { profileId: "child", conversationId: "shared-child", prompt: "First task" });
+        await ctx.tools.call('runChildAgent', { profileId: "child", conversationId: "shared-child", prompt: "Second task" });
         ctx.emit({ type: "message", data: { messageId: "phase-one", content: "Checked" } });
         ctx.finish({ type: "message", data: { messageId: "phase-two", content: "Checked" } });
       }`,
-      'agent-agent-loop',
+      orchestrationWorkflow,
     );
     definitions.set('child', {
       ...definition,
       id: 'child',
-      loopId: 'agent-tool-loop',
-      scriptReference: { kind: 'source', source: 'export default function run(ctx) { ctx.finish(ctx.input.message); }' },
+      workflow: { kind: 'source', source: 'export default function run(ctx) { ctx.finish(ctx.input.message); }' },
     });
     const runtime = createMemeLoopRuntime(context, { runStateStore: new MemoryAgentRunStateStore() });
     try {

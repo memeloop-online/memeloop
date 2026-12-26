@@ -10,7 +10,6 @@ export type {
   ToolSchemaSafeParseResult,
   ToolSchemaWithSafeParse,
 } from './tools/defineToolTypes.js';
-export { mergeAgentToolsIntoFrameworkConfig } from './tools/hostAgentTools.js';
 export { ToolSchemaRegistry } from './tools/schemaRegistry.js';
 export { ToolDefinitionRegistry } from './tools/toolRegistry.js';
 export type { PromptConcatTool } from './tools/types.js';

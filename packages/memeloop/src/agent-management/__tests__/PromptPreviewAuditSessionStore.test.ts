@@ -51,7 +51,7 @@ describe('PromptPreviewAuditSessionStore', () => {
       id: String(index),
       caption: 'x'.repeat(420),
       depth: 1,
-      fieldPaths: ['plugins', String(index)],
+      fieldPaths: ['toolPolicy', 'options', String(index)],
     }));
     const session = store.createSession({
       request: request([message]),

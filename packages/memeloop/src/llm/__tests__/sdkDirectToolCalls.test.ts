@@ -134,10 +134,9 @@ it.each([false, true])('leaves direct-call authorization to the real conversatio
       id: 'test:agent',
       name: 'Test',
       description: 'Test',
-      systemPrompt: '',
       version: '1',
-      tools: ['runToolScript'],
-      agentFrameworkConfig: { prompts: [], plugins: [], disabledTools: disabled ? ['wiki-search'] : [] },
+      contributions: { prompts: [] },
+      toolPolicy: { allowedTools: ['runToolScript'], disabledTools: disabled ? ['wiki-search'] : [] },
     }),
     resolveConversationTools: async () => [{
       name: 'wiki-search',

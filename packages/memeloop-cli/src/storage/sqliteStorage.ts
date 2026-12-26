@@ -44,6 +44,7 @@ import {
   OrchestrationError,
   projectConversationMessageForList,
   readConversationToolActivity,
+  validateAgentDefinition,
 } from 'memeloop';
 import type {
   AgentDefinition,
@@ -3810,6 +3811,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
    */
   seedAgentDefinitions(definitions: AgentDefinition[]): void {
     this.assertWriter();
+    definitions.forEach(validateAgentDefinition);
     const stmt = this.db.prepare(
       `
       INSERT OR REPLACE INTO agent_definitions (definitionId, definitionJson, updatedAt)
@@ -3832,7 +3834,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       .get(id) as { definitionJson: string } | undefined;
     if (!row?.definitionJson) return null;
     try {
-      return JSON.parse(row.definitionJson) as AgentDefinition;
+      const definition = validateAgentDefinition(JSON.parse(row.definitionJson));
+      return definition.id === id ? definition : null;
     } catch {
       return null;
     }

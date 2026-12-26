@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ChatMessage, ConversationMessageEvent, ConversationTombstoneEvent } from '../../conversation/index.js';
 import { canonicalJsonBytes } from '../../encoding/canonicalJson.js';
+import { getBuiltinPersonas } from '../../personas/loadBuiltins.js';
 import type { MemeLoopRunStatus, MemeLoopRuntime } from '../../runtime.js';
 import { projectConversationMessageForList } from '../../storage/conversationPaging.js';
 import type {
@@ -248,6 +249,79 @@ function createTrustedHandler(
     trustedLocalOnly: true,
   });
 }
+
+describe('remote Persona discovery', () => {
+  const input = { remotePeerId: REMOTE_PEER_ID, method: AGENT_DEVICE_RPC_METHODS.getDefinitions, parameters: {} };
+  const entry = { id: DEFINITION_ID, name: 'Assistant', description: 'Allowed' };
+
+  it('lists the actual bundled Personas in picker order without exporting workflow source or contributions', async () => {
+    const personas = getBuiltinPersonas();
+    const handler = createTrustedHandler({ runtime: runtime(), storage: storage(), getAgentDefinitions: () => personas });
+    const client = createAgentDeviceRpcClient({
+      peerId: 'host',
+      sendRpc: (_peer, method, parameters) => handler({ remotePeerId: REMOTE_PEER_ID, method, parameters }),
+    });
+    expect(personas.length).toBeGreaterThan(0);
+    await expect(client.getDefinitions()).resolves.toEqual({
+      definitions: personas.map(({ id, name, description }) => ({ id, name, description })),
+    });
+  });
+
+  it('rejects old host definitions instead of silently stripping obsolete selectors', async () => {
+    for (const legacy of [
+      { systemPrompt: 'old', tools: [], version: '1' },
+      { agentFrameworkConfig: { prompts: [] } }, { loopId: 'agent-agent-loop' }, { scriptReference: { kind: 'source', source: 'old' } },
+      { toolPolicy: { options: { local: { enabled: true } } } },
+    ]) {
+      const handler = createTrustedHandler({
+        runtime: runtime(), storage: storage(), getAgentDefinitions: () => [{ ...entry, ...legacy }],
+      });
+      await expect(handler(input)).rejects.toThrow();
+    }
+  });
+
+  it('retains the host authorization and checks the returned ids against the grant', async () => {
+    const getAgentDefinitions = vi.fn(() => [entry, { ...entry, id: 'out-of-scope' }]);
+    const authorize = vi.fn().mockResolvedValue(false);
+    const handler = createAgentRuntimeDeviceRpcHandler({ runtime: runtime(), storage: storage(), scheduledTaskHandler: vi.fn(), authorize, getAgentDefinitions });
+    const presentedGrant = grant({ mode: 'all' }, { definitionScope: { mode: 'ids', ids: [DEFINITION_ID] } });
+    await expect(handler({ ...input, presentedGrant })).rejects.toThrow('rpc_permission_denied');
+    expect(getAgentDefinitions).not.toHaveBeenCalled();
+    authorize.mockResolvedValue(true);
+    await expect(handler({ ...input, presentedGrant })).rejects.toThrow('rpc_collection_scope_violation');
+  });
+
+  it('does not forward host overrides in single, main or paged conversation metadata', async () => {
+    const visible = { ...metadata(), disabledTools: ['synced-choice'], lifecycle: { state: 'active' as const, at: 1 } };
+    const local = {
+      ...visible,
+      instanceDelta: { toolPolicy: { disabledTools: ['host-only'] }, workflowInputs: { note: 'private' } },
+      sourceChannel: { channelId: 'private', platform: 'im', imUserId: 'private' },
+    };
+    const handler = createTrustedHandler({
+      runtime: runtime(),
+      getMainConversationId: async () => CONVERSATION_ID,
+      setMainConversationId: vi.fn(),
+      storage: storage({
+        getConversationMeta: vi.fn().mockResolvedValue(local),
+        listConversationsPage: vi.fn().mockResolvedValue({
+          reset: false, items: [local], total: 1, revision: 'r1', startCursor: 'first', endCursor: 'last',
+          hasMoreBefore: false, hasMoreAfter: false,
+        }),
+      }),
+    });
+    const client = createAgentDeviceRpcClient({
+      peerId: 'host',
+      sendRpc: (_peer, method, parameters) => handler({ remotePeerId: REMOTE_PEER_ID, method, parameters }),
+    });
+    const request = { conversationId: CONVERSATION_ID };
+    await expect(client.getConversationMeta(request)).resolves.toEqual({ meta: visible });
+    await expect(client.getMainConversation()).resolves.toEqual({ conversation: visible });
+    await expect(client.setMainConversation(request)).resolves.toEqual({ conversation: visible });
+    expect((await client.listConversations()).items).toEqual([visible]);
+    expect(local.instanceDelta.toolPolicy.disabledTools).toEqual(['host-only']);
+  });
+});
 
 describe('conversation tool group inspection', () => {
   const method = AGENT_DEVICE_RPC_METHODS.getConversationToolGroups;
@@ -569,6 +643,7 @@ describe('agent runtime RPC handler', () => {
       method: AGENT_DEVICE_RPC_METHODS.runTurn,
       parameters: {
         sendMode: 'custom',
+        conversation: { ...metadata(), disabledTools: [] },
         requestId: 'request-1',
         turnId: 'turn-1',
         conversationId: CONVERSATION_ID,
@@ -583,6 +658,7 @@ describe('agent runtime RPC handler', () => {
     });
     expect(createAgent.mock.invocationCallOrder[0]).toBeLessThan(sendMessage.mock.invocationCallOrder[0] ?? 0);
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ sendMode: 'custom' }));
+    expect(sendMessage.mock.calls[0][0]).not.toHaveProperty('conversation');
   });
 
   it('loads run status durably and rejects status/cancel access from another peer', async () => {
@@ -980,9 +1056,14 @@ describe('agent runtime RPC handler', () => {
         id: DEFINITION_ID,
         name: 'Assistant',
         description: 'Allowed',
-        systemPrompt: 'Be helpful.',
-        tools: [],
-        version: '1',
+        workflow: { kind: 'source' as const, source: 'export default () => "private workflow"' },
+        contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Private prompt' }] },
+        toolPolicy: { allowedTools: ['file.read'], options: { 'file.read': { root: 'private workspace' } } },
+        workflowInputs: { note: 'private input' },
+        permissions: { default: 'deny' as const },
+        modelConfig: { providerId: 'private', modelId: 'local' },
+        metadata: { apiKey: 'credential-marker' },
+        version: '2',
       }];
     });
     const presentedGrant = grant({ mode: 'all' }, {
@@ -1007,7 +1088,7 @@ describe('agent runtime RPC handler', () => {
       method: AGENT_DEVICE_RPC_METHODS.getDefinitions,
       parameters: {},
       presentedGrant,
-    })).resolves.toMatchObject({ definitions: [{ id: DEFINITION_ID }] });
+    })).resolves.toEqual({ definitions: [{ id: DEFINITION_ID, name: 'Assistant', description: 'Allowed' }] });
     expect(listConversationsPage).toHaveBeenCalledOnce();
     expect(getAgentDefinitions).toHaveBeenCalledOnce();
   });

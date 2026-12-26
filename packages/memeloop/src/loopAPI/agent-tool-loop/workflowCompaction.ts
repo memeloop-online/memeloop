@@ -1,6 +1,6 @@
 import { type ChatMessage, getContextCompactionBoundary, isContextCompactionSummary } from '../../conversation/index.js';
 import type { PreparedModelRequest } from '../../llm/prepareModelRequest.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { BoundedModelContextError, compactModelContextPrefix, loadBoundedModelContext } from './boundedModelContext.js';
 import { createDefaultCompactionPolicy } from './defaultWorkflow.js';
 import {
@@ -36,17 +36,14 @@ interface WorkflowOptions {
 
 /** An idle edit has no pending user message. Never create a synthetic turn to force a summary. */
 export async function compactBeforeEdit(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   options: { conversationId: string; definitionId: string; signal: AbortSignal },
 ): Promise<void> {
   const { conversationId, definitionId, signal } = options;
   const loaded = await loadAgentExecutionModelContext(context, { conversationId, signal, keepToolBatches: true });
   if (loaded.definitionId !== definitionId) throw new Error('Conversation identity changed');
-  const { scriptReference, loopId } = loaded.definition;
-  if (
-    (loopId && loopId !== 'agent-tool-loop') || (scriptReference &&
-      (scriptReference.kind !== 'builtin' || scriptReference.id !== 'builtin:agent-tool-loop/default'))
-  ) {
+  const { workflow } = loaded.definition;
+  if (workflow && (workflow.kind !== 'builtin' || workflow.id !== 'builtin:agent-tool-loop/default')) {
     throw new Error('The selected workflow does not support an idle handoff');
   }
   if (loaded.hasUncoveredPrefix) throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
@@ -84,7 +81,7 @@ function checkBudget(compiled: PreparedAgentExecutionModelRequest, budget?: numb
 }
 
 export async function loadWorkflowModelContext(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   options: LoadAgentExecutionModelContextOptions & WorkflowOptions & { pendingMessageId?: string },
 ): Promise<AgentExecutionModelContext> {
   if (!options.policy) return loadAgentExecutionModelContext(context, { ...options, workMode: 'foreground' });
@@ -109,7 +106,7 @@ export async function loadWorkflowModelContext(
     const minimum = await prepareLoadedAgentExecutionModelRequest(context, { ...loaded, messages }, { ...options, stream: true });
     checkBudget(minimum, budget);
   }
-  let smallRoute: ReturnType<NonNullable<AgentFrameworkContext['resolveSmallModelRoute']>> | undefined;
+  let smallRoute: ReturnType<NonNullable<WorkflowContext['resolveSmallModelRoute']>> | undefined;
   const summaryRoute = () =>
     mode === 'free' && context.resolveSmallModelRoute
       ? (smallRoute ??= context.resolveSmallModelRoute())
@@ -202,7 +199,7 @@ function chooseBoundary(
 
 /** Only the active iteration may call a provider or write a handoff. */
 export async function prepareWorkflowModelRequest(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   loaded: AgentExecutionModelContext,
   options: PrepareLoadedAgentExecutionModelRequestOptions & WorkflowOptions,
 ): Promise<PreparedAgentExecutionModelRequest> {

@@ -1,6 +1,6 @@
 import { persistConversationInboxBatch } from '../../agent-management/conversationInboxMessage.js';
 import { isConversationInboxDisabled } from '../../tools/defaultToolCapabilities.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import type { AgentLoopInput } from '../types.js';
 import type { AgentToolLoopState } from './contracts.js';
 import { requireLocalNodeId } from './localMessageEvent.js';
@@ -9,7 +9,7 @@ const frozenBoundaries = new WeakMap<object, { runId: string; iteration: number 
 
 /** Claim references at a safe request boundary; persist each tail once so later requests retain their exact prefix. */
 export async function freezeConversationInbox(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   input: AgentLoopInput,
   state: Pick<AgentToolLoopState, 'iteration'> & Partial<Pick<AgentToolLoopState, 'definition'>>,
 ): Promise<void> {

@@ -2,7 +2,7 @@
   "id": "memeloop:code-assistant",
   "name": "代码助手",
   "description": "专注于代码编写、重构和调试的助手。",
-  "scriptReference": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
+  "workflow": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
   "contributions": {
     "prompts": [
       {

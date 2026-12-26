@@ -1,10 +1,10 @@
-import { type AgentFrameworkContext, checkPermission, disabledBuiltinToolIds, evaluateToolAdmission, mergePermissionSets, type ToolAdmissionPolicy } from 'memeloop';
+import { type WorkflowContext, checkPermission, disabledBuiltinToolIds, evaluateToolAdmission, mergePermissionSets, type ToolAdmissionPolicy } from 'memeloop';
 
 const readTool = 'file.read';
 
 /** A grant for submitArtifact alone must never confer local file access. */
 export async function assertArtifactReadAllowed(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   registeredFileRead: unknown,
   admission: ToolAdmissionPolicy | undefined,
   conversationId: string,
