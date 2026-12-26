@@ -86,21 +86,17 @@ Keep reusable instructions in the [Persona](WORKFLOWS.md). A host can register a
 
 ### Host configuration
 
-This stored configuration fragment selects the `contentInjector` registered below. Its `targetPromptId` refers to a node in the main prompt tree.
+Each `toolPolicy.options` key binds one registered handler. Its value is the parameter object itself. Use `{}` for a handler with no required parameters; omit the key to leave it unbound. Only `contributions` in this host definition fragment belongs to the portable Persona.
 
 ```json
 {
   "contributions": {
-    "prompts": [{ "id": "system", "role": "system", "text": "Review TypeScript code." }]
+    "prompts": [{ "id": "system", "role": "system", "text": "Review the notes." }],
+    "promptTrees": { "rules": [{ "id": "brief", "text": "Keep the review short." }] }
   },
   "toolPolicy": {
     "options": {
-      "contentInjector": {
-        "contentInjectorParam": {
-          "targetPromptId": "system",
-          "injectText": "Remember to use TypeScript strict mode."
-        }
-      }
+      "notes": { "limit": 2 }
     }
   }
 }
@@ -108,47 +104,59 @@ This stored configuration fragment selects the `contentInjector` registered belo
 
 ### Register the handler
 
-Supply the same map as `WorkflowContext.promptPlugins` or through `tools.getPromptPlugins()`. Here `defineTool` parses `contentInjectorParam` with Zod into `ctx.config`. The handler can read `ctx.contributions` for prompt trees and `ctx.toolPolicy` for host options. The options entry does not advertise a new model tool.
+Supply the same map as `WorkflowContext.promptPlugins` or through `tools.getPromptPlugins()`. In every phase, `defineTool` excludes the reserved `approval`, `optional` and runtime-only `toolId` fields before parsing the parameters into `ctx.config`. Here that leaves `{ limit: 2 }`. The host still uses `approval` for execution and `optional` for missing handlers.
 
 ```typescript
-import { defineTool, type PromptConcatTool } from "memeloop";
+import { defineTool, toolSchemaToJsonSchema, type PromptConcatTool } from "memeloop";
 import { z } from "zod";
 
 const promptPlugins = new Map<string, PromptConcatTool>();
 
-const configSchema = z.object({
-  targetPromptId: z.string(),
-  injectText: z.string(),
-});
+const selectNotes = z.object({ notes: z.array(z.string()) });
 
 defineTool(
   {
-    toolId: "contentInjector",
-    displayName: "Content Injector",
-    description: "Injects custom text into a target prompt",
-    configSchema,
-
-    // Called during prompt preparation
+    toolId: "notes",
+    displayName: "Notes",
+    description: "Select a short list of notes",
+    configSchema: z.strictObject({ limit: z.number().int().positive() }),
+    llmToolSchemas: { selectNotes },
     onProcessPrompts(ctx) {
-      const { targetPromptId, injectText } = ctx.config;
-
-      ctx.injectContent({
-        targetId: targetPromptId,
-        content: injectText,
-        position: "after", // "before" | "after" | "child"
-        caption: "Injected by contentInjector",
+      ctx.registerModelTool({
+        name: "selectNotes",
+        description: `Keep the first ${ctx.config.limit} notes.`,
+        inputSchema: toolSchemaToJsonSchema(selectNotes),
       });
+    },
+    async onResponseComplete(ctx) {
+      const config = ctx.config;
+      if (!config) return;
+      await ctx.executeToolCall("selectNotes", async ({ notes }) => ({
+        success: true,
+        data: JSON.stringify(notes.slice(0, config.limit)),
+      }));
     },
   },
   { pluginRegistry: promptPlugins },
 );
 ```
 
+`llmToolSchemas` validates call arguments. Only `onProcessPrompts` exposes `registerModelTool` to advertise a native schema. Registration neither appends schema text to prompts nor grants permission to execute. Pass `{ scriptCallable: true }` as the second argument to opt a tool into the script catalog.
+
 ## Prompt order and history
 
 The [registry](../packages/memeloop/src/tools/pluginRegistry.ts) skips disabled tools. A missing handler fails unless marked `optional: true`. To test this binding, pass the `toolPolicy` object to `await createHooksWithPlugins(toolPolicy, { pluginRegistry: promptPlugins })`. Use `createWorkflowHooks()` for a fresh set of prompt hooks without configured handlers.
 
-Prompt plugins process a working copy of `contributions.prompts`. The [workflow](WORKFLOWS.md) selects the processed main tree, named Persona trees and tool guides through `capabilities.promptTemplate`. In script mode, workspace guides are read on demand with `await tools.describe(name)`.
+For request-specific edits, use `ctx.prompts` or `ctx.findPrompt(id)` in `onProcessPrompts` to work on a copy of the main tree. The [workflow](WORKFLOWS.md) selects and orders that tree, named Persona trees and tool guides in its MJS module:
+
+```js
+export const capabilities = {
+  toolDisclosure: "native",
+  promptTemplate: ["persona", "persona:rules", "toolGuides"],
+};
+```
+
+Here `persona:rules` selects `contributions.promptTrees.rules`. System messages still come first. Omitting `toolGuides` leaves out guide text without removing registered schemas. In script mode, workspace guides are read on demand with `await tools.describe(name)`.
 
 `onResponseComplete` can handle approved tool calls. Completion and post-processing hooks can influence who acts next, for example by yielding for user input. The [turn implementation](../packages/memeloop/src/loopAPI/agent-tool-loop/turnPrimitives.ts) has already saved the assistant message at this point. Do not rely on post-processing to rewrite history or remove secrets. Filter sensitive data before persisting it or sending it to a provider.
 

@@ -3,38 +3,49 @@ import { z } from 'zod';
 
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import { buildLlmMessages } from '../../loopAPI/agent-tool-loop/modelMessages.js';
+import { loadAgentToolLoopScript } from '../../loopAPI/agent-tool-loop/scriptLoader.js';
 import { LoopRegistryImpl } from '../../loopAPI/registry.js';
+import { getLoadedScriptCapabilities } from '../../loopAPI/scriptLoader.js';
+import { createScriptLoadGate } from '../../orchestration/scripts/scriptDeploymentPipeline.js';
 import { defineTool } from '../../tools/defineTool.js';
+import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
 import type { PromptConcatTool } from '../../tools/types.js';
 import type { WorkflowContext } from '../../types.js';
 import { collectPromptSourcePaths, compilePromptTemplate, findPromptById, flattenPrompts, promptConcatStream } from '../promptConcat.js';
 
 describe('promptConcat', () => {
-  it('keeps a disabled alias out of guides and both catalogs without dropping its siblings', async () => {
+  it('orders trees and guides from MJS while excluding a disabled alias from guides and both catalogs', async () => {
+    const script = await loadAgentToolLoopScript({
+      kind: 'source',
+      source: `
+        export const capabilities = { toolDisclosure: 'native', promptTemplate: ['persona:rules', 'toolGuides', 'persona'] };
+        export default async function* run() {}
+      `,
+    }, { allowSource: true, scriptLoadGate: createScriptLoadGate({ authorTrust: 'trusted', requestedInterfaces: [] }) });
     const promptPlugins = new Map<string, PromptConcatTool>();
     const source = {
       contributions: {
         prompts: [{ id: 'guide', text: 'Notes:' }],
         promptTrees: { rules: [{ id: 'rule', text: 'Be concise.' }] },
       },
-      toolPolicy: { options: { notes: { notesParam: { limit: 2 } } }, disabledTools: ['write-note'] },
+      toolPolicy: { options: { notes: { limit: 2 } }, disabledTools: ['write-note'] },
       workflowInputs: { title: 'Home' },
     };
     const seen: unknown[] = [];
+    const llmToolSchemas = {
+      readNote: z.object({ title: z.string() }),
+      writeNote: z.object({ text: z.string() }),
+    };
     defineTool({
       toolId: 'notes',
       displayName: 'Notes',
       description: 'Read and write notes',
       configSchema: z.object({ limit: z.number() }),
-      llmToolSchemas: {
-        readNote: z.object({}).meta({ title: 'readNote' }),
-        writeNote: z.object({}).meta({ title: 'writeNote' }),
-      },
+      llmToolSchemas,
       onProcessPrompts(ctx) {
         seen.push(ctx.config, ctx.toolConfig, ctx.workflowInputs, ctx.toolPolicy);
-        ctx.injectToolList({ targetId: 'guide', position: 'child' });
-        for (const name of ['readNote', 'writeNote']) {
-          ctx.registerModelTool({ name, inputSchema: { type: 'object' } }, { scriptCallable: true });
+        for (const [name, schema] of Object.entries(llmToolSchemas)) {
+          ctx.registerModelTool({ name, inputSchema: toolSchemaToJsonSchema(schema) }, { scriptCallable: true });
         }
       },
     }, { pluginRegistry: promptPlugins });
@@ -42,17 +53,15 @@ describe('promptConcat', () => {
       storage: createTestStorage(),
       tools: { registerTool: () => {}, getTool: () => undefined, listTools: () => [] },
       promptPlugins,
-      workflowCapabilities: { promptTemplate: ['persona', 'persona:rules', 'toolGuides'] },
-    });
-    expect(seen).toEqual([{ limit: 2 }, { toolId: 'notes', notesParam: { limit: 2 } }, source.workflowInputs, source.toolPolicy]);
-    expect(source.toolPolicy.options.notes).toStrictEqual({ notesParam: { limit: 2 } });
-    expect(compiled.modelTools.map(tool => tool.name)).toEqual(['readNote']);
+      workflowCapabilities: getLoadedScriptCapabilities(script),
+    }, (tools, includeGuides) => includeGuides ? tools.map(tool => ({ id: tool.name, text: `Use ${tool.name}.` })) : []);
+    expect(seen).toEqual([{ limit: 2 }, { toolId: 'notes', limit: 2 }, source.workflowInputs, source.toolPolicy]);
+    expect(source.toolPolicy.options.notes).toStrictEqual({ limit: 2 });
+    expect(compiled.modelTools).toEqual([{ name: 'readNote', inputSchema: toolSchemaToJsonSchema(llmToolSchemas.readNote) }]);
     expect([...compiled.scriptTools]).toEqual(['readNote']);
-    expect(compiled.flatPrompts[0].content).toContain('readNote');
-    expect(compiled.flatPrompts[0].content).not.toContain('writeNote');
-    expect(compiled.flatPrompts[1].content).toBe('Be concise.');
-    expect(compiled.provenance[0].inlineSources?.[0].fieldPaths).toEqual(['toolPolicy', 'options', 'notes']);
-    expect(compiled.provenance[1].promptPath?.[0].fieldPaths).toEqual(['promptTrees', 'rules', 'rule']);
+    expect(compiled.flatPrompts.map(prompt => prompt.content)).toEqual(['Be concise.', 'Use readNote.', 'Notes:']);
+    expect(compiled.provenance[0].promptPath?.[0].fieldPaths).toEqual(['promptTrees', 'rules', 'rule']);
+    expect(compiled.provenance[2].promptPath?.[0].fieldPaths).toEqual(['prompts', 'guide']);
     expect(source.contributions.prompts[0]).not.toHaveProperty('children');
   });
 
@@ -159,7 +168,7 @@ describe('promptConcat', () => {
     expect((s4.flatPrompts.at(-1) as any).content).not.toEqual(expect.any(Array));
   });
 
-  it('gives ToolDefinition injection a mutable copy of a frozen profile prompt tree', async () => {
+  it('lets a programmable hook edit a working copy of a frozen profile prompt tree', async () => {
     const registry = new LoopRegistryImpl();
     registry.registerProfile({
       id: 'profile:frozen-prompts',
@@ -168,7 +177,7 @@ describe('promptConcat', () => {
       contributions: {
         prompts: [{ id: 'frozen-target', role: 'system', text: 'base:' }],
       },
-      toolPolicy: { options: { 'test-injector': { 'test-injectorParam': {} } } },
+      toolPolicy: { options: { runtimeNote: { note: 'today' } } },
     });
     const profile = registry.getProfile('profile:frozen-prompts')!;
     expect(Object.isFrozen(profile.contributions?.prompts)).toBe(true);
@@ -176,16 +185,13 @@ describe('promptConcat', () => {
 
     const promptPlugins = new Map<string, PromptConcatTool>();
     defineTool({
-      toolId: 'test-injector',
-      displayName: 'Test injector',
-      description: 'Injects a prompt child',
-      configSchema: z.object({}),
-      async onProcessPrompts(context) {
-        context.injectContent({
-          targetId: 'frozen-target',
-          position: 'child',
-          content: 'injected',
-        });
+      toolId: 'runtimeNote',
+      displayName: 'Runtime note',
+      description: 'Adds a note for this request',
+      configSchema: z.object({ note: z.string() }),
+      onProcessPrompts(context) {
+        const target = context.findPrompt('frozen-target');
+        if (target) target.prompt.children = [{ id: 'runtime-note', text: context.config.note, source: [] }];
       },
     }, { pluginRegistry: promptPlugins });
     const context: WorkflowContext = {
@@ -206,7 +212,7 @@ describe('promptConcat', () => {
       [],
     );
 
-    expect(messages.map(message => message.content)).toEqual(['base:injected']);
+    expect(messages.map(message => message.content)).toEqual(['base:today']);
     expect(profile.contributions?.prompts?.[0]?.children).toBeUndefined();
   });
 });

@@ -1,8 +1,16 @@
 # Changelog
 
+## Core 0.6.0 — native Personas (breaking)
+
+Upgrade `memeloop@0.6.0`, `@memeloop/libp2p@0.5.0`, `@memeloop/react-ui@0.5.0`, `@memeloop/protocol@0.3.0` and `memeloop-cli@0.5.0` together.
+
+- Store `workflow` and `contributions` directly. A Persona contains editable prompt trees and workflow settings, not host permissions. Convert existing profiles and databases offline before upgrading; there is no legacy reader.
+- Workflows arrange prompt trees with `promptTemplate`. Tools register schemas with `registerModelTool` instead of injecting prompt fragments. Put tool settings directly in `toolPolicy.options[toolId]`, for example `{ wikiSearch: { sourceType: 'wiki' } }`.
+- Call `ctx.tools.call('runChildAgent', { profileId, prompt })` for child workflows. Wiki workflows use `$:/tags/AI/Workflow` and `ai-workflow: mjs@1`.
+
 ## Core 0.5.0 and companion packages 0.4.0
 
-- `memeloop@0.5.0`: `getBuiltinPersonas()` returns editable trees with stable node IDs. Workflows can arrange named `persona:` slots alongside the main tree, inspect `ctx.persona`, and use declared settings without importing host-specific tool permissions. Existing stored definitions can be converted with `toPersona()` and `toStoredPersona()`.
+- `memeloop@0.5.0`: `getBuiltinPersonas()` returns editable trees with stable node IDs. Workflows can arrange named `persona:` slots alongside the main tree, inspect `ctx.persona`, and use declared settings without importing host-specific tool permissions. The storage adapter from this release was removed in 0.6.0.
 - Direct and orchestrating workflows share script operations for running child agents. `submitArtifact` publishes attachment references, not the underlying bytes, in conversation sync.
 - `@memeloop/libp2p@0.4.0`: Paired peers can request artifact data on demand. Hosts must authorize access to the conversation and the referenced artifact before serving bytes.
 - `@memeloop/react-ui@0.4.0`: Web and native chat support attachment-only replies and on-demand previews. The prompt tree editor is available on both platforms.

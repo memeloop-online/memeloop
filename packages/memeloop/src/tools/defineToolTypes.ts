@@ -21,7 +21,7 @@ export interface ToolSchema<TOutput = unknown> {
   readonly parse: (data: unknown) => TOutput;
 }
 
-/** Detached JSON Schema accepted by prompt/tool-description helpers. */
+/** Detached JSON Schema for native tool registration and description helpers. */
 export type PortableToolJsonSchema = Record<string, PortableLlmJsonValue>;
 
 /** A parser schema or an already detached JSON Schema at a public boundary. */
@@ -47,7 +47,9 @@ export interface ToolDefinition<
   toolId: string;
   displayName: string;
   description: string;
+  /** Parses toolPolicy.options[toolId] without the reserved approval, optional and toolId fields. */
   configSchema: TConfigSchema;
+  /** Validates tool calls; advertise native schemas separately in onProcessPrompts. */
   llmToolSchemas?: TLLMToolSchemas;
   onProcessPrompts?: (context: ToolHandlerContext<TConfigSchema>) => Promise<void> | void;
   onResponseComplete?: (
@@ -63,15 +65,14 @@ export interface ToolHandlerContext<TConfigSchema extends ToolSchema> extends Pr
   messages: PromptConcatHookContext['messages'];
   workflowContext: DefineToolWorkflowContext;
   findPrompt: (id: string) => ReturnType<typeof findPromptById>;
-  injectToolList: (options: InjectToolListOptions) => void;
-  injectContent: (options: InjectContentOptions) => void;
+  /** Publish a native schema for this request without modifying the prompt tree. */
   registerModelTool: PromptConcatHookContext['registerModelTool'];
 }
 
 export interface ResponseHandlerContext<
   TConfigSchema extends ToolSchema,
   TLLMToolSchemas extends Record<string, ToolSchema>,
-> extends Omit<ToolHandlerContext<TConfigSchema>, 'prompts' | 'config'> {
+> extends Omit<ToolHandlerContext<TConfigSchema>, 'prompts' | 'config' | 'findPrompt' | 'registerModelTool'> {
   config: InferToolSchema<TConfigSchema> | undefined;
   response: AIResponseContext['response'];
   toolCall: ToolCallingMatch | null;
@@ -99,23 +100,8 @@ export interface ResponseHandlerContext<
   requestId?: string;
 }
 
-export interface PostProcessHandlerContext<TConfigSchema extends ToolSchema> extends ToolHandlerContext<TConfigSchema> {
+export interface PostProcessHandlerContext<TConfigSchema extends ToolSchema> extends Omit<ToolHandlerContext<TConfigSchema>, 'registerModelTool'> {
   llmResponse: string;
-}
-
-export interface InjectToolListOptions {
-  targetId: string;
-  position: 'before' | 'after' | 'child';
-  toolSchemas?: readonly ToolSchemaInput[];
-  caption?: string;
-}
-
-export interface InjectContentOptions {
-  targetId: string;
-  position: 'before' | 'after' | 'child';
-  content: string;
-  caption?: string;
-  id?: string;
 }
 
 export interface AddToolResultOptions {

@@ -606,7 +606,7 @@ describe('agentToolLoop branch coverage', () => {
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
         contributions: { prompts: [] },
-        toolPolicy: { options: { 'yield-human-plugin': { 'yield-human-pluginParam': {} } } },
+        toolPolicy: { options: { 'yield-human-plugin': {} } },
       });
     const steps: AgentLoopStep[] = [];
     for await (
@@ -640,7 +640,7 @@ describe('agentToolLoop branch coverage', () => {
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
         contributions: { prompts: [{ id: 'system', role: 'system', text: 'system' }] },
-        toolPolicy: { options: { 'agent-aware-prompt-plugin': { 'agent-aware-prompt-pluginParam': {} } } },
+        toolPolicy: { options: { 'agent-aware-prompt-plugin': {} } },
       });
 
     for await (
@@ -673,7 +673,7 @@ describe('agentToolLoop branch coverage', () => {
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
         contributions: { prompts: [] },
-        toolPolicy: { options: { 'doom-loop-plugin': { 'doom-loop-pluginParam': {} } } },
+        toolPolicy: { options: { 'doom-loop-plugin': {} } },
       });
     context.agentToolLoop = {
       doomLoopThreshold: 3,
@@ -738,7 +738,7 @@ describe('agentToolLoop branch coverage', () => {
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
         contributions: { prompts: [] },
-        toolPolicy: { options: { 'fallback-noop-plugin': { 'fallback-noop-pluginParam': {} } } },
+        toolPolicy: { options: { 'fallback-noop-plugin': {} } },
       });
     context.agentToolLoop = {
       doomLoopThreshold: 3,

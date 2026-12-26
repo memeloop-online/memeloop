@@ -296,7 +296,7 @@ describe('conversation-scoped tools', () => {
     }, { pluginRegistry: plugins });
     test.context.promptPlugins = plugins;
     test.definition.contributions = { prompts: [{ id: 'system', text: 'Read.' }] };
-    test.definition.toolPolicy!.options = { dynamic: { dynamicParam: {} } };
+    test.definition.toolPolicy!.options = { dynamic: {} };
     const preview = await test.preview('wiki');
     expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'safe', 'runToolScript']);
     expect(preview.tools?.[1].description).toBe('Host');

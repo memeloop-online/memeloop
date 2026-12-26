@@ -115,7 +115,7 @@ describe('tool script dispatch', () => {
         yieldToHuman();
       },
     }, { pluginRegistry: test.context.promptPlugins });
-    test.definition.toolPolicy!.options!.askGroup = { askGroupParam: {} };
+    test.definition.toolPolicy!.options!.askGroup = {};
     await run(test.context);
     expect(test.requests()).toBe(1);
     expect(test.read).not.toHaveBeenCalled();

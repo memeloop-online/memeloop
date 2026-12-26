@@ -1,4 +1,4 @@
-/** Generate tool description for prompt injection from a portable tool schema. */
+/** Format a portable tool schema as text without registering it or modifying prompts. */
 
 import type { ToolSchemaInput } from './defineToolTypes.js';
 import { toolSchemaToJsonSchema } from './schemaRegistry.js';

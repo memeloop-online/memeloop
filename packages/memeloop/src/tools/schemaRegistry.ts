@@ -302,7 +302,7 @@ function consumeSchemaBytes(state: SchemaNormalizationState, value: string): voi
  * Convert a current Zod 4 schema or an already portable JSON Schema without
  * silently widening a registered tool to an unconstrained object.
  */
-export function toolSchemaToJsonSchema(value: unknown): Record<string, unknown> {
+export function toolSchemaToJsonSchema(value: unknown): Record<string, PortableLlmJsonValue> {
   // Zod 4.4 exposes `toJSONSchema` as an own data method while later Zod 4
   // patches expose it through an accessor.  Use the package-owned converter
   // for both local and foreign Zod 4 objects, identified through the read-only

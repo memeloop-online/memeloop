@@ -6,14 +6,11 @@ import { appendLocalMessageEvent } from '../loopAPI/agent-tool-loop/localMessage
 import { findPromptById } from '../promptUtilities/promptConcat.js';
 import { TOOL_PARAMETER_PARSE_ERROR_KEY } from '../promptUtilities/responsePatternUtility.js';
 import type { ToolCallingMatch } from '../promptUtilities/responsePatternUtility.js';
-import type { PromptNode } from '../promptUtilities/types.js';
 import { safeErrorMessageFromUnknown } from '../safeError.js';
 import { evaluateApproval } from './approval.js';
 import type {
   AddToolResultOptions,
   InferToolSchema,
-  InjectContentOptions,
-  InjectToolListOptions,
   PostProcessHandlerContext,
   ResponseHandlerContext,
   ToolDefinition,
@@ -22,8 +19,7 @@ import type {
   ToolSchema,
 } from './defineToolTypes.js';
 import { executeToolCallsParallel, executeToolCallsSequential } from './parallelExecution.js';
-import { schemaToToolContent } from './schemaToToolContent.js';
-import { disabledToolNames, isToolDisabled, toolHookBinding } from './toolPolicy.js';
+import { disabledToolNames, isToolDisabled, type ToolHookBinding, toolHookBinding } from './toolPolicy.js';
 import type { AIResponseContext, DefineToolWorkflowContext, PostProcessContext, PromptConcatHookContext, PromptConcatTool } from './types.js';
 
 const MAX_TOOL_RESULT_CHARS = 32_000;
@@ -74,8 +70,6 @@ function requestRuntimeToolApproval(input: {
 export type {
   AddToolResultOptions,
   InferToolSchema,
-  InjectContentOptions,
-  InjectToolListOptions,
   PostProcessHandlerContext,
   ResponseHandlerContext,
   ToolDefinition,
@@ -107,7 +101,9 @@ export function defineTool<
     onResponseComplete,
     onPostProcess,
   } = definition;
-  const parameterKey = `${toolId}Param`;
+  function parseConfig({ toolId: _id, approval: _approval, optional: _optional, ...parameters }: ToolHookBinding): InferToolSchema<TConfigSchema> {
+    return configSchema.parse(parameters) as InferToolSchema<TConfigSchema>;
+  }
 
   const tool: PromptConcatTool = (hooks) => {
     if (onProcessPrompts) {
@@ -117,100 +113,22 @@ export function defineTool<
           workflowContext.operationSignal?.throwIfAborted();
 
           const disabled = disabledToolNames(toolPolicy, workflowContext.tools);
-          if (toolConfig.toolId !== toolId || isToolDisabled(disabled, toolId)) {
+          if (toolConfig?.toolId !== toolId || isToolDisabled(disabled, toolId)) {
             callback();
             return;
           }
-
-          const rawConfig: unknown = toolConfig[parameterKey];
-          if (!rawConfig) {
-            callback();
-            return;
-          }
-
-          const config = configSchema.parse(rawConfig) as InferToolSchema<TConfigSchema>;
 
           const handlerContext: ToolHandlerContext<TConfigSchema> = {
-            config,
+            config: parseConfig(toolConfig),
             toolConfig,
-            prompts: prompts,
+            prompts,
             messages,
             workflowContext,
             toolPolicy,
             contributions,
             workflowInputs,
             registerModelTool,
-
             findPrompt: (id: string) => findPromptById(prompts, id),
-
-            injectToolList: (options: InjectToolListOptions) => {
-              if (workflowContext.workflowCapabilities?.toolDisclosure === 'script') return;
-              const target = findPromptById(prompts, options.targetId);
-              if (!target) {
-                logger.warn(`Target prompt not found for tool list injection`, {
-                  targetId: options.targetId,
-                  toolId,
-                });
-                return;
-              }
-
-              const entries = Object.entries(llmToolSchemas ?? {});
-              const schemas = options.toolSchemas
-                ? options.toolSchemas.filter(schema => !entries.some(([name, value]) => value === schema && isToolDisabled(disabled, name)))
-                : entries.filter(([name]) => !isToolDisabled(disabled, name)).map(([, schema]) => schema);
-              if (!schemas.length) return;
-              const protocol = workflowContext.agentToolLoop?.textToolCallProtocolEnabled === true ? 'text' : 'native';
-              const toolContent = schemas.map(schema => schemaToToolContent(schema, protocol)).join('\n\n');
-
-              const toolPrompt: PromptNode = {
-                id: `${toolId}-tool-list-${crypto.randomUUID()}`,
-                text: toolContent,
-                caption: options.caption ?? `${definition.displayName} Tools`,
-                enabled: true,
-                source: ['toolPolicy', 'options', toolId],
-              };
-
-              if (options.position === 'child') {
-                if (!target.prompt.children) {
-                  target.prompt.children = [];
-                }
-                target.prompt.children.push(toolPrompt);
-              } else if (options.position === 'before') {
-                target.parent.splice(target.index, 0, toolPrompt);
-              } else {
-                target.parent.splice(target.index + 1, 0, toolPrompt);
-              }
-            },
-
-            injectContent: (options: InjectContentOptions) => {
-              const target = findPromptById(prompts, options.targetId);
-              if (!target) {
-                logger.warn(`Target prompt not found for content injection`, {
-                  targetId: options.targetId,
-                  toolId,
-                });
-                return;
-              }
-
-              const contentPrompt: PromptNode = {
-                id: options.id ?? `${toolId}-content-${crypto.randomUUID()}`,
-                text: options.content,
-                caption: options.caption ?? 'Injected Content',
-                enabled: true,
-                source: ['toolPolicy', 'options', toolId],
-              };
-
-              if (options.position === 'child') {
-                if (!target.prompt.children) {
-                  target.prompt.children = [];
-                }
-                target.prompt.children.push(contentPrompt);
-              } else if (options.position === 'before') {
-                target.parent.splice(target.index, 0, contentPrompt);
-              } else {
-                target.parent.splice(target.index + 1, 0, contentPrompt);
-              }
-            },
           };
 
           await onProcessPrompts(handlerContext);
@@ -265,14 +183,11 @@ export function defineTool<
           let toolCall: (ToolCallingMatch & { found: true }) | null = ownedCalls[0] ?? null;
           const completedCalls = new Set<ToolCallingMatch>();
 
-          const rawConfig: unknown = ourToolConfig[parameterKey];
           let config: InferToolSchema<TConfigSchema> | undefined;
-          if (rawConfig) {
-            try {
-              config = configSchema.parse(rawConfig) as InferToolSchema<TConfigSchema>;
-            } catch (parseError) {
-              logger.warn(`Failed to parse config for ${toolId}`, parseError);
-            }
+          try {
+            config = parseConfig(ourToolConfig);
+          } catch (parseError) {
+            logger.warn(`Failed to parse config for ${toolId}`, parseError);
           }
 
           const pendingMessageWrites: Array<() => Promise<void>> = [];
@@ -291,20 +206,6 @@ export function defineTool<
             workflowInputs,
             hooks,
             requestId,
-
-            findPrompt: () => undefined,
-
-            injectToolList: () => {
-              logger.warn('injectToolList is not available in response phase');
-            },
-
-            injectContent: () => {
-              logger.warn('injectContent is not available in response phase');
-            },
-
-            registerModelTool: () => {
-              logger.warn('registerModelTool is not available in response phase');
-            },
 
             executeToolCall: async <TToolName extends keyof TLLMToolSchemas>(
               toolName: TToolName,
@@ -713,43 +614,22 @@ export function defineTool<
             const { toolConfig, prompts, messages, workflowContext, llmResponse, toolPolicy, contributions, workflowInputs } = context;
             workflowContext.operationSignal?.throwIfAborted();
 
-            if (toolConfig.toolId !== toolId || isToolDisabled(disabledToolNames(toolPolicy, workflowContext.tools), toolId)) {
+            if (toolConfig?.toolId !== toolId || isToolDisabled(disabledToolNames(toolPolicy, workflowContext.tools), toolId)) {
               callback();
               return;
             }
-
-            const rawConfig: unknown = toolConfig[parameterKey];
-            if (!rawConfig) {
-              callback();
-              return;
-            }
-
-            const config = configSchema.parse(rawConfig) as InferToolSchema<TConfigSchema>;
 
             const handlerContext: PostProcessHandlerContext<TConfigSchema> = {
-              config,
+              config: parseConfig(toolConfig),
               toolConfig,
-              prompts: prompts,
+              prompts,
               messages,
               workflowContext,
               toolPolicy,
               contributions,
               workflowInputs,
               llmResponse,
-
               findPrompt: (id: string) => findPromptById(prompts, id),
-
-              injectToolList: () => {
-                logger.warn('injectToolList is not recommended in postProcess phase');
-              },
-
-              injectContent: () => {
-                logger.warn('injectContent is not recommended in postProcess phase');
-              },
-
-              registerModelTool: () => {
-                logger.warn('registerModelTool is not available in postProcess phase');
-              },
             };
 
             await onPostProcess(handlerContext);

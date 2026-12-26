@@ -32,7 +32,7 @@ describe('tools framework', () => {
       description: 'A test tool',
       configSchema,
       async onProcessPrompts(ctx) {
-        (ctx.prompts as { id: string }[]).push({ id: 'injected' });
+        ctx.prompts.push({ id: 'runtime-note' });
       },
     }, { pluginRegistry: promptPlugins });
 
@@ -46,10 +46,7 @@ describe('tools framework', () => {
     const result = await runProcessPromptsHooks(hooks, {
       prompts: [],
       messages: [],
-      toolConfig: {
-        toolId: 'test-tool',
-        'test-toolParam': {},
-      },
+      toolConfig: { toolId: 'test-tool' },
       workflowContext: {} as DefineToolWorkflowContext,
     });
 
@@ -70,7 +67,7 @@ describe('tools framework', () => {
     }, { pluginRegistry: promptPlugins });
 
     const { hooks } = await createHooksWithPlugins({
-      options: { 'yield-tool': { 'yield-toolParam': { flag: true } } },
+      options: { 'yield-tool': { flag: true } },
     }, { pluginRegistry: promptPlugins });
 
     const persist = vi.fn().mockResolvedValue(undefined);
@@ -83,7 +80,7 @@ describe('tools framework', () => {
       toolCalls: [],
       isParallel: false,
       toolPolicy: {
-        options: { 'yield-tool': { 'yield-toolParam': { flag: true } } },
+        options: { 'yield-tool': { flag: true } },
       },
       requestId: undefined,
       actions: {} as { yieldNextRoundTo?: 'human' | 'self' },

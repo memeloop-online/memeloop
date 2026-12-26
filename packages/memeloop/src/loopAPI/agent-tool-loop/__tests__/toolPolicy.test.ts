@@ -27,7 +27,7 @@ describe('tool selection at the request and dispatch boundaries', () => {
       toolPolicy: {
         allowedTools: ['notes', 'writeNote', 'write-note', 'readNote', 'runToolScript'],
         disabledTools: ['notes'],
-        options: { notes: { notesParam: {}, approval: { mode: 'auto' } } },
+        options: { notes: { approval: { mode: 'auto' } } },
       },
     };
     const storage = createTestStorage();

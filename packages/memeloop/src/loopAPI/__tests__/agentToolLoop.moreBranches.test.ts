@@ -103,7 +103,7 @@ describe('agentToolLoop more branch cases', () => {
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
         contributions: { prompts: [] },
-        toolPolicy: { options: { 'plugin-echo': { 'plugin-echoParam': {} } } },
+        toolPolicy: { options: { 'plugin-echo': {} } },
       });
     context.agentToolLoop = { textToolCallProtocolEnabled: true };
 
@@ -132,7 +132,7 @@ describe('agentToolLoop more branch cases', () => {
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
         contributions: { prompts: [] },
-        toolPolicy: { options: { 'plugin-noop': { 'plugin-noopParam': {} } } },
+        toolPolicy: { options: { 'plugin-noop': {} } },
       });
     context.agentToolLoop = { fallbackRegistryTools: false, textToolCallProtocolEnabled: true };
 
