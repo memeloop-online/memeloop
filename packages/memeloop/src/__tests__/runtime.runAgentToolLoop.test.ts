@@ -13,13 +13,16 @@ function baseStorage(): FullAgentStorage {
 }
 
 describe('createMemeLoopRuntime with runAgentToolLoop', () => {
-  it.each([
-    { profileId: 'memeloop:plan', tool: 'file.write', host: 'allow', allowed: false },
-    { profileId: 'memeloop:plan', tool: 'file.read', host: 'allow', allowed: true },
-    { profileId: 'memeloop:plan', tool: 'file.read', host: 'deny', allowed: false },
-    { profileId: 'memeloop:plan', tool: 'file.read', host: 'ask', allowed: false },
-    { profileId: 'memeloop:build', tool: 'file.write', host: 'deny', allowed: false },
-  ] as const)('enforces $profileId and the host independently for $tool (host=$host)', async ({ profileId, tool, host, allowed }) => {
+  it.each(
+    [
+      { profileId: 'memeloop:plan', tool: 'file.write', host: 'allow', allowed: false },
+      { profileId: 'memeloop:plan', tool: 'file.read', host: 'allow', allowed: true },
+      { profileId: 'memeloop:plan', tool: 'file.read', host: 'deny', allowed: false },
+      { profileId: 'memeloop:plan', tool: 'file.read', host: 'ask', allowed: false },
+      { profileId: 'memeloop:build', tool: 'file.write', host: 'deny', allowed: false },
+      { profileId: 'memeloop:build', tool: 'file.write', host: 'restricted', allowed: false },
+    ] as const,
+  )('enforces $profileId and the host independently for $tool (host=$host)', async ({ profileId, tool, host, allowed }) => {
     const storage = createTestStorage();
     const execute = vi.fn(async () => 'stubbed');
     const providers = new ProviderRegistry();
@@ -35,7 +38,9 @@ describe('createMemeLoopRuntime with runAgentToolLoop', () => {
         }
       },
     }, { models: [{ modelId: 'test', wireModelId: 'test', apiMode: 'chat-completions' }] });
-    const agentToolLoop = host === 'allow' ? {} : { toolPermissions: { perAgent: { [profileId]: { default: host } } } };
+    const agentToolLoop: NonNullable<WorkflowContext['agentToolLoop']> = {};
+    if (host === 'restricted') agentToolLoop.trustClass = host;
+    else if (host !== 'allow') agentToolLoop.toolPermissions = { perAgent: { [profileId]: { default: host } } };
     const original = structuredClone(agentToolLoop);
     const toolApprovals = new ToolApprovalBroker({ runtimeId: 'test' });
     const asked: string[] = [];
