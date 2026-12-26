@@ -1,5 +1,15 @@
 # Changelog
 
+## Core 0.7.0 — background tasks and tool contracts (breaking)
+
+Upgrade `memeloop@0.7.0`, `@memeloop/libp2p@0.6.0`, `@memeloop/react-ui@0.6.0`, `@memeloop/protocol@0.4.0` and `memeloop-cli@0.6.0` together.
+
+- Core: track background work separately from the conversation that started it. Use the task ID for task operations and the owning execution node for device RPC. A request to stop a task is not proof that it stopped.
+- Tools: use `runChildAgent` for child-agent delegation. Review saved tool names, permissions and workflow calls that still refer to `spawnAgent` or `spawn-agent` before enabling the new tools.
+- CLI: terminal work uses managed processes. File tools share workspace path handling and file revision checks. Review integrations that rely on process-relative paths or implicit overwrites.
+- React UI: web and native hosts can present background task state. Connect the task client to the trusted execution node; do not assume older peers implement the task RPC.
+- Both React UI and libp2p require `memeloop@^0.7.0` as a peer. The CLI depends on `memeloop@^0.7.0` and `@memeloop/libp2p@^0.6.0`. The protocol package pins `memeloop@0.7.0`.
+
 ## Core 0.6.0 — native Personas (breaking)
 
 Upgrade `memeloop@0.6.0`, `@memeloop/libp2p@0.5.0`, `@memeloop/react-ui@0.5.0`, `@memeloop/protocol@0.3.0` and `memeloop-cli@0.5.0` together.

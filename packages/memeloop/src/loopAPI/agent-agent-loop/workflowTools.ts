@@ -1,25 +1,31 @@
 import { z } from 'zod';
 
 import { linkAbortSignals } from '../../agent-management/abortSignals.js';
+import { parseBackground } from '../../agent-management/backgroundTasks.js';
+import type { DetailReference } from '../../conversation/index.js';
 import { createAgentClient } from '../../orchestration/agentClient.js';
 import { agentClientTools } from '../../orchestration/agentClientTools.js';
 import { safeErrorFromUnknown } from '../../safeError.js';
 import { runScript, type ScriptContext, type ScriptTools } from '../../scripts.js';
+import { canRunChildAgent, childAgentParameters, delegateChildAgent, RUN_CHILD_AGENT_DESCRIPTION, RUN_CHILD_AGENT_ID, workflowChildSchema } from '../../tools/builtins/task.js';
+import type { BuiltinToolContext } from '../../tools/builtins/types.js';
+import { truncateToolSummary } from '../../tools/structuredToolResult.js';
 import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
-import type { WorkflowContext } from '../../types.js';
 import { createToolPermissionCheck, gateToolCallsWithPreToolUse, normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
 import type { AgentDefinition, AgentLoopInput, AgentLoopRuntime, AgentLoopStep } from '../types.js';
 
 export interface ChildAgentResult {
   profileId: string;
   conversationId: string;
+  conversationRef: DetailReference;
+  summary: string;
   steps: AgentLoopStep[];
   text: string;
 }
 
 export interface AgentWorkflowToolOptions {
   input: AgentLoopInput;
-  context: Partial<WorkflowContext> & { profile?: AgentDefinition; runtime?: Partial<AgentLoopRuntime> };
+  context: Partial<BuiltinToolContext> & { profile?: AgentDefinition; runtime?: Partial<AgentLoopRuntime>; invocationId?: string; runId?: string };
   emit: (step: AgentLoopStep) => void;
 }
 
@@ -40,77 +46,83 @@ export function workflowCancelled(input: AgentLoopInput, context: AgentWorkflowT
     context.runCancellation?.has(input.runId ?? '') === true || context.conversationCancellation?.has(input.conversationId) === true;
 }
 
-const child = z.strictObject({
-  profileId: z.string().min(1),
-  prompt: z.string().optional(),
-  conversationId: z.string().min(1).optional(),
-  runId: z.string().min(1).optional(),
-});
-
-function stepText(step: AgentLoopStep): string | undefined {
-  if (step.type !== 'message') return undefined;
-  if (typeof step.data === 'string') return step.data;
-  if (!step.data || typeof step.data !== 'object') return undefined;
-  if ('type' in step.data && step.data.type === 'text-delta') {
-    return 'text' in step.data && typeof step.data.text === 'string' ? step.data.text : undefined;
-  }
-  return 'content' in step.data && typeof step.data.content === 'string' ? step.data.content : undefined;
-}
-
 function childTool({ input, context, emit }: AgentWorkflowToolOptions) {
-  const runtime = context.runtime;
   let sequence = 0;
   return {
-    name: 'runChildAgent',
-    description: 'Run one child profile with an optional prompt, conversationId and runId. Returns profileId, conversationId, steps and full text.',
-    schema: child,
-    async execute(arguments_: unknown, signal?: AbortSignal): Promise<ChildAgentResult> {
-      if (!runtime?.runChildAgent) throw new Error('runChildAgent requires runtime.runChildAgent');
-      const options = child.parse(arguments_);
+    name: RUN_CHILD_AGENT_ID,
+    description: RUN_CHILD_AGENT_DESCRIPTION,
+    schema: workflowChildSchema,
+    async execute(arguments_: unknown, signal?: AbortSignal) {
+      const options = workflowChildSchema.parse(arguments_);
+      const { runtime } = context;
       const { profileId, prompt = input.message } = options;
-      const runId = options.runId ?? runtime.allocateChildRunId?.();
-      const conversationId = options.conversationId ?? `${input.conversationId}:child:${profileId}:${runId ?? sequence++}`;
+      const background = options.background === undefined && !context.backgroundTasks ? false : parseBackground(options.background);
+      // The scoped runtime observes the parent cancellation markers. Detached work must use the independent host runner when available.
+      const runChildAgent = background ? context.runChildAgent ?? runtime?.runChildAgent : runtime?.runChildAgent ?? context.runChildAgent;
+      const index = sequence++;
+      const local = !options.nodeId && (runChildAgent || context.runLocalAgent);
+      const runId = options.runId ?? (local ? runtime?.allocateChildRunId?.() : undefined);
+      let conversationId = options.conversationId ?? (local ? `${input.conversationId}:child:${profileId}:${runId ?? index}` : undefined);
+      const parentRunId = context.runId ?? context.activeToolRunId ?? input.runId;
+      const checkCancelled = () => {
+        if (workflowCancelled(input, context)) throw new Error('Agent workflow cancelled during child agent run');
+      };
       const progress = (status: string, extra?: Record<string, unknown>) => {
         emit({ type: 'thinking', data: { status, profileId, conversationId, ...extra } });
       };
       const steps: AgentLoopStep[] = [];
-      const chunks: string[] = [];
-      progress('child-agent-started');
       try {
-        const request = { profileId, prompt, conversationId, ...(signal ? { signal } : {}), ...(runId ? { runId } : {}) };
-        for await (const step of runtime.runChildAgent(request)) {
-          signal?.throwIfAborted();
-          if (workflowCancelled(input, context)) throw new Error('Agent workflow cancelled during child agent run');
-          steps.push(step);
-          const text = stepText(step);
-          if (text) chunks.push(text);
-          progress('child-agent-step', { step });
-        }
-        signal?.throwIfAborted();
-        if (workflowCancelled(input, context)) throw new Error('Agent workflow cancelled during child agent run');
+        const result = await delegateChildAgent(
+          {
+            ...context,
+            runChildAgent,
+            orchestration: runtime?.orchestration ?? context.orchestration,
+            operationSignal: signal,
+            activeToolConversationId: input.conversationId,
+            activeToolRunId: parentRunId,
+            activeToolCallId: context.invocationId ?? context.activeToolCallId ?? (parentRunId ? `workflow:child:${index}` : undefined),
+          },
+          { profileId, prompt, nodeId: options.nodeId, conversationId, runId, background },
+          {
+            checkCancelled,
+            started(id) {
+              conversationId = id;
+              progress('child-agent-started');
+            },
+            step(step) {
+              checkCancelled();
+              steps.push(step);
+              progress('child-agent-step', { step });
+            },
+          },
+        );
+        if ('taskId' in result) return result;
+        progress('child-agent-completed');
+        return { ...result, summary: truncateToolSummary(result.text), profileId, conversationId, steps };
       } catch (error) {
         const failure = safeErrorFromUnknown(error, { fallback: 'Child agent execution failed' });
         progress('child-agent-failed', { error: failure.message });
         throw failure;
       }
-      progress('child-agent-completed');
-      return { profileId, conversationId, steps, text: chunks.join('').trim() };
     },
   };
 }
 
-/** Workflow capabilities only. Do not add these to the model-facing tool registry. */
+/** Only the child contract is shared with model scripts. Resource operations remain workflow-scoped. */
 export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
   const { input, context, emit } = options;
   const { runtime, profile } = context;
   const isCancelled = () => workflowCancelled(input, context);
   const tools = [
-    ...(runtime?.runChildAgent ? [childTool(options)] : []),
+    childTool(options),
     ...(runtime?.orchestration ? agentClientTools(createAgentClient(runtime.orchestration), isCancelled) : []),
   ];
   const definitionId = profile?.id ?? input.conversationId;
   const permission = (name: string) => createToolPermissionCheck(context, definitionId)(name);
-  const available = (name: string) => !isToolDisabled(disabledToolNames(profile?.toolPolicy, context.tools), name) && permission(name) !== 'deny';
+  const available = (name: string) =>
+    (name !== RUN_CHILD_AGENT_ID ||
+      canRunChildAgent({ ...context, runChildAgent: runtime?.runChildAgent ?? context.runChildAgent, orchestration: runtime?.orchestration ?? context.orchestration })) &&
+    !isToolDisabled(disabledToolNames(profile?.toolPolicy, context.tools), name) && permission(name) !== 'deny';
   const lookup = (name: string) => tools.find(tool => tool.name === name && available(name));
 
   async function execute(name: string, arguments_: Record<string, unknown>, signal?: AbortSignal) {
@@ -122,8 +134,8 @@ export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
     if (call.argumentError) throw new Error(call.argumentError);
     tool.schema.parse(call.parameters);
     if (context.storage && context.tools) {
-      const runId = input.runId ?? input.conversationId;
-      const turnId = input.persistedUserMessage?.turnId ?? runId;
+      const runId = context.runId ?? context.activeToolRunId ?? input.runId ?? input.conversationId;
+      const turnId = input.backgroundDelivery?.occurrenceId ?? input.persistedUserMessage?.turnId ?? runId;
       const gate = gateToolCallsWithPreToolUse(
         { ...context, storage: context.storage, tools: context.tools },
         context.agentToolLoop,
@@ -167,7 +179,9 @@ export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
     async describe(name, signal) {
       signal.throwIfAborted();
       const tool = lookup(name);
-      return tool ? { name, description: tool.description, parameters: z.toJSONSchema(tool.schema) } : undefined;
+      if (!tool) return undefined;
+      const parameters = name === RUN_CHILD_AGENT_ID ? childAgentParameters(workflowChildSchema) : z.toJSONSchema(tool.schema);
+      return { name, description: tool.description, parameters };
     },
     async call(name, arguments_, signal?: AbortSignal) {
       if (!signal || !input.signal || input.signal === signal) return execute(name, arguments_, signal ?? input.signal);

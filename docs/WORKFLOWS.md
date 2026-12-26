@@ -8,14 +8,14 @@ A workflow is executable MJS: it controls iteration, delegation, tool disclosure
 
 Import `getBuiltinPersonas`, `getBuiltinPersona` and `type Persona` from `memeloop`. List editable presets with `getBuiltinPersonas()` or look one up by ID with `getBuiltinPersona(id)`; a missing ID returns `undefined`. To change a bundled preset, edit its [JSON](../packages/memeloop/src/personas/), not the generated sources. For a runtime plugin, [register a Persona and check its required tools](PLUGINS.md#register-a-persona).
 
-| Portable Persona field | Meaning |
-| --- | --- |
-| `id`, `name`, `description`, `version?` | Required identifier, display name and description; optional version string |
-| `workflow?: WorkflowReference` | One MJS reference, e.g. `{ kind: 'builtin', id: 'builtin:agent-tool-loop/default' }` |
-| `contributions?` | Optional instructions and saved workflow settings, described below |
-| `contributions.prompts?: PromptNode[]` | Root nodes of the main prompt tree |
-| `contributions.promptTrees?: Readonly<Record<string, PromptNode[]>>` | Additional trees keyed by name, e.g. `rules` |
-| `contributions.settings?: Readonly<Record<string, string \| number \| boolean>>` | Saved values, not a settings schema. Numbers must be finite. |
+| Portable Persona field                                                           | Meaning                                                                              |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `id`, `name`, `description`, `version?`                                          | Required identifier, display name and description; optional version string           |
+| `workflow?: WorkflowReference`                                                   | One MJS reference, e.g. `{ kind: 'builtin', id: 'builtin:agent-tool-loop/default' }` |
+| `contributions?`                                                                 | Optional instructions and saved workflow settings, described below                   |
+| `contributions.prompts?: PromptNode[]`                                           | Root nodes of the main prompt tree                                                   |
+| `contributions.promptTrees?: Readonly<Record<string, PromptNode[]>>`             | Additional trees keyed by name, e.g. `rules`                                         |
+| `contributions.settings?: Readonly<Record<string, string \| number \| boolean>>` | Saved values, not a settings schema. Numbers must be finite.                         |
 
 Set `workflow` on an executable preset. A host that injects a script or runs no MJS can omit it. A reference names a built-in (`kind: 'builtin'`, `id`), an import (`kind: 'specifier'`, `specifier`) or inline code (`kind: 'source'`, `source`, optional `name`). The host admits executable code. Core derives the executor internally with `workflowHostId({ workflow })`; source and specifier modules use the ordinary conversation engine. The MJS controls its own loop.
 
@@ -45,7 +45,7 @@ The [default workflow](../packages/memeloop/src/loops/agent-tool-loop/default.mj
 
 ```js
 export const capabilities = {
-  promptTemplate: ['persona', 'persona:rules', 'toolGuides'],
+  promptTemplate: ["persona", "persona:rules", "toolGuides"],
 };
 ```
 
@@ -57,29 +57,76 @@ The [request builder](../packages/memeloop/src/loopAPI/agent-tool-loop/modelMess
 
 ## Choose the right tool surface
 
-| Caller | Tool and arguments | Result |
-| --- | --- | --- |
-| A core or orchestration workflow with the child-run capability | `ctx.tools.call('runChildAgent', { profileId, prompt })` | Child `profileId`, `conversationId`, `steps` and `text` |
-| The model's `runToolScript` module, if the tool is available | `tools.call('spawnAgent', { definitionId, message })` | Bounded `summary` and `conversationRef` |
-| A host using the optional `task` tool | `task` with `agent`, `prompt` and optional `background` | Profile-based delegation; see [agent profiles](AGENTS.md) |
+`runChildAgent` uses `profileId` and `prompt` in both catalogs. The default with a background service is **detach**: `await` waits for registration, not for the child's answer. Choose the return value you need:
 
-Tools belong to the caller's catalog. The host supplies `WorkflowContext` to the runtime. A workflow's script context is narrower; do not add workflow-only control operations to a provider's list of model tools. `runScript` outside a conversation receives only the operations its caller supplies.
+| Caller                                                             | Tool and arguments                                                          | Result on success                                                                                         |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Either catalog, with an active conversation and background service | `runChildAgent` with `background: true` or omitted                          | `taskId`, `revision`, `state` and an optional `resourceRef`. No automatic follow-up on normal completion. |
+| Core or orchestration MJS                                          | `ctx.tools.call('runChildAgent', { profileId, prompt, background: false })` | Child `text`, `profileId`, `conversationId`, `steps`, `summary` and `conversationRef`                     |
+| The model's `runToolScript` source                                 | `tools.call('runChildAgent', { profileId, prompt, background: false })`     | Bounded `summary` and `conversationRef`, not the full step history                                        |
+
+Check discovery in the calling context. Sharing a child tool does not give model scripts the workflow's control operations, or give `ctx.tools` every model tool. Standalone `runScript` receives only the caller's tools. Without `backgroundTasks`, the workflow adapter currently waits when the option is omitted; the model tool rejects a detached request. Set `background: false` explicitly whenever you need the answer.
 
 Both [core](../packages/memeloop/src/loopAPI/agent-tool-loop/directRunner.ts) and [orchestration](../packages/memeloop/src/loopAPI/agent-agent-loop/loop.ts) workflows bind `ctx.tools`. Check `await ctx.tools.list()` for available operations. This MJS example assumes `runChildAgent` is available and passes the first child's text to the second:
 
 ```js
 export default async function run(ctx) {
-  const draft = await ctx.tools.call('runChildAgent', {
-    profileId: 'memeloop:general-assistant', prompt: ctx.input.message,
+  const draft = await ctx.tools.call("runChildAgent", {
+    profileId: "memeloop:general-assistant",
+    prompt: ctx.input.message,
+    background: false,
   });
-  const review = await ctx.tools.call('runChildAgent', {
-    profileId: 'memeloop:code-assistant', prompt: `Check this draft:\n${draft.text}`,
+  const review = await ctx.tools.call("runChildAgent", {
+    profileId: "memeloop:code-assistant",
+    prompt: `Check this draft:\n${draft.text}`,
+    background: false,
   });
   ctx.finish(review.text);
 }
 ```
 
-The [workflow tool adapter](../packages/memeloop/src/loopAPI/agent-agent-loop/workflowTools.ts) exposes `runChildAgent` only when the runtime supports child runs. Use installed profile IDs. The script chooses order, concurrency, retry limits and how to combine results. The runtime allocates run identities, forwards child progress and propagates cancellation. The [quality-gate example](../packages/memeloop/src/loops/agent-agent-loop/quality-gate.mjs) illustrates bounded review and checkpointing. Only rely on checkpoints where the executor supplies durable support. [Run recovery](HOST_INTEGRATION.md) is a separate host responsibility.
+Use [profiles](AGENTS.md) installed on the executor. The [workflow adapter](../packages/memeloop/src/loopAPI/agent-agent-loop/workflowTools.ts) also accepts a local workflow's own `conversationId` and `runId` for checkpointed calls. Do not pass either to a model script or combine them with `nodeId`. A remote child needs a supported execution route and gets its own identity. The [quality gate](../packages/memeloop/src/loops/agent-agent-loop/quality-gate.mjs) illustrates foreground review; durable checkpoints require host support.
+
+## Request one follow-up
+
+For one task, pass `background: { resume: 'Report the findings.', yield: true }`. For several, **leave the members detached** and call `schedule-task` with their existing IDs. This is a completion condition, not a cron expression. Example `runToolScript` source, assuming both tools and host delivery are available:
+
+```js
+export default async ({ tools }) => {
+  const receipts = await Promise.all(
+    ["Check the examples", "Check the links"].map((prompt) =>
+      tools.call("runChildAgent", { profileId: "memeloop:general-assistant", prompt }),
+    ),
+  );
+  const afterTasks = receipts.map((receipt) => receipt.taskId);
+  await tools.call("schedule-task", {
+    afterTasks,
+    resume: "Combine both reviews. Report any failures.",
+    yield: true,
+  });
+  return afterTasks;
+};
+```
+
+`Promise.all` here collects receipts. If registration fails partway through, list existing tasks before retrying; rejecting a promise does not cancel siblings. A join accepts 1–128 IDs from **this conversation**, not other joins or members with their own `resume`. It waits for every member to finish or be cancelled; `needsRepair` is unresolved. Check `ok` even for `finished` tasks. Cancelling a join cancels its follow-up, not the members.
+
+`resume` is a nonblank instruction (up to 4,096 characters) for one logical follow-up. `yield: true` asks the supporting tool loop to end this turn after tool handling. It neither waits inside the script nor interrupts JavaScript. Without `yield`, the current turn can continue. [Delivery can be deferred](HOST_INTEGRATION.md#background-task-ownership).
+
+Use `listBackgroundTasks({ cursor, limit })` (default 32, maximum 100; follow `nextCursor`) or `getBackgroundTask({ taskId })`. For `updateBackgroundTask` and `cancelBackgroundTask`, supply `taskId` and the latest **task** `revision`. Re-read on conflict. An editable task accepts `label` or `resume`; `resume: null` removes its wake-up. The host binds the conversation, not the caller.
+
+## Update existing tool calls
+
+Check saved prompts, MJS, plugins, hooks and allow/deny lists as well as example payloads. These are migrations, not promised aliases. Inspect `await tools.describe(name)` on the target host.
+
+| Previous usage                                                                                                  | Current call                                                                                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spawnAgent` with `definitionId`/`message`, `task` with `agent`/`prompt`, or remote execution via `remoteAgent` | `runChildAgent` with `profileId`, `prompt` and optional target `nodeId`. Add `background: false` for an inline result.                                                                                           |
+| `terminal.execute`, `bash`, or `mode: 'await'`                                                                  | `terminal.start` with `command` and literal `args`, or `shell: 'bash'` and command text without `args`. Use `background` for waiting.                                                                            |
+| `demo.start`, `demo.screenshot`, `demo.stop`                                                                    | Start a managed service with `terminal.start` and `mode: 'service'`. After verifying readiness, use the optional `screenshot` tool with an authorized URL. Cancel the owned task or terminal session separately. |
+| `read_file`, `edit_file`, `write_file`                                                                          | `file.read`, `file.edit`, `file.write`. Existing-file changes need a fresh content read and its `expectedVersion`; see [CLI file tools](../packages/memeloop-cli/README.md#workspace-file-tools).                |
+| `askUserQuestion`                                                                                               | `ask-question` with one `question`, optional `inputType`, `options`, `allowFreeform` and `timeoutMs`. The host must provide an [answer channel](HOST_INTEGRATION.md#questions-and-approvals).                    |
+
+If the host selects [built-in plugins](../packages/memeloop/src/loopAPI/plugins/builtinToolsPlugin.ts) by ID, use `builtin:run-child-agent` and `builtin:ask-question` instead of `builtin:spawn-agent` and `builtin:ask-user-question`. Plugin IDs are not tool names.
 
 ## Trace the default conversation workflow
 

@@ -1,3 +1,4 @@
+import type { BackgroundDelivery } from './agent-management/backgroundTasks.js';
 import type { AgentModelConfig } from './agent/types.js';
 import type { PendingLocalChatMessage, WorkflowSendMode } from './loopAPI/types.js';
 
@@ -133,7 +134,7 @@ export interface AgentRunRecord {
   runId: string;
   conversationId: string;
   definitionId: string;
-  /** User-rooted turn identity shared by all message events produced by this run. */
+  /** Turn root shared by all message events produced by this run. */
   turnId: string;
   requestPeerId: string;
   requestId: string;
@@ -146,6 +147,7 @@ export interface AgentRunRecord {
     message: string;
     modelConfig?: AgentModelConfig;
     userMessage?: PendingLocalChatMessage;
+    backgroundDelivery?: BackgroundDelivery;
     sendMode?: string;
     delivery?: WorkflowSendMode['delivery'];
     compactFirst?: boolean;

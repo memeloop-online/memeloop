@@ -6,7 +6,6 @@ import {
   AGENT_RUN_KIND,
   type AgentDefinition,
   agentDefinitionForRole,
-  type WorkflowContext,
   type AgentModelConfig,
   AgentProfileRegistry,
   type AgentRunResource,
@@ -17,6 +16,7 @@ import {
   type ArtifactManagementStateSnapshot,
   assertPortableLlmRequest,
   type AuditTelemetryManagementDriver,
+  BackgroundTaskService,
   type BuiltinToolContext,
   type ControllerRunnerHandle,
   type ControlStore,
@@ -107,6 +107,7 @@ import {
   WORKER_SESSION_KIND,
   type WorkerProtocolMethod,
   type WorkerSessionResource,
+  type WorkflowContext,
   type WorkloadExecutionControllerHandle,
 } from 'memeloop';
 import { getApiKey } from '../auth/authStore.js';
@@ -133,7 +134,7 @@ import { createConfiguredProvider, resolveConfiguredModels } from '../providers/
 import { createUnconfiguredLLMProvider } from '../providers/unconfiguredProvider.js';
 import { FileCheckpointStore } from '../storage/fileCheckpointStore.js';
 import { SQLiteAgentStorage } from '../storage/sqliteStorage.js';
-import type { ITerminalSessionManager } from '../terminal/index.js';
+import { createTerminalReceiptReader, createTerminalRestartWork, type ITerminalSessionManager } from '../terminal/index.js';
 import { registerNodeEnvironmentTools } from '../tools/registerNodeEnvironmentTools.js';
 import { assertArtifactReadAllowed } from './artifactReadPermission.js';
 import { conversationDefinition } from './conversationDefinition.js';
@@ -310,7 +311,7 @@ export interface NodeRuntimeOptions {
   configureTools?: (registry: IToolRegistry) => void;
   /** Merged into peer fields when `peerConnectionManager` is absent */
   builtinToolContext?: NodeRuntimeBuiltinToolOverrides;
-  /** If provided, terminal tools (terminal.execute / list / respond) are registered */
+  /** If provided, managed terminal tools are registered. */
   terminalManager?: ITerminalSessionManager;
   /** Base directory for file.* tools (default cwd) */
   fileBaseDir?: string;
@@ -585,6 +586,7 @@ export interface NodeVolumeControllers {
 }
 
 export interface NodeRuntimeResult {
+  backgroundTasks?: BackgroundTaskService;
   /**
    * Stop every controller/registrar started by this runtime and close stores
    * it created. Injected stores remain owned by the embedding host.
@@ -1270,7 +1272,23 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       });
     }
     : undefined;
+  const backgroundTasks = storage instanceof SQLiteAgentStorage && workerTrustClass === 'trusted'
+    ? new BackgroundTaskService({
+      nodeId: syncNodeId,
+      store: storage.backgroundTaskStore,
+      deliver: event => runtime.deliverBackgroundEvent(event),
+      readReceipt: createTerminalReceiptReader(storage),
+      restart: async task => {
+        if (!terminalManager || !task.restart || options.toolExecution?.admission || !toolRegistry.canCallFromScript?.('terminal.start')) return;
+        const meta = await storage.getConversationMeta(task.conversationId);
+        if (!meta || meta.disabledTools?.includes('terminal.start') || (meta.lifecycle && meta.lifecycle.state !== 'active')) return;
+        return createTerminalRestartWork(terminalManager, { storage, nodeId: syncNodeId }, task);
+      },
+      onError: error => logger.warn?.('Background task error', { error }),
+    })
+    : undefined;
   const context: WorkflowContext = {
+    backgroundTasks,
     storage,
     llmProvider,
     modelProviderRegistry: providerRegistry,
@@ -1412,6 +1430,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   let disposeNodeEnvironmentTools: () => void;
   try {
     disposeNodeEnvironmentTools = registerNodeEnvironmentTools(toolRegistry, {
+      backgroundTasks,
       scriptAccess: workerTrustClass === 'trusted' ? undefined : 'disabled',
       invoke: invokeEnvironmentTool,
       terminalManager: options.terminalManager,
@@ -2597,7 +2616,10 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     // Runtime disposal is the ingress fence: it rejects new SDK/RPC work,
     // cancels active runs, and waits for their drains before capabilities
     // and stores are unloaded.
-    disposeRuntime: () => runtime.dispose(),
+    disposeRuntime: async () => {
+      await backgroundTasks?.shutdown();
+      await runtime.dispose();
+    },
     unloadPlugins: () => pluginLoader?.unloadAllPlugins(),
     stopControllers: [
       () => workerGatewayStop?.(),
@@ -2643,6 +2665,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   return {
     stop,
     runtime,
+    backgroundTasks,
     storage,
     controlStore,
     providerRegistry,

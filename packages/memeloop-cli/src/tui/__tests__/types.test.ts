@@ -18,11 +18,11 @@ describe('TUI types (structural validation)', () => {
       role: 'tool',
       content: 'done',
       timestamp: new Date(),
-      toolName: 'read_file',
-      toolInput: { path: '/test' },
+      toolName: 'file.read',
+      toolInput: { path: 'notes/test.txt' },
       toolResult: 'file contents',
     };
-    expect(msg.toolName).toBe('read_file');
+    expect(msg.toolName).toBe('file.read');
     expect(msg.toolResult).toBe('file contents');
   });
 
@@ -40,8 +40,8 @@ describe('TUI types (structural validation)', () => {
   it('PermissionRequest supports always action', () => {
     const perm: PermissionRequest = {
       id: 'p1',
-      toolName: 'write_file',
-      toolInput: { path: '/f' },
+      toolName: 'file.write',
+      toolInput: { path: 'notes/test.txt', content: 'new file' },
       message: 'Allow?',
       actions: ['allow', 'deny', 'always'],
     };

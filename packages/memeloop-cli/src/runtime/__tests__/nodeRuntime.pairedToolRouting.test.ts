@@ -16,7 +16,7 @@ import {
   type ToolOperationApprovalBroker,
   type ToolOperationResource,
 } from 'memeloop';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -104,6 +104,12 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
   try {
     node = await createNodeRuntime({
       dataDir,
+      // The route under test is the real dataDir-backed ToolOperation
+      // controller, not process workers or publication of synthetic models.
+      workloadExecution: { enabled: false },
+      workerGateway: { enabled: false },
+      modelEndpointRegistration: { enabled: false },
+      modelGateway: { enabled: false, routeLoops: false },
       localNodeId: executorId.peerId,
       includeVscodeCli: false,
       llmProvider: provider,
@@ -134,6 +140,7 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
       },
     });
     const { runtime, storage, controlStore } = node;
+    expect(existsSync(join(dataDir, 'control.db'))).toBe(true);
     expect(node.context.orchestration).toBeDefined();
     handleAgentRpc = createAgentRuntimeDeviceRpcHandler({
       runtime,

@@ -1,21 +1,33 @@
 import type { AgentLoopStep } from '../../loopAPI/types.js';
 import { type AgentClient, waitForCondition } from '../../orchestration/agentClient.js';
 import type { AgentOrchestrationClient } from '../../orchestration/client.js';
-import type { BuiltinToolContext } from './types.js';
 
-/** Hosts can supply their own local runner; otherwise use the runtime's profile runner. */
-export function localAgentRunner(context: BuiltinToolContext, profileId: string): BuiltinToolContext['runLocalAgent'] {
-  if (context.runLocalAgent) return context.runLocalAgent.bind(context);
-  const run = context.runChildAgent;
-  if (!run) return undefined;
-  return ({ conversationId, message, signal }) => run({ profileId, conversationId, prompt: message, signal });
+export function stopUnconfirmed(cause?: unknown) {
+  return Object.assign(new Error('background_stop_unconfirmed', { cause }), { code: 'background_stop_unconfirmed' });
+}
+
+/** Confirmation must outlive the cancelled work signal. Never interpret expiry as a stop receipt. */
+export async function confirmBackgroundStop(confirm: (signal: AbortSignal) => Promise<boolean>): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, 10_000);
+  try {
+    if (await waitForAbortable(confirm(controller.signal), controller.signal)) return;
+  } catch (cause) {
+    throw stopUnconfirmed(cause);
+  } finally {
+    clearTimeout(timer);
+  }
+  throw stopUnconfirmed();
 }
 
 export async function supportsAgentWorkload(client: AgentOrchestrationClient, signal?: AbortSignal): Promise<boolean> {
   try {
     const caps = await waitForAbortable(client.getCapabilities({ signal }), signal);
     signal?.throwIfAborted();
-    return caps.operations.includes('apply') && caps.resourceKinds.includes('AgentWorkload');
+    return caps.operations.includes('apply') && caps.operations.includes('get') &&
+      caps.resourceKinds.includes('AgentWorkload') && caps.resourceKinds.includes('AgentRun');
   } catch {
     signal?.throwIfAborted();
     return false;
@@ -23,27 +35,34 @@ export async function supportsAgentWorkload(client: AgentOrchestrationClient, si
 }
 
 export async function waitForChildRun(agents: AgentClient, runName: string, signal?: AbortSignal) {
-  return waitForCondition(
+  let completed: Awaited<ReturnType<AgentClient['getRun']>> | undefined;
+  await waitForCondition(
     async () => {
       const run = await waitForAbortable(agents.getRun(runName, undefined, signal), signal);
       const phase = run?.status?.phase;
-      if (phase === 'Failed' || phase === 'Cancelled') throw new Error(run?.status?.summary || `Sub-agent ${phase}`);
-      if (phase !== 'Completed') return run;
-      return { ...run, status: { conditions: [{ type: 'Completed', status: 'True' as const }] } };
+      if (phase !== 'Completed' && phase !== 'Failed' && phase !== 'Cancelled') return null;
+      completed = run;
+      return { ...run, status: { conditions: [{ type: 'Terminal', status: 'True' as const }] } };
     },
-    { type: 'Completed', status: 'True' },
+    { type: 'Terminal', status: 'True' },
     { timeout: Infinity, signal },
   );
+  signal?.throwIfAborted();
+  if (!completed) throw new Error('Child run did not complete');
+  return completed;
 }
 
 /** Drain a child-agent stream while retaining cancellation and iterator ownership. */
 export async function collectAgentLoopText(
   source: AsyncIterable<AgentLoopStep>,
   signal?: AbortSignal,
+  onStep?: (step: AgentLoopStep) => void,
+  background = false,
 ): Promise<string> {
   const chunks: string[] = [];
   const iterator = source[Symbol.asyncIterator]();
   let completed = false;
+  let completeMessage = false;
   try {
     for (;;) {
       signal?.throwIfAborted();
@@ -54,18 +73,24 @@ export async function collectAgentLoopText(
         break;
       }
       const { type, data } = item.value;
+      onStep?.(item.value);
       if (type === 'tool' || (type === 'thinking' && data && typeof data === 'object' && 'status' in data && data.status === 'calling-llm')) {
         chunks.length = 0;
       }
       const text = messageStepText(item.value);
-      if (text !== undefined) chunks.push(text);
+      if (text !== undefined) {
+        // Standalone script messages are complete replies; only stream deltas accumulate.
+        if (completeMessage) chunks.length = 0;
+        completeMessage = !(data && typeof data === 'object' && 'type' in data && data.type === 'text-delta');
+        chunks.push(text);
+      }
     }
   } finally {
     if (!completed) {
-      // An async generator queues return() behind a pending next(). Never
-      // make parent cancellation depend on a non-cooperative child.
+      // A foreground caller can stop waiting. A background handoff must also see iterator shutdown.
       const close = async () => iterator.return?.();
-      if (signal?.aborted) void close().catch(() => undefined);
+      if (signal?.aborted && background) await confirmBackgroundStop(async () => (await close())?.done === true);
+      else if (signal?.aborted) void close().catch(() => undefined);
       else await close();
     }
   }

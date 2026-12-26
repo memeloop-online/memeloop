@@ -52,7 +52,7 @@ export default {
 };
 ```
 
-`registerPersona` accepts an `AgentDefinition`. Its `toolPolicy` stays with the host, outside the [portable Persona](WORKFLOWS.md#what-belongs-in-a-persona). The loader removes the registration on unload; it does not create or delete a user's stored definition. For a role callable by `task`, use [delegation profiles](AGENTS.md) instead.
+`registerPersona` accepts an `AgentDefinition`. Its `toolPolicy` stays with the host, outside the [portable Persona](WORKFLOWS.md#what-belongs-in-a-persona). The loader removes the registration on unload; it does not create or delete a user's stored definition. For a role with its own permission rules, [register a delegation profile](AGENTS.md) and pass its ID as `profileId` to `runChildAgent`.
 
 ### Check required tools
 
@@ -61,7 +61,9 @@ Supply `apiOptions.loopRegistry` to `PluginLoader`. After activation, use that s
 ```ts
 import { resolvePersonaCapabilities, type ResolvePersonaCapabilitiesOptions } from "memeloop";
 
-export function checkReviewer(registries: Pick<ResolvePersonaCapabilitiesOptions, "loopRegistry" | "toolRegistry">) {
+export function checkReviewer(
+  registries: Pick<ResolvePersonaCapabilitiesOptions, "loopRegistry" | "toolRegistry">,
+) {
   return resolvePersonaCapabilities({ ...registries, profileId: "team:reviewer" });
 }
 ```

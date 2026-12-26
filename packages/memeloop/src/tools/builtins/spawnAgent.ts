@@ -1,180 +1,185 @@
 import { generateTaskConversationTitle, initialConversationTitle } from '../../agent-management/conversationTitle.js';
-import { createAgentClient } from '../../orchestration/index.js';
-import type { AgentOrchestrationClient } from '../../orchestration/index.js';
+import type { DetailReference } from '../../conversation/index.js';
+import { waitForAbortable } from '../../loopAPI/agent-tool-loop/llmStream.js';
+import type { AgentLoopStep } from '../../loopAPI/types.js';
+import { createAgentClient } from '../../orchestration/agentClient.js';
 import { loopRunConversationId } from '../../orchestration/loopRuntimeDriver.js';
-import { safeErrorMessageFromUnknown } from '../../safeError.js';
+import { agentWorkloadReference } from '../../orchestration/resources.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY, truncateToolSummary } from '../structuredToolResult.js';
-import { collectAgentLoopText, localAgentRunner, supportsAgentWorkload, waitForChildRun } from './agentLoopOutput.js';
-import { type BuiltinToolContext, type BuiltinToolImpl, requireBuiltinLocalNodeId } from './types.js';
+import { collectAgentLoopText, confirmBackgroundStop, stopUnconfirmed, supportsAgentWorkload, waitForChildRun } from './agentLoopOutput.js';
+import { type BuiltinToolContext, requireBuiltinLocalNodeId } from './types.js';
 
-const TOOL_ID = 'spawnAgent';
-
-async function runSpawnAgentViaOrchestration(
-  client: AgentOrchestrationClient,
-  context: BuiltinToolContext,
-  definitionId: string,
-  message: string,
-  conversationId: string,
-  localNodeId: string | undefined,
-  signal?: AbortSignal,
-): Promise<Record<string, unknown>> {
-  signal?.throwIfAborted();
-  const agents = createAgentClient(client);
-  const workloadName = conversationId;
-  const runName = workloadName + '-run';
-  conversationId = loopRunConversationId(runName);
-  await createSpawnMetadata(context, definitionId, message, conversationId);
-  signal?.throwIfAborted();
-  await agents.createWorkload({
-    signal,
-    name: workloadName,
-    profileId: definitionId,
-    promptReference: message,
-    completionPolicy: 'complete',
-  });
-  signal?.throwIfAborted();
-  // The existing workload controller owns its canonical run binding and creates this deterministic run.
-  const result = await waitForChildRun(agents, runName, signal);
-  signal?.throwIfAborted();
-  const finalRun = await agents.getRun(runName, undefined, signal);
-  signal?.throwIfAborted();
-  const { reference: conversationReference, summary: savedSummary } = await readSpawnReference(context, conversationId, message);
-  const summary = savedSummary || finalRun?.status?.summary || '(no summary)';
-  const shortSummary = truncateToolSummary(summary);
-  const nodeId = requireBuiltinLocalNodeId(localNodeId);
-  return {
-    summary: shortSummary,
-    conversationRef: conversationReference,
-    conversationId,
-    definitionId,
-    [MEMELOOP_STRUCTURED_TOOL_KEY]: {
-      summary: shortSummary,
-      detailRef: {
-        type: 'agent-run',
-        ...conversationReference,
-        ...(finalRun ? { runId: finalRun.metadata.uid } : {}),
-        nodeId,
-        resourceVersion: result.observedResourceVersion,
-      },
-    },
-  };
+export interface ChildRequest {
+  profileId: string;
+  prompt: string;
+  conversationId?: string;
+  runId?: string;
 }
 
-async function runSpawnAgentLocally(
-  context: BuiltinToolContext,
-  run: NonNullable<BuiltinToolContext['runLocalAgent']>,
-  definitionId: string,
-  message: string,
-  conversationId: string,
-  localNodeId: string | undefined,
-  signal?: AbortSignal,
-): Promise<Record<string, unknown>> {
-  await createSpawnMetadata(context, definitionId, message, conversationId);
-  signal?.throwIfAborted();
-  const fullSummary = await collectAgentLoopText(
-    run({ conversationId, message, signal }),
-    signal,
-  );
-  const shortSummary = truncateToolSummary(fullSummary);
-  const { reference: conversationReference } = await readSpawnReference(context, conversationId, message);
-  const nodeId = requireBuiltinLocalNodeId(localNodeId);
-  return {
-    summary: shortSummary,
-    conversationRef: conversationReference,
-    conversationId,
-    definitionId,
-    [MEMELOOP_STRUCTURED_TOOL_KEY]: {
-      summary: shortSummary,
-      detailRef: {
-        type: 'agent-run',
-        ...conversationReference,
-        nodeId,
-      },
-    },
-  };
+export interface PreparedChild {
+  conversationId: string;
+  execute(signal?: AbortSignal, onStep?: (step: AgentLoopStep) => void, bindResource?: (id: string) => Promise<void>): Promise<{
+    text: string;
+    conversationRef: DetailReference;
+  }>;
 }
 
-async function createSpawnMetadata(context: BuiltinToolContext, definitionId: string, message: string, conversationId: string) {
-  const title = initialConversationTitle(message);
-  context.operationSignal?.throwIfAborted();
-  await context.storage.appendLocalEvent({
+/** New conversations only. The scoped workflow runner owns existing bindings and checkpoints. */
+async function createSpawnMetadata(context: Partial<BuiltinToolContext>, request: ChildRequest, conversationId: string, signal?: AbortSignal) {
+  const { storage, localNodeId } = context;
+  if (!storage || !localNodeId) return;
+  signal?.throwIfAborted();
+  await storage.appendLocalEvent({
     kind: 'metadataPatch',
     eventId: 'metadata:create:' + conversationId,
     conversationId,
-    originNodeId: requireBuiltinLocalNodeId(context.localNodeId),
+    originNodeId: localNodeId,
     timestamp: Date.now(),
-    patch: { definitionId, title, executionPeerId: requireBuiltinLocalNodeId(context.localNodeId), isUserInitiated: false },
+    patch: { definitionId: request.profileId, title: initialConversationTitle(request.prompt), executionPeerId: localNodeId, isUserInitiated: false },
   });
-  context.operationSignal?.throwIfAborted();
-  void generateTaskConversationTitle(context, conversationId, message);
+  signal?.throwIfAborted();
+  void generateTaskConversationTitle({ ...context, storage, operationSignal: signal }, conversationId, request.prompt);
 }
-async function readSpawnReference(context: BuiltinToolContext, conversationId: string, task: string) {
-  const page = await context.storage.getMessagePage(conversationId, { limit: 50, maxBytes: 256 * 1024, direction: 'backward' });
-  const finalMessage = page.reset ? undefined : [...page.items].reverse().find(item => item.role === 'assistant');
-  const persisted = await context.storage.getConversationMeta(conversationId);
+
+/** A workload owns a single fresh conversation, and its controller creates the canonical run. */
+export function prepareWorkload(
+  context: Partial<BuiltinToolContext>,
+  request: ChildRequest,
+  background: boolean,
+  nodeId?: string,
+): PreparedChild {
+  const client = context.orchestration!;
+  const agents = createAgentClient(client);
+  const name = `spawn:${crypto.randomUUID()}`;
+  const runName = name + '-run';
+  const conversationId = loopRunConversationId(runName);
+  const permissions = context.agentProfiles?.getAgentProfile(request.profileId)?.permissions;
   return {
-    reference: { conversationId, title: initialConversationTitle(persisted?.title || task), ...(finalMessage ? { messageId: finalMessage.messageId } : {}) },
-    summary: finalMessage?.content,
+    conversationId,
+    async execute(signal, _onStep, bindResource) {
+      signal?.throwIfAborted();
+      await bindResource?.(runName);
+      signal?.throwIfAborted();
+      if (!nodeId) await createSpawnMetadata(context, request, conversationId, signal);
+      signal?.throwIfAborted();
+      const workload = await waitForAbortable(
+        agents.createWorkload({
+          signal,
+          name,
+          profileId: request.profileId,
+          promptReference: request.prompt,
+          completionPolicy: 'complete',
+          ...(nodeId && { placement: { requiredNode: nodeId } }),
+          ...(permissions && { toolPolicy: { defaultAction: permissions.default, rules: permissions.rules } }),
+        }),
+        signal,
+      ).catch((error: unknown) => {
+        if (background && (signal?.aborted || (error instanceof Error && 'code' in error && error.code === 'UNKNOWN_EFFECT'))) throw stopUnconfirmed(error);
+        throw error;
+      });
+      const run = await waitForChildRun(agents, runName, signal).catch(async (error: unknown) => {
+        const { uid, namespace } = workload.metadata;
+        const stop = async (confirmation: AbortSignal) => {
+          if (!uid || workload.metadata.name !== name) return false;
+          // The workload controller observes the delete event; acceptance alone is not a stop receipt.
+          const deleted = await client.delete(agentWorkloadReference(name, namespace), { signal: confirmation, preconditions: { uid } });
+          if (!deleted.accepted) return false;
+          const stopped = await waitForChildRun(agents, runName, confirmation);
+          const binding = stopped.spec.workloadRef;
+          return stopped.status?.phase === 'Cancelled' && stopped.metadata.name === runName && binding?.name === name && binding.uid === uid &&
+            (binding.namespace ?? stopped.metadata.namespace ?? 'default') === (namespace ?? 'default') &&
+            !stopped.status.summary?.startsWith('UNKNOWN_EFFECT:');
+        };
+        if (background) await confirmBackgroundStop(stop);
+        else if (signal?.aborted) void confirmBackgroundStop(stop).catch(() => undefined);
+        throw error;
+      });
+      if (run.status?.phase !== 'Completed') {
+        if (background && run.status?.summary?.startsWith('UNKNOWN_EFFECT:')) throw stopUnconfirmed();
+        throw new Error(run.status?.summary || `Sub-agent ${run.status?.phase}`);
+      }
+      const storage = !nodeId && context.storage;
+      // The workload has a fresh conversation, but a follow-up turn may already exist by the time the controller reports completion.
+      const first = storage && await storage.getConversationEventPage(conversationId, { limit: 8, direction: 'forward', signal });
+      const root = first && first.items.find(event => event.kind === 'message' && event.message.role === 'user');
+      const turnId = root && root.kind === 'message' ? root.message.turnId : undefined;
+      const page = storage && turnId && await storage.getMessagePage(conversationId, { turnId, limit: 1, maxBytes: 256 * 1024, direction: 'backward' });
+      const tail = page && !page.reset ? page.items[0] : undefined;
+      const finalMessage = tail?.role === 'assistant' && tail.turnId === turnId ? tail : undefined;
+      const title = storage && (await storage.getConversationMeta(conversationId))?.title;
+      signal?.throwIfAborted();
+      return {
+        text: finalMessage?.content || run.status?.summary || '(no summary)',
+        conversationRef: {
+          type: 'agent-run',
+          conversationId,
+          runId: run.metadata.uid,
+          nodeId: nodeId ?? requireBuiltinLocalNodeId(context.localNodeId),
+          resourceVersion: run.metadata.resourceVersion,
+          title: initialConversationTitle(title || request.prompt),
+          ...(finalMessage && { messageId: finalMessage.messageId }),
+        },
+      };
+    },
   };
 }
 
-export const spawnAgentConfigSchema = {
-  type: 'object',
-  properties: {
-    definitionId: { type: 'string', description: 'Agent definition ID to use for the agent-run' },
-    message: { type: 'string', description: 'User message / task for the agent-run' },
-  },
-  required: ['definitionId', 'message'],
-} as const;
-
-export const spawnAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
+export async function prepareSpawn(
+  context: Partial<BuiltinToolContext>,
+  request: ChildRequest,
+  background: boolean,
+): Promise<PreparedChild> {
   context.operationSignal?.throwIfAborted();
-  const definitionId = arguments_.definitionId as string | undefined;
-  const message = arguments_.message as string | undefined;
-
-  if (typeof definitionId !== 'string' || !definitionId.trim() || typeof message !== 'string' || !message.trim()) {
-    return { error: 'spawnAgent requires definitionId and message' };
+  if (!request.conversationId && context.orchestration && await supportsAgentWorkload(context.orchestration, context.operationSignal)) {
+    return prepareWorkload(context, request, background);
   }
-
-  const conversationId = `spawn:${crypto.randomUUID()}`;
-
-  try {
-    if (context.orchestration && (await supportsAgentWorkload(context.orchestration, context.operationSignal))) {
-      context.operationSignal?.throwIfAborted();
-      return await runSpawnAgentViaOrchestration(
-        context.orchestration,
-        context,
-        definitionId,
-        message,
-        conversationId,
-        context.localNodeId,
-        context.operationSignal,
-      );
-    }
-
-    context.operationSignal?.throwIfAborted();
-    const run = localAgentRunner(context, definitionId);
-    if (!run) {
+  const { profileId, prompt } = request;
+  const run = context.runChildAgent;
+  const local = context.runLocalAgent;
+  if (!run && !local) throw new Error('Local agent runner not configured');
+  const conversationId = request.conversationId ?? `spawn:${crypto.randomUUID()}`;
+  const runId = request.runId ?? crypto.randomUUID();
+  return {
+    conversationId,
+    async execute(signal, onStep, bindResource) {
+      signal?.throwIfAborted();
+      await bindResource?.(runId);
+      signal?.throwIfAborted();
+      if (!request.conversationId) await createSpawnMetadata(context, request, conversationId, signal);
+      signal?.throwIfAborted();
+      const source = run
+        ? run({ profileId, prompt, conversationId, runId, ...(signal && { signal }) })
+        : local!.call({ ...context, operationSignal: signal }, { conversationId, message: prompt, runId, signal });
+      const text = await collectAgentLoopText(source, signal, onStep, background);
+      const storage = context.storage;
+      const page = storage && await storage.getMessagePage(conversationId, { limit: 50, maxBytes: 256 * 1024, direction: 'backward' });
+      // A later turn can already have appended a reply. Never use it as this run's output or its link.
+      const finalMessage = page && !page.reset
+        ? [...page.items].reverse().find(item => item.role === 'assistant' && item.turnId.startsWith(`${runId}:child:`) && item.content.trim() === text)
+        : undefined;
+      const title = (await storage?.getConversationMeta(conversationId))?.title;
+      signal?.throwIfAborted();
       return {
-        error: 'Local agent runner not configured (no runLocalAgent in context).',
+        text,
+        conversationRef: {
+          type: 'agent-run',
+          conversationId,
+          runId,
+          ...(context.localNodeId && { nodeId: context.localNodeId }),
+          title: initialConversationTitle(title || prompt),
+          ...(finalMessage && { messageId: finalMessage.messageId }),
+        },
       };
-    }
-    return await runSpawnAgentLocally(
-      context,
-      run,
-      definitionId,
-      message,
-      conversationId,
-      context.localNodeId,
-      context.operationSignal,
-    );
-  } catch (error) {
-    if (context.operationSignal?.aborted) context.operationSignal.throwIfAborted();
-    const errorMessage = safeErrorMessageFromUnknown(error, { fallback: 'Agent spawn failed' });
-    return { error: `spawnAgent failed: ${errorMessage}`, conversationId };
-  }
-};
+    },
+  };
+}
 
-export function getSpawnAgentToolId(): string {
-  return TOOL_ID;
+export function childToolResult({ text, conversationRef }: Awaited<ReturnType<PreparedChild['execute']>>) {
+  const summary = truncateToolSummary(text);
+  return {
+    summary,
+    conversationId: conversationRef.conversationId,
+    conversationRef,
+    [MEMELOOP_STRUCTURED_TOOL_KEY]: { summary, detailRef: conversationRef },
+  };
 }

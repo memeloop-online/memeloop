@@ -14,6 +14,8 @@ export { AgentSessionContext, useAgentSessionContext } from '../agent/AgentSessi
 export type { AgentSessionContextValue } from '../agent/AgentSessionContext.js';
 export { AgentSessionProvider } from '../agent/AgentSessionProvider.js';
 export type { AgentSessionProviderProps } from '../agent/AgentSessionProvider.js';
+export { getBackgroundTaskLabels } from '../agent/backgroundTaskLabels.js';
+export type { BackgroundTaskViewerClient, BackgroundTaskViewerProps } from '../agent/backgroundTaskView.js';
 export { defaultGoalPanelLabels, getGoalPanelLabels } from '../agent/goals.js';
 export type { GoalPanelLabels, GoalPanelProps } from '../agent/goals.js';
 export type { ModelParameterFieldsProps, ModelParameterLabels, ReasoningEffortLabels } from '../agent/modelParameters.js';
@@ -96,6 +98,7 @@ export { DEFAULT_NATIVE_AGENT_CHAT_LABELS, DEFAULT_NATIVE_TIMELINE_LABELS, resol
 export type { NativeAgentChatLabels } from './agentChatLabels.js';
 export { NativeAgentChatView } from './AgentChatView.js';
 export type { NativeAgentChatViewProps, NativeMemeLoopChatAdapter, NativeMemeLoopFileAttachment, NativeMemeLoopSendMessageInput } from './AgentChatView.js';
+export { NativeBackgroundTaskDialog } from './BackgroundTasks.js';
 export { NativeGoalDialog, NativeGoalPanel } from './GoalPanel.js';
 export { NativeModelParameterFields } from './NativeModelParameterFields.js';
 export { NativePromptExecutionInspector } from './PromptExecutionInspector.js';

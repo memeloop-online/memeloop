@@ -27,9 +27,14 @@ function containsWorkspaceProtocol(value) {
 
 async function inspectPackedPackage(packageDirectory, destination) {
   const cwd = path.join(root, packageDirectory);
+  // Windows execFile cannot execute pnpm.cmd. Reuse the pnpm JS entry that
+  // launched this script so nested packs use the same version without a shell.
+  const cli = process.env.npm_execpath;
+  const useNode = cli && path.isAbsolute(cli) && /[/\\]pnpm\.[cm]?js$/i.test(cli);
+  const args = ['pack', '--pack-destination', destination];
   const { stdout } = await execFileAsync(
-    'pnpm',
-    ['pack', '--pack-destination', destination],
+    useNode ? process.execPath : 'pnpm',
+    useNode ? [cli, ...args] : args,
     { cwd, maxBuffer: 16 * 1024 * 1024 },
   );
   const archiveLine = stdout.trim().split(/\r?\n/).at(-1);
@@ -105,7 +110,7 @@ async function verifyBuiltExports() {
   }
 }
 
-const destination = await mkdtemp(path.join(tmpdir(), 'memeloop-packed-packages-'));
+const destination = await mkdtemp(path.join(process.env.MEMELOOP_PACK_TMPDIR || tmpdir(), 'memeloop-packed-packages-'));
 try {
   const inspected = [];
   for (const packageDirectory of packageDirectories) {

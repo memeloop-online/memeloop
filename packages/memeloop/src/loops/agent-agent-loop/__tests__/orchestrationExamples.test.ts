@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { BackgroundTaskService, MemoryBackgroundTaskStore } from '../../../agent-management/backgroundTasks.js';
 import {
   BUILTIN_AGENT_AGENT_LOOP_ARTIFACT_RESOURCE_LIFECYCLE_SCRIPT_ID,
   BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID,
@@ -104,11 +105,13 @@ describe('orchestration .mjs examples', () => {
 
   it.each(['parallel', 'sequential'])('runs %s workers in the MJS and reviews in declaration order', async mode => {
     const started: string[] = [];
+    const backgroundTasks = new BackgroundTaskService({ nodeId: 'test', store: new MemoryBackgroundTaskStore() });
     let release!: () => void;
     const gate = new Promise<void>(resolve => {
       release = resolve;
     });
     const runner = createAgentAgentLoopDefinition().createRunner({
+      backgroundTasks,
       profile: {
         id: 'review',
         workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
@@ -132,6 +135,7 @@ describe('orchestration .mjs examples', () => {
     release();
     expect(await complete).toContainEqual({ type: 'message', data: 'first\n\nsecond' });
     expect(started).toEqual(['first', 'second', 'reviewer']);
+    expect((await backgroundTasks.list('ordering')).items).toEqual([]);
   });
 
   it('does not checkpoint an interrupted phase or start the remaining workers', async () => {

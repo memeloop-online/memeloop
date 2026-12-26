@@ -86,7 +86,7 @@ export function createToolScriptExecutor(options: {
   tools: readonly PortableLlmToolDefinition[];
   scriptTools?: ReadonlySet<string>;
   /** Shared by all levels of one script tree. Already-dispatched parallel calls may settle. */
-  interaction?: { awaitingAnswer: boolean };
+  interaction?: { awaitingAnswer: boolean; failed?: boolean };
   recentToolCalls: string[];
   validators?: Map<string, ValidateFunction>;
   ancestors?: readonly string[];
@@ -264,6 +264,7 @@ export function createToolScriptExecutor(options: {
               ? childResult.payload ?? childResult.result
               : { result: childResult.payload ?? childResult.result, attachments };
           } catch (error) {
+            if (options.interaction) options.interaction.failed = true;
             if (!findResult()) await persist({ text: safeErrorMessageFromUnknown(error, { fallback: 'Child tool failed' }), isError: true });
             throw error;
           }

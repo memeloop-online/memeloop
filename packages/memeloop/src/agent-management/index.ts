@@ -15,10 +15,15 @@
 
 export { createAgentDefinitionSaveQueue } from './agentDefinitionSaveQueue.js';
 export type { IAgentDefinitionSaveQueue } from './agentDefinitionSaveQueue.js';
+export type { BackgroundManifest } from './backgroundHandoff.js';
+export * from './backgroundTaskHost.js';
+export * from './backgroundTasks.js';
+export * from './backgroundTaskSql.js';
 export * from './conversationEditing.js';
 export * from './goal.js';
 export { GoalCoordinator, waitForGoalRun } from './GoalCoordinator.js';
 export type { GoalCoordinatorOptions } from './GoalCoordinator.js';
+export * from './scheduleManifest.js';
 
 export type {
   AgentAttachmentChunkReadOptions,

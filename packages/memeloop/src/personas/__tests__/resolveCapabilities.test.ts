@@ -50,7 +50,7 @@ describe('resolvePersonaCapabilities', () => {
       resolvePersonaCapabilities({
         profileId: 'required-tools',
         loopRegistry,
-        toolRegistry: capabilities(['mcpClient', 'spawnAgent']),
+        toolRegistry: capabilities(['mcpClient', 'runChildAgent']),
       })
     ).toThrowError(expect.objectContaining({
       code: PERSONA_TOOL_CAPABILITY_MISSING,
@@ -61,7 +61,7 @@ describe('resolvePersonaCapabilities', () => {
       resolvePersonaCapabilities({
         profileId: 'required-tools',
         loopRegistry,
-        toolRegistry: capabilities(['mcpClient', 'spawnAgent']),
+        toolRegistry: capabilities(['mcpClient', 'runChildAgent']),
       });
     } catch (error) {
       expect(error).toBeInstanceOf(MissingPersonaToolCapabilityError);
@@ -77,7 +77,7 @@ describe('resolvePersonaCapabilities', () => {
       toolRegistry: capabilities([
         'mcpClient',
         'mcpForward',
-        'spawnAgent',
+        'runChildAgent',
         'ask-question',
         'conversation_send',
         'conversation_readMessages',

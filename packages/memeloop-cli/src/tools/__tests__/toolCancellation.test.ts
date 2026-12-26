@@ -19,16 +19,18 @@ describe('Node tool cancellation', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(['bash', 'git', 'grep', 'file.search', 'lsp'])('rejects %s before launching a cancelled command', async name => {
+  it.each(['git', 'grep', 'glob', 'file.read', 'file.write', 'file.edit', 'file.search', 'lsp'])('rejects %s before starting cancelled work', async name => {
     const reason = new Error('turn stopped');
     await expect(lookup(name)({ command: 'echo unused', subcommand: 'status' }, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   });
 
-  it.each([
-    ['webFetch', undefined],
-    ['webSearch', undefined],
-    ['webSearch', 'https://search.example.test'],
-  ] as const)('interrupts %s (%s) without reporting fake search results or a timeout', async (name, endpoint) => {
+  it.each(
+    [
+      ['webFetch', undefined],
+      ['webSearch', undefined],
+      ['webSearch', 'https://search.example.test'],
+    ] as const,
+  )('interrupts %s (%s) without reporting fake search results or a timeout', async (name, endpoint) => {
     vi.stubEnv('MEMELOOP_WEB_SEARCH_ENDPOINT', endpoint);
     const controller = new AbortController();
     const reason = new Error('turn stopped');
@@ -36,7 +38,9 @@ describe('Node tool cancellation', () => {
     vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
       received = init.signal ?? undefined;
       return new Promise<Response>((_resolve, reject) => {
-        received?.addEventListener('abort', () => { reject(new Error('network interrupted')); }, { once: true });
+        received?.addEventListener('abort', () => {
+          reject(new Error('network interrupted'));
+        }, { once: true });
       });
     });
     const pending = lookup(name)({ query: 'test', url: 'https://example.test' }, { signal: controller.signal });

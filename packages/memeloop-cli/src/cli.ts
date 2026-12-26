@@ -16,8 +16,10 @@ import type { Server } from 'node:http';
 import {
   type ControlStore,
   CONVERSATION_TOOLS_RPC_REGISTRATIONS,
+  createAgentDeviceRpcClient,
   type createAgentRuntimeDeviceRpcHandler,
   createAuditRecordAuthorizer,
+  createBackgroundNode,
   createPairedConversationToolsBridge,
   createPolicyDecisionAuthorizer,
   createScheduledTaskRpcHandler,
@@ -30,7 +32,6 @@ import {
   LocalTrustDeviceAuthorizer,
   resolveAgentModelRoute,
   type ScheduledAgentTaskStore,
-  ScheduledTaskExecutionCoordinator,
   type ScheduledTaskExecutionStore,
   type TrustedDeviceRecord,
 } from 'memeloop';
@@ -57,6 +58,7 @@ import {
 import { type CliCloudDirectorySnapshotTrustStore, deviceTrustStorePath, FileDeviceTrustStore } from './deviceNetwork/trustStore.js';
 import { MEMELOOP_CLI_VERSION } from './remote/bootstrap.js';
 import { PROVIDER_CREDENTIAL_RESOLVED_CAPABILITY } from './runtime/providerPreflight.js';
+import { createScheduleHandoff } from './runtime/scheduleHandoff.js';
 
 function getErrorMessage(error: unknown): string {
   if (error instanceof Error) {
@@ -241,11 +243,16 @@ remoteCommand
     if (action !== 'enable' && action !== 'disable') throw new Error('Expected enable or disable');
     const dataDirectory = path.resolve(options.dataDir ?? path.join(path.dirname(getDefaultDeviceIdentityPath()), 'node'));
     const config = path.resolve(options.config ?? getDefaultConfigPath(dataDirectory));
-    const result = configureRemoteAutostart(action === 'disable' ? { action } : {
-      action, nodePath: process.execPath, cliPath: path.resolve(process.argv[1]), dataDir: dataDirectory,
-      fileBaseDir: options.fileBaseDir ? path.resolve(options.fileBaseDir) : resolveRemoteFileBase(dataDirectory, config),
-      config,
-    });
+    const result = configureRemoteAutostart(
+      action === 'disable' ? { action } : {
+        action,
+        nodePath: process.execPath,
+        cliPath: path.resolve(process.argv[1]),
+        dataDir: dataDirectory,
+        fileBaseDir: options.fileBaseDir ? path.resolve(options.fileBaseDir) : resolveRemoteFileBase(dataDirectory, config),
+        config,
+      },
+    );
     process.stdout.write(`${JSON.stringify(result)}\n`);
   });
 
@@ -640,6 +647,24 @@ program
           createScheduledTaskStore(): ScheduledAgentTaskStore;
         };
       const persistedScheduledTasks = daemonStorage.createScheduledTaskStore();
+      const background = nodeRuntime.backgroundTasks && createBackgroundNode({
+        service: nodeRuntime.backgroundTasks,
+        nodeId: identity.peerId,
+        owner: async id => {
+          const metadata = await rpcStorage.getConversationMeta(id);
+          if (!metadata) return null;
+          if (metadata.lifecycle && metadata.lifecycle.state !== 'active') return false;
+          return metadata.executionPeerId ?? identity.peerId;
+        },
+        peer: peerId =>
+          createAgentDeviceRpcClient({
+            peerId,
+            sendRpc: async (target, method, parameters) =>
+              deviceNetwork.sendRpc(target, method, parameters, {
+                presentedGrant: await connectionGrant(target),
+              }),
+          }).backgroundTasks,
+      });
       type RetryTurnHandler = NonNullable<
         Parameters<typeof createAgentRuntimeDeviceRpcHandler>[0]['retryTurn']
       >;
@@ -648,7 +673,7 @@ program
           options: Parameters<RetryTurnHandler>[0] & { requestPeerId: string },
         ): ReturnType<RetryTurnHandler>;
       };
-      const scheduledTaskCoordinator = new ScheduledTaskExecutionCoordinator({
+      const scheduleHandoff = createScheduleHandoff({
         localPeerId: identity.peerId,
         store: daemonStorage,
         runAgent: async input => {
@@ -691,8 +716,35 @@ program
           console.warn('[memeloop-cli] scheduled task coordinator:', getErrorMessage(error));
         },
       });
+      const scheduledTaskCoordinator = scheduleHandoff.coordinator;
+      nodeRuntime.backgroundTasks?.bindHost({
+        freeze: async (ids, transferId) => {
+          const manifest = await scheduleHandoff.freeze(ids, transferId);
+          for (const id of ids) await nodeRuntime.runtime.cancelAgent(id);
+          return manifest;
+        },
+        stage: scheduleHandoff.stage,
+        activate: async (ids, transferId) => {
+          for (const conversationId of ids) {
+            const meta = await nodeRuntime.storage.getConversationMeta(conversationId);
+            if (!meta || meta.executionPeerId === identity.peerId) continue;
+            await nodeRuntime.storage.appendLocalEvent({
+              kind: 'metadataPatch',
+              conversationId,
+              originNodeId: identity.peerId,
+              timestamp: Date.now(),
+              eventId: `execution-host:${transferId}:${conversationId}`,
+              patch: { executionPeerId: identity.peerId },
+            });
+          }
+          return scheduleHandoff.activate(ids, transferId);
+        },
+      });
       daemonStorage.onConversationInactive = id => {
         inspection?.forget(id);
+        void nodeRuntime.backgroundTasks?.cancelConversation(id).catch((error: unknown) => {
+          console.warn('[memeloop-cli] stop background work:', getErrorMessage(error));
+        });
         scheduledTaskCoordinator.cancelConversation(id);
         void nodeRuntime.runtime.cancelAgent(id).catch((error: unknown) => {
           console.warn('[memeloop-cli] stop conversation:', getErrorMessage(error));
@@ -784,6 +836,7 @@ program
           storage: rpcStorage,
           promptPreview: inspection?.promptPreview,
           scheduledTaskHandler,
+          backgroundTasks: background?.host,
           getAgentDefinitions: () => nodeRuntime.agentDefinitions,
           listExecutionModels: (remotePeerId, signal) => listExecutionModelAccounts(deviceNetwork, remotePeerId, localModelSharing, signal),
           localNodeId: identity.peerId,
@@ -830,6 +883,7 @@ program
         }
       }
       await deviceNetwork.start();
+      await nodeRuntime.backgroundTasks?.restore();
       await scheduledTaskCoordinator.restore();
       console.log('Device addresses:', deviceNetwork.getMultiaddrs().join(' '));
       const stopPairing = startDaemonPairing(

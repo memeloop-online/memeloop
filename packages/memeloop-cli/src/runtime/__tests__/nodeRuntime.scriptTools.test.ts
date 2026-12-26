@@ -135,6 +135,7 @@ async function setup(
   };
   const command = JSON.stringify({
     command: process.execPath,
+    background: false,
     args: ['-e', 'process.stdout.write(process.env.CLI_SCRIPT_MARKER)'],
     env: { CLI_SCRIPT_MARKER: 'cli-ok' },
     cwd: dataDir,
@@ -174,17 +175,24 @@ describe('CLI script execution', () => {
     const { dataDir, run, storage, owner, chat } = await setup(
       scope === 'host' ? { blocklist: ['file.read'] } : scope === 'submit-disabled' ? { blocklist: ['submitArtifact'] } : undefined,
       undefined,
-      scope === 'agent' ? { agentToolLoop: { toolPermissions: { perAgent: { [definitionId]: { rules: [{ pattern: 'file.*', action: 'deny' }] } } } } }
-        : scope === 'approval' ? { agentToolLoop: { toolPermissions: { rules: [{ pattern: 'file.read', action: 'ask' }] } } }
-        : scope === 'managed' ? { toolExecution: { admission: { defaultAction: 'allow', rules: [{ toolPattern: 'file.read', effects: ['read'], action: 'deny' }] } } }
+      scope === 'agent'
+        ? { agentToolLoop: { toolPermissions: { perAgent: { [definitionId]: { rules: [{ pattern: 'file.*', action: 'deny' }] } } } } }
+        : scope === 'approval'
+        ? { agentToolLoop: { toolPermissions: { rules: [{ pattern: 'file.read', action: 'ask' }] } } }
+        : scope === 'managed'
+        ? { toolExecution: { admission: { defaultAction: 'allow', rules: [{ toolPattern: 'file.read', effects: ['read'], action: 'deny' }] } } }
         : undefined,
     );
     writeFileSync(join(dataDir, 'report.md'), 'private');
     const read = vi.spyOn(storage, 'importAttachmentFromPath');
     if (scope === 'conversation') {
       await storage.appendLocalEvent({
-        kind: 'metadataPatch', conversationId, eventId: 'metadata:disable-read', originNodeId: 'cli',
-        timestamp: Date.now(), patch: { disabledTools: ['file.read'] },
+        kind: 'metadataPatch',
+        conversationId,
+        eventId: 'metadata:disable-read',
+        originNodeId: 'cli',
+        timestamp: Date.now(),
+        patch: { disabledTools: ['file.read'] },
       });
     }
     if (scope === 'revoked') {
@@ -217,7 +225,9 @@ describe('CLI script execution', () => {
     writeFileSync(join(dataDir, 'report.md'), 'private');
     const original = storage.importAttachmentFromPath.bind(storage);
     let release!: () => void;
-    const pause = new Promise<void>(resolve => { release = resolve; });
+    const pause = new Promise<void>(resolve => {
+      release = resolve;
+    });
     const read = vi.spyOn(storage, 'importAttachmentFromPath').mockImplementationOnce(async (path, options) => {
       await pause;
       return original(path, options);
@@ -237,7 +247,7 @@ describe('CLI script execution', () => {
   });
 
   it('applies synced tool-only patches to an existing paired conversation without clearing host denials', async () => {
-    const { storage, run, command, search, start } = await setup({ blocklist: ['terminal.execute'] });
+    const { storage, run, command, search, start } = await setup({ blocklist: ['terminal.start'] });
     const owner = new SQLiteAgentStorage({ filename: ':memory:' });
     onTestFinished(() => {
       owner.close();
@@ -270,10 +280,10 @@ describe('CLI script execution', () => {
         const names = (await tools.list()).map(tool => tool.name);
         const [wiki, terminal] = await Promise.allSettled([
           tools.call('knowledge.wikiSearch', { query: 'Fixture' }),
-          tools.call('terminal.execute', ${command})
+          tools.call('terminal.start', ${command})
         ]);
         return { visible: names.includes('knowledge.wikiSearch'), wiki: wiki.status,
-          terminalVisible: names.includes('terminal.execute'), terminal: terminal.status };
+          terminalVisible: names.includes('terminal.start'), terminal: terminal.status };
       }`);
       expect(result.find(row => row.toolCallId === 'script'), JSON.stringify(result)).toMatchObject({
         isError: false,
@@ -287,7 +297,12 @@ describe('CLI script execution', () => {
     expect(search).toHaveBeenCalledOnce();
     const instanceDelta = { toolPolicy: { disabledTools: ['knowledge.wikiSearch'] }, workflowInputs: { note: 'host-only' } };
     await storage.appendLocalEvent({
-      kind: 'metadataPatch', conversationId, eventId: 'local-policy', originNodeId: 'cli', timestamp: Date.now(), patch: { instanceDelta },
+      kind: 'metadataPatch',
+      conversationId,
+      eventId: 'local-policy',
+      originNodeId: 'cli',
+      timestamp: Date.now(),
+      patch: { instanceDelta },
     });
     await select('clear', []);
     await check(false);
@@ -295,7 +310,12 @@ describe('CLI script execution', () => {
     expect(await storage.getConversationMeta(conversationId)).toMatchObject({ disabledTools: [], instanceDelta });
     expect(await storage.getConversationMeta(conversationId)).not.toHaveProperty('sourceChannel');
     await storage.appendLocalEvent({
-      kind: 'metadataPatch', conversationId, eventId: 'clear-local', originNodeId: 'cli', timestamp: Date.now(), patch: { instanceDelta: {} },
+      kind: 'metadataPatch',
+      conversationId,
+      eventId: 'clear-local',
+      originNodeId: 'cli',
+      timestamp: Date.now(),
+      patch: { instanceDelta: {} },
     });
     await check(true);
     expect(search).toHaveBeenCalledTimes(2);
@@ -385,7 +405,7 @@ describe('CLI script execution', () => {
       expect(request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
       for (const key of ['executionTools', 'scriptTools', 'acceptsCall']) expect(request).not.toHaveProperty(key);
       const wire = JSON.stringify(request);
-      for (const marker of [paired.name, paired.description, paired.guide, 'pairedSchemaMarker', 'terminal.execute', 'knowledge.wikiSearch', 'file.write']) {
+      for (const marker of [paired.name, paired.description, paired.guide, 'pairedSchemaMarker', 'terminal.start', 'knowledge.wikiSearch', 'file.write']) {
         expect(wire).not.toContain(marker);
       }
     }
@@ -419,21 +439,56 @@ describe('CLI script execution', () => {
     const { dataDir, command, run, start, chat, search } = await setup();
     const results = await run(`export default async ({ tools }) => {
       const names = (await tools.list()).map(tool => tool.name);
-      const schema = (await tools.describe('terminal.execute')).parameters;
-      await tools.call('terminal.execute', ${command});
+      const schema = (await tools.describe('terminal.start')).parameters;
+      await tools.call('terminal.start', ${command});
       await tools.call('file.write', {path: 'fixture.txt', content: 'isolated'});
       await tools.call('knowledge.wikiSearch', {query: 'Fixture'});
-      return {names, required: schema.required};
+      const retired = ['summary', 'terminal.execute', 'bash', 'read_file', 'write_file', 'edit_file'];
+      return {names, required: schema.required, retired: names.filter(name => retired.includes(name))};
     }`);
     expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
     expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
       isError: false,
-      payload: { names: expect.arrayContaining(['terminal.execute', 'file.write', 'knowledge.wikiSearch', 'bash']), required: ['command'] },
+      payload: {
+        names: expect.arrayContaining(['terminal.start', 'file.read', 'file.write', 'file.edit', 'knowledge.wikiSearch']),
+        required: ['command'],
+        retired: [],
+      },
     });
     expect(start).toHaveBeenCalledOnce();
-    expect(results.find(row => row.toolName === 'terminal.execute')).toMatchObject({ isError: false, result: expect.stringContaining('exitCode: 0\n---\ncli-ok') });
+    expect(results.find(row => row.toolName === 'terminal.start')).toMatchObject({
+      isError: false,
+      result: expect.stringContaining('exitCode: 0\n---\ncli-ok'),
+      detailRef: { type: 'terminal-session', nodeId: 'cli', sessionId: expect.any(String), exitCode: 0 },
+    });
     expect(readFileSync(join(dataDir, 'fixture.txt'), 'utf8')).toBe('isolated');
     expect(search).toHaveBeenCalledWith('default', 'Fixture');
+  });
+
+  it('passes a file content page and its version through the managed script bridge for a guarded edit', async () => {
+    const { dataDir, run } = await setup();
+    writeFileSync(join(dataDir, 'page.txt'), 'first\nsecond\n');
+    const results = await run(`export default async ({ tools }) => {
+      const path = 'page.txt';
+      const reference = await tools.call('file.read', { path, mode: 'reference', format: 'json' });
+      if (reference.version || reference.content) throw new Error('Reference unexpectedly exposed content or a version');
+      const page = await tools.call('file.read', { path, offset: 1, limit: 1, format: 'json' });
+      if (typeof page !== 'object') throw new Error('Expected file.read page, received ' + typeof page);
+      const edit = await tools.call('file.edit', { path, expectedVersion: page.version, oldString: page.content, newString: 'updated\\n' });
+      const display = await tools.call('file.read', { path });
+      return { content: page.content, version: page.version, uri: reference.fileUri, edited: edit.ok && edit.version !== page.version, display };
+    }`);
+    expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
+      isError: false,
+      payload: {
+        content: 'second\n',
+        version: expect.stringMatching(/^sha256:/u),
+        uri: 'memeloop://node/cli/file/page.txt',
+        edited: true,
+        display: expect.stringContaining('first\nupdated\n'),
+      },
+    });
+    expect(readFileSync(join(dataDir, 'page.txt'), 'utf8')).toBe('first\nupdated\n');
   });
 
   it('can call a known terminal name without a native selection on the general Persona', async () => {
@@ -441,7 +496,7 @@ describe('CLI script execution', () => {
     expect(identity).not.toHaveProperty('toolPolicy');
     const { command, run, start, chat, definitions } = await setup();
     expect(definitions.find(definition => definition.id === definitionId)).toStrictEqual(identity);
-    const results = await run(`export default ({tools}) => tools.call('terminal.execute', ${command})`);
+    const results = await run(`export default ({tools}) => tools.call('terminal.start', ${command})`);
     expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
     expect(results.find(row => row.toolCallId === 'script')).toMatchObject({ isError: false, result: expect.stringContaining('exitCode: 0\n---\ncli-ok') });
     expect(start).toHaveBeenCalledOnce();
@@ -461,14 +516,14 @@ describe('CLI script execution', () => {
       Object.assign(owner, change);
       return original(request);
     });
-    const results = await run(`export default ({tools}) => tools.call('terminal.execute', ${command})`);
-    expect(results.find(row => row.toolName === 'terminal.execute')).toMatchObject({ isError: true, result: expect.stringContaining('trusted paired requester') });
+    const results = await run(`export default ({tools}) => tools.call('terminal.start', ${command})`);
+    expect(results.find(row => row.toolName === 'terminal.start')).toMatchObject({ isError: true, result: expect.stringContaining('trusted paired requester') });
     expect(start).not.toHaveBeenCalled();
   });
 
   it('honours a block on the script entry point even for a known-name call', async () => {
     const { command, run, start, chat } = await setup({ blocklist: ['runToolScript'] });
-    const results = await run(`export default ({tools}) => tools.call('terminal.execute', ${command})`);
+    const results = await run(`export default ({tools}) => tools.call('terminal.start', ${command})`);
     expect(chat.mock.calls[0][0].tools?.map(tool => tool.name) ?? []).not.toContain('runToolScript');
     expect(results.find(row => row.toolName === 'runToolScript')).toMatchObject({ isError: true });
     expect(start).not.toHaveBeenCalled();
@@ -476,8 +531,8 @@ describe('CLI script execution', () => {
 
   it('stops the owned process when its managed script run is cancelled', async () => {
     const { dataDir, send, terminalManager, runtime } = await setup();
-    const command = { command: process.execPath, cwd: dataDir, args: ['-e', 'setTimeout(() => {}, 10000)'] };
-    const { runId } = await send('owner', `export default ({tools}) => tools.call('terminal.execute', ${JSON.stringify(command)})`);
+    const command = { command: process.execPath, cwd: dataDir, args: ['-e', 'setTimeout(() => {}, 10000)'], background: false };
+    const { runId } = await send('owner', `export default ({tools}) => tools.call('terminal.start', ${JSON.stringify(command)})`);
     const session = await vi.waitUntil(async () => (await terminalManager.list())[0], { timeout: 10_000 });
     expect(session.status).toBe('running');
     expect(await runtime.cancelRun(runId)).toBe(true);
@@ -487,16 +542,16 @@ describe('CLI script execution', () => {
   });
 
   it('cannot list or call denied tools by known name, or execute invalid arguments', async () => {
-    const { command, run, start, search } = await setup({
-      allowlist: ['runToolScript', 'terminal.execute', 'terminal.start'],
-      blocklist: ['terminal.execute'],
+    const { run, start, search } = await setup({
+      allowlist: ['runToolScript', 'terminal.list', 'terminal.start'],
+      blocklist: ['terminal.list'],
     });
     const results = await run(`export default async ({tools}) => {
       const names = (await tools.list()).map(tool => tool.name).sort();
-      const blocked = await tools.search('terminal.execute');
+      const blocked = await tools.search('terminal.list');
       const calls = await Promise.allSettled([
-        tools.describe('terminal.execute'),
-        tools.call('terminal.execute', ${command}),
+        tools.describe('terminal.list'),
+        tools.call('terminal.list', {}),
         tools.call('knowledge.wikiSearch', {query: 'Fixture'}),
         tools.call('terminal.start', {command: 'node', args: [42]})
       ]);

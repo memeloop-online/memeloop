@@ -22,6 +22,17 @@ import { Libp2pDeviceNetworkService } from "@memeloop/libp2p/browser";
 Both entries export `CloudDeviceAuthorizer` and the identity, signature,
 connection-grant, and relay-token helpers.
 
+## Remote work and ownership
+
+Pairing supplies a route, not a grant to execute or migrate work. Core's
+`runChildAgent` takes an optional `nodeId` for a new remote child. It does not
+move the parent or its existing jobs. A host implementing background task RPC
+must authorize the conversation and transfer endpoints, confirm the source
+has released ownership and recheck execution policy at the destination.
+Conversation sync alone does not copy live processes or workspace files.
+See [workflow examples](https://memeloop-online.github.io/memeloop/en/workflows)
+· [工作流示例](https://memeloop-online.github.io/memeloop/workflows).
+
 ## Conversation attachments
 
 With Core's `mainConversationSyncStorage`, peers sync visible text and attachment

@@ -27,6 +27,7 @@ import {
   createChatMessage,
   createConversationBranchPrefixEvent,
   createConversationBranchReplacement,
+  createSqliteBackgroundTaskStore,
   digestAtomicAgentRetryPayload,
   erasedConversationEvent,
   eraseEventPayloadsSql,
@@ -57,6 +58,7 @@ import type {
   AtomicAgentRetryResult,
   AtomicAgentRetryStore,
   AttachmentReference,
+  BackgroundTaskStore,
   ChatMessage,
   CompactionCandidatePage,
   ConversationBranchState,
@@ -388,6 +390,7 @@ function decodeConversationListCursor(
   }
 }
 
+import { createSQLiteScheduleHandoffStore } from './scheduleHandoffStorage.js';
 import { initializeCanonicalSchema, installFencingTriggers } from './sqliteSchema.js';
 import { acquireWriterLease, type WriterLease } from './writerLease.js';
 
@@ -644,6 +647,7 @@ export interface SQLiteAgentStorageOptions {
 }
 
 export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetryStore, ScheduledTaskExecutionStore, ConversationEditingPort {
+  public readonly backgroundTaskStore: BackgroundTaskStore;
   private db: Database.Database;
   private lease?: WriterLease;
   private readonly ownsLease: boolean;
@@ -752,6 +756,13 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         AND (? IS NULL OR message.conversationId = ?)
     `);
     if (this.lease) installFencingTriggers(this.db);
+    this.backgroundTaskStore = createSqliteBackgroundTaskStore({
+      transaction: (mode, work) => {
+        if (mode === 'read') return work(this.db);
+        this.assertWriter();
+        return this.db.transaction(() => work(this.db)).immediate();
+      },
+    });
     // Prepare the two statements on the append hot path once. better-sqlite3
     // statements remain valid for the lifetime of their owning connection.
     this.upsertConversationForAppend = this.db.prepare(
@@ -4168,6 +4179,34 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         record.pendingQuestionId ?? null,
         now,
       );
+  }
+
+  /** Only a committed handoff can import an existing task id. The public RPC
+   * store intentionally allocates a fresh id and cannot transfer ownership. */
+  createScheduleHandoffStore(localPeerId: string): ReturnType<typeof createSQLiteScheduleHandoffStore> {
+    const select = this.db.prepare<[string, string], ScheduledTaskRow>(`
+      SELECT * FROM scheduled_agent_tasks WHERE agentInstanceId = ? AND executionNodeId = ? ORDER BY taskId
+    `);
+    return createSQLiteScheduleHandoffStore(localPeerId, {
+      db: this.db,
+      write: work => {
+        this.assertWriter();
+        return this.db.transaction(work).immediate();
+      },
+      get: key => this.localConversationSetting(key),
+      set: (key, value) => {
+        this.writeLocalConversationSetting(key, value);
+      },
+      tasksFor: id => select.all(id, localPeerId).map(row => this.scheduledTaskFromRow(row)),
+      insert: task => {
+        this.insertScheduledTask(task);
+      },
+      canSchedule: async (id, definitionId) => {
+        const meta = await this.getConversationMeta(id);
+        return !!meta && meta.definitionId === definitionId && (!meta.lifecycle || meta.lifecycle.state === 'active') &&
+          !!await this.getAgentDefinition(definitionId);
+      },
+    });
   }
 
   createScheduledTaskStore(): ScheduledAgentTaskStore {

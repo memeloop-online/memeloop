@@ -66,6 +66,8 @@ import {
   type DecodedAttachmentUploadChunkRequest,
   verifyAttachmentUploadChunkIntegrity,
 } from './attachmentUpload.js';
+import type { BackgroundTaskRpcHost, BackgroundTaskRpcRequest } from './backgroundTaskRpc.js';
+import { backgroundTaskRpcContext, dispatchBackgroundTaskRpc } from './backgroundTaskRpcHandler.js';
 import { deviceConnectionGrantAllowsRpc } from './deviceGrantMessages.js';
 import { readConversationAttachmentChunk } from './ensureLocalAttachment.js';
 import {
@@ -116,6 +118,8 @@ export interface AgentRuntimeDeviceRpcHandlerOptions {
   conversationModelParameters?: ConversationModelParametersHost;
   conversationWorkflowCapabilities?: ConversationWorkflowCapabilitiesHost;
   goals?: GoalClient;
+  /** Optional, independent of the legacy clock/schedule port. Requires the authenticated localNodeId. */
+  backgroundTasks?: BackgroundTaskRpcHost;
   /** Read the configured stable main conversation identity, never a recency query. */
   getMainConversationId?: () => Promise<string | null>;
   /** Persist an explicit user choice of an existing conversation. */
@@ -223,7 +227,6 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
   return async ({ remotePeerId, method, parameters, presentedGrant, signal }) => {
     signal?.throwIfAborted();
     if (!isAgentDeviceRpcMethod(method)) throw new Error(`rpc_method_not_found:${method}`);
-    const permission = RPC_METHOD_PERMISSION[method];
     let decodedAttachmentUploadChunk: DecodedAttachmentUploadChunkRequest | undefined;
     if (method === AGENT_DEVICE_RPC_METHODS.uploadAttachmentChunk) {
       assertAgentDeviceRpcRequestEnvelope(parameters);
@@ -233,6 +236,10 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
     }
     signal?.throwIfAborted();
     const request = parameters as AgentDeviceRpcRequest<typeof method>;
+    const task = method === AGENT_DEVICE_RPC_METHODS.backgroundTask ? { ...parameters as BackgroundTaskRpcRequest } : undefined;
+    const permission = task
+      ? task.action === 'get' || task.action === 'list' ? 'agent.read' : task.action === 'cancel' ? 'agent.cancel' : 'agent.execute'
+      : RPC_METHOD_PERMISSION[method];
     const claimedResources = getAgentDeviceRpcGrantResources(method, request);
     await authorizeRpc(options, {
       remotePeerId,
@@ -248,7 +255,7 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
       if (conversationId) claimedResources.conversationId = conversationId;
     }
     const durableRun = await resolveDurableRunForRequest(options, remotePeerId, claimedResources, signal, method);
-    const resources = await resolveAuthorizationResources(options, method, claimedResources, durableRun, signal);
+    const resources = await resolveAuthorizationResources(options, method, claimedResources, durableRun, signal, task);
     await authorizeRpc(options, {
       remotePeerId,
       method,
@@ -257,6 +264,12 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
       ...resources,
     });
     switch (method) {
+      case AGENT_DEVICE_RPC_METHODS.backgroundTask: {
+        if (!task) throw new Error('invalid_background_task_rpc');
+        const context = backgroundTaskRpcContext(task, options.localNodeId, remotePeerId, presentedGrant, signal);
+        signal?.throwIfAborted();
+        return validatedResponse(method, await dispatchBackgroundTaskRpc(options.backgroundTasks, task, context), task);
+      }
       case AGENT_DEVICE_RPC_METHODS.setConversationAvatar: {
         const request = parameters as AgentDeviceRpcRequest<typeof method>;
         if (!options.imageTools?.uploadAvatar) throw new Error('avatar_upload_host_unavailable');
@@ -951,6 +964,7 @@ async function resolveAuthorizationResources(
   claimed: AgentDeviceRpcGrantResources,
   durableRun: MemeLoopRunStatus | undefined,
   signal?: AbortSignal,
+  task?: BackgroundTaskRpcRequest,
 ): Promise<{ conversationId?: string; definitionId?: string }> {
   if (claimed.runId) {
     return durableRun
@@ -971,6 +985,14 @@ async function resolveAuthorizationResources(
   }
   if (claimed.definitionId !== undefined && claimed.definitionId !== metadata.definitionId) {
     throw new Error('rpc_resource_not_found');
+  }
+  if (task) {
+    const executor = metadata.executionPeerId;
+    if (
+      metadata.conversationId !== task.conversationId || !metadata.definitionId ||
+      (metadata.lifecycle && metadata.lifecycle.state !== 'active') ||
+      (executor !== undefined && ('ownerNodeId' in task ? executor !== task.ownerNodeId : executor !== task.fromNodeId && executor !== task.toNodeId))
+    ) throw new Error('rpc_resource_not_found');
   }
   if (
     method === AGENT_DEVICE_RPC_METHODS.getConversationToolGroups &&

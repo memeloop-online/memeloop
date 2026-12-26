@@ -2,11 +2,11 @@ import { bindGoalScriptClient } from '../../agent-management/goal.js';
 import type { WorkflowContext } from '../../types.js';
 import { createWorkflowSteps } from '../agent-agent-loop/workflowSteps.js';
 import { bindWorkflowTools, createAgentWorkflowTools, workflowCancelled } from '../agent-agent-loop/workflowTools.js';
+import { toPersona } from '../persona.js';
 import { messageStep } from '../scriptRuntime.js';
 import type { AgentLoopGenerator, AgentLoopInput } from '../types.js';
 import { workflowRunSettings } from '../workflowCapabilities.js';
 import { createWorkflowHooks, type WorkflowContributionPoints } from '../workflowHooks.js';
-import { toPersona } from '../persona.js';
 import type { AgentToolLoopContext, AgentToolLoopScript, AgentToolLoopScriptContext } from './contracts.js';
 import { bindConversationTools } from './conversationTools.js';
 import { defaultContributionPoints, defaultWorkflowCapabilities, defaultWorkflowScript } from './defaultWorkflow.js';
@@ -73,7 +73,7 @@ export async function* runWorkflow(
     tools: bindWorkflowTools(createAgentWorkflowTools({ input, context, emit }), signal),
     toolActivity: () => [...activity.values()],
     async appendWorkflowInput(state, point, produce) {
-      const turnId = input.userMessage?.turnId;
+      const turnId = input.backgroundDelivery?.occurrenceId ?? input.userMessage?.turnId;
       if (!turnId || !Object.hasOwn(contributionPoints, point)) throw new Error('Invalid workflow input');
       if (!handlers.some(handler => handler.point === point)) return false;
       const messageId = `workflow:${JSON.stringify([turnId, point])}`;

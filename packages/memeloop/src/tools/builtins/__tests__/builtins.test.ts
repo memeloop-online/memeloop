@@ -6,16 +6,8 @@ import { OrchestrationError } from '../../../orchestration/index.js';
 import type { AgentOrchestrationClient, OrchestrationResource, OrchestrationResourceManifest } from '../../../orchestration/index.js';
 import type { IChatSyncAdapter, ILLMProvider, INetworkService, IToolRegistry } from '../../../types.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY } from '../../structuredToolResult.js';
-import {
-  ASK_QUESTION_TOOL_ID,
-  mcpClientImpl,
-  ORCHESTRATION_TOOL_ID,
-  orchestrationImpl,
-  registerBuiltinTools,
-  remoteAgentImpl,
-  remoteAgentListImpl,
-  spawnAgentImpl,
-} from '../index.js';
+import { ASK_QUESTION_TOOL_ID, mcpClientImpl, ORCHESTRATION_TOOL_ID, orchestrationImpl, registerBuiltinTools, runChildAgentImpl } from '../index.js';
+import { QuestionWaitBroker } from '../questionWaitRegistry.js';
 import type { BuiltinToolContext } from '../types.js';
 
 type RemoteStreamCapableContext = BuiltinToolContext & {
@@ -27,7 +19,6 @@ type RemoteStreamCapableContext = BuiltinToolContext & {
 };
 
 type RemoteAgentErrorResult = { error?: string };
-type RemoteAgentListResult = { targets?: unknown[]; error?: string };
 
 function createMinimalContext(overrides: Partial<BuiltinToolContext> = {}): BuiltinToolContext {
   const storage = createTestStorage();
@@ -60,13 +51,19 @@ function createMinimalContext(overrides: Partial<BuiltinToolContext> = {}): Buil
 
 describe('builtin tools', () => {
   describe('registerBuiltinTools', () => {
-    it('registers mcpClient, spawnAgent, remoteAgent, askQuestion with registry and schema', () => {
+    it('exposes one supported delegation and question contract with no legacy dispatch aliases', () => {
       const registry: IToolRegistry = {
         registerTool: vi.fn(),
         getTool: vi.fn(),
         listTools: vi.fn().mockReturnValue([]),
       };
-      const context = createMinimalContext({ mcpCallRemote: async () => 'ok' });
+      const context = createMinimalContext({
+        mcpCallRemote: async () => 'ok',
+        sendRpcToNode: vi.fn(),
+        runChildAgent: vi.fn(),
+        questionWaits: new QuestionWaitBroker(),
+        notifyAskQuestion: vi.fn(),
+      });
       registerBuiltinTools(registry, context);
       expect(registry.registerTool).toHaveBeenCalledWith(
         'mcpClient',
@@ -75,23 +72,14 @@ describe('builtin tools', () => {
         undefined,
       );
       expect(registry.registerTool).toHaveBeenCalledWith(
-        'spawnAgent',
+        'runChildAgent',
         expect.any(Function),
-        expect.anything(),
+        expect.objectContaining({ required: ['profileId', 'prompt'], additionalProperties: false }),
         undefined,
       );
-      expect(registry.registerTool).toHaveBeenCalledWith(
-        'remoteAgent',
-        expect.any(Function),
-        expect.anything(),
-        undefined,
-      );
-      expect(registry.registerTool).toHaveBeenCalledWith(
-        ORCHESTRATION_TOOL_ID,
-        expect.any(Function),
-        expect.anything(),
-        undefined,
-      );
+      const ids = vi.mocked(registry.registerTool).mock.calls.map(([id]) => id);
+      for (const old of ['spawnAgent', 'task', 'remoteAgent', 'askUserQuestion']) expect(ids).not.toContain(old);
+      expect(ids.filter(id => id === 'runChildAgent')).toHaveLength(1);
       expect(registry.registerTool).toHaveBeenCalledWith(
         ASK_QUESTION_TOOL_ID,
         expect.any(Function),
@@ -110,6 +98,9 @@ describe('builtin tools', () => {
       registerBuiltinTools(registry, context);
       const registerToolMock = vi.mocked(registry.registerTool);
       const allCalls = registerToolMock.mock.calls.map(([toolId]) => toolId);
+      for (const id of ['runChildAgent', ASK_QUESTION_TOOL_ID, ORCHESTRATION_TOOL_ID, 'goal', 'conversation_send', 'conversation_readMessages']) {
+        expect(allCalls).not.toContain(id);
+      }
       expect(allCalls).not.toContain('terminal.execute');
       expect(allCalls).not.toContain('file.read');
       expect(allCalls).not.toContain('knowledge.wikiSearch');
@@ -452,7 +443,7 @@ describe('builtin tools', () => {
     });
   });
 
-  describe('spawnAgentImpl', () => {
+  describe('runChildAgent locally', () => {
     it('allocates separate durable children when concurrent calls share the same clock tick', async () => {
       const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
       const context = createMinimalContext({
@@ -462,7 +453,7 @@ describe('builtin tools', () => {
       });
       try {
         const results = await Promise.all(
-          [0, 1].map(async () => await spawnAgentImpl({ definitionId: 'def1', message: 'First task line\nDetails' }, context) as { conversationId: string }),
+          [0, 1].map(async () => await runChildAgentImpl({ profileId: 'def1', prompt: 'First task line\nDetails', background: false }, context) as { conversationId: string }),
         );
         expect(new Set(results.map(result => result.conversationId)).size).toBe(2);
         for (const result of results) {
@@ -474,6 +465,7 @@ describe('builtin tools', () => {
     });
 
     it('uses orchestration facade when configured for AgentWorkload', async () => {
+      const storage = createTestStorage();
       const getCapabilities = vi.fn().mockResolvedValue({
         operations: ['apply', 'get', 'delete'],
         resourceKinds: ['AgentWorkload', 'AgentRun'],
@@ -482,6 +474,24 @@ describe('builtin tools', () => {
       const apply = vi.fn().mockImplementation(async (resource: OrchestrationResourceManifest) => {
         const baseMeta = { uid: 'uid-1', generation: 1, resourceVersion: '1', creationTimestamp: '2026-07-16T00:00:00.000Z' };
         if (resource.kind === 'AgentWorkload') {
+          const conversationId = `looprun:default:${resource.metadata.name}-run`;
+          const messages = [
+            ['first', 'user', 'hi'],
+            ['first', 'assistant', 'orchestrated output'],
+            ['later', 'user', 'another question'],
+            ['later', 'assistant', 'unrelated follow-up'],
+          ] as const;
+          for (const [turnId, role, content] of messages) {
+            const messageId = role === 'user' ? turnId : `${turnId}:reply`;
+            await storage.appendLocalEvent({
+              kind: 'message',
+              eventId: messageId,
+              conversationId,
+              originNodeId: 'node-a',
+              timestamp: Date.now(),
+              message: { turnId, messageId, role, content, parts: [{ type: 'text', text: content }] },
+            });
+          }
           return {
             apiVersion: 'workload.memeloop.io/v1alpha1',
             kind: 'AgentWorkload',
@@ -503,7 +513,7 @@ describe('builtin tools', () => {
         spec: {},
         status: {
           phase: 'Completed',
-          summary: 'orchestrated output',
+          summary: 'progress and output',
           conditions: [{ type: 'Completed', status: 'True', reason: 'Done', lastTransitionTime: '2026-07-16T00:00:00.000Z' }],
         },
       });
@@ -515,11 +525,12 @@ describe('builtin tools', () => {
         watch: vi.fn(),
         delete: vi.fn(),
       } as unknown as AgentOrchestrationClient;
-      const context = createMinimalContext({ orchestration, localNodeId: 'node-a' });
+      const context = createMinimalContext({ storage, orchestration, localNodeId: 'node-a' });
 
-      const result = (await spawnAgentImpl({ definitionId: 'def1', message: 'hi' }, context)) as Record<string, unknown>;
+      const result = (await runChildAgentImpl({ profileId: 'def1', prompt: 'hi', background: false }, context)) as Record<string, unknown>;
 
       expect(result.summary).toBe('orchestrated output');
+      expect(result.conversationRef).toMatchObject({ messageId: 'first:reply' });
       expect(result.conversationId).toMatch(/^looprun:default:spawn:/);
       expect(apply).toHaveBeenCalledTimes(1);
       expect(apply.mock.calls[0]?.[0]).toMatchObject({ kind: 'AgentWorkload', spec: { promptReference: 'hi' } });
@@ -535,8 +546,8 @@ describe('builtin tools', () => {
 
     it('returns error when runLocalAgent not configured', async () => {
       const context = createMinimalContext();
-      const result = (await spawnAgentImpl(
-        { definitionId: 'def1', message: 'hello' },
+      const result = (await runChildAgentImpl(
+        { profileId: 'def1', prompt: 'hello', background: false },
         context,
       )) as { error?: string };
       expect(result.error).toContain('Local agent runner not configured');
@@ -550,8 +561,8 @@ describe('builtin tools', () => {
         runLocalAgent: runLocal,
         localNodeId: 'node-a',
       });
-      const result = (await spawnAgentImpl(
-        { definitionId: 'def1', message: 'hi' },
+      const result = (await runChildAgentImpl(
+        { profileId: 'def1', prompt: 'hi', background: false },
         context,
       )) as Record<string, unknown>;
       expect(result.summary).toBe('sub output');
@@ -572,7 +583,7 @@ describe('builtin tools', () => {
         yield { type: 'message', data: { content: 'obj-output' } };
       }
       const okCtx = createMinimalContext({ runLocalAgent: runLocalObj });
-      const ok = (await spawnAgentImpl({ definitionId: 'def1', message: 'hi' }, okCtx)) as Record<
+      const ok = (await runChildAgentImpl({ profileId: 'def1', prompt: 'hi', background: false }, okCtx)) as Record<
         string,
         unknown
       >;
@@ -584,8 +595,8 @@ describe('builtin tools', () => {
       const emptyCtx = createMinimalContext({
         runLocalAgent: runLocalEmpty as BuiltinToolContext['runLocalAgent'],
       });
-      const empty = (await spawnAgentImpl(
-        { definitionId: 'def1', message: 'hi' },
+      const empty = (await runChildAgentImpl(
+        { profileId: 'def1', prompt: 'hi', background: false },
         emptyCtx,
       )) as Record<string, unknown>;
       expect(empty.summary).toBe('(no text output)');
@@ -594,14 +605,15 @@ describe('builtin tools', () => {
         throw new Error('boom');
       };
       const badCtx = createMinimalContext({ runLocalAgent: throwingRunLocalAgent });
-      const err = (await spawnAgentImpl({ definitionId: 'def1', message: 'hi' }, badCtx)) as {
+      const err = (await runChildAgentImpl({ profileId: 'def1', prompt: 'hi', background: false }, badCtx)) as {
         error?: string;
       };
-      expect(err.error).toContain('spawnAgent failed');
+      expect(err.error).toContain('boom');
     });
   });
 
-  describe('remoteAgentImpl', () => {
+  describe('runChildAgent on a remote node', () => {
+    const delegate = (context: BuiltinToolContext, prompt = 'm1') => runChildAgentImpl({ nodeId: 'peer1', profileId: 'd1', prompt, background: false }, context);
     it.each(['long', 'timeout', 'abort'])('respects the remote run lifetime: %s', async mode => {
       vi.useFakeTimers();
       try {
@@ -620,8 +632,16 @@ describe('builtin tools', () => {
             messages: [],
             hasMoreAfter: false,
             runStatus: {
-              conversationId, runId, definitionId: 'd1', turnId: 'turn', requestPeerId: 'peer1', requestId: 'req',
-              payloadDigest: 'digest', acceptedAt: 1, updatedAt: 2, state: Date.now() - started < 45_000 ? 'running' : 'completed',
+              conversationId,
+              runId,
+              definitionId: 'd1',
+              turnId: 'turn',
+              requestPeerId: 'peer1',
+              requestId: 'req',
+              payloadDigest: 'digest',
+              acceptedAt: 1,
+              updatedAt: 2,
+              state: Date.now() - started < 45_000 ? 'running' : 'completed',
             },
           };
         });
@@ -630,10 +650,10 @@ describe('builtin tools', () => {
           sendRpcToNode: sendRpc,
           remoteAgentStreamTimeoutMs: mode === 'timeout' ? 1_000 : undefined,
         });
-        const pending = remoteAgentImpl({ nodeId: 'peer1', definitionId: 'd1', message: 'work' }, context);
+        const pending = delegate(context, 'work');
         await vi.advanceTimersByTimeAsync(45_001);
         if (mode === 'long') {
-          await expect(pending).resolves.toMatchObject({ remoteRunId: runId });
+          await expect(pending).resolves.toMatchObject({ conversationRef: { runId } });
           expect(sendRpc.mock.calls.some(([, method]) => method === 'memeloop.agent.cancel')).toBe(false);
         } else {
           if (mode === 'abort') {
@@ -693,11 +713,11 @@ describe('builtin tools', () => {
       } as unknown as AgentOrchestrationClient;
       const context = createMinimalContext({ orchestration, localNodeId: 'node-x' });
 
-      const result = (await remoteAgentImpl({ nodeId: 'peer1', definitionId: 'd1', message: 'm1' }, context)) as Record<string, unknown>;
+      const result = await delegate(context) as Record<string, unknown>;
 
       expect(result.summary).toBe('remote orchestrated result');
-      expect(result.remoteNodeId).toBe('peer1');
-      expect(result.definitionId).toBe('d1');
+      expect(result.conversationRef).toMatchObject({ nodeId: 'peer1' });
+      expect(apply).toHaveBeenCalledOnce();
       const applyCalls = apply.mock.calls;
       const workloadCall = applyCalls.find(([resource]) => resource.kind === 'AgentWorkload')?.[0] as {
         spec?: { placement?: { requiredNode?: string }; profileId?: string };
@@ -708,11 +728,11 @@ describe('builtin tools', () => {
         detailRef: { type: string; nodeId: string; resourceVersion: string };
       };
       expect(structured.detailRef.type).toBe('agent-run');
-      expect(structured.detailRef.nodeId).toBe('node-x');
+      expect(structured.detailRef.nodeId).toBe('peer1');
       expect(structured.detailRef.resourceVersion).toBe('2');
     });
 
-    it('dispatches once and falls back to remote chat log summary when stream is unavailable', async () => {
+    it('dispatches once and returns only the final assistant reply from the completed run', async () => {
       const sendRpc = vi.fn(async (_nodeId: string, method: string, parameters: unknown) => {
         if (method === 'memeloop.agent.create') return { conversationId: 'remote-conv-1' };
         if (method === 'memeloop.agent.send') {
@@ -729,6 +749,8 @@ describe('builtin tools', () => {
         if (method === 'memeloop.chat.pullAgentRunLog') {
           return {
             messages: [
+              { messageId: 'progress', role: 'assistant', content: 'working' },
+              { messageId: 'log', role: 'tool', content: 'tool output' },
               { messageId: 'assistant-1', role: 'assistant', content: 'remote run complete' },
             ],
             nextCursor: 'cursor-1',
@@ -750,10 +772,7 @@ describe('builtin tools', () => {
         throw new Error(`unexpected method ${method}`);
       });
       const context = createMinimalContext({ sendRpcToNode: sendRpc });
-      const result = (await remoteAgentImpl(
-        { nodeId: 'peer1', definitionId: 'd1', message: 'm1' },
-        context,
-      )) as Record<string, unknown>;
+      const result = await delegate(context) as Record<string, unknown>;
       expect(sendRpc).toHaveBeenCalledWith('peer1', 'memeloop.agent.create', {
         definitionId: 'd1',
       });
@@ -768,10 +787,9 @@ describe('builtin tools', () => {
         runId: 'run-1',
         limit: 50,
         maxBytes: 256 * 1024,
-      });
-      expect(result.remoteNodeId).toBe('peer1');
-      expect(result.remoteConversationId).toBe('remote-conv-1');
-      expect(result.summary).toBe('[assistant] remote run complete');
+      }, { signal: expect.any(AbortSignal) });
+      expect(result.conversationRef).toMatchObject({ nodeId: 'peer1', conversationId: 'remote-conv-1', runId: 'run-1', messageId: 'assistant-1' });
+      expect(result.summary).toBe('remote run complete');
       const structured = result[MEMELOOP_STRUCTURED_TOOL_KEY] as {
         summary: string;
         detailRef: { type: string; conversationId: string; nodeId: string };
@@ -811,15 +829,12 @@ describe('builtin tools', () => {
         });
       const context = createMinimalContext({ sendRpcToNode: sendRpc });
 
-      await expect(remoteAgentImpl(
-        { nodeId: 'peer1', definitionId: 'd1', message: 'm1' },
-        context,
-      )).resolves.toEqual({
-        error: 'remoteAgent failed: remote_agent_log_cursor_did_not_advance',
+      await expect(delegate(context)).resolves.toEqual({
+        error: 'remote_agent_log_cursor_did_not_advance',
       });
     });
 
-    it('uses streamed output when subscribeRemoteStream is available', async () => {
+    it('does not use an unscoped stream as a substitute for a missing final reply', async () => {
       const sendRpc = vi
         .fn()
         .mockResolvedValueOnce({ conversationId: 'remote-conv-2' })
@@ -856,12 +871,9 @@ describe('builtin tools', () => {
         return () => undefined;
       };
 
-      const result = (await remoteAgentImpl(
-        { nodeId: 'peer1', definitionId: 'd1', message: 'm1' },
-        context,
-      )) as Record<string, unknown>;
+      const result = await delegate(context) as Record<string, unknown>;
 
-      expect(result.summary).toBe('streamed remote output');
+      expect(result.summary).toBe('(no text output)');
       expect(sendRpc).toHaveBeenCalledTimes(3);
     });
 
@@ -905,16 +917,14 @@ describe('builtin tools', () => {
           runStatus: status(page === 1 ? 'running' : 'completed'),
         };
       });
-      const result = (await remoteAgentImpl(
-        { nodeId: 'peer1', definitionId: 'd1', message: 'bounded' },
-        createMinimalContext({ sendRpcToNode: sendRpc }),
-      )) as { summary: string };
+      const result = await delegate(createMinimalContext({ sendRpcToNode: sendRpc }), 'bounded') as { summary: string };
 
       expect(result).toHaveProperty('summary');
       expect(new TextEncoder().encode(result.summary).byteLength).toBeLessThanOrEqual(64 * 1024);
       expect(result.summary).toContain('latest-page-49');
       expect(result.summary).not.toContain('old-page-0');
-      expect(result.summary).toContain('open the agent-run detail');
+      expect(result.summary).toHaveLength(2000);
+      expect(result).toMatchObject({ conversationRef: { messageId: 'latest-page-49' } });
       const pulls = sendRpc.mock.calls.filter(([, method]) => method === 'memeloop.chat.pullAgentRunLog');
       expect(pulls).toHaveLength(2);
       for (const [, , parameters] of pulls) {
@@ -922,7 +932,7 @@ describe('builtin tools', () => {
       }
     });
 
-    it('covers list fallback, missing conversationId and rpc failure', async () => {
+    it('does not enumerate peers on missing arguments and reports missing conversationId or rpc failure', async () => {
       const listCtx = createMinimalContext({
         getPeers: async () => [
           {
@@ -936,32 +946,26 @@ describe('builtin tools', () => {
           },
         ],
       });
-      const list = (await remoteAgentImpl({}, listCtx)) as RemoteAgentListResult;
-      expect(list.targets).toBeDefined();
-      expect(list.error).toContain('Direct peer enumeration is disabled');
+      const peers = vi.spyOn(listCtx, 'getPeers');
+      expect(await runChildAgentImpl({}, listCtx)).toHaveProperty('error');
+      expect(peers).not.toHaveBeenCalled();
 
       const missingConv = createMinimalContext({
         sendRpcToNode: vi.fn().mockResolvedValueOnce({}),
       });
-      const r1 = (await remoteAgentImpl(
-        { nodeId: 'n1', definitionId: 'd1', message: 'm1' },
-        missingConv,
-      )) as RemoteAgentErrorResult;
+      const r1 = await delegate(missingConv) as RemoteAgentErrorResult;
       expect(r1.error).toContain('Invalid Agent device RPC response.conversationId');
 
       const rpcFail = createMinimalContext({
         sendRpcToNode: vi.fn().mockRejectedValue(new Error('rpc-bad')),
       });
-      const r2 = (await remoteAgentImpl(
-        { nodeId: 'n1', definitionId: 'd1', message: 'm1' },
-        rpcFail,
-      )) as RemoteAgentErrorResult;
-      expect(r2.error).toContain('remoteAgent failed');
+      const r2 = await delegate(rpcFail) as RemoteAgentErrorResult;
+      expect(r2.error).toContain('rpc-bad');
     });
   });
 
-  describe('remoteAgentListImpl', () => {
-    it('returns policy-filtered targets when orchestration is configured', async () => {
+  describe('delegation capabilities', () => {
+    it('keeps target discovery on the policy-scoped orchestration tool', async () => {
       const orchestration = {
         getCapabilities: vi.fn().mockResolvedValue({
           operations: ['apply', 'get', 'list', 'delete'],
@@ -975,29 +979,17 @@ describe('builtin tools', () => {
         delete: vi.fn(),
       } as unknown as AgentOrchestrationClient;
       const context = createMinimalContext({ orchestration });
-      const result = (await remoteAgentListImpl({}, context)) as {
-        targets: Array<{ kind: string; interfaces: string[]; operations: string[] }>;
-        capabilities: string[];
-      };
-      expect(result.targets).toHaveLength(2);
-      expect(result.targets[0]).toEqual({
-        kind: 'AgentWorkload',
-        interfaces: ['resource', 'loop-runtime'],
-        operations: ['apply', 'get', 'list', 'delete'],
-      });
-      expect(result.capabilities).toEqual(['resource', 'loop-runtime']);
+      const result = await orchestrationImpl({ action: 'capabilities' }, context);
+      expect(orchestration.getCapabilities).toHaveBeenCalledOnce();
       expect(result).not.toHaveProperty('nodes');
     });
 
-    it('returns empty targets and a disablement error when no orchestration is configured', async () => {
-      const context = createMinimalContext();
-      const result = (await remoteAgentListImpl({}, context)) as {
-        targets: unknown[];
-        error?: string;
-      };
-      expect(result.targets).toEqual([]);
-      expect(result.error).toContain('Direct peer enumeration is disabled');
-      expect(result).not.toHaveProperty('nodes');
+    it('does not fall back to a local execution when a remote node was requested', async () => {
+      const runChildAgent = vi.fn();
+      const context = createMinimalContext({ runChildAgent });
+      const result = await runChildAgentImpl({ nodeId: 'peer', profileId: 'worker', prompt: 'run', background: false }, context);
+      expect(result).toMatchObject({ error: expect.stringContaining('Remote node RPC not configured') });
+      expect(runChildAgent).not.toHaveBeenCalled();
     });
   });
 });

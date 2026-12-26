@@ -31,18 +31,39 @@ describe('default Node environment managed-tool catalog', () => {
       expect(schema, toolId).toMatchObject({ type: 'object', properties: expect.any(Object) });
     }
     const schema = (id: string) => toolSchemaToJsonSchema(registry.getToolParameterSchema(id));
-    expect(schema('terminal.execute')).toMatchObject({
+    for (const retired of ['summary', 'bash', 'terminal.execute', 'demo.start', 'demo.stop', 'demo.screenshot', 'read_file', 'write_file', 'edit_file']) {
+      expect(registry.hasTool(retired), retired).toBe(false);
+      expect(registry.canCallFromScript(retired), retired).toBe(false);
+    }
+    const start = schema('terminal.start');
+    expect(start).toMatchObject({
       required: ['command'],
+      additionalProperties: false,
       properties: {
         args: { type: 'array', items: { type: 'string' } },
         env: { type: 'object', additionalProperties: { type: 'string' } },
-        waitMode: { enum: ['until-exit', 'until-timeout', 'detached'] },
+        shell: { enum: ['bash'] },
+        mode: { enum: ['interactive', 'service'] },
+        background: { anyOf: [{ type: 'boolean' }, { type: 'object', required: ['resume'] }] },
       },
     });
-    expect(schema('terminal.start')).toMatchObject({ dependencies: { parentConversationId: ['parentTurnId'] } });
+    for (const key of ['waitMode', 'parentConversationId', 'parentTurnId']) expect(start).not.toHaveProperty(`properties.${key}`);
     expect(schema('knowledge.wikiSearch')).toMatchObject({ required: ['query'] });
     expect(schema('knowledge.editTiddler')).toMatchObject({ required: ['title'] });
-    expect(schema('file.write')).toMatchObject({ required: ['path', 'content'] });
+    expect(schema('file.read')).toMatchObject({
+      required: ['path'],
+      properties: {
+        mode: { enum: ['content', 'reference'] },
+        format: { enum: ['display', 'json'] },
+        byteOffset: { minimum: 0 },
+        expectedVersion: { type: 'string' },
+      },
+    });
+    expect(schema('file.write')).toMatchObject({
+      required: ['path', 'content'],
+      properties: { overwrite: { type: 'boolean' }, expectedVersion: { type: 'string' } },
+    });
+    expect(schema('file.edit')).toMatchObject({ required: expect.arrayContaining(['path', 'expectedVersion', 'oldString', 'newString']) });
     expect(schema('git')).toMatchObject({ properties: { subcommand: { enum: expect.arrayContaining(['status', 'diff']) } } });
 
     const descriptors = await createManagedToolDescriptors(
@@ -63,7 +84,10 @@ describe('default Node environment managed-tool catalog', () => {
       descriptors.find((descriptor) => descriptor.name === 'file.write')?.effect,
     ).toBe('update');
     expect(
-      descriptors.find((descriptor) => descriptor.name === 'bash')?.effect,
+      descriptors.find((descriptor) => descriptor.name === 'file.edit')?.effect,
+    ).toBe('update');
+    expect(
+      descriptors.find((descriptor) => descriptor.name === 'terminal.start')?.effect,
     ).toBe('execute');
     dispose();
     expect(toolIds.some(id => registry.canCallFromScript(id))).toBe(false);
@@ -71,7 +95,7 @@ describe('default Node environment managed-tool catalog', () => {
 
   it('grants only the current, permitted environment registrations', () => {
     const registry = new ToolRegistry({
-      allowlist: ['plugin', 'terminal.execute', 'terminal.list', 'file.read', 'knowledge.wikiSearch'],
+      allowlist: ['plugin', 'terminal.start', 'terminal.list', 'file.read', 'knowledge.wikiSearch'],
       blocklist: ['terminal.list', 'file.read'],
     });
     registry.registerOwnedTool('plugin', vi.fn(), { type: 'object' });
@@ -80,17 +104,17 @@ describe('default Node environment managed-tool catalog', () => {
       terminalManager: {} as never,
       wikiManager: {} as never,
     });
-    expect(registry.listTools().filter(id => registry.canCallFromScript(id)).sort()).toEqual(['knowledge.wikiSearch', 'terminal.execute']);
-    for (const id of ['terminal.list', 'file.read', 'knowledge.editTiddler', 'bash']) {
+    expect(registry.listTools().filter(id => registry.canCallFromScript(id)).sort()).toEqual(['knowledge.wikiSearch', 'terminal.start']);
+    for (const id of ['terminal.list', 'file.read', 'knowledge.editTiddler', 'file.edit']) {
       expect(registry.hasTool(id)).toBe(true);
       expect(registry.getTool(id)).toBeUndefined();
       expect(registry.canCallFromScript(id)).toBe(false);
     }
     const replacement = vi.fn();
-    registry.replaceTool('terminal.execute', replacement, { type: 'object' });
-    expect(registry.canCallFromScript('terminal.execute')).toBe(false);
+    registry.replaceTool('terminal.start', replacement, { type: 'object' });
+    expect(registry.canCallFromScript('terminal.start')).toBe(false);
     dispose();
-    expect(registry.getTool('terminal.execute')).toBe(replacement);
+    expect(registry.getTool('terminal.start')).toBe(replacement);
   });
 
   it('rolls back the grant and registration together on failure', () => {

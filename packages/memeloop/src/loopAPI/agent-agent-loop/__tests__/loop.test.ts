@@ -376,8 +376,8 @@ describe('AgentAgent_Loop', () => {
     const source = `
       export default async function run(ctx) {
         const results = await Promise.all([
-          ctx.tools.call('runChildAgent', { profileId: 'worker:a', prompt: ctx.input.message, conversationId: 'child-a' }),
-          ctx.tools.call('runChildAgent', { profileId: 'worker:b', prompt: ctx.input.message, conversationId: 'child-b' }),
+          ctx.tools.call('runChildAgent', { profileId: 'worker:a', prompt: ctx.input.message, conversationId: 'child-a', background: false }),
+          ctx.tools.call('runChildAgent', { profileId: 'worker:b', prompt: ctx.input.message, conversationId: 'child-b', background: false }),
         ]);
         ctx.finish(results.map(result => result.text).join('|'));
       }
@@ -406,8 +406,8 @@ describe('AgentAgent_Loop', () => {
     const steps = await collect(runner({ conversationId: 'parent-script', message: 'task' }));
 
     expect(childRuns).toEqual([
-      { profileId: 'worker:a', prompt: 'task', conversationId: 'child-a', signal: expect.any(AbortSignal) },
-      { profileId: 'worker:b', prompt: 'task', conversationId: 'child-b', signal: expect.any(AbortSignal) },
+      { profileId: 'worker:a', prompt: 'task', conversationId: 'child-a', runId: expect.any(String), signal: expect.any(AbortSignal) },
+      { profileId: 'worker:b', prompt: 'task', conversationId: 'child-b', runId: expect.any(String), signal: expect.any(AbortSignal) },
     ]);
     expect(steps).toContainEqual({ type: 'message', data: 'result:worker:a|result:worker:b' });
   });

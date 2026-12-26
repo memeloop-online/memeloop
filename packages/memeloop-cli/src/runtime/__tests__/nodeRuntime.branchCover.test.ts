@@ -149,7 +149,8 @@ describe('createNodeRuntime branch coverage', () => {
     try {
       expect(toolRegistry.getTool('host.tool')).toBe(hostTool);
       expect(toolRegistry.getTool('file.read')).toBeDefined();
-      expect(toolRegistry.getTool('task')).toBeDefined();
+      expect(toolRegistry.getTool('runChildAgent')).toBeTypeOf('function');
+      expect(toolRegistry.hasTool('task')).toBe(false);
       await runtime.stop();
       expect(toolRegistry.listTools()).toEqual(['host.tool']);
       expect(toolRegistry.getPromptPlugins()).toEqual(new Map([['host.prompt', hostPrompt]]));
@@ -159,7 +160,8 @@ describe('createNodeRuntime branch coverage', () => {
 
       runtime = await start();
       expect(toolRegistry.getTool('file.read')).toBeDefined();
-      expect(toolRegistry.getTool('task')).toBeDefined();
+      expect(toolRegistry.getTool('runChildAgent')).toBeTypeOf('function');
+      expect(toolRegistry.hasTool('task')).toBe(false);
     } finally {
       await runtime.stop();
       expect(toolRegistry.listTools()).toEqual(['host.tool']);

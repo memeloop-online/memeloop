@@ -1,10 +1,9 @@
-import type { FullAgentStorage, IToolRegistry } from 'memeloop';
+import type { BackgroundTaskService, FullAgentStorage, IToolRegistry } from 'memeloop';
 
 import type { IWikiManager } from '../knowledge/wikiManager.js';
 import { ToolRegistry } from '../runtime/toolRegistry.js';
 import type { SQLiteAgentStorage } from '../storage/sqliteStorage.js';
 import type { ITerminalSessionManager } from '../terminal/index.js';
-import { registerDemoTools } from './demo.js';
 import { registerFileTools } from './fileSystem.js';
 import { registerGenericNodeTools } from './genericNodeTools.js';
 import { type InvokeEnvironmentTool, requireOwnedToolRegistry } from './ownedToolRegistry.js';
@@ -28,6 +27,7 @@ export interface RegisterNodeEnvironmentToolsOptions {
   invoke?: InvokeEnvironmentTool;
   /** When set, registers `terminal.*` tools. */
   terminalManager?: ITerminalSessionManager;
+  backgroundTasks?: BackgroundTaskService;
   /** Root for `file.*` tools; defaults to `process.cwd()`. */
   fileBaseDir?: string;
   /** When set, registers `knowledge.*` / wiki-backed tools for this manager. */
@@ -75,7 +75,7 @@ export function registerNodeEnvironmentTools(
     }
   };
   try {
-    // Core Node tools (bash, file*, grep, glob, webSearch, lsp) — from memeloop builtins
+    // Workspace operations and managed processes bind separately to their host resources.
     additionalCleanup.push(registerCoreNodeTools(ownedRegistry));
 
     if (options.storage?.updateConversationIdentityFromTool) {
@@ -83,6 +83,7 @@ export function registerNodeEnvironmentTools(
     }
     if (options.terminalManager) {
       additionalCleanup.push(registerTerminalTools(ownedRegistry, options.terminalManager, {
+        backgroundTasks: options.backgroundTasks,
         storage: options.storage,
         nodeId: options.nodeId,
         askQuestion: options.terminalAskQuestion,
@@ -98,7 +99,6 @@ export function registerNodeEnvironmentTools(
     }
     additionalCleanup.push(registerGenericNodeTools(ownedRegistry));
     additionalCleanup.push(registerScreenshotTool(ownedRegistry));
-    additionalCleanup.push(registerDemoTools(ownedRegistry));
     return () => {
       disposeRegistrations();
     };

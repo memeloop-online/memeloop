@@ -9,11 +9,11 @@ Reusable React UI components and prompt-editor primitives for MemeLoop.
 - `@memeloop/react-ui` – shared types and utilities
 - `@memeloop/react-ui/theme` – theme tokens and helpers
 - `@memeloop/react-ui/web` – web/Desktop components
-- `@memeloop/react-ui/native` – lightweight React Native chat and scheduled-task components
+- `@memeloop/react-ui/native` – React Native chat, background task viewer and scheduled-task components
 - `@memeloop/react-ui/native/forms` – optional React Native Paper/RJSF form bindings
 - `@memeloop/react-ui/chat` – MUI/assistant-ui chat primitives
 - `@memeloop/react-ui/chat/core` – platform-neutral chat contracts and resident-window helpers
-- `@memeloop/react-ui/agent` – agent chat, host-neutral shell, session, and execution-target UI
+- `@memeloop/react-ui/agent` – agent chat, host-neutral shell, session, background tasks and execution-target UI
 - `@memeloop/react-ui/agent/core` – portable `AgentSessionController` adapter with no browser, MUI, RJSF, or React Native dependency
 - `@memeloop/react-ui/agent/web` – browser `File` attachment source and Web adapter wrapper
 - `@memeloop/react-ui/agent/prompts` – optional RJSF-backed prompt editors
@@ -61,6 +61,22 @@ export function App({ adapter }: { adapter: WebMemeLoopChatAdapter }) {
   );
 }
 ```
+
+### Background tasks
+
+Use `BackgroundTasks` from `@memeloop/react-ui/agent` or
+`NativeBackgroundTaskDialog` from `@memeloop/react-ui/native`. Pass a
+`conversationId` and a `BackgroundTaskViewerClient` backed by the owning
+executor. The Native dialog also requires `onClose`. The client lists pages and cancels by conversation, task ID and
+revision. `readCachedTasks` and `onOpenChild` are optional host integrations.
+Cached rows are not proof that work is still running.
+
+Cancelling a join withdraws the follow-up, not the member jobs. A finished
+task may have failed; `needsRepair` calls for investigation, not automatic
+replay. The viewer is separate from the calendar editor in `agent/scheduling`.
+It does not transfer execution or launch a scheduler.
+
+### Conversation timeline and attachments
 
 Web and Native surfaces use the same revisioned timeline and bounded resident
 message-window contracts. The UI keeps at most 50 resident messages and 256 KiB

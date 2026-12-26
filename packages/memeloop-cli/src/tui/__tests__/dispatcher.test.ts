@@ -62,8 +62,8 @@ describe('createTUIDispatcher', () => {
 
     const perm: PermissionRequest = {
       id: 'perm-1',
-      toolName: 'write_file',
-      toolInput: { path: '/tmp/test.txt' },
+      toolName: 'file.write',
+      toolInput: { path: 'notes/test.txt', content: 'new file' },
       message: 'Allow writing file?',
       actions: ['allow', 'deny'],
     };

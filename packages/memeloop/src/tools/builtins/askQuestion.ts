@@ -6,26 +6,20 @@ import type { BuiltinToolContext } from './types.js';
 
 export interface AskQuestionConfig {
   question: string;
-  conversationId?: string;
   timeoutMs?: number;
-  inputType?: 'single-select' | 'multi-select' | 'text';
+  inputType: 'single-select' | 'multi-select' | 'text';
   options?: Array<{ label: string; description?: string }>;
   allowFreeform: boolean;
 }
 
-const askQuestionConfigSchemaImpl = z.object({
-  question: z.string().min(1),
-  /**
-   * Desktop / TidGi 的 LLM 工具参数里通常不会显式携带 conversationId，
-   * 由宿主侧上下文负责关联；这里允许缺省，交给宿主回调侧做路由。
-   */
-  conversationId: z.string().min(1).optional(),
+const askQuestionConfigSchemaImpl = z.strictObject({
+  question: z.string().trim().min(1),
   timeoutMs: z.number().int().positive().max(3_600_000).optional(),
-  inputType: z.enum(['single-select', 'multi-select', 'text']).optional(),
+  inputType: z.enum(['single-select', 'multi-select', 'text']).default('text'),
   options: z
     .array(
       z.object({
-        label: z.string(),
+        label: z.string().trim().min(1),
         description: z.string().optional(),
       }),
     )
@@ -49,33 +43,26 @@ export async function askQuestionImpl(
   if (!parsed.success) {
     return { error: 'invalid_askQuestion_args' };
   }
-  const { question, conversationId, timeoutMs, inputType, options, allowFreeform } = parsed.data;
+  const conversationId = context.activeToolConversationId;
+  if (!conversationId?.trim()) return { error: 'ask-question requires an active conversation' };
+  const { question, timeoutMs, inputType, options, allowFreeform } = parsed.data;
   const questionId = crypto.randomUUID();
-  return askAndWait(context, { questionId, question, conversationId, inputType, options, allowFreeform }, timeoutMs, 'askQuestion');
-}
-
-export async function askAndWait(
-  context: BuiltinToolContext,
-  payload: Parameters<NonNullable<BuiltinToolContext['notifyAskQuestion']>>[0],
-  timeoutMs: number | undefined,
-  tool: 'askQuestion' | 'askUserQuestion',
-): Promise<{ result: string } | { error: string }> {
   context.operationSignal?.throwIfAborted();
   try {
     if (!context.questionWaits) {
-      throw new Error(`${tool} requires a runtime-scoped QuestionWaitBroker`);
+      throw new Error('ask-question requires a runtime-scoped QuestionWaitBroker');
     }
-    if (!context.notifyAskQuestion) throw new Error(`${tool} requires notifyAskQuestion`);
+    if (!context.notifyAskQuestion) throw new Error('ask-question requires notifyAskQuestion');
     const answer = await context.questionWaits.waitForQuestionAnswer(
-      payload.questionId,
+      questionId,
       timeoutMs,
       context.operationSignal,
-      () => context.notifyAskQuestion?.(payload),
+      () => context.notifyAskQuestion?.({ questionId, question, conversationId, inputType, options, allowFreeform }),
     );
     context.operationSignal?.throwIfAborted();
     return { result: answer };
   } catch (error) {
     context.operationSignal?.throwIfAborted();
-    return { error: safeErrorMessageFromUnknown(error, { fallback: `${tool}_failed` }) };
+    return { error: safeErrorMessageFromUnknown(error, { fallback: 'askQuestion_failed' }) };
   }
 }

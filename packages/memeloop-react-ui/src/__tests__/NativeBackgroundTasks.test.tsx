@@ -1,0 +1,85 @@
+import '@testing-library/jest-dom/vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import type { BackgroundTaskView } from 'memeloop';
+import React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { NativeBackgroundTaskDialog } from '../native/BackgroundTasks.js';
+
+const app = vi.hoisted(() => ({ change: (_value: string) => {}, remove: vi.fn() }));
+const nativeButton = vi.hoisted(() =>
+({ accessibilityLabel, onPress, disabled, children }: {
+  accessibilityLabel?: string;
+  onPress: () => void;
+  disabled?: boolean;
+  children?: React.ReactNode;
+}) => <button aria-label={accessibilityLabel} disabled={disabled} onClick={onPress}>{children}</button>);
+vi.mock('react-native', () => {
+  const Container = ({ children }: { children: React.ReactNode }) => <div>{children}</div>;
+  return {
+    Modal: Container,
+    ScrollView: Container,
+    Text: Container,
+    View: Container,
+    Pressable: nativeButton,
+    AppState: {
+      addEventListener: (_event: string, listener: typeof app.change) => {
+        app.change = listener;
+        return app;
+      },
+    },
+  };
+});
+vi.mock('react-native-paper', () => ({
+  useTheme: () => ({ colors: {} }),
+  Button: nativeButton,
+  IconButton: nativeButton,
+  TextInput: () => null,
+}));
+
+const task: BackgroundTaskView = {
+  taskId: 'private-task',
+  ownerNodeId: 'private-owner',
+  conversationId: 'private-chat',
+  state: 'active',
+  kind: 'terminal',
+  label: 'Build desktop',
+  updatedAt: 42,
+  revision: 4,
+};
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+
+afterEach(cleanup);
+
+it('shows a read-only cached preview offline, then reloads on foreground and cancels only the fresh revision', async () => {
+  const client = {
+    readCachedTasks: vi.fn().mockResolvedValue({ items: [task], syncedAt: 123 }),
+    listBackgroundTasks: vi.fn().mockRejectedValueOnce(new Error('private-owner offline')).mockResolvedValue({
+      items: [{ ...task, state: 'needsRepair', issue: 'Check permissions', revision: 5 }],
+    }),
+    cancelBackgroundTask: vi.fn().mockResolvedValue({ ...task, state: 'cancelled', revision: 6 }),
+  };
+  const close = vi.fn();
+  const result = render(<NativeBackgroundTaskDialog client={client} conversationId={task.conversationId} onClose={close} source='Desk' />);
+  await screen.findByText(/Current status unknown/);
+  expect(await screen.findByText(/Last synced/)).toBeVisible();
+  click(/Build desktop/);
+  expect(screen.queryByText('Cancel task')).toBeNull();
+  expect(document.body).not.toHaveTextContent('private-');
+  await act(async () => {
+    app.change('active');
+  });
+  expect(screen.getByText('Check permissions')).toBeVisible();
+  click('Cancel task');
+  click('Keep task');
+  expect(client.cancelBackgroundTask).not.toHaveBeenCalled();
+  click('Cancel task');
+  click('Confirm cancellation');
+  await screen.findByText(/Cancelled/);
+  expect(client.cancelBackgroundTask).toHaveBeenCalledWith(task.conversationId, task.taskId, 5);
+  click('Back');
+  expect(close).not.toHaveBeenCalled();
+  click('Back');
+  expect(close).toHaveBeenCalledTimes(1);
+  result.unmount();
+  expect(app.remove).toHaveBeenCalled();
+});
