@@ -725,17 +725,23 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       this.attachments = new SQLiteAttachmentStore(this.db, () => {
         this.assertWriter();
       });
-      initializeCanonicalSchema(this.db, {
-        rebuildAllTimelineOrdinalsV2: () => {
-          this.rebuildAllTimelineOrdinalsV2();
-        },
-        rebuildTimelineProjectionV2: conversationId => {
-          this.rebuildTimelineProjectionV2(conversationId);
-        },
-        migrateAttachmentBlobs: () => {
-          this.attachments.migrateAttachmentBlobs();
-        },
-      });
+      // A fresh database must never expose a version without its writer
+      // fences. One transaction also avoids syncing every DDL separately.
+      this.db.transaction(() => {
+        this.assertWriter();
+        initializeCanonicalSchema(this.db, {
+          rebuildAllTimelineOrdinalsV2: () => {
+            this.rebuildAllTimelineOrdinalsV2();
+          },
+          rebuildTimelineProjectionV2: conversationId => {
+            this.rebuildTimelineProjectionV2(conversationId);
+          },
+          migrateAttachmentBlobs: () => {
+            this.attachments.migrateAttachmentBlobs();
+          },
+        });
+        if (this.lease) installFencingTriggers(this.db);
+      }).immediate();
     } catch (error) {
       this.db.close();
       if (this.ownsLease) this.lease?.release();
@@ -755,7 +761,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       WHERE message.kind = 'message'
         AND (? IS NULL OR message.conversationId = ?)
     `);
-    if (this.lease) installFencingTriggers(this.db);
     this.backgroundTaskStore = createSqliteBackgroundTaskStore({
       transaction: (mode, work) => {
         if (mode === 'read') return work(this.db);

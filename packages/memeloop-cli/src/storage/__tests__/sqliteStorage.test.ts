@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import { createHash } from 'node:crypto';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,6 +22,7 @@ import { nextLamportClockForConversation } from 'memeloop/loop-api';
 
 import { CANONICAL_SQLITE_TABLE_COLUMNS, SQLITE_SCHEMA_VERSION } from '../sqliteSchema.js';
 import { SQLiteAgentStorage } from '../sqliteStorage.js';
+import { acquireWriterLease } from '../writerLease.js';
 
 async function transitionAsExecutor(
   storage: SQLiteAgentStorage,
@@ -269,8 +270,13 @@ describe('SQLiteAgentStorage', () => {
       await expect(host.listConversationsPage({ ...options, expectedRevision: page.revision })).resolves.toMatchObject({ reset: true });
       // A previously unseen, stale event arrives later with a newer wall clock.
       await host.insertEventsIfAbsent([{
-        ...base, eventId: 'offline', originNodeId: 'offline', originSequence: 1, lamportClock: 2,
-        timestamp: 100, patch: { disabledTools: ['bash'] },
+        ...base,
+        eventId: 'offline',
+        originNodeId: 'offline',
+        originSequence: 1,
+        lamportClock: 2,
+        timestamp: 100,
+        patch: { disabledTools: ['bash'] },
       }]);
       host.close();
       host = new SQLiteAgentStorage({ filename });
@@ -1872,6 +1878,48 @@ describe('SQLiteAgentStorage', () => {
     expect(() => new SQLiteAgentStorage({ filename: file })).toThrow(
       'incompatible SQLite schema',
     );
+  });
+
+  it('commits the entire schema and all fencing triggers once, with no schema writes on reopen', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'memeloop-sqlite-commits-'));
+    const filename = join(dir, 'fresh.db');
+    const lease = acquireWriterLease(filename);
+    // In rollback-journal mode SQLite advances the file change counter once per
+    // writing transaction. Hold the same lease so we measure only schema work.
+    const changeCounter = () => readFileSync(filename).readUInt32BE(24);
+    try {
+      const before = changeCounter();
+      new SQLiteAgentStorage({ filename, lease }).close();
+      expect(changeCounter()).toBe(before + 1);
+      new SQLiteAgentStorage({ filename, lease }).close();
+      expect(changeCounter()).toBe(before + 1);
+    } finally {
+      lease.release();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rolls back schema and version and releases the writer if installing a fence fails', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'memeloop-sqlite-rollback-'));
+    const filename = join(dir, 'retry.db');
+    try {
+      // CREATE TABLE IF NOT EXISTS accepts an existing view, but a BEFORE
+      // trigger on it fails after the first tables and fences have been built.
+      const raw = new Database(filename);
+      try {
+        raw.exec("CREATE VIEW local_conversation_settings AS SELECT 'key' AS key, 'value' AS value");
+        expect(() => new SQLiteAgentStorage({ filename })).toThrow(/BEFORE trigger on view/i);
+        expect(raw.pragma('user_version', { simple: true })).toBe(0);
+        expect(raw.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'trigger')").pluck().all()).toEqual(['memeloop_writer_lease']);
+        expect(raw.prepare('SELECT held FROM memeloop_writer_lease').pluck().get()).toBe(0);
+        raw.exec('DROP VIEW local_conversation_settings');
+      } finally {
+        raw.close();
+      }
+      new SQLiteAgentStorage({ filename }).close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('creates the immutable schema and every lease-fencing trigger from the schema contract', () => {
