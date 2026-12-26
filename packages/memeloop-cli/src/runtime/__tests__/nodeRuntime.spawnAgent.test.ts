@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createNodeRuntime } from '../nodeRuntime.js';
 
-it('runs the registered spawn tool through the real workload scheduler and persists navigable child conversations', async () => {
+it('runs runChildAgent through the real workload scheduler and persists navigable child conversations', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'node-spawn-host-'));
   const chat = vi.fn<ILLMProvider['chat']>(async function*(request) {
     if (!request.conversationId) {
@@ -52,11 +52,16 @@ it('runs the registered spawn tool through the real workload scheduler and persi
   let references: DetailReference[] = [];
   try {
     await runtime.runtime.createAgent({ conversationId: 'parent', definitionId: 'child-definition' });
-    const tool = runtime.toolRegistry.getTool('spawnAgent');
-    if (typeof tool !== 'function') throw new Error('registered spawnAgent missing');
+    for (const retired of ['spawnAgent', 'task', 'remoteAgent']) expect(runtime.toolRegistry.getTool(retired)).toBeUndefined();
+    const tool = runtime.toolRegistry.getTool('runChildAgent');
+    if (typeof tool !== 'function') throw new Error('registered runChildAgent missing');
     const results: unknown[] = await Promise.all(
       [0, 1].map(async () => {
-        const value: unknown = await tool({ definitionId: 'child-definition', message: 'First task line\nFull detailed task' }, { conversationId: 'parent' });
+        const value: unknown = await tool({
+          profileId: 'child-definition',
+          prompt: 'First task line\nFull detailed task',
+          background: false,
+        }, { conversationId: 'parent' });
         return value;
       }),
     );
@@ -99,7 +104,7 @@ it('runs the registered spawn tool through the real workload scheduler and persi
           turnId: 'parent-turn',
           role: 'tool',
           content: 'Child result',
-          parts: [{ type: 'tool-result', toolName: 'spawnAgent', result: 'Child result', detailRef: reference }],
+          parts: [{ type: 'tool-result', toolName: 'runChildAgent', result: 'Child result', detailRef: reference }],
         },
       });
     }
@@ -180,13 +185,14 @@ it('creates and executes children before deferred free-model titles complete, pr
   });
   try {
     await runtime.runtime.createAgent({ conversationId: 'parent', definitionId: 'child-definition' });
-    const tool = runtime.toolRegistry.getTool('spawnAgent');
-    if (typeof tool !== 'function') throw new Error('registered spawnAgent missing');
+    const tool = runtime.toolRegistry.getTool('runChildAgent');
+    if (typeof tool !== 'function') throw new Error('registered runChildAgent missing');
     const results = await Promise.all([0, 1, 2].map(async () =>
       canonicalizeToolResult(
         await tool({
-          definitionId: 'child-definition',
-          message: 'First task line\nDetailed instructions',
+          profileId: 'child-definition',
+          prompt: 'First task line\nDetailed instructions',
+          background: false,
         }, { conversationId: 'parent' }),
       )
     ));

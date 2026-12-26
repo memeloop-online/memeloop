@@ -3,21 +3,33 @@
  * stdin write, interaction detection (timeout + regex prompt), process lifecycle, session list.
  */
 
-import { type ChildProcess, spawn } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import type { MemeLoopLogger } from 'memeloop';
 
-import type { TerminalFollowResult, TerminalInteractionPrompt, TerminalOutputChunk, TerminalSessionInfo, TerminalSessionStatus } from './types.js';
+import { launchManagedProcess, type ManagedProcess, type ProcessExit } from './managedProcess.js';
+import type {
+  TerminalFollowResult,
+  TerminalInteractionPrompt,
+  TerminalOutputChunk,
+  TerminalSessionInfo,
+  TerminalSessionReceipt,
+  TerminalSessionSink,
+  TerminalSessionStatus,
+} from './types.js';
 
 export type TerminalSessionMode = 'await' | 'background' | 'interactive' | 'service';
 
 export interface StartSessionOptions {
   command: string;
-  /** Only for sessions whose lifetime belongs to the invoking turn. */
+  /** Lifetime owner: the caller for foreground work or the service for accepted work. */
   signal?: AbortSignal;
+  /** Session-only background RPCs can be aborted before admission. */
+  startupSignal?: AbortSignal;
+  /** Reserve the resource and its output/receipt destination before any user code. */
+  prepare?: (sessionId: string) => Promise<TerminalSessionSink | undefined>;
   args?: string[];
   cwd?: string;
   env?: Record<string, string>;
@@ -25,9 +37,11 @@ export interface StartSessionOptions {
   promptPatterns?: { name: string; regex: RegExp }[];
   /** If no output for this many ms, emit interaction prompt (optional) */
   idleTimeoutMs?: number;
-  /** Plan §16.4.1 terminal.start modes (execute stays mode A). */
+  /** Execution deadline, independent of the observer's follow timeout. */
+  timeoutMs?: number;
   mode?: TerminalSessionMode;
   parentConversationId?: string;
+  backgroundTaskId?: string;
   label?: string;
   /**
    * When `mode === 'interactive'`, matched prompts call this (plan: bypass Agent, same as askQuestion).
@@ -39,6 +53,7 @@ export interface StartSessionOptions {
 
 export interface ITerminalSessionManager {
   start(options: StartSessionOptions): Promise<{ sessionId: string }>;
+  waitForCompletion(sessionId: string): Promise<TerminalSessionReceipt>;
   list(): Promise<TerminalSessionInfo[]>;
   get(sessionId: string): TerminalSessionInfo | undefined;
   respond(sessionId: string, input: string): Promise<void>;
@@ -68,17 +83,30 @@ interface SessionState {
   exitCode: number | null;
   startedAt: number;
   exitedAt?: number;
-  process: ChildProcess;
+  process?: ManagedProcess;
+  completion?: Promise<TerminalSessionReceipt>;
+  /** Stop failures must reach a task already waiting for completion, even if close never arrives. */
+  waiting?: Promise<TerminalSessionReceipt>;
+  rejectStop?: (error: TerminalStopUnconfirmedError) => void;
+  stopping?: Promise<void>;
+  sink?: TerminalSessionSink;
+  writes: Promise<void>;
+  outputError?: unknown;
+  persistenceError?: string;
+  signal?: NodeJS.Signals;
+  errorCode?: string;
+  closed: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
+  deadline?: ReturnType<typeof setTimeout>;
+  timedOut?: boolean;
   promptPatterns?: { name: string; regex: RegExp }[];
   idleTimeoutMs?: number;
   buffer: string;
   /** Full-output tail for getOutputText / await completion (plan §16.4). */
   rollingOutput: string;
   maxRollingChars: number;
-  mode?: TerminalSessionMode;
   parentConversationId?: string;
-  label?: string;
+  backgroundTaskId?: string;
   chunks: TerminalOutputChunk[];
   nextSeq: number;
   cleanupInteractive?: () => void;
@@ -90,9 +118,28 @@ function errorCode(error: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
-function isProcessGoneError(error: unknown): boolean {
-  const code = errorCode(error);
-  return code === 'ESRCH' || (error instanceof Error && /already exited|not running/iu.test(error.message));
+export class TerminalStopUnconfirmedError extends Error {
+  readonly code = 'background_stop_unconfirmed';
+  constructor(readonly sessionId: string, cause?: unknown) {
+    super(`Terminal process tree stop not confirmed for ${sessionId}`, { cause });
+    this.name = 'TerminalStopUnconfirmedError';
+  }
+}
+
+async function closedWithin(process_: ManagedProcess, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      process_.closed.then(() => true),
+      new Promise<false>(resolve => {
+        timer = setTimeout(() => {
+          resolve(false);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function isInteractiveCancellation(error: unknown): boolean {
@@ -131,53 +178,71 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
 
   async start(options: StartSessionOptions): Promise<{ sessionId: string }> {
     options.signal?.throwIfAborted();
+    options.startupSignal?.throwIfAborted();
     const sessionId = crypto.randomUUID();
     const cwd = options.cwd ?? process.cwd();
     const arguments_ = options.args ?? [];
     const environment = { ...process.env, ...options.env };
     const maxRolling = Math.max(4096, options.maxRollingChars ?? 100_000);
 
-    const proc = spawn(options.command, arguments_, {
-      cwd,
-      env: environment,
-      // Execute command directly; keep `options.command`/`options.args` semantics stable.
-      // (Using `shell: true` makes `node -e <code>` subject to `/bin/sh` parsing.)
-      shell: false,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const sink = await options.prepare?.(sessionId);
+    options.signal?.throwIfAborted();
+    options.startupSignal?.throwIfAborted();
 
     const state: SessionState = {
       sessionId,
-      command: [options.command, ...arguments_].join(' '),
+      command: options.label ?? options.command,
       cwd,
       status: 'running',
       exitCode: null,
       startedAt: Date.now(),
-      process: proc,
+      closed: false,
+      sink,
+      writes: Promise.resolve(),
       promptPatterns: options.promptPatterns,
       idleTimeoutMs: options.mode === 'service' ? undefined : options.idleTimeoutMs,
       buffer: '',
       rollingOutput: '',
       maxRollingChars: maxRolling,
-      mode: options.mode,
       parentConversationId: options.parentConversationId,
-      label: options.label,
+      backgroundTaskId: options.backgroundTaskId,
       chunks: [],
       nextSeq: 1,
     };
     this.sessions.set(sessionId, state);
-    const owner = options.signal;
-    if (owner) {
-      const cancel = () => {
-        void this.cancel(sessionId).catch((error: unknown) => {
-          this.logger?.warn?.('Failed to stop terminal session', error);
+    let closed: Promise<ProcessExit>;
+    try {
+      const managed = launchManagedProcess({ command: options.command, args: arguments_, cwd, env: environment });
+      state.process = managed;
+      closed = managed.closed;
+      for (const stream of ['stdout', 'stderr'] as const) {
+        const pipe = managed.child[stream];
+        if (!pipe) continue;
+        pipe.on('error', error => {
+          state.outputError ??= error;
         });
-      };
-      owner.addEventListener('abort', cancel, { once: true });
-      const release = () => { owner.removeEventListener('abort', cancel); };
-      proc.once('exit', release);
-      proc.once('error', release);
+        // StringDecoder retains partial multi-byte characters across chunks.
+        pipe.setEncoding('utf8').on('data', (text: string) => {
+          this.pushOutput(sessionId, stream, text, state);
+          if (state.sink) {
+            pipe.pause();
+            void state.writes.then(() => pipe.resume());
+          }
+        });
+      }
+      managed.child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EPIPE') this.logger?.warn?.('Terminal input error', error.code);
+      });
+    } catch (error) {
+      closed = Promise.resolve({ exitCode: null, errorCode: errorCode(error) ?? 'SPAWN_FAILED' });
     }
+    const owner = options.signal;
+    const cancel = () => {
+      void this.cancel(sessionId).catch((error: unknown) => {
+        this.logger?.warn?.('Failed to stop terminal session', errorCode(error));
+      });
+    };
+    owner?.addEventListener('abort', cancel, { once: true });
 
     if (options.mode === 'interactive' && typeof options.askQuestion === 'function') {
       const aq = options.askQuestion;
@@ -206,58 +271,101 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       };
     }
 
-    proc.stdout?.on('data', (data: Buffer) => {
-      const text = data.toString();
-      this.pushOutput(sessionId, 'stdout', text, state);
-    });
-    proc.stderr?.on('data', (data: Buffer) => {
-      const text = data.toString();
-      this.pushOutput(sessionId, 'stderr', text, state);
-    });
-
-    proc.on('exit', (code, signal) => {
-      const s = this.sessions.get(sessionId);
-      if (!s) return;
-      s.status = signal ? 'killed' : 'exited';
-      s.exitCode = code;
-      s.exitedAt = Date.now();
-      if (s.idleTimer) clearTimeout(s.idleTimer);
-      s.cleanupInteractive?.();
-      s.cleanupInteractive = undefined;
-      const out = this.truncateOutput(s.rollingOutput, 8000);
-      for (const function_ of this.sessionCompleteListeners) {
-        try {
-          function_(sessionId, this.toInfo(s), out);
-        } catch (error) {
-          this.logger?.warn?.(`terminal completion listener failed for session '${sessionId}'`, error);
-        }
-      }
-      this.emitStatusUpdate(sessionId, s.status, s.exitCode);
-    });
-    proc.on('error', () => {
-      const s = this.sessions.get(sessionId);
-      if (s) {
-        s.status = 'failed';
-        if (s.idleTimer) clearTimeout(s.idleTimer);
-        s.cleanupInteractive?.();
-        s.cleanupInteractive = undefined;
-        const out = this.truncateOutput(s.rollingOutput, 8000);
-        for (const function_ of this.sessionCompleteListeners) {
-          try {
-            function_(sessionId, this.toInfo(s), out);
-          } catch (error) {
-            this.logger?.warn?.(`terminal completion listener failed for session '${sessionId}'`, error);
-          }
-        }
-        this.emitStatusUpdate(sessionId, s.status, s.exitCode);
-      }
+    state.completion = closed.then(
+      result => this.finish(state, result),
+      (error: unknown) => {
+        state.status = 'stopping';
+        this.stopInteraction(state);
+        this.emitStatusUpdate(sessionId, state.status, null);
+        throw new TerminalStopUnconfirmedError(sessionId, error);
+      },
+    ).finally(() => owner?.removeEventListener('abort', cancel));
+    // An RPC caller need not be waiting when the job settles. Preserve the
+    // original promise (including rejection) for late waiters.
+    state.waiting = Promise.race([
+      state.completion,
+      new Promise<never>((_resolve, reject) => {
+        state.rejectStop = reject;
+      }),
+    ]);
+    void state.waiting.catch((error: unknown) => {
+      this.logger?.warn?.(`Terminal ${sessionId} incomplete`, errorCode(error));
     });
 
     if (options.idleTimeoutMs) {
       this.scheduleIdlePrompt(sessionId, state);
     }
+    if (options.timeoutMs && options.timeoutMs > 0) {
+      state.deadline = setTimeout(() => {
+        state.timedOut = true;
+        cancel();
+      }, options.timeoutMs);
+    }
 
     return { sessionId };
+  }
+
+  async waitForCompletion(sessionId: string): Promise<TerminalSessionReceipt> {
+    const state = this.sessions.get(sessionId);
+    if (!state?.completion || !state.waiting) throw new Error(`Session not found: ${sessionId}`);
+    return state.closed ? state.completion : state.waiting;
+  }
+
+  private stopInteraction(state: SessionState): void {
+    if (state.idleTimer) clearTimeout(state.idleTimer);
+    if (state.deadline) clearTimeout(state.deadline);
+    state.cleanupInteractive?.();
+    state.cleanupInteractive = undefined;
+  }
+
+  private async finish(state: SessionState, result: ProcessExit): Promise<TerminalSessionReceipt> {
+    state.closed = true;
+    const exitedAt = Date.now();
+    this.stopInteraction(state);
+    await state.writes;
+    const receipt: TerminalSessionReceipt = Object.freeze({
+      ...result,
+      sessionId: state.sessionId,
+      status: result.errorCode ? 'failed' : result.signal || state.status === 'stopping' ? 'killed' : 'exited',
+      startedAt: state.startedAt,
+      exitedAt,
+      lastSeq: state.nextSeq - 1,
+      timedOut: state.timedOut,
+      outputComplete: !state.outputError,
+      truncatedOutput: this.truncateOutput(state.rollingOutput, 8000),
+    });
+    let failure = state.outputError;
+    try {
+      await state.sink?.finish(receipt);
+    } catch (error) {
+      failure = error;
+    }
+    state.sink = undefined;
+    state.process = undefined;
+    state.persistenceError = failure ? errorCode(failure) ?? 'TERMINAL_OUTPUT_PERSISTENCE_FAILED' : undefined;
+    state.status = receipt.status;
+    state.exitedAt = exitedAt;
+    state.exitCode = result.exitCode;
+    state.signal = result.signal;
+    state.errorCode = result.errorCode;
+    for (const listener of this.sessionCompleteListeners) {
+      this.notify(listener, state.sessionId, this.toInfo(state), receipt.truncatedOutput);
+    }
+    this.emitStatusUpdate(state.sessionId, state.status, state.exitCode);
+    if (failure) throw failure instanceof Error ? failure : new Error('Terminal persistence failed');
+    return receipt;
+  }
+
+  private notify<T extends unknown[]>(callback: (...values: T) => unknown, ...values: T): void {
+    const report = (error: unknown) => {
+      this.logger?.warn?.('Terminal observer failed', errorCode(error));
+    };
+    try {
+      const result = callback(...values);
+      if (result instanceof Promise) void result.catch(report);
+    } catch (error) {
+      report(error);
+    }
   }
 
   private pushOutput(
@@ -268,12 +376,18 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
   ): void {
     const seq = state.nextSeq++;
     const ts = Date.now();
-    const chunk: TerminalOutputChunk = { sessionId, seq, stream, data: text, ts };
+    const chunk: TerminalOutputChunk = Object.freeze({ sessionId, seq, stream, data: text, ts });
     state.chunks.push(chunk);
     if (state.chunks.length > this.maxChunksPerSession) {
       state.chunks.splice(0, state.chunks.length - this.maxChunksPerSession);
     }
-    for (const function_ of this.outputListeners) function_(chunk);
+    const sink = state.sink;
+    if (sink) {
+      state.writes = state.writes.then(() => sink.append(chunk)).catch((error: unknown) => {
+        state.outputError ??= error instanceof Error ? error : new Error('Terminal output persistence failed');
+      });
+    }
+    for (const listener of this.outputListeners) this.notify(listener, chunk);
 
     if (state.idleTimer) {
       clearTimeout(state.idleTimer);
@@ -282,7 +396,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
 
     state.buffer = appendRollingTail(state.buffer, text, state.maxRollingChars);
     state.rollingOutput = appendRollingTail(state.rollingOutput, text, state.maxRollingChars);
-    if (state.promptPatterns?.length) {
+    if (state.status === 'running' && state.promptPatterns?.length) {
       for (const { name, regex } of state.promptPatterns) {
         if (regex.test(state.buffer)) {
           const prompt: TerminalInteractionPrompt = {
@@ -291,7 +405,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
             patternName: name,
             timestamp: ts,
           };
-          for (const function_ of this.promptListeners) function_(prompt);
+          for (const listener of this.promptListeners) this.notify(listener, prompt);
           state.buffer = '';
           break;
         }
@@ -312,7 +426,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
         promptText: state.buffer || '(no output yet)',
         timestamp: Date.now(),
       };
-      for (const function_ of this.promptListeners) function_(prompt);
+      for (const listener of this.promptListeners) this.notify(listener, prompt);
     }, state.idleTimeoutMs);
   }
 
@@ -347,6 +461,11 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       exitCode: s.exitCode,
       startedAt: s.startedAt,
       exitedAt: s.exitedAt,
+      signal: s.signal,
+      errorCode: s.errorCode,
+      parentConversationId: s.parentConversationId,
+      backgroundTaskId: s.backgroundTaskId,
+      persistenceError: s.persistenceError,
     };
   }
 
@@ -368,46 +487,49 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
 
   async signal(sessionId: string, sig: NodeJS.Signals): Promise<void> {
     const s = this.sessions.get(sessionId);
-    if (!s || s.status !== 'running') return;
-    try {
-      s.process.kill(sig);
-    } catch (error) {
-      if (!isProcessGoneError(error)) {
-        this.logger?.warn?.(`terminal signal '${sig}' failed for session '${sessionId}'`, error);
-        throw error;
-      }
-    }
+    if (!s) throw new Error(`Session not found: ${sessionId}`);
+    if (s.status === 'running' && !s.closed) s.process?.signal(sig);
   }
 
   async respond(sessionId: string, input: string): Promise<void> {
     const s = this.sessions.get(sessionId);
     if (!s) throw new Error(`Session not found: ${sessionId}`);
-    if (s.status !== 'running' || !s.process.stdin?.writable) {
+    if (s.status !== 'running' || !s.process?.child.stdin?.writable) {
       throw new Error(`Session not writable: ${sessionId}`);
     }
-    s.process.stdin.write(input + '\n');
+    s.process.child.stdin.write(input + '\n');
   }
 
   async cancel(sessionId: string): Promise<void> {
     const s = this.sessions.get(sessionId);
-    if (!s || s.status !== 'running') return;
-    if (s.idleTimer) {
-      clearTimeout(s.idleTimer);
-      s.idleTimer = undefined;
+    if (!s) throw new Error(`Session not found: ${sessionId}`);
+    if (s.closed || !s.process) {
+      await s.completion;
+      return;
     }
-    s.cleanupInteractive?.();
-    s.cleanupInteractive = undefined;
+    if (s.stopping) return s.stopping;
+    s.status = 'stopping';
+    this.stopInteraction(s);
+    s.stopping = this.stopTree(s, s.process).finally(() => {
+      s.stopping = undefined;
+    });
+    this.emitStatusUpdate(sessionId, s.status, null);
+    return s.stopping;
+  }
+
+  private async stopTree(state: SessionState, managed: ManagedProcess): Promise<void> {
     try {
-      s.process.kill('SIGTERM');
-    } catch (error) {
-      if (!isProcessGoneError(error)) {
-        this.logger?.warn?.(`terminal cancellation failed for session '${sessionId}'`, error);
-        throw error;
+      managed.signal('SIGTERM');
+      if (!await closedWithin(managed, 750)) {
+        managed.signal('SIGKILL');
+        if (!await closedWithin(managed, 5000)) throw new Error('Terminal stop timed out');
       }
+    } catch (error) {
+      const unconfirmed = new TerminalStopUnconfirmedError(state.sessionId, error);
+      state.rejectStop?.(unconfirmed);
+      throw unconfirmed;
     }
-    s.status = 'killed';
-    s.exitedAt = Date.now();
-    this.emitStatusUpdate(sessionId, s.status, s.exitCode);
+    await state.completion;
   }
 
   async follow(
@@ -427,7 +549,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       }
 
       const chunks = state.chunks.filter((chunk) => chunk.seq >= fromSeq);
-      const done = state.status !== 'running';
+      const done = state.status !== 'running' && state.status !== 'stopping';
       const timedOut = Date.now() >= maxUntil;
       const shouldReturn = untilExit ? done || timedOut : done || chunks.length > 0 || timedOut;
       if (shouldReturn) {
@@ -471,6 +593,6 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
 
   private emitStatusUpdate(sessionId: string, status: TerminalSessionStatus, exitCode: number | null): void {
     const payload = { sessionId, status, exitCode, ts: Date.now() };
-    for (const function_ of this.statusListeners) function_(payload);
+    for (const listener of this.statusListeners) this.notify(listener, payload);
   }
 }

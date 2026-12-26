@@ -23,10 +23,11 @@ function chatContext(): ChatHookContext {
 describe('chat hooks', () => {
   it.each([false, true])('passes the configured tools, wiki and terminal to local chat (print=%s)', print => {
     const context = chatContext();
-    const config = { tools: { blocklist: ['bash'] }, wikiPath: 'fixture-wikis', wikiAgentDefinitionWikiIds: ['work'] };
+    const config = { tools: { blocklist: ['terminal.start'] }, wikiPath: 'fixture-wikis', wikiAgentDefinitionWikiIds: ['work'] };
     context.options = { print, config };
     expect(chatRuntimeOptions(context)).toMatchObject({
       localNodeId: print ? 'memeloop-cli-print' : 'memeloop-cli',
+      allowBackgroundTasks: !print,
       config,
       terminalManager: expect.any(TerminalSessionManager),
       wikiBasePath: path.resolve('fixture-wikis'),

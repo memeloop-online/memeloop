@@ -1,242 +1,115 @@
+import { z } from 'zod';
+
+import { backgroundOptionSchema, type BackgroundTaskService, parseBackground } from '../../agent-management/backgroundTasks.js';
+import { initialConversationTitle } from '../../agent-management/conversationTitle.js';
 import type { AgentLoopStep } from '../../loopAPI/types.js';
-import { createAgentClient } from '../../orchestration/index.js';
-import type { AgentOrchestrationClient } from '../../orchestration/index.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
-import { MEMELOOP_STRUCTURED_TOOL_KEY, truncateToolSummary } from '../structuredToolResult.js';
-import { collectAgentLoopText, localAgentRunner, supportsAgentWorkload, waitForChildRun } from './agentLoopOutput.js';
-import { type BuiltinToolContext, type BuiltinToolImpl, requireBuiltinLocalNodeId } from './types.js';
+import { truncateToolSummary } from '../structuredToolResult.js';
+import { prepareRemoteAgent } from './remoteAgent.js';
+import { type ChildRequest, childToolResult, prepareSpawn } from './spawnAgent.js';
+import type { BuiltinToolContext, BuiltinToolImpl } from './types.js';
 
-const TOOL_ID = 'task';
+export const RUN_CHILD_AGENT_ID = 'runChildAgent';
+export const RUN_CHILD_AGENT_DESCRIPTION = 'Delegate one task to a child profile. By default return a background receipt without waking the parent. ' +
+  'Use background:false to wait for the final summary and conversationRef. Set nodeId for a remote execution target.';
 
-async function runTaskViaOrchestration(
-  client: AgentOrchestrationClient,
-  agentId: string,
-  prompt: string,
-  background: boolean | undefined,
-  localNodeId: string | undefined,
-  conversationId: string,
-  permissions: { default: 'allow' | 'ask' | 'deny'; rules: Array<{ pattern: string; action: 'allow' | 'ask' | 'deny' }> },
-  signal?: AbortSignal,
-): Promise<Record<string, unknown>> {
-  signal?.throwIfAborted();
-  const agents = createAgentClient(client);
-  const workload = await agents.createWorkload({
-    signal,
-    name: conversationId,
-    profileId: agentId,
-    promptReference: prompt,
-    completionPolicy: background ? 'detach' : 'complete',
-    toolPolicy: {
-      defaultAction: permissions.default,
-      rules: permissions.rules,
-    },
-  });
-  signal?.throwIfAborted();
-  const run = await agents.createRun({
-    signal,
-    name: `${conversationId}-run`,
-    workloadName: workload.metadata.name,
-    promptReference: prompt,
-  });
-  signal?.throwIfAborted();
+const identifier = z.string().trim().min(1);
+const prompt = z.string().regex(/\S/u);
+const childSchema = z.strictObject({
+  profileId: identifier,
+  prompt,
+  nodeId: identifier.optional(),
+  background: z.unknown().optional(),
+});
 
-  const nodeId = requireBuiltinLocalNodeId(localNodeId);
+// Only a trusted workflow can resume its own checkpointed child and default the prompt to its input.
+export const workflowChildSchema = childSchema.extend({
+  prompt: prompt.optional(),
+  conversationId: identifier.optional(),
+  runId: identifier.optional(),
+});
 
-  if (background) {
-    return {
-      summary: `Background task "${agentId}" launched. Task ID: ${conversationId}`,
-      conversationId,
-      agentId,
-      taskId: conversationId,
-      background: true,
-      [MEMELOOP_STRUCTURED_TOOL_KEY]: {
-        summary: `[bg-task] ${agentId}: ${conversationId}`,
-        detailRef: {
-          type: 'agent-run' as const,
-          conversationId,
-          nodeId,
-          resourceVersion: run.metadata.resourceVersion,
-        },
-      },
-    };
-  }
-
-  const result = await waitForChildRun(agents, run.metadata.name, signal);
-  signal?.throwIfAborted();
-  const finalRun = await agents.getRun(run.metadata.name, undefined, signal);
-  signal?.throwIfAborted();
-  const text = finalRun?.status?.summary ?? '(no summary)';
-  const shortSummary = truncateToolSummary(text);
-  return {
-    result: text,
-    conversationId,
-    agentId,
-    [MEMELOOP_STRUCTURED_TOOL_KEY]: {
-      summary: shortSummary,
-      detailRef: {
-        type: 'agent-run' as const,
-        conversationId,
-        nodeId,
-        resourceVersion: result.observedResourceVersion,
-      },
-    },
-  };
+export function childAgentParameters(schema: typeof childSchema | typeof workflowChildSchema) {
+  const json = z.toJSONSchema(schema, { io: 'input' });
+  return { ...json, additionalProperties: false, properties: { ...json.properties, background: backgroundOptionSchema } };
 }
 
-async function runTaskLocally(
-  runLocalAgent: NonNullable<BuiltinToolContext['runLocalAgent']>,
-  context: BuiltinToolContext,
-  agentId: string,
-  prompt: string,
-  background: boolean | undefined,
-  conversationId: string,
-): Promise<Record<string, unknown>> {
-  const signal = context.operationSignal;
-  async function collectOutput(
-    gen: AsyncIterable<AgentLoopStep>,
-  ): Promise<{ text: string; conversationId: string }> {
-    const text = await collectAgentLoopText(gen, signal);
-    return { text, conversationId };
-  }
+export const runChildAgentConfigSchema = childAgentParameters(childSchema);
 
-  if (background) {
-    const gen = runLocalAgent({ conversationId, message: prompt, signal });
-    void collectOutput(gen).catch((error: unknown) => {
-      context.logger?.warn?.(
-        '[task] background agent failed',
-        {
-          conversationId,
-          agentId,
-          error: safeErrorMessageFromUnknown(error, { fallback: 'background agent failed' }),
-        },
-      );
-    });
-
-    const nodeId = requireBuiltinLocalNodeId(context.localNodeId);
-    return {
-      summary: `Background task "${agentId}" launched. Task ID: ${conversationId}`,
-      conversationId,
-      agentId,
-      taskId: conversationId,
-      background: true,
-      [MEMELOOP_STRUCTURED_TOOL_KEY]: {
-        summary: `[bg-task] ${agentId}: ${conversationId}`,
-        detailRef: {
-          type: 'agent-run' as const,
-          conversationId,
-          nodeId,
-        },
-      },
-    };
-  }
-
-  const gen = runLocalAgent({ conversationId, message: prompt, signal });
-  const { text, conversationId: cid } = await collectOutput(gen);
-
-  const shortSummary = truncateToolSummary(text);
-  const nodeId = requireBuiltinLocalNodeId(context.localNodeId);
-  return {
-    result: text,
-    conversationId: cid,
-    agentId,
-    [MEMELOOP_STRUCTURED_TOOL_KEY]: {
-      summary: shortSummary,
-      detailRef: {
-        type: 'agent-run' as const,
-        conversationId: cid,
-        nodeId,
-      },
-    },
-  };
+export function canRunChildAgent(context: Partial<BuiltinToolContext>): boolean {
+  return typeof context.runChildAgent === 'function' || typeof context.runLocalAgent === 'function' || typeof context.sendRpcToNode === 'function' ||
+    (typeof context.orchestration?.getCapabilities === 'function' && typeof context.orchestration.apply === 'function' && typeof context.orchestration.get === 'function');
 }
 
-export const taskToolConfigSchema = {
-  type: 'object',
-  properties: {
-    agent: {
-      type: 'string',
-      description: "Agent ID to delegate to (e.g. 'memeloop:build', 'memeloop:explore')",
-    },
-    prompt: {
-      type: 'string',
-      description: 'Task prompt / instructions for the delegated agent',
-    },
-    background: {
-      type: 'boolean',
-      description: 'If true, runs asynchronously and returns a task ID immediately',
-    },
-  },
-  required: ['agent', 'prompt'],
-} as const;
+interface WorkflowProgress {
+  started(conversationId: string): void;
+  step(step: AgentLoopStep): void;
+  checkCancelled(): void;
+}
 
-export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
-  context.operationSignal?.throwIfAborted();
-  const agentId = arguments_.agent as string | undefined;
-  const prompt = arguments_.prompt as string | undefined;
-  const background = arguments_.background as boolean | undefined;
-
-  if (!agentId || typeof prompt !== 'string' || prompt.trim().length === 0) {
-    return { error: "task requires 'agent' (string) and 'prompt' (non-empty string)" };
+/** Both hosts pass through their own permission gate before reaching this shared dispatch boundary. */
+export async function delegateChildAgent(
+  context: Partial<BuiltinToolContext>,
+  request: ChildRequest & { nodeId?: string; background?: unknown },
+  progress?: WorkflowProgress,
+) {
+  const { operationSignal: signal, activeToolConversationId: conversationId } = context;
+  signal?.throwIfAborted();
+  const service: BackgroundTaskService | undefined = context.backgroundTasks;
+  const background = parseBackground(request.background);
+  if (background && (!service || !conversationId?.trim())) {
+    throw new Error('Background delegation requires backgroundTasks and an active conversation. Use background:false to wait.');
   }
-
-  const registry = context.agentProfiles;
-  if (!registry) return { error: 'task requires a runtime-scoped AgentProfileRegistry' };
-  const agentProfile = registry.getAgentProfile(agentId);
-  if (!agentProfile) {
-    const available = registry
-      .listAgentProfiles()
-      .map((a) => a.id)
-      .join(', ');
-    return {
-      error: `Agent "${agentId}" not found in registry. Available: [${available}]`,
-    };
+  if (request.nodeId && (request.conversationId || request.runId)) {
+    throw new Error('Remote delegation allocates its own child conversation and run');
   }
-
-  const conversationId = `${agentProfile.id}:${crypto.randomUUID()}`;
-
-  try {
-    if (context.orchestration && (await supportsAgentWorkload(context.orchestration, context.operationSignal))) {
-      context.operationSignal?.throwIfAborted();
-      return await runTaskViaOrchestration(
-        context.orchestration,
-        agentProfile.id,
-        prompt,
-        background,
-        context.localNodeId,
-        conversationId,
-        agentProfile.permissions,
-        context.operationSignal,
-      );
-    }
-
-    context.operationSignal?.throwIfAborted();
-    const run = localAgentRunner(context, agentProfile.id);
-    if (!run) {
-      return {
-        error: 'Local agent runner not configured (no runLocalAgent in context).',
-      };
-    }
-
-    // The local gate checks the role separately. Never overwrite shared host policy.
-    return await runTaskLocally(
-      run,
-      context,
-      agentProfile.id,
-      prompt,
+  const child = request.nodeId
+    ? await prepareRemoteAgent(context, request, request.nodeId, Boolean(background))
+    : await prepareSpawn(context, request, Boolean(background));
+  signal?.throwIfAborted();
+  progress?.checkCancelled();
+  if (background && service && conversationId) {
+    const receipt = await service.start({
+      conversationId,
+      runId: context.activeToolRunId,
+      toolCallId: context.activeToolCallId,
+      kind: 'agent',
+      label: initialConversationTitle(request.prompt),
       background,
-      conversationId,
-    );
+      childConversationId: child.conversationId,
+      signal,
+    }, async ({ signal: taskSignal, bindResource }) => {
+      const result = await child.execute(taskSignal, undefined, bindResource);
+      return {
+        ok: true,
+        summary: truncateToolSummary(result.text),
+        detailRef: result.conversationRef.messageId ?? result.conversationRef.runId ?? child.conversationId,
+      };
+    });
+    const { taskId, revision, state, childConversationId } = receipt;
+    return { taskId, revision, state, ...(childConversationId && { resourceRef: childConversationId }) };
+  }
+  progress?.started(child.conversationId);
+  const result = await child.execute(
+    signal,
+    progress
+      ? step => {
+        progress.step(step);
+      }
+      : undefined,
+  );
+  signal?.throwIfAborted();
+  progress?.checkCancelled();
+  return result;
+}
+
+export const runChildAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
+  try {
+    const result = await delegateChildAgent(context, childSchema.parse(arguments_));
+    // The script bridge unwraps `result` into a JSON value; a structured agent-run instead projects its summary and link.
+    return 'taskId' in result ? { result } : childToolResult(result);
   } catch (error) {
-    if (context.operationSignal?.aborted) context.operationSignal.throwIfAborted();
-    const message = safeErrorMessageFromUnknown(error, { fallback: 'Agent task failed' });
-    return {
-      error: `Task execution failed: ${message}`,
-      conversationId,
-      agentId: agentProfile.id,
-    };
+    context.operationSignal?.throwIfAborted();
+    return { error: safeErrorMessageFromUnknown(error, { fallback: 'Child agent execution failed' }) };
   }
 };
-
-export function getTaskToolId(): string {
-  return TOOL_ID;
-}

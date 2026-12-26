@@ -100,7 +100,11 @@ describe('ordinary paired conversation tools', () => {
       pairedConversationTools: { getTrustedDevice: f.getTrustedDevice, sendRpc: f.sendRpc },
     });
     try {
-      for (const name of ['terminal.execute', 'bash', 'file.read']) {
+      for (const name of ['terminal.execute', 'bash', 'read_file', 'write_file', 'edit_file']) {
+        expect(runtime.toolRegistry.getTool(name)).toBeUndefined();
+        expect(runtime.toolRegistry.canCallFromScript?.(name)).toBe(false);
+      }
+      for (const name of ['terminal.start', 'file.read', 'file.write', 'file.edit']) {
         expect(runtime.toolRegistry.getTool(name)).toBeTypeOf('function');
         expect(runtime.toolRegistry.canCallFromScript?.(name)).toBe(trustClass === 'trusted');
       }

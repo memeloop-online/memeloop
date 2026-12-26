@@ -14,7 +14,14 @@ function limit(value: unknown, name: string, maximum: number): number | undefine
   return value;
 }
 
-export async function searchFiles(root: string, full: string, pattern: string, options: Record<string, unknown>, signal?: AbortSignal): Promise<string[]> {
+export async function searchFiles(
+  root: string,
+  full: string,
+  pattern: string,
+  options: Record<string, unknown>,
+  signal?: AbortSignal,
+  include?: string,
+): Promise<string[]> {
   signal?.throwIfAborted();
   const maxMatches = limit(options.maxMatches, 'maxMatches', searchLimits.matches);
   const maxColumns = limit(options.maxColumns, 'maxColumns', searchLimits.bytes);
@@ -26,6 +33,7 @@ export async function searchFiles(root: string, full: string, pattern: string, o
   if (!stat.isFile() && !stat.isDirectory()) throw new Error('Not a regular file or directory');
   const compressed = stat.isFile() && target.toLowerCase().endsWith('.zst');
   const flags = ['--no-config', '--no-follow', '--line-number', '--no-heading', '--color=never'];
+  if (include) flags.push(`--glob=${include}`);
   if (options.onlyMatching) flags.push('--only-matching');
   if (maxColumns) flags.push('--max-columns', String(maxColumns), '--max-columns-preview');
   if (maxMatches) flags.push('--line-buffered');

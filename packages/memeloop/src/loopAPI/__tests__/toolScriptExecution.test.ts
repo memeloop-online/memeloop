@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { configureLoopTestContext } from '../../__tests__/testLoopContext.js';
 import { createTestStorage } from '../../__tests__/testStorage.js';
+import { BackgroundTaskService, MemoryBackgroundTaskStore } from '../../agent-management/backgroundTasks.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import type { ChatMessage, ChatToolCallPart } from '../../conversation/index.js';
 import { type ConversationToolsRpcHost, createConversationToolsRpcHandler } from '../../device-network/conversationToolsRpc.js';
@@ -435,13 +436,66 @@ describe('tool script dispatch', () => {
     expect(test.messages.some(message => message.parts.some(part => part.type === 'tool-result' && part.parentCallId && part.isError))).toBe(true);
   });
 
+  it('discovers one delegate, hides unavailable questions and returns independent task receipts to a real script', async () => {
+    const test = setup(`
+      const names = (await tools.list()).map(tool => tool.name);
+      const child = await tools.describe('runChildAgent');
+      const absent = await Promise.allSettled([tools.describe('ask-question'), tools.call('ask-question', {question:'Q'})]);
+      const receipts = await Promise.all(['first','second'].map(prompt => tools.call('runChildAgent', {profileId:'test:agent',prompt})));
+      return {names, required: child.parameters.required, absent: absent.map(r=>r.status), ids: receipts.map(r=>r.taskId)};
+    `);
+    // Explicit profile entries are required capabilities. Exercise optional question discovery without requiring a question host.
+    test.definition.toolPolicy!.allowedTools = ['runChildAgent'];
+    const deliver = vi.fn();
+    const backgroundTasks = new BackgroundTaskService({ nodeId: 'node', store: new MemoryBackgroundTaskStore(), deliver });
+    test.context.backgroundTasks = backgroundTasks;
+    let release!: () => void;
+    const suspended = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    test.context.runChildAgent = async function*({ prompt, signal }) {
+      await suspended;
+      signal!.throwIfAborted();
+      yield { type: 'message', data: `done: ${prompt}` };
+    };
+    const runtime = createMemeLoopRuntime(test.context, { allowEphemeralRunState: true });
+    try {
+      const conversationId = 'script-conversation';
+      const handle = await runtime.sendMessage({ conversationId, definitionId: test.definition.id, message: 'Delegate' });
+      await vi.waitFor(async () => {
+        expect((await runtime.getRunStatus(handle.runId))?.state).toBe('completed');
+      });
+      const report = test.messages.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
+      const tasks = (await backgroundTasks.list(conversationId)).items;
+      expect(tasks).toHaveLength(2);
+      const result = JSON.parse(report!.content);
+      expect(result.required).toEqual(['profileId', 'prompt']);
+      expect(result.names.filter((name: string) => ['task', 'spawnAgent', 'remoteAgent', 'runChildAgent', 'ask-question', 'askUserQuestion'].includes(name))).toEqual([
+        'runChildAgent',
+      ]);
+      expect(result.absent).toEqual(['rejected', 'rejected']);
+      expect(result.ids).toEqual(tasks.reverse().map(task => task.taskId));
+      expect(tasks.every(task => task.state === 'active')).toBe(true);
+      release();
+      await vi.waitFor(async () => {
+        expect((await backgroundTasks.list(conversationId)).items.every(task => task.ok)).toBe(true);
+      });
+      expect(test.requests()).toBe(2);
+      expect(deliver).not.toHaveBeenCalled();
+      expect(test.messages.filter(message => message.role === 'tool')).toHaveLength(3);
+    } finally {
+      release();
+      await runtime.dispose();
+    }
+  });
+
   it('joins parallel child agents in dispatch order with only their final replies', async () => {
     const test = setup(`
       const reports = await Promise.all(['first', 'second'].map(message =>
-        tools.call('spawnAgent', { definitionId: 'test:agent', message })));
+        tools.call('runChildAgent', { profileId: 'test:agent', prompt: message, background: false })));
       return reports.map(report => report.summary).join(' / ');
     `);
-    test.definition.toolPolicy!.allowedTools = ['spawnAgent'];
+    test.definition.toolPolicy!.allowedTools = ['runChildAgent'];
     const children = new Set<string>();
     let release!: () => void;
     const bothStarted = new Promise<void>(resolve => {
@@ -473,9 +527,9 @@ describe('tool script dispatch', () => {
   it('cancels every pending child when the user stops a script waiting for its reports', async () => {
     const test = setup(`
       return Promise.all(['a', 'b'].map(message =>
-        tools.call('spawnAgent', { definitionId: 'test:agent', message })));
+        tools.call('runChildAgent', { profileId: 'test:agent', prompt: message, background: false })));
     `);
-    test.definition.toolPolicy!.allowedTools = ['spawnAgent'];
+    test.definition.toolPolicy!.allowedTools = ['runChildAgent'];
     const stopped: string[] = [];
     const started: string[] = [];
     test.context.runChildAgent = async function*({ prompt, signal }) {

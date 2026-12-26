@@ -80,15 +80,12 @@ describe('genericNodeTools', () => {
     expect(res.text).toContain('hello');
   });
 
-  it('summary truncates using maxLength bounds', async () => {
-    registerGenericNodeTools(registry as any);
-    const tool = registry.tools.get('summary')!;
-    const input = 'x'.repeat(40);
-
-    const res = (await tool({ text: input, maxLength: 10 })) as any;
-    // maxLength is clamped to >= 32, so 40 => slice to 29 then "..."
-    expect(res.summary).toBe('x'.repeat(29) + '...');
-    expect(res.originalLength).toBe(40);
+  it('registers and disposes Git and Web without exposing a text-truncation tool', () => {
+    const dispose = registerGenericNodeTools(registry);
+    expect([...registry.tools.keys()].sort()).toEqual(['git', 'webFetch']);
+    expect(registry.tools.has('summary')).toBe(false);
+    dispose();
+    expect(registry.tools.size).toBe(0);
   });
 
   it('git defaults subcommand to status when missing', async () => {
@@ -99,22 +96,12 @@ describe('genericNodeTools', () => {
     expect(res.isReadOnly).toBe(true);
   });
 
-  it('summary returns original text when within maxLength', async () => {
-    registerGenericNodeTools(registry as any);
-    const tool = registry.tools.get('summary')!;
-    const input = 'short text';
-    const res = (await tool({ text: input, maxLength: 1000 }) as any) ?? {};
-    expect(res.summary).toBe(input);
-    expect(res.originalLength).toBe(input.length);
-  });
-
-  it('summary clamps maxLength upper bound (>=2000)', async () => {
-    registerGenericNodeTools(registry as any);
-    const tool = registry.tools.get('summary')!;
-    const input = 'y'.repeat(3000);
-    const res = (await tool({ text: input, maxLength: 5000 }) as any) ?? {};
-    // maxLength is clamped to <= 2000, so slice to 1997 then "..."
-    expect(res.summary).toBe('y'.repeat(1997) + '...');
-    expect(res.originalLength).toBe(3000);
+  it('does not claim a host-owned summary action on registration or teardown', () => {
+    const hostSummary = vi.fn();
+    registry.registerOwnedTool('summary', hostSummary);
+    const dispose = registerGenericNodeTools(registry);
+    expect(registry.tools.get('summary')).toBe(hostSummary);
+    dispose();
+    expect(registry.tools.get('summary')).toBe(hostSummary);
   });
 });

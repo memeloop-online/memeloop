@@ -89,7 +89,7 @@ it('uses current conversation model and Persona overrides for preview and execut
             promptTrees: { note: [] },
           },
           workflowInputs: { task: 'draft' },
-          toolPolicy: { allowedTools: ['file.write'], disabledTools: ['terminal.execute'] },
+          toolPolicy: { allowedTools: ['file.write'], disabledTools: ['terminal.start'] },
         },
       },
     });
@@ -103,7 +103,7 @@ it('uses current conversation model and Persona overrides for preview and execut
     });
     expect(preview.definition.workflowInputs).toEqual({ origin: 'local', task: 'draft' });
     expect(preview.definition.toolPolicy).toMatchObject({
-      disabledTools: expect.arrayContaining(['file.write', 'terminal.execute']),
+      disabledTools: expect.arrayContaining(['file.write', 'terminal.start']),
       options: { review: { limit: 1 } },
     });
     expect(review).toHaveBeenCalled();
@@ -134,7 +134,7 @@ it('uses current conversation model and Persona overrides for preview and execut
     expect(edited.definition.contributions).toEqual({ prompts: [], settings: { keep: true }, promptTrees: { note: [{ id: 'note', text: 'Saved' }] } });
     expect(edited.definition.workflowInputs).toEqual({ origin: 'local' });
     expect(edited.definition.toolPolicy?.disabledTools).toContain('file.write');
-    expect(edited.definition.toolPolicy?.disabledTools).not.toContain('terminal.execute');
+    expect(edited.definition.toolPolicy?.disabledTools).not.toContain('terminal.start');
     const runnerSnapshot = { ...runtime.context };
     await runtime.storage.appendLocalEvent({
       eventId: 'inherit',

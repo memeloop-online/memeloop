@@ -56,7 +56,9 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
     const executorId = await createDeviceIdentity('cli', 'Synthetic executor');
     const ownerDir = nodeDirectory('owner');
     const executorDir = nodeDirectory('executor');
-    const storage = new SQLiteAgentStorage({ filename: join(executorDir, 'runs.sqlite') });
+    // The executor lives for exactly one turn. Keep both trust stores on disk
+    // for the owner's reconnect, but don't charge SQLite fsyncs to RPC timeouts.
+    const storage = new SQLiteAgentStorage({ filename: ':memory:' });
     onTestFinished(() => {
       storage.close();
     });

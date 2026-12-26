@@ -26,22 +26,20 @@ import {
  */
 
 import type { ToolOperationEffect } from '../../orchestration/resources.js';
-import type { WorkflowContext, IToolRegistry, ToolInvocationContext } from '../../types.js';
+import type { IToolRegistry, ToolInvocationContext, WorkflowContext } from '../../types.js';
 import type { LoopRegistry } from '../registry.js';
 import type { LoopPlugin } from '../types.js';
 
 // ─── Import tool implementations ─────────────────────────────────────
 
 import { ASK_QUESTION_TOOL_ID, askQuestionConfigSchema, askQuestionImpl } from '../../tools/builtins/askQuestion.js';
-import { ASK_USER_QUESTION_TOOL_ID, askUserQuestionConfigSchema, askUserQuestionImpl } from '../../tools/builtins/askUserQuestion.js';
+import { backgroundTools } from '../../tools/builtins/background.js';
 import { GOAL_TOOL_ID, goalConfigSchema, goalImpl } from '../../tools/builtins/goal.js';
 import { getMcpClientToolId, mcpClientConfigSchema, mcpClientImpl } from '../../tools/builtins/mcpClient.js';
 import { getMcpForwardToolId, mcpForwardConfigSchema, mcpForwardImpl } from '../../tools/builtins/mcpForward.js';
 import { ORCHESTRATION_TOOL_ID, orchestrationConfigSchema, orchestrationImpl } from '../../tools/builtins/orchestration.js';
-import { getRemoteAgentToolId, remoteAgentConfigSchema, remoteAgentImpl } from '../../tools/builtins/remoteAgent.js';
-import { getSpawnAgentToolId, spawnAgentConfigSchema, spawnAgentImpl } from '../../tools/builtins/spawnAgent.js';
 import { SUBMIT_ARTIFACT, submitArtifactImpl, submitArtifactSchema } from '../../tools/builtins/submitArtifact.js';
-import { getTaskToolId, taskToolConfigSchema, taskToolImpl } from '../../tools/builtins/task.js';
+import { canRunChildAgent, RUN_CHILD_AGENT_DESCRIPTION, RUN_CHILD_AGENT_ID, runChildAgentConfigSchema, runChildAgentImpl } from '../../tools/builtins/task.js';
 import type { BuiltinToolContext, BuiltinToolImpl } from '../../tools/builtins/types.js';
 import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 
@@ -50,11 +48,8 @@ import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } 
 export const PLUGIN_MCP_CLIENT = 'builtin:mcp-client';
 export const PLUGIN_MCP_FORWARD = 'builtin:mcp-forward';
 export const PLUGIN_ORCHESTRATION = 'builtin:orchestration';
-export const PLUGIN_SPAWN_AGENT = 'builtin:spawn-agent';
-export const PLUGIN_REMOTE_AGENT = 'builtin:remote-agent';
+export const PLUGIN_RUN_CHILD_AGENT = 'builtin:run-child-agent';
 export const PLUGIN_ASK_QUESTION = 'builtin:ask-question';
-export const PLUGIN_ASK_USER_QUESTION = 'builtin:ask-user-question';
-export const PLUGIN_TASK = 'builtin:task';
 export const PLUGIN_CONVERSATION_SEND = 'builtin:conversation-send';
 export const PLUGIN_CONVERSATION_READ = 'builtin:conversation-inbox-read';
 export const PLUGIN_GOAL = 'builtin:goal';
@@ -64,14 +59,12 @@ export const PLUGIN_UPDATE_AVATAR = 'builtin:update-avatar';
 export const PLUGIN_SUBMIT_ARTIFACT = 'builtin:submit-artifact';
 
 export const BUILTIN_TOOL_PLUGIN_IDS = [
+  ...backgroundTools.map(tool => tool.id),
   PLUGIN_MCP_CLIENT,
   PLUGIN_MCP_FORWARD,
   PLUGIN_ORCHESTRATION,
-  PLUGIN_SPAWN_AGENT,
-  PLUGIN_REMOTE_AGENT,
+  PLUGIN_RUN_CHILD_AGENT,
   PLUGIN_ASK_QUESTION,
-  PLUGIN_ASK_USER_QUESTION,
-  PLUGIN_TASK,
   PLUGIN_GOAL,
   PLUGIN_TOOL_SCRIPT,
   PLUGIN_GENERATE_IMAGE,
@@ -177,10 +170,11 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
       ) =>
         options.implementation(arguments_, {
           ...builtinContext,
-          operationSignal: invocation?.signal,
+          operationSignal: invocation?.signal ?? builtinContext.operationSignal,
           activeToolConversationId: invocation?.conversationId ??
             builtinContext.activeToolConversationId,
-          activeToolRunId: invocation?.runId,
+          activeToolRunId: invocation?.runId ?? builtinContext.activeToolRunId,
+          activeToolCallId: invocation?.toolCallId ?? builtinContext.activeToolCallId,
         });
       const unregisterTool = registry.registerOwnedTool
         ? registry.registerOwnedTool(
@@ -218,6 +212,7 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
 }
 
 const builtinToolPlugins: LoopPlugin[] = [
+  ...backgroundTools.map(createBuiltinToolPlugin),
   createBuiltinToolPlugin({
     id: PLUGIN_SUBMIT_ARTIFACT,
     scriptCallable: true,
@@ -249,6 +244,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_CONVERSATION_SEND,
+    available: context => typeof context.conversationInbox?.send === 'function',
     scriptCallable: true,
     toolId: CONVERSATION_SEND_TOOL_ID,
     effect: 'update',
@@ -261,6 +257,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_CONVERSATION_READ,
+    available: context => typeof context.conversationInbox?.readMessages === 'function',
     scriptCallable: true,
     toolId: CONVERSATION_READ_TOOL_ID,
     effect: 'read',
@@ -294,6 +291,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_ORCHESTRATION,
+    available: context => Boolean(context.orchestration),
     toolId: ORCHESTRATION_TOOL_ID,
     schema: orchestrationConfigSchema,
     metadata: {
@@ -303,34 +301,30 @@ const builtinToolPlugins: LoopPlugin[] = [
     implementation: orchestrationImpl,
   }),
   createBuiltinToolPlugin({
-    id: PLUGIN_SPAWN_AGENT,
+    id: PLUGIN_RUN_CHILD_AGENT,
+    // A prompt hook can own the call without exposing a direct JS handler.
+    // Do not shadow its host-specific persistence and permission checks.
+    available: context =>
+      canRunChildAgent(context) &&
+      !(context.tools.hasTool?.(RUN_CHILD_AGENT_ID) && context.tools.getTool(RUN_CHILD_AGENT_ID) === undefined),
     scriptCallable: true,
-    toolId: getSpawnAgentToolId(),
-    schema: spawnAgentConfigSchema,
+    toolId: RUN_CHILD_AGENT_ID,
+    schema: runChildAgentConfigSchema,
     metadata: {
-      displayName: 'Spawn Agent',
-      description: 'Run a child agent with a definition and message. Waits for its final reply. Use Promise.all in runToolScript to run independent agents together.',
+      displayName: 'Run child agent',
+      description: RUN_CHILD_AGENT_DESCRIPTION,
     },
-    implementation: spawnAgentImpl,
-  }),
-  createBuiltinToolPlugin({
-    id: PLUGIN_REMOTE_AGENT,
-    toolId: getRemoteAgentToolId(),
-    schema: remoteAgentConfigSchema,
-    metadata: {
-      displayName: 'Remote Agent',
-      description: 'Create and run a agent-agent-loop on a remote node. Requires nodeId, definitionId, message. List nodes with no args.',
-    },
-    implementation: remoteAgentImpl,
+    implementation: runChildAgentImpl,
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_ASK_QUESTION,
+    available: context => typeof context.questionWaits?.waitForQuestionAnswer === 'function' && typeof context.notifyAskQuestion === 'function',
     scriptCallable: true,
     toolId: ASK_QUESTION_TOOL_ID,
     schema: askQuestionConfigSchema,
     metadata: {
       displayName: 'Ask Question',
-      description: 'Block until the user answers (via memeloop.agent.resolveQuestion RPC). Args: question, conversationId, optional timeoutMs.',
+      description: 'Ask the user in this conversation and wait for one answer. Supports text, single-select, multi-select and an optional timeoutMs.',
     },
     implementation: askQuestionImpl,
   }),
@@ -344,6 +338,7 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_GOAL,
+    available: context => Boolean(context.goals),
     scriptCallable: true,
     toolId: GOAL_TOOL_ID,
     effect: 'update',
@@ -353,28 +348,6 @@ const builtinToolPlugins: LoopPlugin[] = [
       description: 'Read the active goal, complete it with verification evidence, or report the specific reason further progress needs user input.',
     },
     implementation: goalImpl,
-  }),
-  createBuiltinToolPlugin({
-    id: PLUGIN_ASK_USER_QUESTION,
-    scriptCallable: true,
-    toolId: ASK_USER_QUESTION_TOOL_ID,
-    schema: askUserQuestionConfigSchema,
-    metadata: {
-      displayName: 'Ask User Question',
-      description: 'Pause agent and ask user a question. Supports text, single-select, and multi-select input types. Blocks until answered.',
-    },
-    implementation: askUserQuestionImpl,
-  }),
-  createBuiltinToolPlugin({
-    id: PLUGIN_TASK,
-    scriptCallable: true,
-    toolId: getTaskToolId(),
-    schema: taskToolConfigSchema,
-    metadata: {
-      displayName: 'Task Delegation',
-      description: 'Delegate a task to a specialized agent-agent-loop (build, plan, explore, oracle, librarian). Supports sync (default) and background modes.',
-    },
-    implementation: taskToolImpl,
   }),
 ];
 

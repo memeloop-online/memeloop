@@ -4,6 +4,10 @@ declare module 'react-native' {
 
   export const I18nManager: { isRTL: boolean };
   export const Platform: { OS: string };
+  export const AppState: {
+    currentState: string | null;
+    addEventListener: (event: 'change', handler: (state: string) => void) => { remove: () => void };
+  };
   export const BackHandler: { addEventListener: (event: 'hardwareBackPress', handler: () => boolean) => { remove: () => void } };
   export const Image: ComponentType<{ accessibilityLabel?: string; resizeMode?: string; source: { uri: string }; style?: unknown }>;
   export function useWindowDimensions(): { width: number; height: number; scale: number; fontScale: number };

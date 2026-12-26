@@ -236,6 +236,8 @@ export interface AgentToolLoopOptions {
 }
 
 export interface WorkflowContext {
+  /** Owned by the execution node, not the current model turn or script worker. */
+  backgroundTasks?: import('./agent-management/backgroundTasks.js').BackgroundTaskService;
   /** Native hosts without Web Workers can supply their own disposable script execution thread. */
   createScriptWorker?: ScriptWorkerFactory;
   /** Optional explicit title/free-model capability; never falls back to the execution model. */

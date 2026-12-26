@@ -12,7 +12,7 @@ import type { BuiltinToolContext } from '../tools/builtins/types.js';
 import type { ILLMProvider, IToolRegistry } from '../types.js';
 import { createTestStorage, type TestStorage } from './testStorage.js';
 
-const GENERAL_SCRIPT_TOOLS = ['mcpClient', 'mcpForward', 'spawnAgent', 'ask-question'];
+const GENERAL_SCRIPT_TOOLS = ['mcpClient', 'mcpForward', 'runChildAgent', 'ask-question'];
 const listForwardedTools = `export default ({tools}) => tools.call('mcpForward', {action: 'list'})`;
 
 function emptyHostTools(): IToolRegistry & { registerTool: ReturnType<typeof vi.fn> } {
@@ -160,7 +160,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
         tools.call('mcpForward', {action: 'list'}),
         tools.call('ask-question', {})
       ]);
-      const report = await tools.call('spawnAgent', {definitionId: 'memeloop:general-assistant', message: 'Check'});
+      const report = await tools.call('runChildAgent', {profileId: 'memeloop:general-assistant', prompt: 'Check', background: false});
       return {names, summary: report.summary};
     }`;
     const requests: PortableLlmRequest[] = [];
@@ -184,6 +184,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
     const hostTools = emptyHostTools();
     const { context, storage } = runtimeContext({ provider, tools: hostTools });
     context.mcpCallRemote = async () => 'ok';
+    context.notifyAskQuestion = vi.fn();
     context.getPeers = async () => [];
     context.sendRpcToNode = async () => ({});
     context.runChildAgent = async function*({ prompt }) {

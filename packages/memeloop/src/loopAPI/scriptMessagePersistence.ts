@@ -16,7 +16,7 @@ export interface ScriptExecutionCursor {
   nextChildSequence: number;
 }
 
-/** Checkpointed output and child-invocation sequences for one durable user turn. */
+/** Checkpointed output and child-invocation sequences for one durable turn. */
 export function createScriptMessagePersistence(context: WorkflowContext, input: AgentLoopInput): ScriptMessagePersistence {
   let nextOutputSequence = 0;
   let nextChildSequence = 0;
@@ -31,7 +31,7 @@ export function createScriptMessagePersistence(context: WorkflowContext, input: 
     // Typed provider chunks are assembled and persisted by the model iteration.
     if (!payload || typeof payload.content !== 'string' || 'type' in payload) return pending;
     const content = payload.content;
-    const turnId = input.persistedUserMessage!.turnId;
+    const turnId = input.backgroundDelivery?.occurrenceId ?? input.persistedUserMessage!.turnId;
     const messageId = payload.messageId ?? `${turnId}:output:${nextOutputSequence}`;
     nextOutputSequence += 1;
     const write = pending.then(async () => {
@@ -69,7 +69,7 @@ export function createScriptMessagePersistence(context: WorkflowContext, input: 
       return emitted ?? enqueue(step);
     },
     nextChildRunId() {
-      return `${input.persistedUserMessage!.turnId}:child-run:${nextChildSequence++}`;
+      return `${input.backgroundDelivery?.occurrenceId ?? input.persistedUserMessage!.turnId}:child-run:${nextChildSequence++}`;
     },
     async flush() {
       const queued = pending;

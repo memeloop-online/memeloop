@@ -1,3 +1,5 @@
+import type { BackgroundDelivery } from './agent-management/backgroundTasks.js';
+import { assertBackgroundTurn, backgroundTurn, canDeliverBackground, snapshotBackgroundDelivery } from './backgroundDelivery.js';
 import {
   assertCanonicalConversationEvent,
   buildCanonicalChatMessageParts,
@@ -21,21 +23,21 @@ import { conversationToolGroups } from './loopAPI/agent-tool-loop/modelMessages.
 import { AgentRunInterrupted } from './loopAPI/agent-tool-loop/toolCallRunner.js';
 import { compactBeforeEdit } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 import { HookRegistry } from './loopAPI/hooks/registry.js';
+import { workflowHostId } from './loopAPI/persona.js';
 import { registerBuiltinLoops } from './loopAPI/plugins/builtinLoopsPlugin.js';
 import { registerBuiltinToolPlugins } from './loopAPI/plugins/builtinToolsPlugin.js';
 import {
   createAgentProfileRunner,
   createScriptRuntime,
   installRuntimePlugins,
+  resolveAgentDefinition,
   resolveAgentLoopCapabilities,
   resolveDefinitionId,
-  resolveAgentDefinition,
 } from './loopAPI/profileRunner.js';
 import { LoopRegistryImpl } from './loopAPI/registry.js';
 import { createScriptMessagePersistence } from './loopAPI/scriptMessagePersistence.js';
-import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep, AgentDefinition, LoopScriptCheckpoint, WorkflowSettings } from './loopAPI/types.js';
+import type { AgentDefinition, AgentLoopGenerator, AgentLoopInput, AgentLoopStep, LoopScriptCheckpoint, WorkflowSettings } from './loopAPI/types.js';
 import { workflowRunSettings } from './loopAPI/workflowCapabilities.js';
-import { workflowHostId } from './loopAPI/persona.js';
 import type { ControlLeaseIdentity } from './orchestration/controlStore.js';
 import { agentRunErrorFromUnknown, AgentRunFailure, AgentRunRequestConflictError, MemoryAgentRunStateStore } from './runState.js';
 import type { AgentRunError, AgentRunExecutionLease, AgentRunRecord, AgentRunState, AgentRunStateStore } from './runState.js';
@@ -51,11 +53,12 @@ import {
   type Sha256HexProvider,
 } from './storage/atomicAgentRetry.js';
 import { ToolApprovalBroker } from './tools/approval.js';
+import { confirmBackgroundStop } from './tools/builtins/agentLoopOutput.js';
 import { QuestionWaitBroker } from './tools/builtins/questionWaitRegistry.js';
 import { RuntimeToolRegistry } from './tools/runtimeToolRegistry.js';
 import { ToolSchemaRegistry } from './tools/schemaRegistry.js';
 import type { WorkflowContext } from './types.js';
-import { assertPendingAgentUserMessageWithinLimits } from './userMessageAdmission.js';
+import { assertPendingAgentUserMessageWithinLimits, assertPendingConversationMessageWithinLimits } from './userMessageAdmission.js';
 
 export interface CreateAgentOptions {
   definitionId: string;
@@ -185,12 +188,15 @@ export interface MemeLoopRuntime {
   compactBeforeEdit(options: { conversationId: string; definitionId: string; apply: () => Promise<void> }): Promise<void>;
   createAgent(options: CreateAgentOptions): Promise<{ conversationId: string }>;
   sendMessage(options: SendMessageOptions): Promise<MemeLoopRunHandle>;
+  /** Local host only. True acknowledges durable admission, not model completion. */
+  deliverBackgroundEvent(event: BackgroundDelivery): Promise<boolean>;
   /** Continue the latest persisted turn without appending a synthetic user message. */
   continueConversation(options: ContinueConversationOptions): Promise<MemeLoopRunHandle>;
   /** Indexed, durable, idempotent retry that never accepts caller-supplied message content. */
   retryTurn(options: RetryTurnOptions): Promise<MemeLoopRetryTurnResult>;
   getRunStatus(runId: string): Promise<MemeLoopRunStatus | undefined>;
   cancelRun(runId: string): Promise<boolean>;
+  /** Abort and join this conversation's local execution before confirming a handoff. */
   cancelAgent(conversationId: string): Promise<void>;
   /** Wait until a matching checkpoint has been durably accepted by this runtime. */
   waitForCheckpoint(options: WaitForCheckpointOptions): Promise<MemeLoopCheckpoint>;
@@ -398,6 +404,11 @@ export function createMemeLoopRuntime(
     promise: Promise<MemeLoopRetryTurnResult>;
   }>();
   const conversationRunQueues = new ConversationRunQueue();
+  // A stop or a request for human input survives the active run's cleanup.
+  const backgroundBlocked = new Set<string>();
+  const deferredBackground = new Set<string>();
+  const pendingBackgroundDrains = new Set<string>();
+  const backgroundRetries = new Map<string, ReturnType<typeof setTimeout>>();
   const pendingInterrupts = new Map<string, string>();
   let sendOrder = 0;
   const runWorkflowSettings = new Map<string, WorkflowSettings>();
@@ -534,10 +545,16 @@ export function createMemeLoopRuntime(
     for (const record of interrupted) {
       sendOrder = Math.max(sendOrder, record.pendingSend?.order ?? 0);
       try {
+        await context.backgroundTasks?.assertOwner(record.conversationId);
         if (await cancelInactiveGoalRecovery(record)) continue;
         const persisted = await context.storage.getMessageById?.(record.conversationId, record.turnId);
         if (persisted || (record.pendingSend && record.state !== 'running')) {
-          const userRoot = persisted ? assertRetryUserRoot(persisted, record.conversationId, record.turnId) : undefined;
+          const background = record.pendingSend?.backgroundDelivery;
+          const root = persisted && background
+            ? assertBackgroundTurn(persisted, background)
+            : persisted
+            ? assertRetryUserRoot(persisted, record.conversationId, record.turnId)
+            : undefined;
           const { resolvedProfile, resolvedModelRoute } = await resolveRunExecution(
             record.conversationId,
             record.requestPeerId,
@@ -558,9 +575,9 @@ export function createMemeLoopRuntime(
             state: 'accepted',
           }, {
             conversationId: record.conversationId,
-            message: record.pendingSend?.message ?? userRoot!.content,
+            message: record.pendingSend?.message ?? root!.content,
             userMessage: record.pendingSend?.userMessage,
-          }, userRoot);
+          }, root);
           continue;
         }
       } catch (error) {
@@ -578,6 +595,7 @@ export function createMemeLoopRuntime(
       // converting it to INTERRUPTED would permanently discard a resumable
       // checkpoint boundary.
       runs.set(record.runId, record);
+      if (record.pendingSend?.backgroundDelivery) deferBackground(record);
     }
     await runStateStore.prune({
       finishedBefore: now - RUN_STATUS_TTL_MS,
@@ -866,6 +884,11 @@ export function createMemeLoopRuntime(
     runDrains.clear();
     runWrites.clear();
     conversationRunQueues.clear();
+    backgroundBlocked.clear();
+    deferredBackground.clear();
+    pendingBackgroundDrains.clear();
+    for (const timer of backgroundRetries.values()) clearTimeout(timer);
+    backgroundRetries.clear();
     pendingInterrupts.clear();
     runs.clear();
     for (const resolve of operationDrainWaiters) cleanup(resolve);
@@ -878,6 +901,12 @@ export function createMemeLoopRuntime(
     update: MemeLoopRuntimeUpdatePayload,
   ) {
     if (shuttingDown || disposed) return;
+    if (update.type === 'agent-step' && update.step.type === 'thinking') {
+      const data = update.step.data;
+      if (data && typeof data === 'object' && 'status' in data && (data.status === 'input-required' || data.status === 'cancelled')) {
+        backgroundBlocked.add(conversationId);
+      }
+    }
     const set = listeners.get(conversationId);
     if (!set) return;
     const snapshot = [...set];
@@ -1069,6 +1098,7 @@ export function createMemeLoopRuntime(
     releaseRunExecution(runId);
     runCancellation.delete(runId);
     pendingInterrupts.delete(runId);
+    deferredBackground.delete(runId);
     runAbortControllers.delete(runId);
     runGenerators.delete(runId);
     runProfiles.delete(runId);
@@ -1148,6 +1178,8 @@ export function createMemeLoopRuntime(
   async function createRunCandidate(input: RunCandidateInput): Promise<AgentRunRecord> {
     const now = Date.now();
     await pruneRuns(now);
+    // Model preflight may have raced a handoff. Fence the final write as well as admission.
+    await context.backgroundTasks?.assertOwner(input.conversationId);
     return {
       runId: nextDurableId('run'),
       ...input,
@@ -1424,14 +1456,26 @@ export function createMemeLoopRuntime(
   async function processAcceptedRun(
     handle: MemeLoopRunHandle,
     options: SendMessageOptions,
-    alreadyPersistedUserMessage?: ChatMessage,
+    alreadyPersistedRoot?: ChatMessage,
     asSupplement = false,
   ): Promise<undefined | 'defer'> {
+    let preserveOutbox = false;
     try {
       // Restore the entire queue before an interrupted loop can take supplements.
       await recovery;
       if (!(await acquireDispatch(handle.runId))) return;
       const accepted = await canonicalRun(handle.runId);
+      // A handoff or human interaction may have started while this entry waited.
+      // Leave its durable outbox intact; the previous owner must never consume it.
+      preserveOutbox = true;
+      await context.backgroundTasks?.assertOwner(handle.conversationId);
+      const background = accepted?.pendingSend?.backgroundDelivery;
+      if (background && !await backgroundAllowed(handle.conversationId)) {
+        deferBackground(accepted);
+        releaseRunExecution(handle.runId);
+        return;
+      }
+      preserveOutbox = !!background;
       if (accepted?.state === 'accepted' && !(await claimAcceptedRun(handle.runId))) return;
       const queued = await canonicalRun(handle.runId);
       if (!queued || (queued.state !== 'queued' && queued.state !== 'running')) return;
@@ -1440,20 +1484,32 @@ export function createMemeLoopRuntime(
       if (!context.runAgentToolLoop && !profile) {
         throw new Error(`RUNNER_UNAVAILABLE:${queued.definitionId}`);
       }
-      const existingUserMessage = alreadyPersistedUserMessage ??
+      const existing = alreadyPersistedRoot ??
         await context.storage.getMessageById?.(handle.conversationId, handle.turnId);
       const targetRunId = queued.pendingSend?.delivery === 'supplement' ? queued.pendingSend.targetRunId : undefined;
-      if (existingUserMessage && queued.pendingSend) assertMatchingUserRoot(existingUserMessage, options, targetRunId);
-      const deliveryOptions = asSupplement && targetRunId ? supplementOptions(options, targetRunId) : options;
-      const persistedUserMessage = existingUserMessage
-        ? assertRetryUserRoot(existingUserMessage, handle.conversationId, handle.turnId)
-        : await persistAcceptedUserTurn(handle, deliveryOptions);
-      if (!persistedUserMessage) return;
+      let persistedUserMessage: ChatMessage | undefined;
+      if (background) {
+        if (existing) assertBackgroundTurn(existing, background);
+        else {
+          if (queued.state !== 'queued') return;
+          if ((await canonicalRun(handle.runId))?.state !== 'queued') return;
+          const root = await appendLocalMessageEvent(context, { conversationId: handle.conversationId, message: backgroundTurn(background) });
+          assertBackgroundTurn(root, background);
+        }
+        preserveOutbox = false;
+      } else {
+        if (existing && queued.pendingSend) assertMatchingUserRoot(existing, options, targetRunId);
+        const deliveryOptions = asSupplement && targetRunId ? supplementOptions(options, targetRunId) : options;
+        persistedUserMessage = existing
+          ? assertRetryUserRoot(existing, handle.conversationId, handle.turnId)
+          : await persistAcceptedUserTurn(handle, deliveryOptions);
+        if (!persistedUserMessage) return;
+      }
       const current = await canonicalRun(handle.runId);
       if (!current || (current.state !== 'queued' && current.state !== 'running')) return;
       // User messages must be their own canonical roots. Mark delivery on the
       // event itself so a crash between append and completion never resends it.
-      if (targetRunId && persistedUserMessage.metadata?.supplementToRunId === targetRunId) {
+      if (targetRunId && persistedUserMessage?.metadata?.supplementToRunId === targetRunId) {
         const target = await canonicalRun(targetRunId);
         if (runCancellation.has(targetRunId) || target?.state === 'cancelled') {
           if (asSupplement) return 'defer';
@@ -1478,11 +1534,15 @@ export function createMemeLoopRuntime(
         }
       }
       const route = runModelRoutes.get(handle.runId);
+      if (!background) {
+        backgroundBlocked.delete(handle.conversationId);
+        kickBackground(handle.conversationId);
+      }
       const drain = runAgentLoop(
         {
           conversationId: options.conversationId,
           message: options.message,
-          persistedUserMessage,
+          ...(background ? { backgroundDelivery: background } : { persistedUserMessage }),
           runId: handle.runId,
           signal,
           modelRoute: route?.bindRun
@@ -1507,6 +1567,12 @@ export function createMemeLoopRuntime(
 
       throw new Error(`RUNNER_UNAVAILABLE:${current.definitionId}`);
     } catch (error) {
+      if (preserveOutbox) {
+        deferBackground(runs.get(handle.runId));
+        releaseRunExecution(handle.runId);
+        context.logger?.warn?.('[runtime] dispatch deferred', { runId: handle.runId, conversationId: handle.conversationId });
+        return;
+      }
       const failed = await transitionRun(handle.runId, 'failed', error).catch(() => false);
       if (failed) {
         notify(options.conversationId, {
@@ -1535,10 +1601,19 @@ export function createMemeLoopRuntime(
     return claimed;
   }
 
+  function preserveOnShutdown(run: AgentRunRecord): boolean {
+    // A failed append leaves a queued background outbox with no execution lease.
+    // The same applies to records this node was fenced out of during recovery.
+    return !runExecutionLeases.has(run.runId) && (
+      (run.state === 'accepted' && !!run.pendingSend) || !!run.pendingSend?.backgroundDelivery ||
+      (!!context.backgroundTasks && !runProcesses.has(run.runId))
+    );
+  }
+
   function scheduleAcceptedRun(
     handle: MemeLoopRunHandle,
     options: SendMessageOptions,
-    alreadyPersistedUserMessage?: ChatMessage,
+    alreadyPersistedRoot?: ChatMessage,
   ): void {
     if (runProcesses.has(handle.runId) || runDrains.has(handle.runId)) return;
     runAbortControllers.set(handle.runId, new AbortController());
@@ -1546,7 +1621,7 @@ export function createMemeLoopRuntime(
     const task = conversationRunQueues.enqueue(handle.conversationId, handle.runId, {
       priority: pending?.delivery === 'interrupt',
       supplementTo: pending?.delivery === 'supplement' ? pending.targetRunId : undefined,
-    }, asSupplement => processAcceptedRun(handle, options, alreadyPersistedUserMessage, asSupplement));
+    }, asSupplement => processAcceptedRun(handle, options, alreadyPersistedRoot, asSupplement));
     runProcesses.set(handle.runId, task);
     void task.finally(() => {
       runProcesses.delete(handle.runId);
@@ -1628,6 +1703,7 @@ export function createMemeLoopRuntime(
 
   async function continueConversationImpl(options: ContinueConversationOptions): Promise<MemeLoopRunHandle> {
     await recovery;
+    await context.backgroundTasks?.assertOwner(options.conversationId);
     const requestPeerId = options.requestPeerId?.trim() || requireLocalNodeId(context);
     const existing = options.requestId ? await runStateStore.getByRequest(requestPeerId, options.requestId) : undefined;
     if (existing && existing.conversationId !== options.conversationId) throw new Error('conversation_continue_conflict');
@@ -1644,15 +1720,115 @@ export function createMemeLoopRuntime(
       turnId: root.turnId,
       message: root.content,
       userMessage: root,
-    }, true);
+    }, 'continue');
   }
 
   function sendMessageImpl(options: SendMessageOptions): Promise<MemeLoopRunHandle> {
     return conversationRunQueues.admit(options.conversationId, () => admitMessage(options));
   }
 
-  async function admitMessage(options: SendMessageOptions, continuation = false): Promise<MemeLoopRunHandle> {
+  async function backgroundAllowed(conversationId: string): Promise<boolean> {
+    return await canDeliverBackground(context, conversationId, localNodeId) &&
+      !backgroundBlocked.has(conversationId) && !shuttingDown && !disposed;
+  }
+
+  function deferBackground(run?: AgentRunRecord): void {
+    if (!run?.pendingSend?.backgroundDelivery) return;
+    deferredBackground.add(run.runId);
+    scheduleBackgroundRetry(run.conversationId);
+  }
+
+  // Storage/ownership changes do not necessarily produce a runtime update.
+  // Back off while paused; explicit stops and human waits require a new turn.
+  function scheduleBackgroundRetry(conversationId: string, delay = 250): void {
+    if (disposed || shuttingDown || backgroundBlocked.has(conversationId) || backgroundRetries.has(conversationId)) return;
+    const timer = setTimeout(() => {
+      backgroundRetries.delete(conversationId);
+      kickBackground(conversationId, Math.min(delay * 2, 10_000));
+    }, delay);
+    if (typeof timer === 'object') timer.unref?.();
+    backgroundRetries.set(conversationId, timer);
+  }
+
+  function kickBackground(conversationId: string, retryDelay = 250): void {
+    if (disposed || shuttingDown || backgroundBlocked.has(conversationId)) return;
+    const ids = [...deferredBackground].filter(id => runs.get(id)?.conversationId === conversationId);
+    if (!ids.length && !pendingBackgroundDrains.has(conversationId)) return;
+    void withActiveOperation(async () => {
+      await recovery;
+      await context.backgroundTasks?.assertOwner(conversationId);
+      if (!await backgroundAllowed(conversationId)) {
+        scheduleBackgroundRetry(conversationId, retryDelay);
+        return;
+      }
+      await conversationRunQueues.admit(conversationId, async () => {
+        for (const id of ids) {
+          if (!deferredBackground.has(id) || runProcesses.has(id)) continue;
+          const entry = await canonicalRun(id);
+          if (!entry?.pendingSend?.backgroundDelivery || isTerminalState(entry.state)) {
+            deferredBackground.delete(id);
+            continue;
+          }
+          // Startup may have been fenced before the profile and route were resolved.
+          if (!context.runAgentToolLoop && !runProfiles.has(id)) {
+            const { resolvedProfile, resolvedModelRoute } = await resolveRunExecution(
+              conversationId,
+              entry.requestPeerId,
+              entry.definitionId,
+              entry.requestId,
+              entry.pendingSend.modelConfig,
+            );
+            if (resolvedProfile) runProfiles.set(id, resolvedProfile);
+            if (resolvedModelRoute) runModelRoutes.set(id, resolvedModelRoute);
+          }
+          if (shuttingDown || disposed || backgroundBlocked.has(conversationId)) return;
+          scheduleAcceptedRun({ ...entry, state: 'accepted' }, { conversationId, message: entry.pendingSend.message });
+          deferredBackground.delete(id);
+        }
+      });
+      // drain() calls back into admission; never hold the admission lock across it.
+      if (pendingBackgroundDrains.delete(conversationId)) {
+        try {
+          await context.backgroundTasks?.drain(conversationId);
+        } catch (error) {
+          pendingBackgroundDrains.add(conversationId);
+          throw error;
+        }
+      }
+    }).catch(() => {
+      scheduleBackgroundRetry(conversationId, retryDelay);
+    });
+  }
+
+  async function admitBackgroundEvent(event: BackgroundDelivery): Promise<boolean> {
     await recovery;
+    const { conversationId, occurrenceId } = event;
+    await context.backgroundTasks?.assertOwner(conversationId);
+    if (!context.storage.getMessageById) return false;
+    if (!await backgroundAllowed(conversationId)) {
+      if (context.backgroundTasks) {
+        pendingBackgroundDrains.add(conversationId);
+        scheduleBackgroundRetry(conversationId);
+      }
+      return false;
+    }
+    // Run records expire. The immutable occurrence is also a receipt across pruning and handoff.
+    const root = await context.storage.getMessageById(conversationId, occurrenceId);
+    if (root) {
+      assertBackgroundTurn(root, event);
+      return true;
+    }
+    const message = backgroundTurn(event);
+    assertPendingConversationMessageWithinLimits({ conversationId, originNodeId: localNodeId, timestamp: Date.now(), message });
+    await admitMessage({ conversationId, requestId: occurrenceId, turnId: occurrenceId, message: message.content }, event);
+    return true;
+  }
+
+  async function admitMessage(options: SendMessageOptions, source?: 'continue' | BackgroundDelivery): Promise<MemeLoopRunHandle> {
+    await recovery;
+    await context.backgroundTasks?.assertOwner(options.conversationId);
+    const continuation = source === 'continue';
+    const background = typeof source === 'object' ? source : undefined;
     const requestPeerId = options.requestPeerId?.trim() || requireLocalNodeId(context);
     const requestId = options.requestId?.trim() ||
       nextDurableId('request');
@@ -1668,6 +1844,7 @@ export function createMemeLoopRuntime(
         definitionId,
         message: options.message,
         turnId: proposedTurnId,
+        ...(background && { backgroundDelivery: background }),
         ...(options.modelConfig && { modelConfig: options.modelConfig }),
         ...(options.sendMode === undefined ? {} : { sendMode: options.sendMode }),
         ...(options.userMessage === undefined ? {} : { userMessage: options.userMessage }),
@@ -1698,7 +1875,8 @@ export function createMemeLoopRuntime(
         }
       }
       const existing = await context.storage.getMessageById?.(options.conversationId, proposedTurnId);
-      if (existing) assertMatchingUserRoot(assertRetryUserRoot(existing, options.conversationId, proposedTurnId), options);
+      if (existing && background) assertBackgroundTurn(existing, background);
+      else if (existing) assertMatchingUserRoot(assertRetryUserRoot(existing, options.conversationId, proposedTurnId), options);
     }
     // A host may inject a test/alternate executor while still declaring a profile.
     const workflowDefinition = resolvedProfile ?? (context.runAgentToolLoop && (context.resolveAgentDefinition || localLoopRegistry.getProfile(definitionId))
@@ -1706,7 +1884,7 @@ export function createMemeLoopRuntime(
       : undefined);
     const workflow = workflowDefinition ? await resolveWorkflow(workflowDefinition, definitionId, options.conversationId) : undefined;
     const modes = workflow?.modes;
-    const mode = goalRound || continuation ? undefined : modes?.find(mode => mode.id === (options.sendMode ?? workflow?.settings.defaultSendMode));
+    const mode = goalRound || continuation || background ? undefined : modes?.find(mode => mode.id === (options.sendMode ?? workflow?.settings.defaultSendMode));
     const active = conversationRunQueues.active(options.conversationId);
     const targetRunId = active && !runCancellation.has(active) && !isTerminalState(runs.get(active)?.state ?? 'completed')
       ? active
@@ -1714,6 +1892,7 @@ export function createMemeLoopRuntime(
     const pendingSend: NonNullable<AgentRunRecord['pendingSend']> = {
       message: options.message,
       order: ++sendOrder,
+      ...(background && { backgroundDelivery: background }),
       ...(options.modelConfig && { modelConfig: options.modelConfig }),
       ...(options.userMessage ? { userMessage: options.userMessage } : {}),
       ...(mode ? { sendMode: mode.id } : {}),
@@ -1723,7 +1902,7 @@ export function createMemeLoopRuntime(
     // Workflow clients clear their draft on acknowledgement. Verify the actual
     // canonical envelope (including delivery metadata) before accepting it.
     // The legacy no-mode API reports admission errors via its run handle.
-    if (!prior && !continuation && !goalRound && (modes?.length || options.sendMode !== undefined)) {
+    if (!prior && !background && !continuation && !goalRound && (modes?.length || options.sendMode !== undefined)) {
       prepareUserTurn(proposedTurnId, pendingSend.delivery === 'supplement' && targetRunId ? supplementOptions(options, targetRunId) : options);
     }
     const accepted = await acceptRun({
@@ -1740,7 +1919,7 @@ export function createMemeLoopRuntime(
       if (workflow) runWorkflowSettings.set(handle.runId, workflow.settings);
       if (resolvedProfile) runProfiles.set(handle.runId, resolvedProfile);
       if (resolvedModelRoute) runModelRoutes.set(handle.runId, resolvedModelRoute);
-      clearConversationCancellation(options.conversationId);
+      if (!background) clearConversationCancellation(options.conversationId);
       const snapshot = runs.get(handle.runId)?.pendingSend ?? pendingSend;
       scheduleAcceptedRun(handle, { conversationId: handle.conversationId, message: snapshot.message, userMessage: snapshot.userMessage });
       if (snapshot.delivery === 'interrupt' && snapshot.targetRunId) {
@@ -1752,9 +1931,9 @@ export function createMemeLoopRuntime(
       if (current && !isTerminalState(current.state)) {
         if (resolvedProfile) runProfiles.set(handle.runId, resolvedProfile);
         if (resolvedModelRoute) runModelRoutes.set(handle.runId, resolvedModelRoute);
-        const userRoot = await context.storage.getMessageById?.(handle.conversationId, handle.turnId);
-        if (userRoot) {
-          scheduleAcceptedRun(handle, options, assertRetryUserRoot(userRoot, handle.conversationId, handle.turnId));
+        const root = await context.storage.getMessageById?.(handle.conversationId, handle.turnId);
+        if (root) {
+          scheduleAcceptedRun(handle, options, background ? assertBackgroundTurn(root, background) : assertRetryUserRoot(root, handle.conversationId, handle.turnId));
         } else if (current.state === 'accepted' || current.state === 'queued') {
           // The durable acceptance can precede the user event. Idempotent replay supplies its exact payload.
           scheduleAcceptedRun(handle, options);
@@ -1764,7 +1943,7 @@ export function createMemeLoopRuntime(
     return handle;
   }
 
-  async function cancelRunImpl(runId: string): Promise<boolean> {
+  async function cancelRunImpl(runId: string, explicitStop = false): Promise<boolean> {
     await recovery;
     const run = runs.get(runId) ?? await runStateStore.get(runId);
     if (!run) return false;
@@ -1773,6 +1952,7 @@ export function createMemeLoopRuntime(
       cleanupRunResources(runId);
       return false;
     }
+    if (explicitStop) backgroundBlocked.add(run.conversationId);
     runCancellation.add(runId);
     context.toolApprovals?.cancelPendingApprovals({ runId });
     runAbortControllers.get(runId)?.abort(new AgentRunInterrupted());
@@ -1780,6 +1960,47 @@ export function createMemeLoopRuntime(
     if (cancelled) notify(run.conversationId, { type: 'cancelled', runId });
     cleanupRunResources(runId);
     return cancelled;
+  }
+
+  async function stopConversation(conversationId: string): Promise<void> {
+    backgroundBlocked.add(conversationId);
+    pendingEdits.get(conversationId)?.abort();
+    await confirmBackgroundStop(async signal => {
+      // Finish any in-flight admission before taking the cancellation snapshot.
+      // Release admission before waiting for generator cleanup, which can itself use the runtime.
+      const { exits } = await conversationRunQueues.admit(conversationId, async () => {
+        await recovery;
+        const active = (await runStateStore.listActive()).filter(run => run.conversationId === conversationId);
+        signal.throwIfAborted();
+        const ids = new Set(active.map(run => run.runId));
+        // A previous stop may already have written 'cancelled' while next()/finally is still running.
+        for (const id of [...runProcesses.keys(), ...runDrains.keys()]) {
+          if (runs.get(id)?.conversationId === conversationId) ids.add(id);
+        }
+        if (ids.size) markConversationCancelled(conversationId);
+        for (const run of active) runs.set(run.runId, run);
+        context.toolApprovals?.cancelPendingApprovals({ conversationId });
+        const exits: Promise<unknown>[] = [];
+        for (const id of ids) {
+          runCancellation.add(id);
+          runAbortControllers.get(id)?.abort(new AgentRunInterrupted());
+          const process = runProcesses.get(id);
+          const drain = runDrains.get(id);
+          const iterator = runGenerators.get(id);
+          if (process) exits.push(process);
+          if (drain) exits.push(drain);
+          if (iterator?.return) exits.push(iterator.return());
+        }
+        const stopped = Promise.allSettled(exits);
+        for (const run of active) {
+          await transitionRun(run.runId, 'cancelled');
+          cleanupRunResources(run.runId);
+        }
+        return { exits: stopped };
+      });
+      return (await exits).every(result => result.status === 'fulfilled');
+    });
+    notify(conversationId, { type: 'cancelled' });
   }
 
   function assertRetryUserRoot(
@@ -1871,6 +2092,7 @@ export function createMemeLoopRuntime(
       !requestId ||
       newTurnId === turnId
     ) throw new Error('invalid_retry_turn_identity');
+    await context.backgroundTasks?.assertOwner(conversationId);
     const requestPeerId = options.requestPeerId?.trim() || localNodeId;
     if (!context.storage.getMessageById) {
       throw new Error('retry_turn_indexed_point_read_unavailable');
@@ -2043,6 +2265,7 @@ export function createMemeLoopRuntime(
     if (!definitionId) throw new Error('CreateAgentOptions.definitionId is required');
     const requestedConversationId = options.conversationId?.trim();
     const conversationId = requestedConversationId || nextDurableId('conversation');
+    if (requestedConversationId) await context.backgroundTasks?.assertOwner(conversationId);
     const profile = context.runAgentToolLoop
       ? undefined
       : await resolveAgentDefinition(context, definitionId, { conversationId });
@@ -2147,6 +2370,12 @@ export function createMemeLoopRuntime(
     sendMessage(options) {
       return withActiveOperation(() => sendMessageImpl(snapshotRunOptions(options)));
     },
+    deliverBackgroundEvent(event) {
+      return withActiveOperation(() => {
+        const snapshot = snapshotBackgroundDelivery(event);
+        return conversationRunQueues.admit(snapshot.conversationId, () => admitBackgroundEvent(snapshot));
+      });
+    },
     retryTurn(options) {
       return withActiveOperation(() => coalesceRetryTurn(snapshotRunOptions(options)));
     },
@@ -2166,32 +2395,10 @@ export function createMemeLoopRuntime(
       });
     },
     cancelRun(runId) {
-      return withActiveOperation(() => cancelRunImpl(runId));
+      return withActiveOperation(() => cancelRunImpl(runId, true));
     },
     cancelAgent(conversationId) {
-      return withActiveOperation(async () => {
-        pendingEdits.get(conversationId)?.abort();
-        await recovery;
-        const active = await runStateStore.listActive();
-        const matching = active.filter(run =>
-          run.conversationId === conversationId &&
-          (run.state === 'accepted' || run.state === 'queued' || run.state === 'running')
-        );
-        if (matching.length === 0) {
-          notify(conversationId, { type: 'cancelled' });
-          return;
-        }
-        for (const run of matching) runs.set(run.runId, run);
-        markConversationCancelled(conversationId);
-        context.toolApprovals?.cancelPendingApprovals({ conversationId });
-        for (const run of matching) {
-          runCancellation.add(run.runId);
-          runAbortControllers.get(run.runId)?.abort(new AgentRunInterrupted());
-          await transitionRun(run.runId, 'cancelled');
-          cleanupRunResources(run.runId);
-        }
-        notify(conversationId, { type: 'cancelled' });
-      });
+      return withActiveOperation(() => stopConversation(conversationId));
     },
     waitForCheckpoint(options) {
       return withActiveOperation(() => waitForCheckpoint(options));
@@ -2232,7 +2439,7 @@ export function createMemeLoopRuntime(
             const run = runs.get(runId);
             // Shutdown stops execution, not drafts waiting in the durable
             // outbox. Only an explicit cancelRun/cancelAgent withdraws those.
-            if (run?.state === 'accepted' && run.pendingSend && !runExecutionLeases.has(runId)) continue;
+            if (run && preserveOnShutdown(run)) continue;
             runCancellation.add(runId);
             context.toolApprovals?.cancelPendingApprovals({ runId });
             await attempt(() => transitionRun(runId, 'cancelled'));
@@ -2244,7 +2451,7 @@ export function createMemeLoopRuntime(
           await attempt(async () => recovery);
           const active = await attempt(() => runStateStore.listActive()) ?? [];
           for (const run of active) {
-            if (run.state === 'accepted' && run.pendingSend && !runExecutionLeases.has(run.runId)) continue;
+            if (preserveOnShutdown(run)) continue;
             if (run.state !== 'accepted' && run.state !== 'queued' && run.state !== 'running') {
               continue;
             }

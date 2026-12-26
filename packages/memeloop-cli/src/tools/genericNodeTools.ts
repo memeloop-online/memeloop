@@ -41,11 +41,6 @@ export const webFetchSchema = z.object({
   timeout: z.number().int().min(100).max(120_000).optional(),
 }).strict();
 
-export const summarySchema = z.object({
-  text: z.string(),
-  maxLength: z.number().int().min(32).max(2000).optional(),
-}).strict();
-
 export function registerGenericNodeTools(registry: OwnedToolRegistry): () => void {
   const cleanups: Array<() => boolean> = [];
   try {
@@ -59,12 +54,6 @@ export function registerGenericNodeTools(registry: OwnedToolRegistry): () => voi
       'webFetch',
       (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => webFetchImpl(arguments_, invocation?.signal),
       webFetchSchema,
-      'read',
-    ));
-    cleanups.push(registry.registerOwnedTool(
-      'summary',
-      async (arguments_: Record<string, unknown>) => summaryImpl(arguments_),
-      summarySchema,
       'read',
     ));
   } catch (error) {
@@ -236,11 +225,4 @@ async function webFetchImpl(arguments_: Record<string, unknown>, signal?: AbortS
     }
     return { error: `Web fetch failed for ${url}: ${message}` };
   }
-}
-
-async function summaryImpl(arguments_: Record<string, unknown>): Promise<unknown> {
-  const input = (arguments_.text as string) ?? '';
-  const maxLength = Math.max(32, Math.min(2000, Number(arguments_.maxLength ?? 300)));
-  const summary = input.length <= maxLength ? input : `${input.slice(0, maxLength - 3)}...`;
-  return { summary, originalLength: input.length };
 }

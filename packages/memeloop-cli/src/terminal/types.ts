@@ -2,7 +2,26 @@
  * Terminal session types for ITerminalSessionManager.
  */
 
-export type TerminalSessionStatus = 'running' | 'exited' | 'killed' | 'failed';
+export type TerminalSessionStatus = 'running' | 'stopping' | 'exited' | 'killed' | 'failed';
+
+export interface TerminalSessionReceipt {
+  sessionId: string;
+  status: 'exited' | 'killed' | 'failed';
+  exitCode: number | null;
+  signal?: NodeJS.Signals;
+  errorCode?: string;
+  startedAt: number;
+  exitedAt: number;
+  lastSeq: number;
+  outputComplete: boolean;
+  timedOut?: boolean;
+  truncatedOutput: string;
+}
+
+export interface TerminalSessionSink {
+  append(chunk: TerminalOutputChunk): Promise<void>;
+  finish(receipt: TerminalSessionReceipt): Promise<void>;
+}
 
 export interface TerminalSessionInfo {
   sessionId: string;
@@ -12,6 +31,11 @@ export interface TerminalSessionInfo {
   exitCode: number | null;
   startedAt: number;
   exitedAt?: number;
+  signal?: NodeJS.Signals;
+  errorCode?: string;
+  parentConversationId?: string;
+  backgroundTaskId?: string;
+  persistenceError?: string;
 }
 
 export interface TerminalOutputChunk {

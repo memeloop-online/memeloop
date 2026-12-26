@@ -4,13 +4,13 @@ Use the runtime's `HookRegistry` to observe turns or gate tools. For prompt asse
 
 ## Hook Types
 
-| Hook Type          | Trigger Point                                                     | Typical Use                              |
-| ------------------ | ----------------------------------------------------------------- | ---------------------------------------- |
-| `AgentStart`       | When the workflow starts a turn                                  | logging, metrics, setup                  |
-| `UserPromptSubmit` | When the workflow receives a user prompt                         | routing, validation, auditing            |
-| `PreToolUse`       | Before a tool call executes                                       | denial, approval requests, argument changes |
-| `PostToolUse`      | After a tool call completes                                       | logging, result inspection, side effects |
-| `AgentStop`        | When the agent completes, errors or cancels                       | cleanup, notifications                   |
+| Hook Type          | Trigger Point                               | Typical Use                                 |
+| ------------------ | ------------------------------------------- | ------------------------------------------- |
+| `AgentStart`       | When the workflow starts a turn             | logging, metrics, setup                     |
+| `UserPromptSubmit` | When the workflow receives a user prompt    | routing, validation, auditing               |
+| `PreToolUse`       | Before a tool call executes                 | denial, approval requests, argument changes |
+| `PostToolUse`      | After a tool call completes                 | logging, result inspection, side effects    |
+| `AgentStop`        | When the agent completes, errors or cancels | cleanup, notifications                      |
 
 ## API
 
@@ -23,24 +23,26 @@ const hooks = new HookRegistry();
 const dispose = hooks.registerOwnedHook(
   "PreToolUse",
   async (_context: HookContext, data): Promise<HookResult> => {
-    if (data.toolId === "terminal.rm") {
+    if (data.toolId === "terminal.start") {
       return { allowed: true, permissionAction: "ask" };
     }
     return { allowed: true };
   },
-  "ask-before-rm",
+  "ask-before-command",
 );
 
-export async function checkRemoval(context: HookContext) {
+export async function checkCommand(context: HookContext) {
   return hooks.executeHooks("PreToolUse", context, {
-    toolId: "terminal.rm",
-    parameters: { path: "example.tmp" },
+    toolId: "terminal.start",
+    parameters: { command: "node", args: ["--version"], background: false },
     conversationId: "c1",
   });
 }
 
 export { dispose };
 ```
+
+This example exercises the hook, not the command. A permission request goes through the host's approval flow. The conversational `ask-question` tool collects an answer; it cannot approve a command. For a detached call, `PostToolUse` observes registration, not the later process exit.
 
 Hooks run in registration order. `{ allowed: false }` ends that handler chain. The caller decides its effect: `PreToolUse` can block one tool, while `PostToolUse` observes an already completed operation. `modified` values feed later handlers. `PreToolUse` also supports `permissionAction` (`allow`, `ask`, `deny`). Neither an `allow` decision nor a user approval overrides the [host's tool exclusions](WORKFLOWS.md#store-the-definition-and-expose-only-the-persona).
 

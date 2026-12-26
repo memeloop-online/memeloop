@@ -26,6 +26,8 @@ export interface ChatHookContext {
   dataDir: string;
   tui: ReturnType<typeof createTUIDispatcher>;
   runtime?: NodeRuntimeResult;
+  /** End the Ink session so launchChat can drain and close the runtime. */
+  requestExit?: () => void;
   initialMessages: TUIMessage[];
 
   // Provider-missing handling

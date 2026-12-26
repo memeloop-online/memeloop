@@ -165,13 +165,13 @@ describe('AgentToolLoop ToolOperation routing', () => {
     const manifest = (client.apply as ReturnType<typeof vi.fn>).mock.calls[0][0] as {
       apiVersion: string;
       kind: string;
-      spec: { toolRef: { name: string }; arguments?: Record<string, unknown>; effect: string; invocation?: { conversationId: string; runId?: string } };
+      spec: ToolOperationResource['spec'];
     };
     expect(manifest.apiVersion).toBe(TOOL_OPERATION_API_VERSION);
     expect(manifest.kind).toBe(TOOL_OPERATION_KIND);
     expect(manifest.spec.toolRef.name).toBe('echo');
     expect(manifest.spec.arguments).toEqual({ text: 'hi' });
-    expect(manifest.spec.invocation).toEqual({ conversationId: 'c1', runId: 'run-1' });
+    expect(manifest.spec.invocation).toEqual({ conversationId: 'c1', runId: 'run-1', toolCallId: expect.any(String) });
     expect(manifest.spec.effect).toBe('execute');
 
     expect(tools.getTool).not.toHaveBeenCalled();
@@ -179,6 +179,7 @@ describe('AgentToolLoop ToolOperation routing', () => {
     const toolMessage = messageLog.find((m) => m.role === 'tool');
     if (toolMessage === undefined) throw new Error('expected persisted tool message');
     const toolPart = toolMessage.parts?.find((p) => p.type === 'tool-result');
+    expect(manifest.spec.invocation?.toolCallId).toBe(toolPart?.toolCallId);
     expect(toolPart && 'result' in toolPart ? toolPart.result : undefined).toBe('echo:hi');
 
     const toolStep = steps.find((s) => s.type === 'tool');

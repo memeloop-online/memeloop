@@ -1,23 +1,23 @@
 /**
- * File system tools: read, write, list dir, ripgrep search, tail (last N lines).
- *
- * Node.js-specific — registered into memeloop's IToolRegistry framework
- * by registerNodeEnvironmentTools. RPC helpers (runFile*Rpc) are dynamically
- * imported by rpcHandlers.ts for memeloop.file.* JSON-RPC methods.
+ * Workspace-bound Node tools. Registry and RPC adapters share implementations.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { buildMemeloopFileUri } from 'memeloop';
-
-import { MEMELOOP_STRUCTURED_TOOL_KEY } from 'memeloop';
+import type { ToolInvocationContext } from 'memeloop';
+import { FileHashStore } from './fileHashStore.js';
+import { fileReadImpl } from './fileRead.js';
 import { searchFiles, searchLimits } from './fileSearch.js';
-import { resolveFileToolPath as resolvePath } from './fileToolPath.js';
+import { workspacePath } from './fileToolPath.js';
+import { fileWriteImpl } from './fileWrite.js';
+import { GLOB_TOOL_ID, globConfigSchema, globImpl } from './glob.js';
+import { GREP_TOOL_ID, grepConfigSchema, grepImpl } from './grep.js';
 import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedToolRegistry.js';
 
 const FILE_READ_ID = 'file.read';
 const FILE_WRITE_ID = 'file.write';
+const FILE_EDIT_ID = 'file.edit';
 const FILE_LIST_ID = 'file.list';
 const FILE_SEARCH_ID = 'file.search';
 const FILE_TAIL_ID = 'file.tail';
@@ -33,7 +33,6 @@ const FILE_TOOL_LIMITS = Object.freeze(
     tailLineCharacters: 1 * 1024 * 1024,
     tailOutputBytes: 4 * 1024 * 1024,
     tailLines: 10_000,
-    writeBytes: 16 * 1024 * 1024,
   } as const,
 );
 
@@ -43,12 +42,28 @@ const pathProperty = {
   description: 'Path relative to the configured file-tool root',
 } as const;
 
+const expectedVersion = {
+  type: 'string',
+  minLength: 1,
+  description: 'Copy version from file.read in content mode. Read again after a change.',
+} as const;
+
 export const fileToolSchemas = {
   [FILE_READ_ID]: {
     type: 'object',
     properties: {
       path: pathProperty,
       encoding: { type: 'string', enum: ['utf-8'] },
+      mode: { type: 'string', enum: ['content', 'reference'], description: 'Default: bounded UTF-8 content plus URI. Reference alone does not authorize edits.' },
+      format: {
+        type: 'string',
+        enum: ['display', 'json'],
+        description: 'Default: readable summary and file link. In scripts choose json for an object with fileUri, content, version and nextByteOffset.',
+      },
+      offset: { type: 'integer', minimum: 0, description: 'Zero-based starting line. Do not combine with byteOffset.' },
+      limit: { type: 'integer', minimum: 1, description: 'Maximum lines, subject to the page budget.' },
+      byteOffset: { type: 'integer', minimum: 0, description: 'Continue at nextByteOffset with the same expectedVersion.' },
+      expectedVersion,
     },
     required: ['path'],
     additionalProperties: false,
@@ -58,8 +73,22 @@ export const fileToolSchemas = {
     properties: {
       path: pathProperty,
       content: { type: 'string' },
+      overwrite: { type: 'boolean', description: 'Create only by default. To replace an existing file set true and supply expectedVersion.' },
+      expectedVersion,
     },
     required: ['path', 'content'],
+    additionalProperties: false,
+  },
+  [FILE_EDIT_ID]: {
+    type: 'object',
+    properties: {
+      path: pathProperty,
+      expectedVersion,
+      oldString: { type: 'string', minLength: 1, description: 'Exact text from file.read, including whitespace.' },
+      newString: { type: 'string' },
+      replaceAll: { type: 'boolean', description: 'Replace every occurrence. Otherwise oldString must be unique.' },
+    },
+    required: ['path', 'expectedVersion', 'oldString', 'newString'],
     additionalProperties: false,
   },
   [FILE_LIST_ID]: {
@@ -103,22 +132,35 @@ export function registerFileTools(
   baseDirectory: string | undefined,
   options: RegisterFileToolsOptions,
 ): () => void {
-  const root = baseDirectory ?? process.cwd();
+  const root = path.resolve(baseDirectory ?? process.cwd());
   const nodeId = options.nodeId.trim();
   if (!nodeId) throw new Error('registerFileTools requires a stable nodeId');
+  const reads = new FileHashStore();
+  const context = (invocation?: ToolInvocationContext) => ({
+    root,
+    reads,
+    conversationId: invocation?.conversationId,
+    signal: invocation?.signal,
+  });
 
   const cleanups: Array<() => boolean> = [];
   try {
     cleanups.push(registry.registerOwnedTool(
       FILE_READ_ID,
-      (arguments_: Record<string, unknown>) => readImpl(arguments_, root, nodeId),
+      (parameters, invocation) => fileReadImpl(parameters, context(invocation), nodeId),
       fileToolSchemas[FILE_READ_ID],
       'read',
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_WRITE_ID,
-      (arguments_: Record<string, unknown>) => writeImpl(arguments_, root),
+      (parameters, invocation) => fileWriteImpl(parameters, context(invocation)),
       fileToolSchemas[FILE_WRITE_ID],
+      'update',
+    ));
+    cleanups.push(registry.registerOwnedTool(
+      FILE_EDIT_ID,
+      (parameters, invocation) => fileWriteImpl(parameters, context(invocation), true),
+      fileToolSchemas[FILE_EDIT_ID],
       'update',
     ));
     cleanups.push(registry.registerOwnedTool(
@@ -139,7 +181,19 @@ export function registerFileTools(
       fileToolSchemas[FILE_TAIL_ID],
       'read',
     ));
-    for (const id of [FILE_READ_ID, FILE_WRITE_ID, FILE_LIST_ID, FILE_SEARCH_ID, FILE_TAIL_ID]) {
+    cleanups.push(registry.registerOwnedTool(
+      GREP_TOOL_ID,
+      (parameters, invocation) => workspaceQuery(parameters, root, GREP_TOOL_ID, invocation?.signal),
+      grepConfigSchema.extend({ path: grepConfigSchema.shape.path.describe('Workspace-relative search path (default: workspace root)') }),
+      'read',
+    ));
+    cleanups.push(registry.registerOwnedTool(
+      GLOB_TOOL_ID,
+      (parameters, invocation) => workspaceQuery(parameters, root, GLOB_TOOL_ID, invocation?.signal),
+      globConfigSchema.extend({ path: globConfigSchema.shape.path.describe('Workspace-relative directory (default: workspace root)') }),
+      'read',
+    ));
+    for (const id of [...Object.keys(fileToolSchemas), GREP_TOOL_ID, GLOB_TOOL_ID]) {
       registry.setToolScriptAccess?.(id, true);
     }
   } catch (error) {
@@ -151,67 +205,27 @@ export function registerFileTools(
   };
 }
 
-function fileReadSummary(relativePath: string, byteLength: number, fileUri: string): string {
-  return `file.read ${relativePath} (${byteLength} bytes). Full content: ${fileUri}`;
-}
-
-async function readImpl(
-  arguments_: Record<string, unknown>,
+async function workspaceQuery(
+  parameters: Record<string, unknown>,
   root: string,
-  nodeId: string,
+  query: typeof GREP_TOOL_ID | typeof GLOB_TOOL_ID,
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  const p = arguments_.path as string | undefined;
-  const encoding = (arguments_.encoding as string) ?? 'utf-8';
-  if (!p || typeof p !== 'string') {
-    return { error: "Missing 'path'. Example: { path: 'src/index.ts', encoding?: 'utf-8' }" };
-  }
+  signal?.throwIfAborted();
   try {
-    const full = resolvePath(p, root);
-    const stat = await fs.promises.stat(full);
-    if (!stat.isFile()) return { error: 'Not a file', path: full };
-    // `file.read` returns a bounded summary and a URI for on-demand detail;
-    // never load the entire file merely to calculate its size.
-    const fileUri = buildMemeloopFileUri(nodeId, p);
-    const byteLength = stat.size;
-    return {
-      path: p,
-      encoding,
-      byteLength,
-      [MEMELOOP_STRUCTURED_TOOL_KEY]: {
-        summary: fileReadSummary(p, byteLength, fileUri),
-        detailRef: {
-          type: 'file' as const,
-          fileUri,
-          nodeId,
-        },
-      },
-    };
+    const { full } = workspacePath(parameters.path ?? '.', root);
+    if (query === GLOB_TOOL_ID) return await globImpl({ ...parameters, path: full });
+    const { pattern, include, maxResults } = grepConfigSchema.parse(parameters);
+    try {
+      const lines = await searchFiles(root, full, pattern, { maxMatches: maxResults }, signal, include);
+      return { result: lines.length ? `Found ${lines.length} matches for "${pattern}"\n${lines.join('\n')}` : `No matches found for "${pattern}"` };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      // The legacy fallback passes a positional regex without `--`.
+      return await grepImpl({ ...parameters, pattern: pattern.replace(/^-/, '[-]'), path: full }, signal);
+    }
   } catch (error) {
-    return { error: String(error) };
-  }
-}
-
-async function writeImpl(
-  arguments_: Record<string, unknown>,
-  root: string,
-): Promise<unknown> {
-  const p = arguments_.path as string | undefined;
-  const content = arguments_.content as string | undefined;
-  if (!p || typeof p !== 'string') {
-    return { error: "Missing 'path'. Example: { path: 'out.txt', content: '...' }" };
-  }
-  if (typeof content !== 'string') {
-    return { error: "Missing or invalid 'content' (string)." };
-  }
-  if (Buffer.byteLength(content, 'utf8') > FILE_TOOL_LIMITS.writeBytes) {
-    return { error: `Content exceeds ${FILE_TOOL_LIMITS.writeBytes} byte limit.` };
-  }
-  try {
-    const full = resolvePath(p, root);
-    await fs.promises.mkdir(path.dirname(full), { recursive: true });
-    await fs.promises.writeFile(full, content, 'utf-8');
-    return { path: full, ok: true };
-  } catch (error) {
+    signal?.throwIfAborted();
     return { error: String(error) };
   }
 }
@@ -223,14 +237,14 @@ async function listImpl(
   const p = (arguments_.path as string) ?? '.';
   const recursive = Boolean(arguments_.recursive);
   try {
-    const full = resolvePath(p, root);
+    const { full, name } = workspacePath(p, root);
     const stat = await fs.promises.stat(full);
     if (!stat.isDirectory()) {
-      return { error: 'Not a directory', path: full };
+      return { error: 'Not a directory', path: name };
     }
     const entries: { name: string; type: 'file' | 'dir'; size?: number }[] = [];
-    await collectDirectoryEntries(full, p, recursive, entries, 0);
-    return { path: full, entries };
+    await collectDirectoryEntries(full, name, recursive, entries, 0);
+    return { path: name, entries };
   } catch (error) {
     return { error: String(error) };
   }
@@ -276,9 +290,9 @@ async function searchImpl(
     return { error: "Missing 'pattern'. Example: { pattern: 'function', path?: '.' }" };
   }
   try {
-    const full = resolvePath((arguments_.path as string) ?? '.', root);
+    const { full, name } = workspacePath(arguments_.path ?? '.', root);
     const lines = await searchFiles(root, full, pattern, arguments_, signal);
-    return { pattern, path: full, matches: lines, count: lines.length };
+    return { pattern, path: name, matches: lines, count: lines.length };
   } catch (error) {
     signal?.throwIfAborted();
     return { error: String(error), hint: 'Ensure ripgrep (rg) is installed and in PATH.' };
@@ -295,14 +309,14 @@ async function tailImpl(
     return { error: "Missing 'path'. Example: { path: 'app.log', lines?: 50 }" };
   }
   try {
-    const full = resolvePath(p, root);
+    const { full, name } = workspacePath(p, root);
     if (!Number.isSafeInteger(lines) || lines < 1 || lines > FILE_TOOL_LIMITS.tailLines) {
       return { error: `lines must be an integer between 1 and ${FILE_TOOL_LIMITS.tailLines}.` };
     }
     const stat = await fs.promises.stat(full);
-    if (!stat.isFile()) return { error: 'Not a file', path: full };
+    if (!stat.isFile()) return { error: 'Not a file', path: name };
     const tail = await readTailLines(full, lines);
-    return { path: full, lines: tail.lines, totalLines: tail.totalLines };
+    return { path: name, lines: tail.lines, totalLines: tail.totalLines };
   } catch (error) {
     return { error: String(error) };
   }
@@ -345,7 +359,8 @@ async function readTailLines(filePath: string, requestedLines: number): Promise<
   return { lines, totalLines };
 }
 
-// --- RPC helpers (dynamically imported by rpcHandlers.ts for memeloop.file.* JSON-RPC) ---
+// Standalone callers do not share read receipts with a registered CLI runtime.
+const rpcReads = new FileHashStore();
 
 export function runFileReadRpc(
   arguments_: Record<string, unknown>,
@@ -353,10 +368,10 @@ export function runFileReadRpc(
   nodeId: string,
 ): Promise<unknown> {
   if (!nodeId.trim()) throw new Error('runFileReadRpc requires a stable nodeId');
-  return Promise.resolve(readImpl(arguments_, root, nodeId));
+  return fileReadImpl(arguments_, { root, reads: rpcReads }, nodeId.trim());
 }
 export function runFileWriteRpc(arguments_: Record<string, unknown>, root: string): Promise<unknown> {
-  return Promise.resolve(writeImpl(arguments_, root));
+  return fileWriteImpl(arguments_, { root, reads: rpcReads });
 }
 export function runFileListRpc(arguments_: Record<string, unknown>, root: string): Promise<unknown> {
   return Promise.resolve(listImpl(arguments_, root));

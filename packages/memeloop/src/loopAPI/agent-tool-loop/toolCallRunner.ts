@@ -214,6 +214,7 @@ async function executeToolOperation(
       invocation: {
         conversationId,
         ...(invocation.runId === undefined ? {} : { runId: invocation.runId }),
+        ...(invocation.toolCallId === undefined ? {} : { toolCallId: invocation.toolCallId }),
       },
       idempotencyKey,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),

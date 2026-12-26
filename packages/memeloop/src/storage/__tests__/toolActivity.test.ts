@@ -6,7 +6,7 @@ import { projectConversationToolActivity, readConversationToolActivity } from '.
 describe('bounded tool activity', () => {
   it.each(
     [
-      ['spawn-agent', { summary: 'Child answer' }, 'Child answer'],
+      ['runChildAgent', { summary: 'Child answer' }, 'Child answer'],
       ['conversation_send', { delivery: { messages: [{ preview: 'Question' }] } }, 'Question'],
       ['conversation_readMessages', { items: [{ content: 'Question' }, { content: 'Answer' }] }, 'Question\n\nAnswer'],
     ] as const,

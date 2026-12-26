@@ -4,13 +4,15 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 
 import {
   AGENT_DEVICE_RPC_METHODS,
   type ChatMessage,
   createAgentRuntimeDeviceRpcHandler,
+  createAuditRecordAuthorizer,
+  createPolicyDecisionAuthorizer,
   LocalTrustDeviceAuthorizer,
   MAX_CONVERSATION_MESSAGE_WINDOW_BYTES,
   MAX_CONVERSATION_MESSAGE_WINDOW_SIZE,
@@ -19,18 +21,36 @@ import {
 import { createDeviceModelStreamHandler, listExecutionModelAccounts, resolvePeerModelRoute, type SharedModelAccount } from 'memeloop/device-network';
 
 import { authorizeAgentRuntimeRpcWithDeviceAuthorizer } from '../../deviceNetwork/authorizer.js';
+import { SQLiteControlStore } from '../../orchestration/sqliteControlStore.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
 import { startMockOpenAI } from '../../testing/mockOpenAI.js';
 import { createNodeRuntime } from '../nodeRuntime.js';
 import { ToolRegistry } from '../toolRegistry.js';
 
 const INTEGRATION_TEST_TIMEOUT_MS = 30_000;
-// Exercise the real model gateway, audit store and tool loop without starting
-// unrelated process-workload controllers for every mock HTTP endpoint.
-const modelHost = {
-  workloadExecution: { enabled: false },
-  workerGateway: { enabled: false },
-};
+// Each HTTP peer lives for one test. Keep real SQLite schemas, gateway audit
+// and policy checks without fsyncing each registration on a shared test disk.
+// The owned-storage shutdown test still opens the real on-disk conversation DB.
+function modelHost({ ownedStorage = false } = {}) {
+  const storage = ownedStorage ? undefined : new SQLiteAgentStorage({ filename: ':memory:' });
+  const policy = createPolicyDecisionAuthorizer();
+  const audit = createAuditRecordAuthorizer();
+  const controlStore = new SQLiteControlStore({
+    filename: ':memory:',
+    authorizer: {
+      authorize(request) {
+        if (!['admin', 'controller', 'verifier'].includes(request.actor.kind)) throw new Error('Unexpected control store actor');
+        policy(request);
+        audit(request);
+      },
+    },
+  });
+  onTestFinished(async () => {
+    await controlStore.close();
+    storage?.close();
+  });
+  return { storage, controlStore, workloadExecution: { enabled: false }, workerGateway: { enabled: false } };
+}
 const configuredModel = {
   defaultModelConfig: { providerId: 'oai', modelId: 'test-model' },
   models: [{ modelId: 'test-model', wireModelId: 'test-model', apiMode: 'chat-completions' as const }],
@@ -83,7 +103,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     const model = await startMockOpenAI([{ response: 'first reply' }, { response: 'second reply' }]);
     const identity = await createDeviceIdentity('cli', 'execution host');
     const host = await createNodeRuntime({
-      ...modelHost,
+      ...modelHost(),
       config: { providers: [configuredProvider(model.baseUrl)], defaultModelConfig: configuredModel.defaultModelConfig },
       dataDir,
       localNodeId: identity.peerId,
@@ -168,7 +188,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
     try {
       node = await createNodeRuntime({
-        ...modelHost,
+        ...modelHost(),
         config: {
           providers: [{
             ...configuredProvider(mock.baseUrl),
@@ -243,7 +263,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
     try {
       node = await createNodeRuntime({
-        ...modelHost,
+        ...modelHost(),
         config: {
           providers: [{
             ...configuredProvider(mock.baseUrl),
@@ -332,7 +352,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
       const ownerId = await createDeviceIdentity('cli', 'owner');
       const executorId = await createDeviceIdentity('cli', 'executor');
       if (mode === 'paired') {
-        owner = await createNodeRuntime({ ...modelHost, config: { providers }, dataDir: fs.mkdtempSync(path.join(dataDir, 'owner-')), localNodeId: ownerId.peerId });
+        owner = await createNodeRuntime({ ...modelHost(), config: { providers }, dataDir: fs.mkdtempSync(path.join(dataDir, 'owner-')), localNodeId: ownerId.peerId });
         const registry = owner.context.modelProviderRegistry!;
         server = new Libp2pDeviceNetworkService({
           identity: ownerId,
@@ -372,7 +392,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         await client.acceptPairing(session.sessionId);
       }
       node = await createNodeRuntime({
-        ...modelHost,
+        ...modelHost(),
         localNodeId: executorId.peerId,
         resolvePeerModelRoute: client ? resolvePeerModelRoute.bind(undefined, client) : undefined,
         config: {
@@ -408,10 +428,11 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
           localNodeId: executorId.peerId,
           scheduledTaskHandler: vi.fn(),
           authorize: authorizeAgentRuntimeRpcWithDeviceAuthorizer(authorizer),
-          listExecutionModels: (peerId, signal) => listExecutionModelAccounts(executor, peerId, {
-            isSharedWith: () => false,
-            listAccounts: async () => [],
-          }, signal),
+          listExecutionModels: (peerId, signal) =>
+            listExecutionModelAccounts(executor, peerId, {
+              isSharedWith: () => false,
+              listAccounts: async () => [],
+            }, signal),
         });
         const controllerId = await createDeviceIdentity('desktop', 'controller');
         controller = new Libp2pDeviceNetworkService({ identity: controllerId, enableMdns: false, listen: { addresses: [] } });
@@ -494,7 +515,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
     try {
       node = await createNodeRuntime({
-        ...modelHost,
+        ...modelHost(),
         config: { providers: [configuredProvider(mock.baseUrl)], defaultModelConfig: configuredModel.defaultModelConfig },
         dataDir,
       });
@@ -530,7 +551,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     let node: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
     try {
       node = await createNodeRuntime({
-        ...modelHost,
+        ...modelHost(),
         config: {
           providers: [{
             ...configuredProvider(mock.baseUrl),
@@ -540,10 +561,12 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         dataDir,
       });
       const tools = node.toolRegistry.listTools();
-      expect(tools).toContain('file.read');
-      expect(tools).toContain('git');
-      expect(tools).toContain('webFetch');
-      expect(tools).toContain('summary');
+      expect(tools).toEqual(expect.arrayContaining(['file.read', 'file.edit', 'file.write', 'git', 'webFetch']));
+      for (const retired of ['summary', 'read_file', 'write_file', 'edit_file', 'terminal.execute', 'bash']) {
+        expect(tools, retired).not.toContain(retired);
+        expect(node.toolRegistry.getTool(retired)).toBeUndefined();
+        expect(node.toolRegistry.canCallFromScript?.(retired)).toBe(false);
+      }
     } finally {
       await node?.stop();
       await mock.stop();
@@ -556,6 +579,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
     const mock = await startMockOpenAI([{ response: 'ok' }]);
     try {
       const node = await createNodeRuntime({
+        ...modelHost({ ownedStorage: true }),
         config: {
           providers: [{
             ...configuredProvider(mock.baseUrl),
@@ -564,6 +588,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         },
         dataDir,
       });
+      expect(fs.existsSync(path.join(dataDir, 'memeloop.db'))).toBe(true);
       const order: string[] = [];
       const originalDispose = node.runtime.dispose.bind(node.runtime);
       const originalClose = (node.storage as SQLiteAgentStorage).close.bind(node.storage);

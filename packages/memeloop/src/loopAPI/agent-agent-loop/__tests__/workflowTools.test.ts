@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createTestStorage } from '../../../__tests__/testStorage.js';
+import { BackgroundTaskService, MemoryBackgroundTaskStore } from '../../../agent-management/backgroundTasks.js';
 import { AgentProfileRegistry } from '../../../agent/agentProfileRegistry.js';
 import { ToolApprovalBroker } from '../../../tools/approval.js';
 import { runWorkflow } from '../../agent-tool-loop/directRunner.js';
@@ -26,27 +27,121 @@ function fixture() {
 }
 
 describe('agent workflow tools', () => {
-  it.each([undefined, { kind: 'builtin' as const, id: 'builtin:agent-tool-loop/default' }])('projects a detached Persona for both script hosts with workflow %j', async workflow => {
-    const { context } = fixture();
-    const saved = {
-      ...profile,
-      ...(workflow && { workflow }),
-      contributions: { prompts: [{ id: 'first', text: 'Original' }] },
-      toolPolicy: { disabledTools: ['shell'] },
-      workflowInputs: { privateInput: 'host-only' },
-    };
-    const inspect = vi.fn(({ persona }: Pick<AgentAgentScriptContext, 'persona'>) => {
-      expect(persona).toEqual({ ...profile, workflow: saved.workflow, contributions: { prompts: [{ id: 'first', text: 'Original' }] } });
-      persona!.contributions!.prompts![0].text = 'Changed';
-      return 'done';
-    });
-    const host = { ...context, profile: saved };
-    for await (const _ of runWorkflow(inspect, input, host)) { /* drain */ }
-    const runner = createAgentAgentLoopDefinition().createRunner({ ...host, script: inspect });
-    for await (const _ of runner(input)) { /* drain */ }
-    expect(inspect).toHaveBeenCalledTimes(2);
-    expect(saved.contributions.prompts[0].text).toBe('Original');
+  it('keeps embedded workflows synchronous only when background is omitted or false', async () => {
+    const { context, runChildAgent, emit } = fixture();
+    const host = createAgentWorkflowTools({ input, context, emit });
+    for (const background of [true, { resume: 'review' }]) {
+      await expect(host.call('runChildAgent', { profileId: 'worker', background })).rejects.toThrow('backgroundTasks');
+    }
+    expect(runChildAgent).not.toHaveBeenCalled();
+    await expect(host.call('runChildAgent', { profileId: 'worker' })).resolves.toMatchObject({ text: 'original task complete' });
+    await expect(host.call('runChildAgent', { profileId: 'worker', background: false })).resolves.toMatchObject({ summary: 'original task complete' });
   });
+
+  it.each([
+    { invocationId: 'launch', activeToolCallId: 'outer', prefix: 'launch' },
+    { invocationId: undefined, activeToolCallId: 'outer', prefix: 'outer' },
+    { invocationId: undefined, activeToolCallId: undefined, prefix: 'workflow' },
+  ])('keeps sibling IDs distinct and stable across reordered approvals and replay ($prefix)', async ({ invocationId, activeToolCallId, prefix }) => {
+    const { context, runChildAgent, emit } = fixture();
+    const backgroundTasks = new BackgroundTaskService({ nodeId: 'test', store: new MemoryBackgroundTaskStore() });
+    const start = vi.spyOn(backgroundTasks, 'start');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let holdFirst = true;
+    context.hooks.registerOwnedHook('PreToolUse', async () => {
+      if (holdFirst) {
+        holdFirst = false;
+        await pending;
+      }
+      return { allowed: true };
+    }, 'hold-first');
+    const createHost = () => createAgentWorkflowTools({ input, emit, context: { ...context, backgroundTasks, invocationId, activeToolCallId } });
+    const host = createHost();
+    const first = host.call('runChildAgent', { profileId: 'first' });
+    const second = await host.call('runChildAgent', { profileId: 'second' }) as { taskId: string };
+    release();
+    const original = await first as { taskId: string };
+    expect(original.taskId).not.toBe(second.taskId);
+    expect(start.mock.calls.map(([request]) => request.toolCallId)).toEqual([`${prefix}:child:1`, `${prefix}:child:0`]);
+
+    const replay = createHost();
+    await expect(replay.call('runChildAgent', { profileId: 'first' })).resolves.toMatchObject({ taskId: original.taskId });
+    await expect(replay.call('runChildAgent', { profileId: 'second' })).resolves.toMatchObject({ taskId: second.taskId });
+    expect(runChildAgent).toHaveBeenCalledTimes(2);
+    await backgroundTasks.shutdown();
+  });
+
+  it('runs accepted work outside the parent cancellation scope and only delivers an explicit resume once', async () => {
+    const { context, emit, runChildAgent } = fixture();
+    const deliver = vi.fn(async () => true);
+    const backgroundTasks = new BackgroundTaskService({ nodeId: 'test', store: new MemoryBackgroundTaskStore(), deliver });
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const host = createAgentWorkflowTools({
+      input,
+      emit,
+      context: {
+        ...context,
+        backgroundTasks,
+        runId: 'host-run',
+        invocationId: 'workflow:launch',
+        async *runChildAgent({ signal }) {
+          yield { type: 'message', data: 'thinking' };
+          yield { type: 'tool', data: {} };
+          await pending;
+          signal!.throwIfAborted();
+          yield { type: 'message', data: 'final' };
+        },
+      },
+    });
+    const options = { profileId: 'worker', background: { resume: 'report', yield: true } };
+    const receipt = await host.call('runChildAgent', options) as { taskId: string };
+    expect(receipt).toMatchObject({ revision: 1, state: 'active', resourceRef: 'parent:child:worker:child-run' });
+    expect(backgroundTasks.consumeYield('parent', 'host-run')).toBe(true);
+    expect(deliver).not.toHaveBeenCalled();
+    context.runtime.signal.cancelled = true;
+    release();
+    await vi.waitFor(() => {
+      expect(deliver).toHaveBeenCalledOnce();
+    });
+    expect(deliver).toHaveBeenCalledWith(expect.objectContaining({
+      conversationId: 'parent',
+      prompt: 'report',
+      results: [expect.objectContaining({ taskId: receipt.taskId, result: expect.objectContaining({ ok: true, summary: 'final' }) })],
+    }));
+    expect(runChildAgent).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { kind: 'builtin' as const, id: 'builtin:agent-tool-loop/default' }])(
+    'projects a detached Persona for both script hosts with workflow %j',
+    async workflow => {
+      const { context } = fixture();
+      const saved = {
+        ...profile,
+        ...(workflow && { workflow }),
+        contributions: { prompts: [{ id: 'first', text: 'Original' }] },
+        toolPolicy: { disabledTools: ['shell'] },
+        workflowInputs: { privateInput: 'host-only' },
+      };
+      const inspect = vi.fn(({ persona }: Pick<AgentAgentScriptContext, 'persona'>) => {
+        expect(persona).toEqual({ ...profile, workflow: saved.workflow, contributions: { prompts: [{ id: 'first', text: 'Original' }] } });
+        persona!.contributions!.prompts![0].text = 'Changed';
+        return 'done';
+      });
+      const host = { ...context, profile: saved };
+      for await (const _ of runWorkflow(inspect, input, host)) { /* drain */ }
+      const runner = createAgentAgentLoopDefinition().createRunner({ ...host, script: inspect });
+      for await (const _ of runner(input)) { /* drain */ }
+      expect(inspect).toHaveBeenCalledTimes(2);
+      expect(saved.contributions.prompts[0].text).toBe('Original');
+    },
+  );
 
   it('binds the same async operations to a direct single-agent workflow without registering model tools', async () => {
     const { context, runChildAgent } = fixture();
@@ -155,6 +250,8 @@ describe('agent workflow tools', () => {
         expect(result).toEqual({
           profileId: 'worker',
           conversationId: 'parent:child:worker:child-run',
+          summary: 'original task complete',
+          conversationRef: { type: 'agent-run', conversationId: 'parent:child:worker:child-run', runId: 'child-run', title: 'original task' },
           text: 'original task complete',
           steps: [
             { type: 'message', data: { type: 'text-delta', text: 'original task' } },

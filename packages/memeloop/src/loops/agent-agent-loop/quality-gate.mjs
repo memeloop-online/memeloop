@@ -82,7 +82,7 @@ async function runBatch(ctx, mode, entries, phase, iteration, prompt) {
   });
   const runOne = async (agent) => {
     try {
-      return { result: await ctx.tools.call("runChildAgent", agent) };
+      return { result: await ctx.tools.call("runChildAgent", { ...agent, background: false }) };
     } catch (error) {
       if (ctx.isCancelled()) return {};
       const { profileId, conversationId } = agent;

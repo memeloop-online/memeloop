@@ -4,7 +4,7 @@ For subagent orchestration, use the [workflow tool catalog](WORKFLOWS.md#choose-
 
 - A **Persona** supplies an identity, a `workflow` for executable presets and optional [prompt trees and settings](WORKFLOWS.md#what-belongs-in-a-persona).
 - An **agent definition** (`AgentDefinition`) is that same Persona with optional host fields such as `modelConfig`, `toolPolicy` and `workflowInputs`. The host resolves the definition by ID, without copying the preset into a second record.
-- A **delegation profile** (`AgentProfile`) extends `AgentDefinition` directly. It adds a required `type`, required `permissions` and optional searchable `role` metadata for `task`. Keep the instructions in `contributions.prompts` on that same object.
+- A **delegation profile** (`AgentProfile`) extends `AgentDefinition` directly. It adds a required `type`, required `permissions` and optional searchable `role` metadata. Keep the instructions in `contributions.prompts` on that same object.
 
 ## Built-in delegation profiles
 
@@ -32,7 +32,13 @@ const reviewer: AgentProfile = {
   description: "Security-focused code reviewer",
   workflow: { kind: "builtin", id: "builtin:agent-tool-loop/default" },
   contributions: {
-    prompts: [{ id: "system", role: "system", text: "Review code for security, correctness, and maintainability." }],
+    prompts: [
+      {
+        id: "system",
+        role: "system",
+        text: "Review code for security, correctness, and maintainability.",
+      },
+    ],
   },
   type: "oracle",
   permissions: {
@@ -40,8 +46,8 @@ const reviewer: AgentProfile = {
     rules: [
       { pattern: "file.read", action: "allow" },
       { pattern: "file.search", action: "allow" },
-      { pattern: "grep.search", action: "allow" },
-      { pattern: "lsp.*", action: "allow" },
+      { pattern: "grep", action: "allow" },
+      { pattern: "glob", action: "allow" },
     ],
   },
 };
@@ -52,17 +58,26 @@ export const agentProfiles = registry;
 
 Supply `agentProfiles` to the runtime's `WorkflowContext`. Inspect a registration with `agentProfiles.getAgentProfile("myteam:reviewer")` and call `unregisterReviewer()` on teardown. Registration rejects cycles, accessors, exotic objects, oversized values, invalid permission actions and unknown fields before retaining a detached snapshot.
 
-For a plugin-owned `task` role, declare the ID in `manifest.exports.agentProfiles` and call `api.registerAgentProfile(reviewer)`. The host supplies `apiOptions.agentProfileRegistry`. To offer a Persona without registering a delegation role, use [the Persona plugin API](PLUGINS.md#register-a-persona).
+For a plugin-owned role, declare the ID in `manifest.exports.agentProfiles` and call `api.registerAgentProfile(reviewer)`. The host supplies `apiOptions.agentProfileRegistry`. To offer a Persona without registering a delegation role, use [the Persona plugin API](PLUGINS.md#register-a-persona).
 
 ## Task Delegation
 
-The built-in `task` tool resolves `arguments.agent` through the explicit `context.agentProfiles` instance. It fails closed when the runtime has not supplied that registry; there is no process-global fallback.
+Use `runChildAgent` in the caller's authorized catalog. For example, this `runToolScript` source needs the review **before** it returns:
 
-For example, call `task` with `{ agent: "myteam:reviewer", prompt: "Review the changes to the upload handler" }`. Here `prompt` is the task for this call, not a field of the registered profile. On success, the result includes the delegated `conversationId`, `agentId`, and a structured `detailRef` of type `agent-run`.
+```js
+export default async ({ tools }) => {
+  const { summary, conversationRef } = await tools.call("runChildAgent", {
+    profileId: "myteam:reviewer",
+    prompt: "Review the changes to the upload handler.",
+    background: false,
+  });
+  return { summary, conversationId: conversationRef.conversationId };
+};
+```
 
-Setting `background: true` returns immediately with a `taskId` while retaining the same runtime-scoped profile resolution.
+`profileId` selects a definition on the executor. A [local runner](../packages/memeloop/src/loopAPI/profileRunner.ts) can resolve a registered role or a stored definition. `prompt` is this invocation's assignment. For remote delegation, supply `nodeId` and verify that the target supports the chosen profile and execution route. Remote calls allocate their own child identity.
 
-The local runner applies the selected profile's rules through `agentToolLoop.toolPermissions.perAgent[profile.id]`. This policy cannot install a missing capability or re-enable an ID excluded by the host's `toolPolicy.disabledTools`.
+With a background service, omitting `background` returns a receipt, not a review. Use the [workflow and completion examples](WORKFLOWS.md#choose-the-right-tool-surface) to request a later summary. Sending a message to an existing conversation is a different operation.
 
 ## Runtime Permissions
 
@@ -73,7 +88,7 @@ Tool permissions are layered from broadest to narrowest:
 3. persisted user/session permissions
 4. `toolPermissions.rules`
 
-The [tool permission gate](../packages/memeloop/src/loopAPI/agent-tool-loop/toolUseGate.ts) matches exact names and wildcard patterns such as `file.*` and `lsp.*`.
+The [tool permission gate](../packages/memeloop/src/loopAPI/agent-tool-loop/toolUseGate.ts) checks the role's rules separately. A role can narrow host access, not install a missing tool, override a denial or bypass an approval. Match the executor's actual tool IDs: `file.*` covers `file.search`, not the separate CLI `grep` and `glob` tools.
 
 ## Source Map
 
@@ -81,5 +96,5 @@ The [tool permission gate](../packages/memeloop/src/loopAPI/agent-tool-loop/tool
 - Built-in profiles: `packages/memeloop/src/agent/agentProfiles.ts`
 - Serializable agent types: `packages/memeloop/src/agent/types.ts`
 - Workflow selection: [workflow execution](WORKFLOWS.md)
-- Task delegation tool: `packages/memeloop/src/tools/builtins/task.ts`
+- `runChildAgent` schema and dispatch: [task.ts](../packages/memeloop/src/tools/builtins/task.ts)
 - Host integration boundary: [host integration](HOST_INTEGRATION.md)

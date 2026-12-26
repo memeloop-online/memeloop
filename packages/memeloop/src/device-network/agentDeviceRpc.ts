@@ -68,6 +68,15 @@ import {
   type UploadAttachmentChunkRequest,
   type UploadAttachmentChunkResponse,
 } from './attachmentUpload.js';
+import {
+  assertBackgroundTaskRpcCorrelation,
+  assertBackgroundTaskRpcRequest,
+  BACKGROUND_TASK_RPC_METHOD,
+  type BackgroundTaskRpcRequest,
+  type BackgroundTaskRpcResponse,
+  backgroundTaskRpcTarget,
+  parseBackgroundTaskRpcResponse,
+} from './backgroundTaskRpc.js';
 import { publicModelAccounts } from './deviceModelWire.js';
 import { assertGoalRpcCorrelation, assertGoalRpcRequest, GOAL_RPC_METHODS, type GoalRpcContract, type GoalRpcMethod, isGoalRpcMethod, parseGoalRpcResponse } from './goalRpc.js';
 import {
@@ -86,6 +95,7 @@ import type { SharedModelAccount } from './sharedModelDirectory.js';
 
 export * from './agentInspectionRpc.js';
 export * from './attachmentUpload.js';
+export * from './backgroundTaskRpc.js';
 export * from './goalRpc.js';
 export * from './scheduledTaskRpc.js';
 
@@ -164,6 +174,7 @@ export const AGENT_DEVICE_RPC_METHODS = Object.freeze(
     uploadAttachmentChunk: ATTACHMENT_UPLOAD_RPC_METHODS.chunk,
     commitAttachmentUpload: ATTACHMENT_UPLOAD_RPC_METHODS.commit,
     pullAgentRunLog: 'memeloop.chat.pullAgentRunLog',
+    backgroundTask: BACKGROUND_TASK_RPC_METHOD,
     scheduleList: SCHEDULED_TASK_RPC_METHODS.list,
     scheduleGet: SCHEDULED_TASK_RPC_METHODS.get,
     scheduleCreate: SCHEDULED_TASK_RPC_METHODS.create,
@@ -191,7 +202,7 @@ export interface AgentDeviceRpcGrantResources {
   definitionId?: string;
   /** Resolve this durable run before authorizing; parameters alone are insufficient. */
   runId?: string;
-  /** Transport target checked by the embedded schedule handler, not Cloud grant authority. */
+  /** Transport target checked by the task handler, not Cloud grant authority. */
   executionNodeId?: string;
 }
 
@@ -281,6 +292,10 @@ export function getAgentDeviceRpcGrantResources<M extends AgentDeviceRpcMethod>(
       return { conversationId: record.conversationId as string };
     case AGENT_DEVICE_RPC_METHODS.goalStart:
       return { conversationId: record.conversationId as string, definitionId: record.definitionId as string };
+    case AGENT_DEVICE_RPC_METHODS.backgroundTask: {
+      const task = parameters as BackgroundTaskRpcRequest;
+      return { conversationId: task.conversationId, executionNodeId: backgroundTaskRpcTarget(task) };
+    }
     case AGENT_DEVICE_RPC_METHODS.scheduleList:
     case AGENT_DEVICE_RPC_METHODS.scheduleGet:
     case AGENT_DEVICE_RPC_METHODS.scheduleCreate:
@@ -796,6 +811,7 @@ export interface AgentDeviceRpcContract extends AgentInspectionRpcContract {
     request: CommitAttachmentUploadRequest;
     response: CommitAttachmentUploadResponse;
   };
+  [AGENT_DEVICE_RPC_METHODS.backgroundTask]: { request: BackgroundTaskRpcRequest; response: BackgroundTaskRpcResponse };
   [AGENT_DEVICE_RPC_METHODS.scheduleList]: ScheduledTaskRpcContract[typeof SCHEDULED_TASK_RPC_METHODS.list];
   [AGENT_DEVICE_RPC_METHODS.scheduleGet]: ScheduledTaskRpcContract[typeof SCHEDULED_TASK_RPC_METHODS.get];
   [AGENT_DEVICE_RPC_METHODS.scheduleCreate]: ScheduledTaskRpcContract[typeof SCHEDULED_TASK_RPC_METHODS.create];
@@ -1106,6 +1122,9 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
     case AGENT_DEVICE_RPC_METHODS.uploadAttachmentChunk:
     case AGENT_DEVICE_RPC_METHODS.commitAttachmentUpload:
       assertAttachmentUploadRpcRequest(method, value);
+      return;
+    case AGENT_DEVICE_RPC_METHODS.backgroundTask:
+      assertBackgroundTaskRpcRequest(value);
       return;
     case AGENT_DEVICE_RPC_METHODS.scheduleList:
     case AGENT_DEVICE_RPC_METHODS.scheduleGet:
@@ -1430,6 +1449,8 @@ export function parseAgentDeviceRpcResponse<M extends AgentDeviceRpcMethod>(
     case AGENT_DEVICE_RPC_METHODS.uploadAttachmentChunk:
     case AGENT_DEVICE_RPC_METHODS.commitAttachmentUpload:
       return parseAttachmentUploadRpcResponse(method, value) as AgentDeviceRpcResponse<M>;
+    case AGENT_DEVICE_RPC_METHODS.backgroundTask:
+      return parseBackgroundTaskRpcResponse(value) as AgentDeviceRpcResponse<M>;
     case AGENT_DEVICE_RPC_METHODS.scheduleList:
     case AGENT_DEVICE_RPC_METHODS.scheduleGet:
     case AGENT_DEVICE_RPC_METHODS.scheduleCreate:
@@ -1451,6 +1472,10 @@ export function assertAgentDeviceRpcResponseCorrelation<M extends AgentDeviceRpc
   const responseRecord = response as Record<string, unknown>;
   if (isAgentInspectionRpcMethod(method)) {
     assertAgentInspectionRpcCorrelation(method, request, response);
+    return;
+  }
+  if (method === AGENT_DEVICE_RPC_METHODS.backgroundTask) {
+    assertBackgroundTaskRpcCorrelation(request as BackgroundTaskRpcRequest, response as BackgroundTaskRpcResponse);
     return;
   }
   if (

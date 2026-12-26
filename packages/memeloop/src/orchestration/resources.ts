@@ -349,6 +349,7 @@ export interface ToolOperationSpec {
   invocation?: {
     conversationId: string;
     runId?: string;
+    toolCallId?: string;
   };
   effect: ToolOperationEffect;
   idempotencyKey?: string;

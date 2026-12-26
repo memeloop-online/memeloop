@@ -2,7 +2,7 @@
 
 The category system is a roadmap feature for semantic routing. It is not implemented in core `memeloop` today.
 
-If a host wants category routing, use trusted metadata to resolve categories to [delegation profiles](AGENTS.md) before calling the optional `task` tool. Do not treat a category as a permission grant. For workflow-level orchestration see [workflow execution](WORKFLOWS.md).
+If a host wants category routing, use trusted metadata to resolve categories to installed [delegation profiles](AGENTS.md) before calling `runChildAgent`. Do not treat a category as a permission grant. This example waits for the answer; for detached work see [workflow execution](WORKFLOWS.md#choose-the-right-tool-surface).
 
 ```typescript
 const profileByCategory: Record<string, string> = {
@@ -13,9 +13,9 @@ const profileByCategory: Record<string, string> = {
   librarian: "memeloop:librarian",
 };
 
-export function taskArguments(category: string, prompt: string) {
+export function childArguments(category: string, prompt: string) {
   if (!Object.hasOwn(profileByCategory, category)) throw new Error("Unknown category");
-  return { agent: profileByCategory[category], prompt };
+  return { profileId: profileByCategory[category], prompt, background: false };
 }
 ```
 

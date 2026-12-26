@@ -1,8 +1,35 @@
+import { ChildProcess } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 
+import * as managed from '../managedProcess.js';
 import { TerminalSessionManager } from '../sessionManager.js';
 
 describe('TerminalSessionManager follow', () => {
+  it('propagates failed stop verification to an existing waiter without publishing a terminal state', async () => {
+    const manager = new TerminalSessionManager();
+    const owner = new AbortController();
+    const complete = vi.fn();
+    manager.onSessionComplete(complete);
+    const launch = vi.spyOn(managed, 'launchManagedProcess').mockReturnValueOnce({
+      child: new ChildProcess(),
+      closed: new Promise(() => {}),
+      signal: () => {
+        throw new Error('Process group inaccessible');
+      },
+    });
+    try {
+      const { sessionId } = await manager.start({ command: 'test', signal: owner.signal });
+      const waiting = manager.waitForCompletion(sessionId);
+      owner.abort();
+      await expect(waiting).rejects.toMatchObject({ code: 'background_stop_unconfirmed' });
+      expect(manager.get(sessionId)?.status).toBe('stopping');
+      expect(complete).not.toHaveBeenCalled();
+      expect(await manager.follow(sessionId, { maxWaitMs: 10, untilExit: true })).toMatchObject({ done: false });
+    } finally {
+      launch.mockRestore();
+    }
+  });
+
   it('cancels an owned session but not a background process being observed', async () => {
     const manager = new TerminalSessionManager();
     const owner = new AbortController();
@@ -14,17 +41,101 @@ describe('TerminalSessionManager follow', () => {
       await expect(watching).rejects.toMatchObject({ name: 'AbortError' });
       expect(manager.get(sessionId)?.status).toBe('running');
       owner.abort();
-      expect(manager.get(sessionId)?.status).toBe('killed');
+      expect(manager.get(sessionId)?.status).toBe('stopping');
+      await expect(manager.waitForCompletion(sessionId)).resolves.toMatchObject({ status: 'killed' });
     } finally {
       await manager.cancel(sessionId);
     }
+  });
+
+  it('tracks a surviving descendant with no shared pipes and only confirms cancellation once the tree is gone', async () => {
+    const manager = new TerminalSessionManager();
+    const statuses: string[] = [];
+    manager.onStatusUpdate(update => statuses.push(update.status));
+    const done = vi.fn();
+    manager.onSessionComplete(done);
+    const { sessionId } = await manager.start({
+      command: process.execPath,
+      args: [
+        '-e',
+        `
+        const child = require('node:child_process').spawn(process.execPath, [
+          '-e', 'process.on("SIGTERM", () => {}); setTimeout(() => {}, 15000)',
+        ], {stdio: 'ignore', windowsHide: true, detached: process.platform === 'win32'});
+        child.unref();
+        console.log(child.pid);
+      `,
+      ],
+    });
+    try {
+      const output = await manager.follow(sessionId, { maxWaitMs: 5000 });
+      const pid = Number(output.chunks[0]?.data);
+      expect(pid).toBeGreaterThan(0);
+      const stillRunning = await manager.follow(sessionId, { untilExit: true, maxWaitMs: 250 });
+      expect(stillRunning.done).toBe(false);
+      expect(process.kill(pid, 0)).toBe(true);
+      await Promise.all([manager.cancel(sessionId), manager.cancel(sessionId)]);
+      expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      expect(statuses).toEqual(['stopping', 'killed']);
+      expect(done).toHaveBeenCalledOnce();
+      await expect(manager.waitForCompletion(sessionId)).resolves.toMatchObject({ status: 'killed', exitCode: 0 });
+    } finally {
+      await manager.cancel(sessionId);
+    }
+  });
+
+  it('preserves a final stderr burst, split UTF-8 and a non-zero exit for late waiters', async () => {
+    const manager = new TerminalSessionManager();
+    const complete = vi.fn();
+    manager.onSessionComplete(complete);
+    manager.onOutput(() => {
+      throw new Error('observer failed');
+    });
+    const { sessionId } = await manager.start({
+      command: process.execPath,
+      args: [
+        '-e',
+        `
+        const bytes = Buffer.from('完整');
+        process.stdout.write(bytes.subarray(0, 1));
+        setTimeout(() => {
+          process.stdout.write(bytes.subarray(1));
+          process.stderr.write('x'.repeat(200000) + 'tail-marker');
+          process.exitCode = 42;
+        }, 50);
+      `,
+      ],
+    });
+    await expect(manager.waitForCompletion(sessionId)).resolves.toMatchObject({
+      status: 'exited',
+      exitCode: 42,
+      truncatedOutput: expect.stringContaining('tail-marker'),
+    });
+    const chunks = manager.getChunksSince(sessionId);
+    expect(chunks.filter(c => c.stream === 'stdout').map(c => c.data).join('')).toBe('完整');
+    expect(chunks.filter(c => c.stream === 'stderr').map(c => c.data).join('')).toBe('x'.repeat(200000) + 'tail-marker');
+    await expect(manager.waitForCompletion(sessionId)).resolves.toMatchObject({ lastSeq: chunks.length });
+    expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it('records spawn failure as one receipt, not a successful exit or two callbacks', async () => {
+    const manager = new TerminalSessionManager();
+    const complete = vi.fn();
+    manager.onSessionComplete(complete);
+    const { sessionId } = await manager.start({ command: 'memeloop-does-not-exist-0b80e' });
+    await expect(manager.waitForCompletion(sessionId)).resolves.toMatchObject({ status: 'failed', exitCode: null, errorCode: 'ENOENT' });
+    expect(complete).toHaveBeenCalledOnce();
   });
 
   it('keeps one pending prompt and aborts it on terminal cancellation', async () => {
     const manager = new TerminalSessionManager();
     const respond = vi.spyOn(manager, 'respond');
     const askQuestion = vi.fn((_question: string, signal?: AbortSignal) =>
-      new Promise<string>(resolve => signal?.addEventListener('abort', () => { resolve('late'); }, { once: true }))
+      new Promise<string>(resolve =>
+        signal?.addEventListener('abort', () => {
+          resolve('late');
+        }, { once: true })
+      )
     );
     const { sessionId } = await manager.start({
       command: process.execPath,

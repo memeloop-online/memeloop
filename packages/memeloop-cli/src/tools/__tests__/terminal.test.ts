@@ -1,260 +1,356 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { BackgroundTaskService, MemoryBackgroundTaskStore, type ToolInvocationContext } from 'memeloop';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../terminal/sessionStorage', () => ({
-  prepareTerminalSessionStorage: vi.fn().mockResolvedValue({ terminalCid: 'terminal:s1' }),
-  wireTerminalOutputToStorage: vi.fn().mockReturnValue({
-    persistQueue: Promise.resolve(),
-    unsubOutput: vi.fn(),
-  }),
-}));
+import { ToolRegistry } from '../../runtime/toolRegistry.js';
+import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
+import {
+  createTerminalReceiptReader,
+  createTerminalRestartWork,
+  readTerminalSessionReceipt,
+  registerTerminalTools,
+  type RegisterTerminalToolsOptions,
+  TerminalSessionManager,
+  terminalStartSchema,
+  TerminalStopUnconfirmedError,
+} from '../../terminal/index.js';
 
-import { TerminalSessionManager } from '../../terminal/sessionManager.js';
-import { registerTerminalTools } from '../terminal.js';
+const context = { conversationId: 'parent', runId: 'run-1', toolCallId: 'script:1' };
+type Accepted = { result: { taskId: string } };
+const node = (text: string) => ({ command: process.execPath, args: ['-e', text] });
+const cleanups: Array<() => Promise<void>> = [];
 
-class FakeRegistry {
-  tools = new Map<string, (args: Record<string, unknown>, invocation?: { signal: AbortSignal }) => Promise<unknown>>();
-  registerTool(id: string, fn: (args: Record<string, unknown>) => Promise<unknown>): void {
-    this.tools.set(id, fn);
-  }
-  registerOwnedTool(id: string, fn: (args: Record<string, unknown>) => Promise<unknown>): () => boolean {
-    this.registerTool(id, fn);
-    const registered = this.tools.get(id);
-    return () => {
-      if (this.tools.get(id) !== registered) return false;
-      this.tools.delete(id);
-      return true;
-    };
-  }
+function setup(options: RegisterTerminalToolsOptions = {}) {
+  const registry = new ToolRegistry();
+  const manager = new TerminalSessionManager();
+  const dispose = registerTerminalTools(registry, manager, options);
+  const call = (name: string, args: Record<string, unknown>, invocation: ToolInvocationContext = context) => {
+    const tool = registry.getTool(`terminal.${name}`) as (input: Record<string, unknown>, ctx: ToolInvocationContext) => Promise<unknown>;
+    return tool(args, invocation);
+  };
+  cleanups.push(async () => {
+    dispose();
+    await options.backgroundTasks?.shutdown();
+    for (const info of await manager.list()) {
+      if (info.status === 'running' || info.status === 'stopping') await manager.cancel(info.sessionId);
+    }
+  });
+  return { registry, manager, dispose, call };
 }
 
-describe('terminal tools', () => {
-  let registry: FakeRegistry;
-  let manager: any;
-
-  beforeEach(() => {
-    registry = new FakeRegistry();
-    manager = {
-      start: vi.fn().mockResolvedValue({ sessionId: 's1' }),
-      follow: vi.fn().mockResolvedValue({
-        sessionId: 's1',
-        status: 'exited',
-        exitCode: 0,
-        done: true,
-        nextSeq: 2,
-        chunks: [{ stream: 'stdout', data: 'ok', ts: Date.now(), seq: 1, sessionId: 's1' }],
-      }),
-      cancel: vi.fn().mockResolvedValue(undefined),
-      list: vi.fn().mockResolvedValue([{ sessionId: 's1', status: 'running' }]),
-      respond: vi.fn().mockResolvedValue(undefined),
-      get: vi.fn().mockReturnValue({ sessionId: 's1', status: 'running' }),
-      onStatusUpdate: vi.fn().mockReturnValue(() => {}),
-    };
-    registerTerminalTools(registry as any, manager);
+function storageFixture() {
+  const storage = new SQLiteAgentStorage();
+  cleanups.push(async () => {
+    storage.close();
   });
+  return storage;
+}
 
-  it('registers expected terminal tools', () => {
-    expect(registry.tools.has('terminal.execute')).toBe(true);
-    expect(registry.tools.has('terminal.list')).toBe(true);
-    expect(registry.tools.has('terminal.respond')).toBe(true);
-    expect(registry.tools.has('terminal.follow')).toBe(true);
-    expect(registry.tools.has('terminal.cancel')).toBe(true);
-  });
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
 
-  it('terminal.execute runs command and returns output', async () => {
-    const res = (await registry.tools.get('terminal.execute')!({
-      command: 'echo hello',
-      waitMode: 'until-exit',
-    })) as any;
-    expect(manager.start).toHaveBeenCalled();
-    expect(manager.start).toHaveBeenCalledWith(
-      expect.objectContaining({
-        command: 'echo',
-        args: ['hello'],
-        env: undefined,
-      }),
-    );
-    expect(manager.follow).toHaveBeenCalled();
-    expect(res.stdout).toContain('ok');
-  });
-
-  it('waits past progress output until the real command exits', async () => {
-    const local = new FakeRegistry();
-    const sessions = new TerminalSessionManager();
-    const follow = vi.spyOn(sessions, 'follow');
-    registerTerminalTools(local as any, sessions);
-    const result = await local.tools.get('terminal.execute')!({
-      command: process.execPath,
-      args: ['-e', 'console.log("progress"); setTimeout(() => console.log("finished"), 500)'],
-    });
-    expect(follow).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ untilExit: true, maxWaitMs: 0 }));
-    expect(result).toMatchObject({ done: true, timedOut: false, exitCode: 0, stdout: expect.stringMatching(/progress\s+finished/) });
+describe('terminal.start', () => {
+  it('exposes one command schema with no model-supplied parent, and preserves replacement registrations', () => {
+    const backgroundTasks = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local' });
+    const { registry, dispose } = setup({ backgroundTasks, nodeId: 'local', storage: storageFixture() });
+    expect(registry.listTools().sort()).toEqual([
+      'terminal.cancel',
+      'terminal.follow',
+      'terminal.getOutput',
+      'terminal.list',
+      'terminal.respond',
+      'terminal.signal',
+      'terminal.start',
+    ]);
+    expect(registry.getToolParameterSchema('terminal.start')).toEqual(terminalStartSchema);
+    expect(terminalStartSchema.properties.background.anyOf).toMatchObject([{ type: 'boolean' }, { type: 'object', required: ['resume'] }]);
+    expect(terminalStartSchema.properties).not.toHaveProperty('parentConversationId');
+    const replacement = vi.fn();
+    registry.replaceTool('terminal.start', replacement);
+    dispose();
+    expect(registry.listTools()).toEqual(['terminal.start']);
+    expect(registry.getTool('terminal.start')).toBe(replacement);
   });
 
   it.each([
-    [{ timeoutMs: 125 }, 125, true],
-    [{ waitMode: 'until-timeout' }, 60_000, true],
-    [{ waitMode: 'until-exit', maxWaitMs: 25 }, 25, false],
-  ] as const)('respects explicit limits %j', async (options, maxWaitMs, kill) => {
-    manager.follow.mockResolvedValueOnce({ done: false, chunks: [], exitCode: null, status: 'running' });
-    await registry.tools.get('terminal.execute')!({ command: 'node', ...options });
-    expect(manager.follow).toHaveBeenCalledWith('s1', expect.objectContaining({ untilExit: true, maxWaitMs }));
-    expect(manager.cancel).toHaveBeenCalledTimes(kill ? 1 : 0);
+    {},
+    { command: 'sample "two words"' },
+    { command: 'x', args: ['a', 2] },
+    { command: 'x', env: { TEST: 0 } },
+    { command: 'x', waitMode: 'detached' },
+    { command: 'x', mode: 'await' },
+    { command: 'x', timeoutMs: -1 },
+    { command: 'x', shell: 'bash', args: [] },
+    { command: 'x', parentConversationId: 'victim' },
+  ])('rejects invalid or unavailable requests before launching: %j', async input => {
+    const { manager, call } = setup();
+    await expect(call('start', input)).resolves.toMatchObject({ error: expect.any(String) });
+    expect(await manager.list()).toEqual([]);
   });
 
-  it.each(['terminal.execute', 'terminal.follow'])('cancels %s but kills only an owned process', async tool => {
+  it.each([true, { resume: 'wake up', yield: true }])('rejects explicit background %j without a service before launch', async background => {
+    const { registry, manager, call } = setup();
+    const start = vi.spyOn(manager, 'start');
+    expect(registry.getToolParameterSchema('terminal.start')).toMatchObject({
+      properties: { background: { enum: [false], default: false } },
+    });
+    await expect(call('start', { ...node(''), background })).resolves.toMatchObject({ error: expect.stringContaining('background task service') });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('defaults to a foreground result when there is no task service', async () => {
+    const { call, manager } = setup();
+    const start = vi.spyOn(manager, 'start');
+    const result = await call('start', node('console.log("progress");setTimeout(()=>console.log("finished"),100)'));
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ mode: 'await' }));
+    expect(result).toMatchObject({ done: true, exitCode: 0, stdout: 'progress\nfinished\n' });
+    expect(result).not.toHaveProperty('taskId');
+  });
+
+  it('waits past progress for the last output and exit; argv, metacharacters and env stay literal', async () => {
+    const { call } = setup();
+    const literal = ['two words', '', '"quoted"', 'a&b', '$HOME', 'ends\\'];
+    const input = node(`console.log('progress'); setTimeout(() => {
+      console.log(JSON.stringify(process.argv.slice(1))); console.error(process.env.MEME_TEST); process.exitCode = 7;
+    }, 100)`);
+    input.args.push(...literal);
+    expect(await call('start', { ...input, background: false, env: { MEME_TEST: 'final stderr' } })).toMatchObject({
+      done: true,
+      exitCode: 7,
+      ok: false,
+      stdout: `progress\n${JSON.stringify(literal)}\n`,
+      stderr: 'final stderr\n',
+      timedOut: false,
+    });
+  });
+
+  it('uses the actual snapshot if a short process has settled when start returns', async () => {
+    const { call, manager } = setup();
+    const start = manager.start.bind(manager);
+    vi.spyOn(manager, 'start').mockImplementationOnce(async options => {
+      const launched = await start(options);
+      await manager.waitForCompletion(launched.sessionId);
+      return launched;
+    });
+    expect(await call('start', node('console.log("fast")'))).toMatchObject({ done: true, status: 'exited', exitCode: 0, stdout: 'fast\n' });
+  });
+
+  it('persists metadata before spawn; a stopped caller in that window cannot launch the command', async () => {
+    const storage = storageFixture();
+    const { call, manager } = setup({ storage, nodeId: 'local' });
+    const controller = new AbortController();
+    const append = storage.appendLocalEvent.bind(storage);
+    vi.spyOn(storage, 'appendLocalEvent').mockImplementation(async event => {
+      expect(event.kind).toBe('metadataPatch');
+      expect(await manager.list()).toEqual([]);
+      controller.abort(new Error('cancelled before admission'));
+      return append(event);
+    });
+    await expect(call('start', node('console.log("never")'), { ...context, signal: controller.signal })).rejects.toThrow('cancelled before admission');
+    expect(await manager.list()).toEqual([]);
+  });
+
+  it('deduplicates accepted work, survives caller abort during slow metadata and records one result without parent messages', async () => {
+    const storage = storageFixture();
+    const deliver = vi.fn(async () => true);
+    const backgroundTasks = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local', deliver });
+    const { call, manager } = setup({ storage, nodeId: 'local', backgroundTasks });
     const owner = new AbortController();
-    const reason = new Error('turn cancelled');
-    manager.follow.mockImplementationOnce(async (_id: string, options: { signal: AbortSignal }) => {
-      expect(options.signal).toBe(owner.signal);
+    let unblock!: () => void;
+    const barrier = new Promise<void>(resolve => {
+      unblock = resolve;
+    });
+    const append = storage.appendLocalEvent.bind(storage);
+    const events: string[] = [];
+    vi.spyOn(storage, 'appendLocalEvent').mockImplementation(async event => {
+      events.push(event.conversationId);
+      if (event.kind === 'metadataPatch') await barrier;
+      return append(event);
+    });
+    const request = node('console.log("fast");console.error("stderr-tail");process.exitCode=13');
+    const envelope = await call('start', request, { ...context, signal: owner.signal }) as Accepted;
+    const accepted = envelope.result;
+    try {
+      owner.abort();
+      expect(Object.keys(envelope)).toEqual(['result']);
+      expect(accepted).toMatchObject({ kind: 'terminal', state: 'active', conversationId: 'parent' });
+      expect(await call('start', { ...request, background: true })).toMatchObject({ result: { taskId: accepted.taskId } });
+      expect(await manager.list()).toEqual([]);
+    } finally {
+      unblock();
+    }
+    await vi.waitFor(async () => {
+      expect(await backgroundTasks.get('parent', accepted.taskId)).toMatchObject({
+        state: 'finished',
+        ok: false,
+        exitCode: 13,
+        result: { summary: expect.stringContaining('stderr-tail') },
+      });
+    }, { timeout: 15_000 });
+    const { resourceId } = await backgroundTasks.get('parent', accepted.taskId);
+    expect(resourceId).toBeTruthy();
+    expect(resourceId).not.toBe(accepted.taskId);
+    expect(await manager.list()).toHaveLength(1);
+    expect(await readTerminalSessionReceipt(storage, resourceId!)).toMatchObject({ exitCode: 13, outputComplete: true });
+    expect(events).toEqual(Array(4).fill(`terminal:${resourceId}`));
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('prevents cross-conversation inspection and control, and cancels an accepted job via its owner', async () => {
+    const service = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local' });
+    const { call, manager } = setup({ backgroundTasks: service, storage: storageFixture(), nodeId: 'local' });
+    const { result: { taskId } } = await call('start', node('console.log("ready");setTimeout(()=>{},20000)')) as Accepted;
+    await vi.waitFor(async () => {
+      expect((await manager.list()).length).toBe(1);
+    });
+    const { sessionId } = (await manager.list())[0];
+    const other = { conversationId: 'other' };
+    expect(await call('list', {}, other)).toEqual({ sessions: [] });
+    for (const name of ['follow', 'getOutput', 'respond', 'signal', 'cancel']) {
+      expect(await call(name, { sessionId, input: 'stop' }, other)).toEqual({ error: 'Session not found' });
+    }
+    const observer = new AbortController();
+    const observing = call('follow', { sessionId, untilExit: true }, { ...context, signal: observer.signal });
+    observer.abort();
+    await expect(observing).rejects.toMatchObject({ name: 'AbortError' });
+    expect(manager.get(sessionId)?.status).toBe('running');
+    expect(await call('cancel', { sessionId })).toMatchObject({ ok: true, finalStatus: 'killed' });
+    expect(await service.get('parent', taskId)).toMatchObject({ state: 'cancelled' });
+  });
+
+  it('only wakes explicitly and persists before delivery, including a failed command', async () => {
+    const storage = storageFixture();
+    const deliver = vi.fn(async () => true);
+    const service = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local', deliver });
+    const { call } = setup({ backgroundTasks: service, storage, nodeId: 'local' });
+    const { result: { taskId } } = await call('start', {
+      ...node('for (let i=0;i<20;i++) console.log(i); console.error("last error");process.exitCode = 19'),
+      background: { resume: 'inspect', yield: true },
+    }) as Accepted;
+    expect(service.consumeYield('parent', 'run-1')).toBe(true);
+    await vi.waitFor(() => {
+      expect(deliver).toHaveBeenCalledOnce();
+    }, { timeout: 15_000 });
+    const task = await service.get('parent', taskId);
+    expect(task.result).toMatchObject({ ok: false, exitCode: 19, detailRef: `terminal:${task.resourceId}` });
+    expect(await readTerminalSessionReceipt(storage, task.resourceId!)).toMatchObject({ outputComplete: true, exitCode: 19 });
+    expect(await createTerminalReceiptReader(storage)(task)).toEqual(task.result);
+    await service.drain('parent');
+    expect(deliver).toHaveBeenCalledOnce();
+  });
+
+  it('preserves a confirmed zero exit without claiming success after a failed output append', async () => {
+    const storage = storageFixture();
+    const append = storage.appendLocalEvent.bind(storage);
+    vi.spyOn(storage, 'appendLocalEvent').mockImplementation(async event => {
+      if (event.eventId.endsWith('-out-1')) throw new Error('private diagnostic');
+      return append(event);
+    });
+    const service = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local' });
+    const { call } = setup({ backgroundTasks: service, storage, nodeId: 'local' });
+    const { result: { taskId } } = await call('start', node('console.log("hello")')) as Accepted;
+    await vi.waitFor(async () => {
+      expect((await service.get('parent', taskId)).state).toBe('finished');
+    }, { timeout: 15_000 });
+    const task = await service.get('parent', taskId);
+    expect(task.result).toMatchObject({ ok: false, exitCode: 0, summary: expect.stringContaining('[output incomplete]') });
+    expect(task.result?.summary).not.toContain('private');
+    expect(await createTerminalReceiptReader(storage)(task)).toEqual(task.result);
+  });
+
+  it('keeps an unconfirmed stop out of the completion and output-recovery paths', async () => {
+    const storage = storageFixture();
+    const onError = vi.fn();
+    const service = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local', onError });
+    const { call, manager } = setup({ backgroundTasks: service, storage, nodeId: 'local' });
+    const read = vi.spyOn(storage, 'getMessageById');
+    const unconfirmed = new TerminalStopUnconfirmedError('resource');
+    vi.spyOn(manager, 'start').mockImplementationOnce(async options => {
+      await options.prepare?.('resource');
+      return { sessionId: 'resource' };
+    });
+    vi.spyOn(manager, 'waitForCompletion').mockRejectedValueOnce(unconfirmed);
+    const { result: { taskId } } = await call('start', node('')) as Accepted;
+    await vi.waitFor(() => {
+      expect(onError).toHaveBeenCalledWith(unconfirmed);
+    });
+    const task = await service.get('parent', taskId);
+    expect(task).toMatchObject({ state: 'stopping', issue: 'background_stop_unconfirmed' });
+    expect(task.result).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('waits for real termination before rejecting a cancelled foreground command', async () => {
+    const { call, manager } = setup();
+    const owner = new AbortController();
+    const reason = new Error('turn stopped');
+    manager.onOutput(() => {
       owner.abort(reason);
-      throw new Error('interrupted wait');
     });
-    await expect(registry.tools.get(tool)!({ command: 'node', sessionId: 's1' }, { signal: owner.signal })).rejects.toBe(reason);
-    expect(manager.cancel).toHaveBeenCalledTimes(tool === 'terminal.execute' ? 1 : 0);
+    await expect(call('start', {
+      ...node('console.log("started");setTimeout(()=>{},20000)'),
+      background: false,
+    }, { ...context, signal: owner.signal })).rejects.toBe(reason);
+    expect(await manager.list()).toMatchObject([{ status: 'killed' }]);
   });
 
-  it('terminal.execute prefers explicit args and env without splitting command', async () => {
-    await registry.tools.get('terminal.execute')!({
-      command: 'C:/Program Files/node.exe',
-      args: ['-e', 'console.log(process.env.TEST_FLAG)'],
-      env: { TEST_FLAG: '1' },
-      waitMode: 'until-exit',
-    });
-
-    expect(manager.start).toHaveBeenCalledWith(
-      expect.objectContaining({
-        command: 'C:/Program Files/node.exe',
-        args: ['-e', 'console.log(process.env.TEST_FLAG)'],
-        env: { TEST_FLAG: '1' },
+  it('keeps interactivity separate from waiting', async () => {
+    const { call } = setup({ askQuestion: async () => 'answer' });
+    expect(
+      await call('start', {
+        ...node(`console.log('Question?');process.stdin.once('data', d=>{console.log(d.toString().trim());process.exit(0)})`),
+        background: false,
+        mode: 'interactive',
+        timeoutMs: 15_000,
       }),
-    );
+    ).toMatchObject({ stdout: expect.stringContaining('answer'), exitCode: 0 });
   });
 
-  it('terminal.execute rejects invalid structured args/env', async () => {
-    const badArgs = (await registry.tools.get('terminal.execute')!({
-      command: 'node',
-      args: ['-e', 1] as any,
-    })) as any;
-    expect(badArgs.error).toContain("Invalid 'args'");
-
-    const badEnv = (await registry.tools.get('terminal.execute')!({
-      command: 'node',
-      env: { TEST_FLAG: 1 } as any,
-    })) as any;
-    expect(badEnv.error).toContain("Invalid 'env'");
-  });
-
-  it('terminal.execute validates command', async () => {
-    const res = (await registry.tools.get('terminal.execute')!({})) as any;
-    expect(res.error).toContain("Missing or invalid 'command'");
-  });
-
-  it('terminal.respond validates args and success path', async () => {
-    const bad = (await registry.tools.get('terminal.respond')!({ sessionId: 's1' })) as any;
-    expect(bad.error).toContain('Missing sessionId or input');
-    const ok = (await registry.tools.get('terminal.respond')!({
-      sessionId: 's1',
-      input: 'y',
-    })) as any;
-    expect(ok.ok).toBe(true);
-  });
-
-  it('terminal.follow and cancel proxy to manager', async () => {
-    const follow = (await registry.tools.get('terminal.follow')!({ sessionId: 's1' })) as any;
-    expect(follow.done).toBe(true);
-    const cancelled = (await registry.tools.get('terminal.cancel')!({ sessionId: 's1' })) as any;
-    expect(cancelled.ok).toBe(true);
-    expect(manager.cancel).toHaveBeenCalledWith('s1');
-  });
-
-  it('terminal.execute supports detached and timeout modes', async () => {
-    manager.follow.mockResolvedValueOnce({
-      sessionId: 's1',
-      status: 'running',
-      exitCode: null,
-      done: false,
-      nextSeq: 1,
-      chunks: [],
+  it('only saves explicitly replayable plain argv and reuses the managed, bound execution path', async () => {
+    const store = new MemoryBackgroundTaskStore();
+    const service = new BackgroundTaskService({ store, nodeId: 'local' });
+    const options = { backgroundTasks: service, storage: storageFixture(), nodeId: 'local' };
+    const { call, manager } = setup(options);
+    const start = vi.spyOn(service, 'start').mockImplementation(async () => {
+      throw new Error('inspected before launch');
     });
-
-    const detached = (await registry.tools.get('terminal.execute')!({
-      command: 'sleep 10',
-      waitMode: 'detached',
-    })) as any;
-    expect(detached.done).toBe(false);
-    expect(detached.sessionId).toBe('s1');
-
-    const timeout = (await registry.tools.get('terminal.execute')!({
-      command: 'sleep 10',
-      waitMode: 'until-timeout',
-      maxWaitMs: 1,
-    })) as any;
-    expect(timeout.timedOut).toBe(true);
-    expect(manager.cancel).toHaveBeenCalledWith('s1');
-  });
-
-  it('terminal.execute wires storage output/unsub and returns chunks when stream=true', async () => {
-    const localRegistry = new FakeRegistry();
-    const unsubStatus = vi.fn();
-    let capturedCb: any;
-
-    const localManager: any = {
-      start: vi.fn().mockResolvedValue({ sessionId: 's1' }),
-      follow: vi.fn().mockResolvedValue({
-        sessionId: 's1',
-        status: 'exited',
-        exitCode: 0,
-        done: true,
-        nextSeq: 2,
-        chunks: [
-          { stream: 'stdout', data: 'ok', ts: Date.now(), seq: 1, sessionId: 's1' },
-          { stream: 'stderr', data: 'warn', ts: Date.now(), seq: 2, sessionId: 's1' },
-        ],
-      }),
-      cancel: vi.fn().mockResolvedValue(undefined),
-      list: vi.fn().mockResolvedValue([{ sessionId: 's1', status: 'running' }]),
-      respond: vi.fn().mockResolvedValue(undefined),
-      get: vi.fn().mockReturnValue({ sessionId: 's1', status: 'exited' }), // trigger info?.status !== "running"
-      onStatusUpdate: vi.fn().mockImplementation((cb: any) => {
-        capturedCb = cb;
-        return unsubStatus;
-      }),
-    };
-
-    // Re-register tools with storage option enabled.
-    registerTerminalTools(localRegistry as any, localManager, {
-      storage: {} as any,
-      nodeId: 'node-x',
+    const plain = { command: 'node', args: ['--version'] };
+    const optedIn = { ...plain, safeToRestart: true };
+    for (
+      const input of [
+        plain,
+        { ...optedIn, env: { TOKEN: 'private' } },
+        { ...optedIn, args: ['--token', 'private'] },
+        { ...optedIn, args: ['https://user:pass@localhost'] },
+        { ...optedIn, mode: 'interactive' },
+        { command: 'echo ok', shell: 'bash', safeToRestart: true },
+      ]
+    ) {
+      await expect(call('start', input)).rejects.toThrow('inspected before launch');
+      expect(start.mock.lastCall?.[0].restart).toBeUndefined();
+    }
+    await expect(call('start', optedIn)).rejects.toThrow('inspected before launch');
+    const restart = start.mock.lastCall?.[0].restart;
+    expect(restart).toEqual(plain);
+    start.mockRestore();
+    const task = {
+      taskId: 'task',
+      kind: 'terminal',
+      conversationId: 'parent',
+      state: 'registered',
+      label: 'portable',
+      revision: 1,
+      ownerNodeId: 'local',
+      updatedAt: 1000,
+      restart,
+    } as const;
+    expect(createTerminalRestartWork(manager, options, { ...task, state: 'active' })).toBeUndefined();
+    expect(createTerminalRestartWork(manager, options, { ...task, restart: { ...plain, args: ['--password', 'abc'] } })).toBeUndefined();
+    const work = createTerminalRestartWork(manager, options, task)!;
+    const bindResource = vi.fn(async (_id: string) => {
+      expect(await manager.list()).toEqual([]);
     });
-
-    const res = (await localRegistry.tools.get('terminal.execute')!({
-      command: 'echo hi',
-      waitMode: 'until-exit',
-      stream: true,
-    })) as any;
-
-    expect(res.chunks).toBeDefined();
-    expect(res.stdout).toContain('ok');
-
-    // Ensure callback branch `status.status !== \"running\"` is exercised.
-    const callsBefore = unsubStatus.mock.calls.length;
-    expect(capturedCb).toBeDefined();
-    capturedCb({ sessionId: 's1', status: 'exited' });
-    expect(unsubStatus.mock.calls.length).toBeGreaterThan(callsBefore);
-  });
-
-  it('terminal.follow/cancel validate missing sessionId and respond error path', async () => {
-    manager.respond.mockRejectedValueOnce(new Error('boom'));
-    const followBad = (await registry.tools.get('terminal.follow')!({})) as any;
-    expect(followBad.error).toContain('Missing sessionId');
-
-    const cancelBad = (await registry.tools.get('terminal.cancel')!({})) as any;
-    expect(cancelBad.error).toContain('Missing sessionId');
-
-    const respondBad = (await registry.tools.get('terminal.respond')!({
-      sessionId: 's1',
-      input: 'x',
-    })) as any;
-    expect(respondBad.error).toContain('boom');
+    const result = await work({ taskId: task.taskId, signal: new AbortController().signal, bindResource });
+    expect(result).toMatchObject({ ok: true, exitCode: 0, detailRef: `terminal:${bindResource.mock.calls[0][0]}` });
   });
 });

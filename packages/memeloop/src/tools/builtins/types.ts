@@ -22,6 +22,7 @@ export interface BuiltinToolContext extends WorkflowContext {
    * IM 会话工具依赖该值定位会话来源；缺失时工具返回错误而不是抛异常。
    */
   activeToolConversationId?: string;
+  activeToolCallId?: string;
   activeToolRunId?: string;
 
   /**

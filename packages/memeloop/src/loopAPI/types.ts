@@ -3,6 +3,7 @@
  * Replaces the old AgentToolLoopInput / AgentToolLoopStep naming entirely.
  */
 
+import type { BackgroundDelivery } from '../agent-management/backgroundTasks.js';
 import type { WorkflowGoalPolicy } from '../agent-management/goal.js';
 import type { AgentDefinition } from '../agent/types.js';
 export type { AgentDefinition, WorkflowExtension } from '../agent/types.js';
@@ -11,7 +12,6 @@ import type { ResolvedAgentModelRoute } from '../llm/prepareModelRequest.js';
 import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import type { AgentOrchestrationClient, ScriptDeploymentClientConfig } from '../orchestration/index.js';
 import type { ScriptTrustClass } from '../orchestration/scripts/scriptAdmission.js';
-
 
 export type { WorkflowContributionPoints, WorkflowHookDiagnostic, WorkflowHookHandler, WorkflowHooks } from './workflowHooks.js';
 
@@ -59,6 +59,8 @@ export interface AgentLoopInput {
    * target event store allocate its causal identity.
    */
   persistedUserMessage?: ChatMessage;
+  /** Runtime-only handoff for an already persisted agent workflow input. Its occurrenceId is the turn root. */
+  backgroundDelivery?: BackgroundDelivery;
 }
 
 // ─── Loop Step ──────────────────────────────────────────────────────────

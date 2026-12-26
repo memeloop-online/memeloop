@@ -4,6 +4,14 @@ import type { AgentLoopStep } from '../../../loopAPI/types.js';
 import { collectAgentLoopText } from '../agentLoopOutput.js';
 
 describe('collectAgentLoopText', () => {
+  it('keeps the final complete reply separate from earlier progress messages', async () => {
+    async function* source(): AsyncGenerator<AgentLoopStep> {
+      yield { type: 'message', data: 'progress' };
+      yield { type: 'message', data: { content: 'final' } };
+    }
+    await expect(collectAgentLoopText(source())).resolves.toBe('final');
+  });
+
   it('collects canonical text deltas alongside legacy host message shapes', async () => {
     async function* source(): AsyncGenerator<AgentLoopStep> {
       yield { type: 'message', data: { type: 'text-delta', id: 'text-1', text: 'typed ' } };

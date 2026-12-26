@@ -1,6 +1,6 @@
 # MemeLoop Declarative Agent Orchestration Plan
 
-> **Design and historical record, not an SDK reference.** Sections 1–23 describe a proposed design. Section 24 preserves the names, paths and test results from each milestone. For current MJS delegation use `await ctx.tools.call('runChildAgent', { profileId, prompt })` when available. See [workflow examples](WORKFLOWS.md#choose-the-right-tool-surface) and [host integration](HOST_INTEGRATION.md).
+> **Design and historical record, not an SDK reference.** Sections 1–23 describe a proposed design. Section 24 preserves the names, paths and test results from each milestone. To wait for a child in current MJS use `await ctx.tools.call('runChildAgent', { profileId, prompt, background: false })` when available. See [workflow examples](WORKFLOWS.md#choose-the-right-tool-surface) and [host integration](HOST_INTEGRATION.md).
 
 The infrastructure artifact driver below concerns workload evidence and storage. For a file delivered to a chat via `submitArtifact`, see the [workflow guide](../website/i18n/en/docusaurus-plugin-content-docs/current/workflows.md).
 
@@ -116,11 +116,11 @@ The Helm analogy is useful for packaging but not exact. Helm installs a set of r
 
 The design supports four execution topologies.
 
-| Topology             | Workflow                                  | Tool executor                           | Best use                                               | Security meaning                                              |
-| -------------------- | ------------------------------------------- | --------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------- |
-| In-process fast path | Same process                                | Same process                            | Embedded and trusted single-node use                   | Same contracts still apply; no authorization bypass           |
-| Co-located bundle    | Same node/process group                     | Sidecar or node service                 | Managed fleet, low latency, local files/devices        | Independent identities and policies despite co-location       |
-| Split execution      | Worker or trusted node                      | Different trusted/restricted node       | Sensitive tools, special hardware, centralized brokers | Workflow output is a request, not authority                       |
+| Topology             | Workflow                                        | Tool executor                           | Best use                                               | Security meaning                                              |
+| -------------------- | ----------------------------------------------- | --------------------------------------- | ------------------------------------------------------ | ------------------------------------------------------------- |
+| In-process fast path | Same process                                    | Same process                            | Embedded and trusted single-node use                   | Same contracts still apply; no authorization bypass           |
+| Co-located bundle    | Same node/process group                         | Sidecar or node service                 | Managed fleet, low latency, local files/devices        | Independent identities and policies despite co-location       |
+| Split execution      | Worker or trusted node                          | Different trusted/restricted node       | Sensitive tools, special hardware, centralized brokers | Workflow output is a request, not authority                   |
 | Hierarchical fleet   | Fleet coordinator plus per-node local workflows | Per-node local tools and shared brokers | Hundreds of heterogeneous machines                     | Central rollout policy, local adaptation, aggregated evidence |
 
 Co-location is a scheduling preference or requirement, not an implicit API shortcut. The local implementation may avoid serialization for performance, but it must create the same `ToolOperation` identity or equivalent append-only event and pass the same policy checks.

@@ -5,7 +5,7 @@ import { loadConfig } from '../config.js';
 import { loadOrCreateDeviceIdentity } from '../deviceNetwork/identity.js';
 import { createTUIDispatcher } from '../tui/index.js';
 import { createChatHooks } from './hooks.js';
-import type { ChatOptions } from './types.js';
+import type { ChatHookContext, ChatOptions } from './types.js';
 
 import { registerAgentRunnerHandler } from './handlers/agentRunner.js';
 import { registerPrintModeHandler } from './handlers/printMode.js';
@@ -24,14 +24,14 @@ export type { ChatOptions } from './types.js';
  */
 export async function launchChat(options: ChatOptions = {}): Promise<void> {
   const hooks = createChatHooks();
-  const context = {
+  const context: ChatHookContext = {
     options: { ...options, config: options.config ?? loadConfig(), localNodeId: options.localNodeId ?? (await loadOrCreateDeviceIdentity()).peerId },
     dataDir: options.dataDir ?? path.join(os.homedir(), '.memeloop'),
     tui: createTUIDispatcher(),
     runtime: undefined,
-    initialMessages: [] as import('../tui/types.js').TUIMessage[],
+    initialMessages: [],
     providerMissingHandled: false,
-    providerMissingAction: 'exit' as 'retry' | 'continue' | 'exit',
+    providerMissingAction: 'exit',
     messageHandled: false,
   };
 
@@ -53,10 +53,14 @@ export async function launchChat(options: ChatOptions = {}): Promise<void> {
     return;
   }
 
-  await hooks.initRuntime.promise(context);
-  if (!context.runtime) return;
-
-  await hooks.beforeTUIRender.promise(context);
-  await hooks.renderTUI.promise(context);
-  await hooks.afterTUIExit.promise(context);
+  try {
+    await hooks.initRuntime.promise(context);
+    if (!context.runtime) return;
+    await context.runtime.backgroundTasks?.restore();
+    await hooks.beforeTUIRender.promise(context);
+    await hooks.renderTUI.promise(context);
+    await hooks.afterTUIExit.promise(context);
+  } finally {
+    await context.runtime?.stop();
+  }
 }

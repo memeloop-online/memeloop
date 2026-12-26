@@ -170,6 +170,51 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     await runtime.dispose();
   });
 
+  it('delivers the background prompt and all results at the model tail without submitting another user prompt', async () => {
+    const { context, storage, requests } = buildContextWithEchoTool();
+    const submitted = vi.fn(async () => ({ allowed: true }));
+    const started = vi.fn(async () => ({ allowed: true }));
+    const hooks = context.hooks as HookRegistry;
+    hooks.registerOwnedHook('UserPromptSubmit', submitted);
+    hooks.registerOwnedHook('AgentStart', started);
+    const runtime = createMemeLoopRuntime(context, { allowEphemeralRunState: true });
+    const { conversationId } = await runtime.createAgent({ definitionId: 'memeloop:general-assistant' });
+    const first = await runtime.sendMessage({ conversationId, message: 'please use echo' });
+    await vi.waitFor(async () => {
+      expect((await runtime.getRunStatus(first.runId))?.state).toBe('completed');
+    });
+    const prefix = structuredClone(storage.state.messages);
+    const occurrenceId = 'background:joined';
+    expect(
+      await runtime.deliverBackgroundEvent({
+        conversationId,
+        occurrenceId,
+        prompt: 'compare both jobs',
+        results: [
+          { taskId: 'one', label: 'first', result: { ok: true, summary: 'works', exitCode: 0 } },
+          { taskId: 'two', label: 'second', result: { ok: false, summary: 'failed', exitCode: 7, detailRef: 'log:two' } },
+        ],
+      }),
+    ).toBe(true);
+    await vi.waitFor(() => {
+      expect(storage.state.messages.at(-1)).toMatchObject({ role: 'assistant', turnId: occurrenceId });
+    });
+    expect(storage.state.messages.slice(0, prefix.length)).toEqual(prefix);
+    const tail = storage.state.messages.slice(prefix.length);
+    expect(tail).toMatchObject([
+      { role: 'agent', turnId: occurrenceId, messageId: occurrenceId, metadata: { workflowInput: 'background', occurrenceId } },
+      { role: 'assistant', turnId: occurrenceId },
+    ]);
+    const request = requests.at(-1) as { messages: { content: string }[] };
+    expect(request.messages.at(-1)?.content).toBe(tail[0].content);
+    for (const text of ['not a message from the user', 'compare both jobs', 'works', 'failed', '"exitCode":7', 'log:two']) {
+      expect(tail[0].content).toContain(text);
+    }
+    expect(submitted).toHaveBeenCalledTimes(1);
+    expect(started).toHaveBeenCalledTimes(2);
+    await runtime.dispose();
+  });
+
   it('continues a completed turn with saved tool results and no synthetic user message', async () => {
     const { context, storage, llmRounds, requests, toolCalls } = buildContextWithEchoTool();
     context.runAgentToolLoop = createAgentToolLoopRunner(context);

@@ -345,6 +345,37 @@ export async function startAgentToolLoopTurn(
   state.definition = definition;
   state.modelRoute = input.modelRoute ?? await resolveExecutionModelRoute(context, definition, input.conversationId);
 
+  // Background workflow input is already at the tail. It is not a user
+  // submission, but is still subject to the ordinary AgentStart policy.
+  if (!input.backgroundDelivery) {
+    const submitted = await submitUserPrompt(context, input);
+    if (submitted.action === 'stop') return submitted;
+  }
+  const hooks = context.hooks;
+  if (hooks?.hasHooks('AgentStart')) {
+    const hookResult = await hooks.executeHooks('AgentStart', context, {
+      conversationId: input.conversationId,
+      definitionId: initialDefinitionId,
+    });
+    if (!hookResult.allowed) {
+      return {
+        action: 'stop',
+        step: {
+          type: 'thinking',
+          data: {
+            status: 'blocked',
+            conversationId: input.conversationId,
+            reason: hookResult.reason ?? 'Blocked by AgentStart hook',
+          },
+        },
+      };
+    }
+  }
+  state.agentStarted = true;
+  return { action: 'continue' };
+}
+
+async function submitUserPrompt(context: WorkflowContext, input: AgentLoopInput): Promise<AgentToolLoopTurnStartResult> {
   const now = Date.now();
   const persistedUserMessage = input.persistedUserMessage;
   const hostUserMessage = input.userMessage;
@@ -440,26 +471,6 @@ export async function startAgentToolLoopTurn(
     }
   }
 
-  if (hooks?.hasHooks('AgentStart')) {
-    const hookResult = await hooks.executeHooks('AgentStart', context, {
-      conversationId: input.conversationId,
-      definitionId: initialDefinitionId,
-    });
-    if (!hookResult.allowed) {
-      return {
-        action: 'stop',
-        step: {
-          type: 'thinking',
-          data: {
-            status: 'blocked',
-            conversationId: input.conversationId,
-            reason: hookResult.reason ?? 'Blocked by AgentStart hook',
-          },
-        },
-      };
-    }
-  }
-  state.agentStarted = true;
   return { action: 'continue' };
 }
 
@@ -501,7 +512,7 @@ export async function* runAgentToolLoopIteration(
   const executionModelContext = await loadWorkflowModelContext(context, {
     policy: state.compaction,
     compactFirst,
-    pendingMessageId: input.persistedUserMessage?.messageId ?? input.userMessage?.messageId,
+    pendingMessageId: input.backgroundDelivery?.occurrenceId ?? input.persistedUserMessage?.messageId ?? input.userMessage?.messageId,
     conversationId: input.conversationId,
     signal: historySignal,
     definitionId: state.definitionId ?? definition.id,
@@ -624,8 +635,8 @@ export async function* runAgentToolLoopIteration(
   // distinct message identity; otherwise a later round replaces an earlier
   // round's assistant message and duplicate-output detection misfires.
   const assistantMessageId = `${input.conversationId}:a:${input.runId ?? input.persistedUserMessage?.turnId ?? 'standalone'}:${iteration}`;
-  const assistantTurnId = input.userMessage?.turnId ?? input.userMessage?.messageId;
-  if (!assistantTurnId) throw new Error('Assistant message requires a user-rooted turnId');
+  const assistantTurnId = input.backgroundDelivery?.occurrenceId ?? input.userMessage?.turnId ?? input.userMessage?.messageId;
+  if (!assistantTurnId) throw new Error('Assistant message requires a turnId');
   const assistantTimestamp = Date.now();
   const assistantOriginNodeId = requireLocalNodeId(context);
   const updateAssistantView = (message: ChatMessage) => {
@@ -899,6 +910,10 @@ export async function* runAgentToolLoopIteration(
   );
 
   if (pending.length === 0) {
+    if (context.backgroundTasks?.consumeYield(input.conversationId, input.runId)) {
+      markAgentToolLoopStop(state, 'completed');
+      return { action: 'stop', reason: 'completed' };
+    }
     if (hasPlugins && calls.length > 0) {
       return { action: 'continue' };
     }
@@ -911,17 +926,22 @@ export async function* runAgentToolLoopIteration(
     return { action: 'continue' };
   }
 
-  const interaction = { awaitingAnswer: false };
+  const interaction = { awaitingAnswer: false, failed: false };
+  const execute = createToolScriptExecutor({
+    context: hookContext,
+    parentMessage: assistantMessage,
+    definition,
+    tools: prepared.executionTools,
+    scriptTools: prepared.scriptTools,
+    interaction,
+    recentToolCalls: state.recentToolCalls,
+  });
   yield* runRegistryToolCalls({
-    executeCall: createToolScriptExecutor({
-      context: hookContext,
-      parentMessage: assistantMessage,
-      definition,
-      tools: prepared.executionTools,
-      scriptTools: prepared.scriptTools,
-      interaction,
-      recentToolCalls: state.recentToolCalls,
-    }),
+    executeCall: async (call, invocation) => {
+      const result = await execute(call, invocation);
+      if (result.isError) interaction.failed = true;
+      return result;
+    },
     context,
     agentToolLoopOptions: options,
     conversationId: input.conversationId,
@@ -934,6 +954,7 @@ export async function* runAgentToolLoopIteration(
     runId: input.runId,
   });
 
+  const requestedYield = context.backgroundTasks?.consumeYield(input.conversationId, input.runId);
   if (interaction.awaitingAnswer) {
     yield finishAgentToolLoopThinking(state, 'completed', { status: 'input-required', conversationId: input.conversationId });
     return { action: 'stop', reason: 'completed' };
@@ -965,6 +986,10 @@ export async function* runAgentToolLoopIteration(
     }
   }
 
+  if (requestedYield && !interaction.failed) {
+    markAgentToolLoopStop(state, 'completed');
+    return { action: 'stop', reason: 'completed' };
+  }
   return { action: 'continue' };
 }
 

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestStorage } from '../../../__tests__/testStorage.js';
 import { LoopRegistryImpl } from '../../../loopAPI/registry.js';
 import type { ILLMProvider, INetworkService, IToolRegistry } from '../../../types.js';
-import { ASK_USER_QUESTION_TOOL_ID, askUserQuestionImpl, registerBuiltinTools } from '../index.js';
+import { ASK_QUESTION_TOOL_ID, askQuestionImpl, registerBuiltinTools } from '../index.js';
 import { QuestionWaitBroker } from '../questionWaitRegistry.js';
 import type { BuiltinToolContext } from '../types.js';
 
@@ -100,24 +100,24 @@ function createMinimalContext(overrides: Partial<BuiltinToolContext> = {}): Buil
 // ══════════════════════════════════════════════════════════════════════════
 
 // ══════════════════════════════════════════════════════════════════════════
-//  AskUserQuestion Tool
+//  Ask Question Tool
 // ══════════════════════════════════════════════════════════════════════════
 
-describe('askUserQuestionImpl', () => {
+describe('askQuestionImpl', () => {
   beforeEach(() => {
     waitForQuestionAnswer.mockReset();
   });
 
   it('returns error for invalid args', async () => {
     const ctx = createMinimalContext();
-    const r = await askUserQuestionImpl({}, ctx);
+    const r = await askQuestionImpl({}, ctx);
     expect('error' in r && typeof r.error === 'string').toBe(true);
-    expect((r as { error: string }).error).toContain('invalid_askUserQuestion_args');
+    expect((r as { error: string }).error).toContain('invalid_askQuestion_args');
   });
 
   it('requires question field', async () => {
     const ctx = createMinimalContext();
-    const r = await askUserQuestionImpl({ question: '' }, ctx);
+    const r = await askQuestionImpl({ question: '' }, ctx);
     expect('error' in r && typeof r.error === 'string').toBe(true);
   });
 
@@ -129,7 +129,7 @@ describe('askUserQuestionImpl', () => {
       activeToolConversationId: 'conv-1',
     });
 
-    const r = await askUserQuestionImpl({ question: 'Should I continue?' }, ctx);
+    const r = await askQuestionImpl({ question: 'Should I continue?' }, ctx);
 
     expect(notifyAskQuestion).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -148,7 +148,7 @@ describe('askUserQuestionImpl', () => {
     const notifyAskQuestion = vi.fn();
     const ctx = createMinimalContext({ notifyAskQuestion });
 
-    const r = await askUserQuestionImpl(
+    const r = await askQuestionImpl(
       {
         question: 'Pick one',
         inputType: 'single-select',
@@ -175,7 +175,7 @@ describe('askUserQuestionImpl', () => {
     waitForQuestionAnswer.mockRejectedValueOnce(new Error('askQuestion_timeout'));
     const ctx = createMinimalContext({ notifyAskQuestion: vi.fn() });
 
-    const r = await askUserQuestionImpl({ question: 'Q?', timeoutMs: 1000 }, ctx);
+    const r = await askQuestionImpl({ question: 'Q?', timeoutMs: 1000 }, ctx);
 
     expect(waitForQuestionAnswer).toHaveBeenCalledWith('mock-uuid-123', 1000);
     expect(r).toEqual({ error: 'askQuestion_timeout' });
@@ -189,7 +189,7 @@ describe('askUserQuestionImpl', () => {
       activeToolConversationId: 'tool-conv-2',
     });
 
-    await askUserQuestionImpl({ question: 'Test' }, ctx);
+    await askQuestionImpl({ question: 'Test' }, ctx);
 
     expect(notifyAskQuestion).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: 'tool-conv-2' }),
@@ -208,13 +208,14 @@ describe('registerBuiltinTools — new tools', () => {
       getTool: vi.fn(),
       listTools: vi.fn().mockReturnValue([]),
     };
-    const context = createMinimalContext();
+    const context = createMinimalContext({ notifyAskQuestion: vi.fn() });
     registerBuiltinTools(registry, context);
 
     const registerMock = vi.mocked(registry.registerTool);
     const toolIds = registerMock.mock.calls.map(([id]) => id);
 
-    expect(toolIds).toContain(ASK_USER_QUESTION_TOOL_ID);
+    expect(toolIds.filter(id => id === ASK_QUESTION_TOOL_ID)).toEqual(['ask-question']);
+    expect(toolIds).not.toContain('askUserQuestion');
   });
 
   it('registered tools are callable functions', () => {

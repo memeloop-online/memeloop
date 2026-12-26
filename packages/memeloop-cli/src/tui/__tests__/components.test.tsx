@@ -57,16 +57,16 @@ describe('ChatMessageList', () => {
         role: 'tool',
         content: '',
         timestamp: new Date(),
-        toolName: 'read_file',
-        toolInput: { path: '/test.txt' },
+        toolName: 'file.read',
+        toolInput: { path: 'notes/test.txt' },
       },
     ];
     const { lastFrame } = render(
       <ChatMessageList messages={msgs} thinking={false} />,
     );
     const output = lastFrame();
-    expect(output).toContain('read_file');
-    expect(output).toContain('/test.txt');
+    expect(output).toContain('file.read');
+    expect(output).toContain('notes/test.txt');
   });
 
   it('renders multiple messages', () => {

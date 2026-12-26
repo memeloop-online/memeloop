@@ -13,7 +13,7 @@ Persist the native shape. Reject unsupported preset formats at import. If existi
 The [workflow](WORKFLOWS.md) chooses what to do. The host manages lifetime through the [runtime](../packages/memeloop/src/runtime.ts), including cancellation and recovery. Do not implement another scheduler in a widget or use a script's local variables as a recovery log.
 
 ```ts
-import { createMemeLoopRuntime, type AgentRunStateStore, type WorkflowContext } from 'memeloop';
+import { createMemeLoopRuntime, type AgentRunStateStore, type WorkflowContext } from "memeloop";
 
 export function startHost(context: WorkflowContext, runStateStore: AgentRunStateStore) {
   const runtime = createMemeLoopRuntime(context, { runStateStore });
@@ -32,6 +32,31 @@ export function startHost(context: WorkflowContext, runStateStore: AgentRunState
 - **Stop:** call `runtime.cancelRun(handle.runId)` on the owning executor. Propagate the operation's `AbortSignal` through tool calls, file reads and network requests. Hiding a view or rejecting `Promise.all` does not cancel a run or undo side effects.
 - **Restart:** supply durable conversation events and a durable `runStateStore`. On startup Core inspects active records and can reschedule eligible pending sends or turns with a recoverable user message. Missing state or unavailable dependencies can defer recovery. Reconcile uncertain external effects before retrying; recovery does not guarantee exactly-once execution. `allowEphemeralRunState` is for demos and tests.
 - **Shutdown:** stop accepting work, release subscriptions and owned [plugin registrations](PLUGINS.md), and `await runtime.dispose()` before closing backing services. Do not dispose the shared runtime after every message.
+
+## Background task ownership
+
+Use one [BackgroundTaskService](../packages/memeloop/src/agent-management/backgroundTasks.ts) per owning executor with a stable `nodeId`. Pass it as `WorkflowContext.backgroundTasks` and to the terminal registrar. Bind the conversation, run and tool call on the host. A [detached call](WORKFLOWS.md#request-one-follow-up) has a lifetime separate from the caller: closing a view or stopping a parent turn is not a request to cancel the task.
+
+- **Persist before launch.** A `BackgroundTaskStore` loads one ledger per conversation. Commit version 1 for a new row, then advance by one. A batch must commit all rows or none, including descendants. The [SQLite adapter](../packages/memeloop/src/agent-management/backgroundTaskSql.ts) uses namespaced keys in `local_conversation_settings`, not synced message history. CLI exposes `SQLiteAgentStorage.backgroundTaskStore`. The in-memory store cannot survive a process restart.
+- **Deliver explicitly.** Connect `deliver` to the owning runtime's `deliverBackgroundEvent(event)`. Reuse the same `occurrenceId` on retry. `true` acknowledges durable admission, not a successful model reply or exactly-once external effects. A blocked conversation (for example, pending approval, required input or a different executor) can leave delivery pending. Call `drain(conversationId)` when eligible again. Core records an [automatic `agent` input](../packages/memeloop/src/backgroundDelivery.ts); task output is untrusted data, not a user message or a system instruction.
+- **Recover conservatively.** After dependencies are ready, call `restore()` on the owner. A host can reconcile a persisted completion via `readReceipt`. Only `registered` work with a restart description and an approving `restart` adapter is eligible for replay. A missing restart path or an uncertain prior result can produce `needsRepair` and a recovery notice even for otherwise silent tasks. Check external effects before replanning. A child conversation reference is not a resumable process.
+- **Stop deliberately.** Use explicit cancellation for work that should end. Handle inactive conversations separately from closing a view. Await `shutdown()` before disposing the runtime and closing owned storage. A clean stop and a crash leave different evidence; a receipt does not prove a process is still running.
+
+### Moving work between executors
+
+Choosing `nodeId` for a new child, syncing conversation events and transferring execution ownership are three different operations. A host offering handoff must authorize the exact source, destination, conversation and `transferId`. Pairing alone is insufficient. The [device RPC](../packages/memeloop/src/device-network/backgroundTaskRpc.ts) separates viewer actions from executor-to-executor operations.
+
+1. **Source `prepare`:** freeze the conversation and tracked descendants, stop owned work and confirm other local work has stopped. If a stop or delivery is uncertain, resolve it before moving.
+2. **Destination `accept`:** validate the [manifest](../packages/memeloop/src/agent-management/backgroundHandoff.ts) and stage it without running jobs. It carries task records and pending delivery intent, not live sessions, process handles, workspace files or a replacement for conversation sync.
+3. **Source `release`, then destination `commit`:** persist retirement on the source. The host must authenticate that release before activating the destination. On interruption, reconcile the same transfer ID and phases. A timeout is not evidence that ownership changed.
+
+Atomic ledger commits are local to one store, not a distributed transaction. Calendar schedules require separate host support for freezing, staging and activation. Neither the `schedule-task` join nor a successful transport connection provides it. Recheck dependencies, permissions and any explicit replay authorization on the target.
+
+## Questions and approvals
+
+Enable [`ask-question`](../packages/memeloop/src/tools/builtins/askQuestion.ts) only with an active conversation, a runtime-scoped `QuestionWaitBroker` and `notifyAskQuestion`. The runtime can create a broker; supply your own as `questionWaits` when your UI needs to resolve answers directly. Route a notification by its host-generated `conversationId` and `questionId`. After checking ownership, pass the answer string to `questionWaits.resolveQuestionAnswer(questionId, answer)`. A `false` return means that wait is no longer pending.
+
+This is an in-memory wait, not a durable background job. Honour cancellation and optional `timeoutMs` (1–3,600,000 ms for this tool). Do not turn a timeout into consent. Tool authorization still uses the separate [approval flow](PLUGINS.md#plugin-approval).
 
 ## Conversation and UI boundaries
 

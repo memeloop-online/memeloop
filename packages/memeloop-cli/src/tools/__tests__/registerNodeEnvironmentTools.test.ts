@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   registerVscodeTools: vi.fn(),
   registerWikiTools: vi.fn(),
   registerScreenshotTool: vi.fn(),
-  registerDemoTools: vi.fn(),
 }));
 
 vi.mock('../registerCoreNodeTools', () => ({ registerCoreNodeTools: mocks.registerCoreNodeTools }));
@@ -18,7 +17,6 @@ vi.mock('../terminal', () => ({ registerTerminalTools: mocks.registerTerminalToo
 vi.mock('../vscodeCli', () => ({ registerVscodeTools: mocks.registerVscodeTools }));
 vi.mock('../wikiTools', () => ({ registerWikiTools: mocks.registerWikiTools }));
 vi.mock('../screenshot', () => ({ registerScreenshotTool: mocks.registerScreenshotTool }));
-vi.mock('../demo', () => ({ registerDemoTools: mocks.registerDemoTools }));
 
 import { registerNodeEnvironmentTools } from '../registerNodeEnvironmentTools.js';
 
@@ -50,10 +48,12 @@ describe('registerNodeEnvironmentTools', () => {
 
   it('registers optional terminal/wiki and forwards node/storage options', () => {
     const terminalManager = { t: 1 };
+    const backgroundTasks = { start: vi.fn() };
     const wikiManager = { w: 1 };
     const storage = { s: 1 };
     registerNodeEnvironmentTools(createRegistry(), {
       terminalManager: terminalManager as never,
+      backgroundTasks: backgroundTasks as never,
       wikiManager: wikiManager as never,
       wikiDefaultId: 'wk',
       nodeId: 'node-a',
@@ -65,7 +65,7 @@ describe('registerNodeEnvironmentTools', () => {
     expect(mocks.registerTerminalTools).toHaveBeenCalledWith(
       expect.anything(),
       terminalManager,
-      expect.objectContaining({ nodeId: 'node-a', storage }),
+      expect.objectContaining({ nodeId: 'node-a', storage, backgroundTasks }),
     );
     expect(mocks.registerFileTools).toHaveBeenCalledWith(
       expect.anything(),

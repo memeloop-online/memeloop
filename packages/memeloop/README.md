@@ -44,10 +44,29 @@ named trees (`promptTrees`) and scalar `settings`. Omit a tree to inherit it;
 use `[]` to clear it. In the workflow's `capabilities.promptTemplate`, `persona`
 selects the main tree and `persona:rules` selects `contributions.promptTrees.rules`.
 
-The default workflow uses script discovery when available. Its `runToolScript`
-module can delegate with `tools.call('spawnAgent', ...)` and deliver a file with
-`tools.call('submitArtifact', ...)` if those operations are enabled. The host
-manages run lifetime, cancellation and recovery through Core.
+## Delegate or wait for an answer
+
+The default workflow uses script discovery when available. In `runToolScript`
+source, check the authorized catalog with `await tools.list()`. This example
+waits for a child on a host that provides the requested profile:
+
+```js
+export default async ({ tools }) =>
+  tools.call("runChildAgent", {
+    profileId: "memeloop:general-assistant",
+    prompt: "List the assumptions in the report.",
+    background: false,
+  });
+```
+
+The script receives `summary` and `conversationRef`. With a background service,
+omit `background` for a receipt and no automatic follow-up, or use
+`background: { resume: 'Review the findings.' }`. For one follow-up across
+several detached jobs, use `schedule-task` with their `afterTasks` IDs and a
+`resume` instruction. The host owns delivery, cancellation and recovery.
+`ask-question` waits for human input where supported; `submitArtifact` delivers
+an attachment in the current conversation. Neither is implied by delegation.
+
 See [workflow examples](https://memeloop-online.github.io/memeloop/en/workflows) ·
 [工作流示例](https://memeloop-online.github.io/memeloop/workflows) for tool selection,
 named prompt trees, native disclosure and attachment access.
@@ -82,7 +101,7 @@ alongside `toolPolicy` and outside `contributions`. For example, declare `brief`
 
 ```js
 export const capabilities = {
-  composerActions: [{ id: 'brief', kind: 'text', label: 'Edit brief', fieldLabel: 'Brief' }],
+  composerActions: [{ id: "brief", kind: "text", label: "Edit brief", fieldLabel: "Brief" }],
 };
 ```
 

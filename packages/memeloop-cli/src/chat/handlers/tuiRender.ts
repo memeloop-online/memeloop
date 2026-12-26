@@ -14,7 +14,7 @@ export function registerTUIRenderHandler(hooks: ChatHooks) {
 }
 
 async function renderTUI(context: ChatHookContext, hooks: ChatHooks): Promise<void> {
-  const { waitUntilExit } = render(
+  const { waitUntilExit, unmount } = render(
     React.createElement(TUIApp, {
       initialMessages: context.initialMessages,
       dispatcher: context.tui,
@@ -27,5 +27,14 @@ async function renderTUI(context: ChatHookContext, hooks: ChatHooks): Promise<vo
       },
     }),
   );
-  await waitUntilExit();
+  context.requestExit = unmount;
+  process.once('SIGINT', unmount);
+  process.once('SIGTERM', unmount);
+  try {
+    await waitUntilExit();
+  } finally {
+    process.off('SIGINT', unmount);
+    process.off('SIGTERM', unmount);
+    delete context.requestExit;
+  }
 }

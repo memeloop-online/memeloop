@@ -29,7 +29,18 @@ memeloop start
 
 # Open the interactive provider/node configuration UI
 memeloop config
+
+# Interactive chat (also the default when running just `memeloop`)
+memeloop chat
+
+# Print one reply from an argument or piped stdin
+memeloop chat --print --prompt "Explain this project in two sentences."
+printf '%s\n' 'What is a compute node?' | memeloop chat --print
 ```
+
+`--print` and `--prompt` belong to `chat`, not the top-level command.
+Print mode waits for foreground commands and does not accept background work.
+If no provider is configured, it writes an error to stderr and exits nonzero.
 
 ### Bootstrap an SSH compute node
 
@@ -271,7 +282,72 @@ with local trust, retries offline peers on startup and every 30 seconds,
 and does not need the expired invitation again. Keep the same OS account,
 identity, and data directory across restarts. Use a supervisor to restart
 the foreground `start` process. Set `--file-base-dir` to the intended
-workspace for `file.*` tools; this is not a sandbox for terminal commands.
+workspace for the file tools. This setting does not sandbox terminal commands.
+
+### Start a command
+
+`terminal.start` is the single launch tool when a terminal manager is registered.
+Check `await tools.describe('terminal.start')` in the invoking catalog. This
+`runToolScript` source waits for the result, not just a registration receipt:
+
+```js
+export default async ({ tools }) =>
+  tools.call("terminal.start", {
+    command: "node",
+    args: ["--version"],
+    background: false,
+    timeoutMs: 10000,
+  });
+```
+
+- Direct execution never splits a command string. Supply literal `args`, including
+  `[]` for an executable path containing spaces. For Bash text on a host with Bash,
+  use `{ command: 'node --version', shell: 'bash', background: false }` **without**
+  `args`. Replace old `terminal.execute` and `bash` calls, including permission rules.
+- Only `mode: 'interactive'` and `mode: 'service'` are optional modes. Neither
+  controls waiting. `timeoutMs` stops the command on deadline (zero or omitted:
+  no deadline). `terminal.follow`'s `maxWaitMs` limits observation only.
+- With a task service and an invoking conversation, omitting `background` or
+  passing `true` detaches without a normal completion prompt. Use
+  `background: { resume: 'Report the exit status.', yield: true }` to request
+  a follow-up, or `schedule-task` to join existing tasks. A `taskId` tracks work;
+  `terminal.list`, `terminal.follow`, `terminal.getOutput`, `terminal.respond`,
+  `terminal.signal` and `terminal.cancel` manage sessions in the invoking
+  conversation. Use a `sessionId` for session operations, not a `taskId`.
+  Without the service a detached launch is session-only; `resume` is unavailable.
+
+Trusted `createNodeRuntime` instances backed by `SQLiteAgentStorage` can supply
+`backgroundTasks`. The daemon calls `restore()` at startup. A saved completion
+can settle a task; a live process does not move with the ledger. Only set
+`safeToRestart: true` with explicit replay authorization and non-secret arguments.
+The CLI excludes shell text, environment overrides, interactive sessions and
+commands with active deadlines or idle timeouts from restart descriptions.
+Even eligible work requires host checks. Investigate `needsRepair` before
+repeating side effects. See [background tasks and recovery](https://memeloop-online.github.io/memeloop/en/workflows)
+· [后台任务与恢复](https://memeloop-online.github.io/memeloop/workflows).
+
+### Workspace file tools
+
+Use workspace-relative paths on the executor. The registry provides `file.read`,
+`file.write`, `file.edit`, `file.list`, `file.tail`, `file.search`, `grep` and
+`glob` subject to policy. Replace `read_file`, `write_file` and `edit_file`
+in saved scripts and grants. `grep` and `glob` are not covered by `file.*`.
+
+1. Call `file.read` with `{ path: 'notes.txt', offset: 0, limit: 20 }` for a
+   bounded UTF-8 page. `offset` counts lines from zero. To continue, use the
+   returned `nextByteOffset` as `byteOffset` with the same `expectedVersion`;
+   omit `offset`. Pass the **version**, not a file URI. `mode: 'reference'`
+   returns a reference without content or edit rights.
+2. For an existing file, use a fresh content read from this same registry and
+   conversation. Copy its `version` into `expectedVersion`. The script-facing
+   summary can carry the version and cursor in its header rather than returning
+   the raw registry object. `file.edit` takes exact `oldString` and `newString`;
+   the match must be unique unless `replaceAll: true`.
+3. `file.write` with `path` and `content` creates a new file by default. To
+   replace one, also set `overwrite: true` and `expectedVersion`. Read again
+   after a write, conflict, expired read or change of executor. A search, tail
+   or successful write is not a content read. Files larger than 16 MiB are
+   read-only through these tools.
 
 `file.search` accepts a directory (normal recursive ripgrep search), a single
 file, or a single `.zst` file streamed through Node's Zstandard decoder into
@@ -279,13 +355,20 @@ file, or a single `.zst` file streamed through Node's Zstandard decoder into
 
 ```js
 export default async ({ tools }) =>
-  tools.call('file.search', { path: 'events.jsonl.zst', pattern: 'timeout', onlyMatching: true, maxColumns: 120, maxMatches: 20 });
+  tools.call("file.search", {
+    path: "events.jsonl.zst",
+    pattern: "timeout",
+    onlyMatching: true,
+    maxColumns: 120,
+    maxMatches: 20,
+  });
 ```
 
-Results retain `{ pattern, path, matches, count }` and line numbers. Omit
+The underlying search result contains `{ pattern, path, matches, count }` and line numbers. Omit
 `onlyMatching` to include line context. `maxColumns` previews long lines;
 `maxMatches` stops at the requested number of output rows across files.
-The hard limits are 10,000 rows and 2 MiB combined stdout/stderr. To limit
+Search itself limits output to 10,000 rows and 2 MiB combined stdout/stderr;
+the tool bridge has a smaller result budget, so request small previews. To limit
 access to specific inputs, use a separate read-only root containing only
 those files, with both `toolPolicy.allowedTools` and the CLI `tools.allowlist` set
 to `[file.search, runToolScript]`. Do not enable shell tools for this use.

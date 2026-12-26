@@ -21,6 +21,7 @@ import {
 } from './agentDeviceRpc.js';
 import { type ConversationWorkflowCapabilities, decodePromptPreviewRpcDetail } from './agentInspectionRpc.js';
 import { ATTACHMENT_UPLOAD_LIMITS, bindAttachmentUploadRpcClient, decodeAttachmentUploadChunk, type UploadAttachmentChunkRequest } from './attachmentUpload.js';
+import { type BackgroundTaskRpcRequest, backgroundTaskRpcTarget, bindBackgroundTaskRpcClient } from './backgroundTaskRpc.js';
 import { bindGoalRpcClient } from './goalRpc.js';
 import { createRpcContractClient } from './rpcContractBinder.js';
 import { bindScheduledTaskRpcClient } from './scheduledTaskRpc.js';
@@ -93,6 +94,9 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
           await decodeAttachmentUploadChunk(parameters as UploadAttachmentChunkRequest);
         } else {
           assertAgentDeviceRpcRequest(method, parameters);
+          if (method === AGENT_DEVICE_RPC_METHODS.backgroundTask && backgroundTaskRpcTarget(parameters as BackgroundTaskRpcRequest) !== options.peerId) {
+            throw new AgentDeviceRpcProtocolError('request.peerId');
+          }
         }
       },
       parseResponse: parseAgentDeviceRpcResponse,
@@ -344,6 +348,7 @@ export function createAgentDeviceRpcClient(options: AgentDeviceRpcClientOptions)
     uploadAttachmentChunk: attachmentUpload.chunk,
     commitAttachmentUpload: attachmentUpload.commit,
     scheduledTasks,
+    backgroundTasks: bindBackgroundTaskRpcClient(request, options.createRequestId ?? createAgentDeviceRpcRequestId),
     goals,
     listScheduledTasks: scheduledTasks.list,
     getScheduledTask: scheduledTasks.get,

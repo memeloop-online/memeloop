@@ -9,24 +9,28 @@ title: 工作流、子代理与制品
 用 `getBuiltinPersonas()` 列出身份，或用 `getBuiltinPersona(id)` 取出一份可编辑的预设。下面的审稿身份沿用通用助手的 `workflow`，即 `builtin:agent-tool-loop/default`。它提供一棵主提示词树、一棵名为 `rules` 的树和一个上下文压缩阈值。
 
 ```ts
-import { getBuiltinPersona, type AgentDefinition, type Persona } from 'memeloop';
+import { getBuiltinPersona, type AgentDefinition, type Persona } from "memeloop";
 
-const base = getBuiltinPersona('memeloop:general-assistant');
-if (!base?.workflow) throw new Error('Missing general assistant workflow');
+const base = getBuiltinPersona("memeloop:general-assistant");
+if (!base?.workflow) throw new Error("Missing general assistant workflow");
 
 const reviewer: Persona = {
-  id: 'team:reviewer',
-  name: 'Reviewer',
-  description: 'Check reports against their sources.',
-  version: '1.0.0',
+  id: "team:reviewer",
+  name: "Reviewer",
+  description: "Check reports against their sources.",
+  version: "1.0.0",
   workflow: base.workflow,
   contributions: {
-    prompts: [{
-      id: 'review', role: 'system', text: 'Review the report.',
-      children: [{ id: 'scope', text: '\nFlag unsupported claims.' }],
-    }],
+    prompts: [
+      {
+        id: "review",
+        role: "system",
+        text: "Review the report.",
+        children: [{ id: "scope", text: "\nFlag unsupported claims." }],
+      },
+    ],
     promptTrees: {
-      rules: [{ id: 'cite', role: 'system', text: 'Cite a source for each finding.' }],
+      rules: [{ id: "cite", role: "system", text: "Cite a source for each finding." }],
     },
     settings: { threshold: 0.8 },
   },
@@ -34,7 +38,7 @@ const reviewer: Persona = {
 
 const definition: AgentDefinition = {
   ...reviewer,
-  toolPolicy: { disabledTools: ['conversation_send'] },
+  toolPolicy: { disabledTools: ["conversation_send"] },
 };
 ```
 
@@ -52,7 +56,7 @@ const definition: AgentDefinition = {
 
 ```js
 export const capabilities = {
-  promptTemplate: ['persona', 'persona:rules', 'toolGuides'],
+  promptTemplate: ["persona", "persona:rules", "toolGuides"],
 };
 ```
 
@@ -64,18 +68,18 @@ export const capabilities = {
 
 ## 在对话中发现工具
 
-默认 MJS 声明 `toolDisclosure: 'script'`。当 `runToolScript` 已启用且有可用的 Worker 时，模型只看到这一个原生工具。模型传入的 `source` 是另一个模块，接收 `tools`，不是工作流的 `ctx`。例如，先查宿主是否提供 `wikiRead`，再取它的参数定义：
+默认 MJS 声明 `toolDisclosure: 'script'`。当 `runToolScript` 已启用且有可用的 Worker 时，模型只看到这一个原生工具。模型传入的 `source` 是另一个模块，接收 `tools`，不是工作流的 `ctx`。例如，先查宿主是否提供 `file.read`，再取它的参数定义：
 
 ```js
 export default async ({ tools }) => {
-  const matches = await tools.search('wiki');
-  const read = matches.find(tool => tool.name === 'wikiRead');
+  const matches = await tools.search("file");
+  const read = matches.find((tool) => tool.name === "file.read");
   if (!read) return matches;
   return await tools.describe(read.name);
 };
 ```
 
-四个方法都是异步的。`await tools.list()` 和 `await tools.search(query)` 只返回名称和简短说明；`await tools.describe(name)` 才返回完整说明和宿主提供的 `parameters`。已知签名时可直接 `await tools.call('wikiRead', { title: 'Home' })`，工具名按返回值原样使用。
+四个方法都是异步的。`await tools.list()` 和 `await tools.search(query)` 只返回名称和简短说明；`await tools.describe(name)` 才返回完整说明和宿主提供的 `parameters`。已知签名时可直接 `await tools.call('file.read', { path: 'notes.txt' })`，工具名按返回值原样使用。
 
 宿主在 `toolPolicy.allowedTools` 里选择原生工具，在 `toolPolicy.options` 里按实际工具 ID 提供参数。`toolPolicy.disabledTools` 排除工具或工具组及其已登记的调用别名，对发现、原生调用和脚本调用都有效。会话勾选和单次审批不能解除宿主禁用。脚本发现保持开启时，增删 Wiki 工具或禁用子工具只改变目录，不改写模型请求前缀。
 
@@ -83,23 +87,91 @@ export default async ({ tools }) => {
 
 ## 委派给子代理
 
-核心工作流和编排工作流的 MJS 都能使用 `ctx.tools`。先用 `await ctx.tools.list()` 查看本次运行的目录。只有宿主提供子代理执行能力且权限允许时，才能用 `await ctx.tools.call('runChildAgent', { profileId, prompt })` 委派。脚本决定顺序、并行和复核策略，宿主通过运行时管理取消和恢复。见[开发者示例](https://github.com/memeloop-online/memeloop/blob/master/docs/WORKFLOWS.md)。
+工作流 MJS 的 `ctx.tools` 和模型脚本的 `tools` 各有目录，委派时都查找 `runChildAgent`。旧脚本里的 `spawnAgent`、`task` 和 `remoteAgent` 要改用 `profileId`、`prompt`，指定远端执行节点时再加 `nodeId`。目标节点必须有相应身份、执行能力和授权。例子以同一版 SDK 和宿主为准，先查本次运行的目录。
 
-在普通对话里委派任务无需切换工作流。模型提供的 `runToolScript` 模块使用自己的 `tools` 目录，不会自动获得工作流的 `runChildAgent`。如果该目录有 `spawnAgent`，可以把下面的模块作为 `source`。`definitionId` 取自宿主安装的智能体定义。
+**这一步就要用答案**时，显式传 `background: false`。下面的 `runToolScript` 模块拿到有长度限制的摘要和子会话引用。工作流调用 `ctx.tools.call` 等待时还可读 `text` 和 `steps`，见[开发者示例](https://github.com/memeloop-online/memeloop/blob/master/docs/WORKFLOWS.md)。
 
 ```js
 export default async ({ tools }) => {
-  const tasks = ['归纳实现思路', '列出测试覆盖范围'];
-  const reports = await Promise.all(tasks.map(message =>
-    tools.call('spawnAgent', { definitionId: 'memeloop:general-assistant', message })
-  ));
-  return reports.map(({ summary, conversationRef }) => ({
-    summary, conversationId: conversationRef.conversationId
-  }));
+  const { summary, conversationRef } = await tools.call("runChildAgent", {
+    profileId: "memeloop:general-assistant",
+    prompt: "Check the examples.",
+    background: false,
+  });
+  return { summary, conversationId: conversationRef.conversationId };
 };
 ```
 
-`Promise.all` 按发起顺序返回，但一个请求失败不会自动取消其他请求。需要分别处理失败时用 `Promise.allSettled`。依赖前一步结果的调用放在 `await` 之后。子会话保留工作记录；脚本拿到摘要和会话引用，返回给主模型的是脚本结果。子代理的模型请求单独计量。
+## 后台运行，完成后只汇总一次
+
+宿主提供后台任务服务时，省略 `background` 或传 `true` 表示**登记后分离**。`await` 只等回执，`taskId` 不是成功证明，正常完成也不会自动唤醒父会话。没有该服务时，模型脚本不能分离；工作流适配器目前在省略参数时会等待。需要等待就明确传 `false`。
+
+单个任务可传 `background: { resume: '检查结果并报告失败项', yield: true }`。多项任务只需一次汇总时，先分别登记，不给成员设置 `resume`，再把已有的 ID 交给 `schedule-task`。这不是日历定时任务。以下脚本需要宿主支持完成通知：
+
+```js
+export default async ({ tools }) => {
+  const receipts = await Promise.all(
+    ["Check the examples", "Check the links"].map((prompt) =>
+      tools.call("runChildAgent", { profileId: "memeloop:general-assistant", prompt }),
+    ),
+  );
+  const afterTasks = receipts.map((receipt) => receipt.taskId);
+  await tools.call("schedule-task", {
+    afterTasks,
+    resume: "Combine both reviews. Report any failures.",
+    yield: true,
+  });
+  return afterTasks;
+};
+```
+
+`yield: true` 请求工具循环在处理完工具后结束本轮，不会中断脚本。汇总只接受当前会话的 1–128 个普通任务，不可嵌套。所有成员完成或取消后才请求后续轮次；`finished` 还要看 `ok`，`needsRepair` 仍未解决。撤销汇总不会停止成员。父会话正等待输入或审批时，投递可能延后。
+
+部分登记失败不会取消其他调用。先查 `listBackgroundTasks` 或用 `getBackgroundTask` 加 `taskId` 找回任务，不要重复启动。`updateBackgroundTask` 和 `cancelBackgroundTask` 需要 `taskId` 和最新的 `revision`，冲突后重新读取。可编辑的任务可改 `label`，或用 `resume: null` 移除唤醒。
+
+## 启动命令
+
+在提供终端管理器的 CLI 节点上，统一用 `terminal.start` 启动。下面两个调用展示不同的参数写法，按需选一种：
+
+```js
+await tools.call("terminal.start", { command: "node", args: ["--version"], background: false });
+await tools.call("terminal.start", { shell: "bash", command: "node --version", background: false });
+```
+
+直接执行时不会拆分 `command`，含空格的程序路径也要显式传 `args: []`。只有 `shell: 'bash'` 会把命令当作 Bash 文本解析，此时不能传 `args`，执行端也必须有 Bash。旧的 `terminal.execute` 和 `bash` 调用要改写。
+
+`background` 与子代理的等待选项相同。`mode` 只选 `interactive` 或 `service`，也可省略。有后台服务时用 `taskId` 管任务；用 `terminal.list` 查当前会话的终端，以 `sessionId` 调用 `terminal.follow`、`terminal.respond` 等。`maxWaitMs` 只限制观察时间；启动时的 `timeoutMs` 才是命令时限。没有后台服务时，分离的终端只有会话语义，不支持 `resume`。文件工具的根目录不是终端沙箱。
+
+## 换设备或重启后怎么办？
+
+为新子代理选择 `nodeId`、同步聊天记录、把已有任务交给新执行端是三件事。只有两端都支持并授权[执行权交接](https://github.com/memeloop-online/memeloop/blob/master/docs/HOST_INTEGRATION.md#moving-work-between-executors)时，才能冻结源端的会话及关联子任务，让目标端接收清单，确认源端释放后再激活。清单不搬运运行中的进程、工作区文件或登录环境。定时任务还要有单独的宿主适配。连接中断时先确认哪一端持有执行权。
+
+持久化宿主重启后可根据已保存的完成记录核对结果。不明确的任务可能进入 `needsRepair` 并产生恢复提醒。先检查命令是否已经生效，再决定是否重做。CLI 的 `safeToRestart: true` 只用于用户明确允许重放且参数不含秘密的直接命令；它不保证重启，不能用来恢复 Bash 文本、环境覆盖或交互会话。目标端仍须核对依赖和权限。
+
+## 在执行端读写文件
+
+CLI 用 `file.read`、`file.edit`、`file.write` 代替 `read_file`、`edit_file`、`write_file`。路径相对于执行端授权的工作区。`file.list`、`file.search`、`file.tail`、`grep` 和 `glob` 可用于定位内容，不能代替修改前的读取。
+
+1. 用 `await tools.call('file.read', { path: 'notes.txt', offset: 0, limit: 20 })` 读取一页 UTF-8 正文。行号 `offset` 从 0 开始。若有 `nextByteOffset`，下一页传 `byteOffset` 和同一版的 `expectedVersion`，不要再传 `offset`。脚本可能收到摘要文本，从首行复制 `version`。`mode: 'reference'` 不提供修改凭据。
+2. 同一会话和工具实例内，用刚读到的版本做精确替换：`await tools.call('file.edit', { path: 'notes.txt', expectedVersion: version, oldString: 'Status: draft', newString: 'Status: reviewed' })`。原文必须唯一，除非显式传 `replaceAll: true`。
+3. `file.write` 传 `path`、`content` 默认只新建。覆盖已有文件还要 `overwrite: true` 和 `expectedVersion`。写入后、版本冲突或读取凭据过期时重新读。超过 16 MiB 的文件只读。
+
+## 向用户提问
+
+宿主接好问答通道后，用 `ask-question` 代替 `askUserQuestion`。每次问一个问题，等待字符串答案。用户回答不等于授予工具权限。
+
+```js
+export default async ({ tools }) =>
+  tools.call("ask-question", {
+    question: "Which report do you want?",
+    inputType: "single-select",
+    options: [{ label: "Summary" }, { label: "Full report" }],
+    allowFreeform: false,
+    timeoutMs: 60000,
+  });
+```
+
+`inputType` 默认 `text`，也可用 `single-select` 或 `multi-select`。选项用 `label` 和可选的 `description`。`allowFreeform` 默认开启。`timeoutMs` 可省略，设置时为 1–3,600,000 毫秒。没有问答通道时直接在回复中提问，不要把超时当作同意。
 
 ## 把制品交付给用户
 
@@ -114,12 +186,12 @@ export default async ({ tools }) => {
 
 ```js
 export default async ({ tools }) => {
-  const image = await tools.call('generateImage', { prompt: 'A blue cat' });
-  await tools.call('submitArtifact', {
+  const image = await tools.call("generateImage", { prompt: "A blue cat" });
+  await tools.call("submitArtifact", {
     contentHash: image.attachments[0].contentHash,
-    caption: '蓝猫插图'
+    caption: "蓝猫插图",
   });
-  return '已交付插图';
+  return "已交付插图";
 };
 ```
 
@@ -135,9 +207,9 @@ export default async ({ tools }) => {
 
 ## 展示内容、添加交互，还是交付文件？
 
-| 目的 | 做法与边界 |
-| --- | --- |
-| 在消息里展示排版好的报告 | Web 聊天将 `contentType: 'text/html'` 的正文放在沙箱 iframe 中静态预览。消息脚本不会执行，表单不能提交；链接由宿主处理。 |
-| 用 Wiki 语法展示内容 | `text/vnd.tiddlywiki` 消息的 WikiText 预览需要活跃 Wiki 提供渲染器。无法渲染时显示源码；渲染结果仍是静态预览。 |
-| 在 Wiki 聊天里添加按钮或菜单 | 使用 [Wiki 界面插槽](./wiki.md)，例如消息旁的 `MessageActions` 或输入区的 `ComposerActions`。交互由运行中的 Wiki 提供，不靠消息里的脚本。 |
-| 交付可保存的 HTML 报告 | 用 `submitArtifact` 提交 `report.html`。用户通过宿主提供的附件操作打开或保存文件；它不会在消息里运行，也不会安装 Wiki 插槽。打开外部文件前请核实来源，消息预览的沙箱不适用于下载后的文件。 |
+| 目的                         | 做法与边界                                                                                                                                                                                 |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 在消息里展示排版好的报告     | Web 聊天将 `contentType: 'text/html'` 的正文放在沙箱 iframe 中静态预览。消息脚本不会执行，表单不能提交；链接由宿主处理。                                                                   |
+| 用 Wiki 语法展示内容         | `text/vnd.tiddlywiki` 消息的 WikiText 预览需要活跃 Wiki 提供渲染器。无法渲染时显示源码；渲染结果仍是静态预览。                                                                             |
+| 在 Wiki 聊天里添加按钮或菜单 | 使用 [Wiki 界面插槽](./wiki.md)，例如消息旁的 `MessageActions` 或输入区的 `ComposerActions`。交互由运行中的 Wiki 提供，不靠消息里的脚本。                                                  |
+| 交付可保存的 HTML 报告       | 用 `submitArtifact` 提交 `report.html`。用户通过宿主提供的附件操作打开或保存文件；它不会在消息里运行，也不会安装 Wiki 插槽。打开外部文件前请核实来源，消息预览的沙箱不适用于下载后的文件。 |

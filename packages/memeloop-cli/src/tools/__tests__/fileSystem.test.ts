@@ -42,6 +42,20 @@ describe('fileSystem tools', () => {
     );
   });
 
+  it('uses the same create-only default and version check in standalone RPC calls', async () => {
+    const root = mkRoot();
+    const file = { path: 'new.txt' };
+    expect(await runFileWriteRpc({ ...file, content: '' }, root)).toMatchObject({ ok: true });
+    const write = { ...file, content: 'updated' };
+    expect(await runFileWriteRpc(write, root)).toMatchObject({ error: expect.stringContaining('already exists') });
+    const read = await runFileReadRpc(file, root, 'test-node') as { version: string; content: string };
+    expect(read.content).toBe('');
+    const update = { ...write, overwrite: true, expectedVersion: read.version };
+    expect(await runFileWriteRpc(update, root)).toMatchObject({ ok: true });
+    expect(await runFileWriteRpc(update, root)).toHaveProperty('error');
+    expect(fs.readFileSync(path.join(root, file.path), 'utf8')).toBe('updated');
+  });
+
   it('lists directory recursively', async () => {
     const root = mkRoot();
     fs.mkdirSync(path.join(root, 'sub'), { recursive: true });
@@ -149,13 +163,17 @@ describe('fileSystem tools', () => {
 
   it('summarizes read as URI reference without inlining file bytes', async () => {
     const root = mkRoot();
-    fs.writeFileSync(path.join(root, 'empty.txt'), '', 'utf8');
-    const read = (await runFileReadRpc({ path: 'empty.txt' }, root, 'test-node')) as any;
-    const structured = Object.values(read).find(
-      (v) => v && typeof v === 'object' && 'summary' in (v as Record<string, unknown>),
-    ) as any;
-    expect(structured.summary).toContain('empty.txt (0 bytes)');
-    expect(structured.summary).toContain('memeloop://');
+    fs.writeFileSync(path.join(root, 'ref.txt'), 'not inline', 'utf8');
+    const read = await runFileReadRpc({ path: 'ref.txt', mode: 'reference' }, root, 'test-node');
+    expect(read).toMatchObject({
+      byteLength: 10,
+      __memeloopToolResult: {
+        summary: expect.stringContaining('ref.txt (10 bytes). Full content: memeloop://'),
+        detailRef: { type: 'file', nodeId: 'test-node', fileUri: 'memeloop://node/test-node/file/ref.txt' },
+      },
+    });
+    expect(read).not.toHaveProperty('version');
+    expect(JSON.stringify(read)).not.toContain('not inline');
   });
 
   it('search resolves on rg exit code 1 (no matches)', async () => {

@@ -1,87 +1,61 @@
-/**
- * fileHashStore.ts — Content hash cache for read-before-edit enforcement
- *
- * 对标 OpenCode / Claude Code：编辑文件前必须先用 read 工具读取。
- * read 时缓存文件的 content hash，edit 时校验旧内容是否匹配。
- */
 import { createHash } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 
-interface HashEntry {
-  hash: string;
-  size: number;
-  readAt: number; // timestamp
-}
-
-const MAX_AGE_MS = 5 * 60 * 1000; // entries expire after 5 minutes
+export const MAX_WRITE_BYTES = 16 * 1024 * 1024;
+const MAX_AGE_MS = 5 * 60 * 1000;
 const MAX_ENTRIES = 1_024;
 
-/** Compute sha256 hash of content */
-function computeHash(content: string): string {
-  return createHash('sha256').update(content, 'utf8').digest('hex');
+export function contentVersion(bytes: Uint8Array): string {
+  return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 }
 
-/** Record a read operation — stores content hash for later edit verification */
+/** Detect replacement or concurrent modification while reading or staging a write. */
+export function snapshot(stat: BigIntStats): string {
+  return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+}
+
+/** A receipt belongs to the registry and conversation that actually saw text.
+ * Never grant it from a stat, a search result, or a successful write. */
 export class FileHashStore {
-  private readonly store = new Map<string, HashEntry>();
+  private readonly reads = new Map<string, { version: string; snapshot: string; readAt: number }>();
 
-  recordFileRead(filePath: string, content: string): void {
-    const now = Date.now();
-    for (const [path, entry] of this.store) {
-      if (now - entry.readAt > MAX_AGE_MS) this.store.delete(path);
+  record(key: string, version: string, identity: string): void {
+    this.reads.delete(key);
+    if (this.reads.size >= MAX_ENTRIES) {
+      const oldest = this.reads.keys().next().value;
+      if (oldest !== undefined) this.reads.delete(oldest);
     }
-    this.store.delete(filePath);
-    while (this.store.size >= MAX_ENTRIES) {
-      const oldest = this.store.keys().next().value;
-      if (oldest === undefined) break;
-      this.store.delete(oldest);
+    this.reads.set(key, { version, snapshot: identity, readAt: Date.now() });
+  }
+
+  /** Reuse the digest only for paging an unchanged open file. Mutations always
+   * hash the current bytes again, independent of timestamps. */
+  versionFor(key: string, identity: string): string | undefined {
+    const entry = this.reads.get(key);
+    return entry?.snapshot === identity && Date.now() - entry.readAt <= MAX_AGE_MS ? entry.version : undefined;
+  }
+
+  require(key: string, version: unknown): void {
+    const entry = this.reads.get(key);
+    if (!entry || Date.now() - entry.readAt > MAX_AGE_MS) {
+      this.reads.delete(key);
+      throw new Error('Read content with file.read before editing or overwriting this file.');
     }
-    this.store.set(filePath, {
-      hash: computeHash(content),
-      size: Buffer.byteLength(content, 'utf8'),
-      readAt: now,
-    });
+    if (version !== entry.version) throw new Error('Pass expectedVersion from the latest file.read content result.');
   }
 
-  getReadHash(filePath: string): string | undefined {
-    const entry = this.store.get(filePath);
-    if (!entry) return undefined;
-
-    if (Date.now() - entry.readAt > MAX_AGE_MS) {
-      this.store.delete(filePath);
-      return undefined;
-    }
-
-    return entry.hash;
-  }
-
-  verifyReadHash(filePath: string, oldContent: string): boolean {
-    const cachedHash = this.getReadHash(filePath);
-    if (!cachedHash) return false;
-    return cachedHash === computeHash(oldContent);
-  }
-
-  clear(): void {
-    this.store.clear();
+  forget(key: string): void {
+    this.reads.delete(key);
   }
 }
 
-const standaloneFileHashStore = new FileHashStore();
-
-export function recordFileRead(filePath: string, content: string): void {
-  standaloneFileHashStore.recordFileRead(filePath, content);
+export interface FileContext {
+  root: string;
+  reads: FileHashStore;
+  conversationId?: string;
+  signal?: AbortSignal;
 }
 
-/** Check if a file has been read recently and return its cached hash */
-export function getReadHash(filePath: string): string | undefined {
-  return standaloneFileHashStore.getReadHash(filePath);
-}
-
-/** Verify that oldContent matches what was last read */
-export function verifyReadHash(filePath: string, oldContent: string): boolean {
-  return standaloneFileHashStore.verifyReadHash(filePath, oldContent);
-}
-
-/** Clear all cached hashes (e.g., on /clear) */
-export function clearHashStore(): void {
-  standaloneFileHashStore.clear();
+export function readKey(full: string, context: FileContext): string {
+  return JSON.stringify([context.conversationId, full]);
 }
