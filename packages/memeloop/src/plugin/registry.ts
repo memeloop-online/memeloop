@@ -12,7 +12,7 @@ import type { AgentProfile } from '../agent/agentProfiles.js';
 import type { ProviderConfig, ProviderRegistration } from '../llm/providerRegistry.js';
 import { HookRegistry } from '../loopAPI/hooks/registry.js';
 import type { HookHandler, HookRegistrationRegistry, HookType } from '../loopAPI/hooks/types.js';
-import type { AgentLoopDefinition, LoopPlugin, LoopProfile } from '../loopAPI/types.js';
+import type { AgentLoopDefinition, LoopPlugin, AgentDefinition } from '../loopAPI/types.js';
 import type { ToolOperationEffect } from '../orchestration/resources.js';
 import { ToolSchemaRegistry } from '../tools/schemaRegistry.js';
 import type { OwnedToolSchemaRegistry } from '../tools/schemaRegistry.js';
@@ -44,7 +44,7 @@ export interface PluginAgentProfileRegistry {
 
 export interface PluginLoopRegistry {
   registerLoop(definition: AgentLoopDefinition): () => void;
-  registerProfile(profile: LoopProfile): () => void;
+  registerProfile(profile: AgentDefinition): () => void;
   registerPlugin(plugin: LoopPlugin): () => void;
 }
 
@@ -81,7 +81,7 @@ interface PluginRegistration {
   hooks: Array<{ type: HookType; name: string }>;
   agentProfiles: string[];
   loopDefinitions: string[];
-  loopProfiles: string[];
+  personas: string[];
   loopPlugins: string[];
   modelProviders: string[];
   staged: Array<() => () => void>;
@@ -107,7 +107,7 @@ export interface PluginRegistrationSnapshot {
   hooks: Array<{ type: HookType; name: string }>;
   agentProfiles: string[];
   loopDefinitions: string[];
-  loopProfiles: string[];
+  personas: string[];
   loopPlugins: string[];
   modelProviders: string[];
 }
@@ -134,7 +134,7 @@ export class PluginRegistryManager {
       hooks: [],
       agentProfiles: [],
       loopDefinitions: [],
-      loopProfiles: [],
+      personas: [],
       loopPlugins: [],
       modelProviders: [],
       staged: [],
@@ -348,10 +348,10 @@ export class PluginRegistryManager {
         ownRegistration(id, registration.loopDefinitions, 'loop definition', () => loopRegistry.registerLoop(guardedDefinition));
       },
 
-      registerLoopProfile(profile: LoopProfile) {
-        const id = readDataIdentifier(profile, 'id', 'loop profile');
+      registerPersona(profile: AgentDefinition) {
+        const id = readDataIdentifier(profile, 'id', 'Persona');
         if (!loopRegistry) throw new Error(`Plugin loop registry is unavailable: ${id}`);
-        ownRegistration(id, registration.loopProfiles, 'loop profile', () => loopRegistry.registerProfile(profile));
+        ownRegistration(id, registration.personas, 'Persona', () => loopRegistry.registerProfile(profile));
       },
 
       registerLoopPlugin(plugin: LoopPlugin) {
@@ -447,7 +447,7 @@ export class PluginRegistryManager {
       hooks: registration.hooks.map(hook => ({ ...hook })),
       agentProfiles: [...registration.agentProfiles],
       loopDefinitions: [...registration.loopDefinitions],
-      loopProfiles: [...registration.loopProfiles],
+      personas: [...registration.personas],
       loopPlugins: [...registration.loopPlugins],
       modelProviders: [...registration.modelProviders],
     };

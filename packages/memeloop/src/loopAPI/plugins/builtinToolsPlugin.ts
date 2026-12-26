@@ -26,7 +26,7 @@ import {
  */
 
 import type { ToolOperationEffect } from '../../orchestration/resources.js';
-import type { AgentFrameworkContext, IToolRegistry, ToolInvocationContext } from '../../types.js';
+import type { WorkflowContext, IToolRegistry, ToolInvocationContext } from '../../types.js';
 import type { LoopRegistry } from '../registry.js';
 import type { LoopPlugin } from '../types.js';
 
@@ -105,7 +105,7 @@ interface BuiltinToolRegistry extends Pick<IToolRegistry, 'registerTool' | 'getT
   registerOwnedTool?: RegisterOwnedTool;
 }
 
-interface BuiltinToolPluginContext extends AgentFrameworkContext {
+interface BuiltinToolPluginContext extends WorkflowContext {
   toolRegistry: BuiltinToolRegistry;
 }
 

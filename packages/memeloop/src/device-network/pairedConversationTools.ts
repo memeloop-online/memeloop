@@ -1,5 +1,5 @@
 import type { AgentRunStateStore } from '../runState.js';
-import type { AgentFrameworkContext } from '../types.js';
+import type { WorkflowContext } from '../types.js';
 import { type AgentDeviceRpcSend, createAgentDeviceRpcRequestId } from './agentDeviceRpcClient.js';
 import { createConversationToolChildBridge, createConversationToolsRpcClient } from './conversationToolsRpc.js';
 import type { TrustedDeviceRecord } from './types.js';
@@ -42,7 +42,7 @@ export function createPairedConversationToolsResolver(
     return run.requestPeerId;
   }
 
-  const resolveHooks: NonNullable<AgentFrameworkContext['resolveWorkflowHookHandlers']> = async ({ conversationId, runId, points, signal }) => {
+  const resolveHooks: NonNullable<WorkflowContext['resolveWorkflowHookHandlers']> = async ({ conversationId, runId, points, signal }) => {
     if (!runId || !points.length) return [];
     const peerId = await runningOwner(conversationId, runId);
     if (!peerId) return [];
@@ -64,7 +64,7 @@ export function createPairedConversationToolsResolver(
       },
     }));
   };
-  const resolve: NonNullable<AgentFrameworkContext['resolveConversationTools']> = async (conversationId, runId) => {
+  const resolve: NonNullable<WorkflowContext['resolveConversationTools']> = async (conversationId, runId) => {
     if (!runId) return [];
     const peerId = await runningOwner(conversationId, runId);
     if (!peerId) return [];

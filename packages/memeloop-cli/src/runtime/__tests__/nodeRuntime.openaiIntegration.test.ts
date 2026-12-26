@@ -377,7 +377,14 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         resolvePeerModelRoute: client ? resolvePeerModelRoute.bind(undefined, client) : undefined,
         config: {
           providers: client ? [] : providers,
-          agents: [{ id: 'echo-agent', name: 'Echo', description: 'Test native tools', systemPrompt: 'Use echo.', tools: ['e2eEcho'], version: '1' }],
+          agents: [{
+            id: 'echo-agent',
+            name: 'Echo',
+            description: 'Test native tools',
+            workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+            contributions: { prompts: [{ id: 'system', role: 'system', text: 'Use echo.' }] },
+            toolPolicy: { allowedTools: ['e2eEcho'] },
+          }],
           ...(client ? {} : { defaultModelConfig: configuredModel.defaultModelConfig }),
           tools: { allowlist: ['e2eEcho'] },
         },

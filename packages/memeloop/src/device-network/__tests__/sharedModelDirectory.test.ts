@@ -3,7 +3,7 @@ import { createTestStorage } from '../../__tests__/testStorage.js';
 import { prepareModelRequest, resolveExecutionModelRoute } from '../../llm/prepareModelRequest.js';
 import type { ProviderAccountConfig } from '../../llm/providerAccount.js';
 import { ProviderRegistry } from '../../llm/providerRegistry.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { createDeviceModelProvider, listDeviceModelAccounts } from '../deviceModel.js';
 import { listExecutionModelAccounts, listSharedModelAccounts, resolvePeerModelRoute } from '../sharedModelDirectory.js';
 import type { Device } from '../types.js';
@@ -34,7 +34,7 @@ function network(devices: Device[] = []) {
   return { getLocalDevice: async () => device('local'), listDevices: async () => devices, openStream: vi.fn() };
 }
 
-function routeContext(resolveModelBindings: NonNullable<AgentFrameworkContext['resolveModelBindings']>, host?: ReturnType<typeof network>): AgentFrameworkContext {
+function routeContext(resolveModelBindings: NonNullable<WorkflowContext['resolveModelBindings']>, host?: ReturnType<typeof network>): WorkflowContext {
   return {
     storage: createTestStorage(),
     tools: { registerTool: vi.fn(), getTool: () => undefined, listTools: () => [] },

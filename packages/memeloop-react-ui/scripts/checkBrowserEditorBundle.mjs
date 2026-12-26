@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const entry = 'virtual:browser-script-editor';
+const entry = 'virtual:browser-workflow-editor';
 const modules = [];
 
 // Resolve the published UI and Core browser conditions, as the Electron
@@ -19,7 +19,7 @@ const bundle = await build({
       if (id === entry) return id;
     },
     load(id) {
-      if (id === entry) return `export { AgentLoopScriptEditor } from ${JSON.stringify(resolve(root, 'dist/web/index.js').replaceAll('\\', '/'))};`;
+      if (id === entry) return `export { WorkflowEditor } from ${JSON.stringify(resolve(root, 'dist/web/index.js').replaceAll('\\', '/'))};`;
     },
     generateBundle() {
       modules.push(...this.getModuleIds());
@@ -39,9 +39,9 @@ const bundle = await build({
 });
 
 const outputs = Array.isArray(bundle) ? bundle.flatMap(result => result.output) : bundle.output;
-assert.ok(outputs.some(output => output.type === 'chunk' && output.exports.includes('AgentLoopScriptEditor')),
+assert.ok(outputs.some(output => output.type === 'chunk' && output.exports.includes('WorkflowEditor')),
   'The browser bundle retains the executable editor component');
 assert.ok(modules.some(id => /memeloop[/\\]dist[/\\]browser\.js$/u.test(id)), 'Core browser entry was selected');
 assert.equal(modules.some(id => id.startsWith('node:') || /nodeAgentLoopModuleImporter|memeloop-cli|libp2p/u.test(id)), false,
-  'Script editor includes portable source data only');
-console.log('Shared script editor bundles with Core browser exports.');
+  'Workflow editor includes portable source data only');
+console.log('Shared workflow editor bundles with Core browser exports.');

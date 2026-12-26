@@ -1,7 +1,7 @@
 import { isProviderId } from '../llm/providerRegistry.js';
 import { type AgentReasoningEffort, isReasoningEffort } from '../llm/reasoningEffort.js';
-import type { LoopProfileScriptReference } from '../loopAPI/types.js';
-import type { AgentPromptDescription } from '../promptUtilities/types.js';
+import type { Persona } from '../loopAPI/persona.js';
+import type { PromptSource } from '../promptUtilities/types.js';
 
 export interface AgentModelParameters {
   temperature?: number;
@@ -88,35 +88,29 @@ export interface AgentHeartbeatConfig {
   activeHoursEnd?: string;
 }
 
-export interface AgentDefinitionToolConfig {
-  toolId: string;
+export interface WorkflowExtension {
+  id: string;
   enabled?: boolean;
-  parameters?: Record<string, unknown>;
-  tags?: string[];
+  config?: Record<string, unknown>;
 }
 
-export interface AgentDefinition extends AgentPromptDescription {
-  id: string;
-  name: string;
-  description: string;
-  systemPrompt: string;
-  tools: string[];
-  /** Internal adapter key for older hosts. Select a workflow by scriptReference. */
-  loopId?: string;
-  /** Built-in or user-configured module executed by the selected loop. */
-  scriptReference?: LoopProfileScriptReference;
-  /** Loop-specific configuration carried through definition persistence. */
+/** A Persona with local execution bindings. Hosts store the same contribution tree that MJS consumes. */
+export interface AgentDefinition extends Persona, PromptSource {
+  extensions?: WorkflowExtension[];
+  permissions?: {
+    default?: 'allow' | 'ask' | 'deny';
+    rules?: Array<{ pattern: string; action: 'allow' | 'ask' | 'deny' }>;
+    perAgent?: Record<string, { default?: string; rules?: Array<{ pattern: string; action: string }> }>;
+  };
+  schema?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
   modelConfig?: AgentModelConfig;
   // JSON Schema object; kept as unknown to avoid tight coupling
   promptSchema?: unknown;
-  /** Host-specific explicit tool configuration. Hosts map this to prompt plugins at runtime. */
-  agentTools?: AgentDefinitionToolConfig[];
   /** Host-specific avatar or icon URL. */
   avatarUrl?: string;
   /** Periodic auto-wake configuration. */
   heartbeat?: AgentHeartbeatConfig;
-  version: string;
 }
 
 export interface AgentInstanceMeta {

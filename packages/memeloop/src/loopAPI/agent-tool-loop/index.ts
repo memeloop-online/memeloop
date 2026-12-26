@@ -24,7 +24,7 @@ export type {
 export { summarizeModelContext } from './modelContextSummarizer.js';
 export { prepareAgentModelRequest } from './modelMessages.js';
 export { resolveAgentToolLoopTerminalState, runAgentToolLoopTurn, type RunAgentToolLoopTurnCallbacks, type RunAgentToolLoopTurnResult } from './runner.js';
-export { type AgentToolLoopScriptReference, loadAgentToolLoopScript, type LoadAgentToolLoopScriptOptions } from './scriptLoader.js';
+export { loadAgentToolLoopScript } from './scriptLoader.js';
 export {
   buildSemanticModelContextSummaryPrompt,
   projectSemanticModelContext,

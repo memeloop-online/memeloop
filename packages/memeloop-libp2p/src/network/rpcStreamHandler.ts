@@ -1,6 +1,12 @@
 import type { Stream } from '@libp2p/interface';
 import type { DeviceAuthorizer } from 'memeloop/device-network/portable';
-import { deviceConnectionGrantAllowsRpc, isLibp2pRpcRequest, LIBP2P_RPC_RESPONSE_TYPE } from 'memeloop/device-network/portable';
+import {
+  AGENT_DEVICE_RPC_METHODS,
+  deviceConnectionGrantAllowsRpc,
+  isLibp2pRpcRequest,
+  LIBP2P_RPC_RESPONSE_TYPE,
+  parseAgentDeviceRpcResponse,
+} from 'memeloop/device-network/portable';
 import type { Libp2pDeviceNetworkServiceOptions } from './networkTypes.js';
 import { RPC_IDLE_TIMEOUT_MS, RPC_MESSAGE_MAX_BYTES, RPC_PROTOCOL, RPC_TOTAL_TIMEOUT_MS } from './protocolConstants.js';
 import { rpcErrorCode } from './protocolErrors.js';
@@ -102,6 +108,8 @@ export async function handleRpcStream(
       signal,
     );
     requestAbort.signal.throwIfAborted();
+    // A custom rpcHandler cannot export the executing host's private definition.
+    if (request.method === AGENT_DEVICE_RPC_METHODS.getDefinitions) parseAgentDeviceRpcResponse(request.method, result);
     await writeJsonMessage(
       stream,
       {

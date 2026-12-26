@@ -2053,13 +2053,13 @@ describe('SQLiteAgentStorage', () => {
     await storage.upsertConversationMetadata(
       createConversationMeta({
         conversationId: 'c-meta',
-        instanceDelta: { x: 1 } as any,
+        instanceDelta: { contributions: { prompts: [] }, toolPolicy: { disabledTools: ['file.write'] } },
         sourceChannel: { channelId: 'ch', imUserId: 'u', platform: 'telegram' } as any,
         isUserInitiated: false,
       }),
     );
     const meta = await storage.getConversationMeta('c-meta');
-    expect(meta?.instanceDelta).toEqual({ x: 1 });
+    expect(meta?.instanceDelta).toEqual({ contributions: { prompts: [] }, toolPolicy: { disabledTools: ['file.write'] } });
     expect((meta as any)?.sourceChannel?.channelId).toBe('ch');
     await persistMessages(storage, []);
   });
@@ -2100,15 +2100,29 @@ describe('SQLiteAgentStorage', () => {
       id: 'memeloop:seed-test',
       name: 'Seed',
       description: 'd',
-      systemPrompt: 'sys',
-      tools: [],
-      version: '1',
+      workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+      contributions: { prompts: [{ id: 'system', role: 'system', text: 'sys' }], promptTrees: { review: [] } },
+      workflowInputs: { path: 'local' },
+      toolPolicy: { disabledTools: ['file.write'], options: { 'file.read': { limit: 2 } } },
     };
     storage.seedAgentDefinitions([def]);
     const loaded = await storage.getAgentDefinition('memeloop:seed-test');
-    expect(loaded?.id).toBe('memeloop:seed-test');
-    expect(loaded?.systemPrompt).toBe('sys');
+    expect(loaded).toStrictEqual(def);
     expect(await storage.getAgentDefinition('missing')).toBeNull();
+  });
+
+  it('rejects invalid definitions before seeding any rows and ignores invalid stored shapes', async () => {
+    const storage = new SQLiteAgentStorage();
+    const valid = { id: 'ok', name: 'Test', description: '' };
+    const invalid = { ...valid, id: 'bad', tools: [] };
+    expect(() => {
+      storage.seedAgentDefinitions([valid, invalid]);
+    }).toThrow();
+    expect(await storage.getAgentDefinition('ok')).toBeNull();
+    const db = (storage as any).db;
+    db.prepare('INSERT INTO agent_definitions (definitionId, definitionJson, updatedAt) VALUES (?, ?, ?)').run('bad', JSON.stringify(invalid), 1);
+    expect(await storage.getAgentDefinition('bad')).toBeNull();
+    storage.close();
   });
 
   it('getAgentDefinition returns null on invalid JSON row', async () => {
@@ -2138,7 +2152,7 @@ describe('SQLiteAgentStorage', () => {
       conversationId: 'c2',
       createdAt: 1,
       updatedAt: 2,
-      definitionDelta: { x: 1 } as any,
+      definitionDelta: { contributions: { prompts: [] }, workflowInputs: { note: 'local' }, toolPolicy: { disabledTools: ['file.read'] } },
     } as any);
   });
 

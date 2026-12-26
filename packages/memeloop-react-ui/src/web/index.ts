@@ -25,11 +25,11 @@ export const templates = {
 } as typeof Theme.templates;
 
 export { HelpTooltip };
-export { AgentLoopScriptEditor } from './AgentLoopScriptEditor.js';
-export type { AgentLoopScriptEditorLabels } from './AgentLoopScriptEditor.js';
 export type { HelpTooltipProps } from './HelpTooltip.js';
 export { DEFAULT_PROMPT_EDITOR_LABELS, resolvePromptEditorLabels } from './labels.js';
 export type { PromptEditorLabels } from './labels.js';
+export { WorkflowEditor } from './WorkflowEditor.js';
+export type { WorkflowEditorLabels, WorkflowEditorProps } from './WorkflowEditor.js';
 import type { RegistryWidgetsType, TemplatesType } from '@rjsf/utils';
 import { templates as _promptEditorTemplates } from './templates.js';
 const _promptEditorTemplatesTyped: Partial<TemplatesType> = _promptEditorTemplates;

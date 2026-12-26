@@ -90,7 +90,7 @@ describe('main conversation tool selection', () => {
       ...shared,
       avatar: null,
       sourceChannel: { channelId: 'channel', platform: 'local', imUserId: 'user' },
-      instanceDelta: { agentFrameworkConfig: { disabledTools: ['private'], prompts: ['private'] } },
+      instanceDelta: { toolPolicy: { disabledTools: ['private'] }, contributions: { prompts: [{ id: 'test', text: 'private' }] } },
     } satisfies Required<Omit<ConversationMetadataPatchFields, 'lifecycle'>>;
     const projected = mainConversationEvent(metadata(1, patch));
     expect(projected).toEqual(metadata(1, shared));
@@ -106,7 +106,7 @@ describe('main conversation tool selection', () => {
     const via = mainConversationSyncStorage(relay);
     const to = mainConversationSyncStorage(executor);
     const created = metadata(1, { definitionId: 'assistant', isUserInitiated: true, executionPeerId: 'executor' });
-    const instanceDelta = { agentFrameworkConfig: { disabledTools: ['local'], prompts: ['private'] }, modelConfig: { providerId: 'private' } };
+    const instanceDelta = { toolPolicy: { disabledTools: ['local'] }, contributions: { prompts: [{ id: 'test', text: 'private' }] }, modelConfig: { providerId: 'private' } };
     const selection = metadata(3, { disabledTools: ['wiki-search'] });
     await desktop.insertEventsIfAbsent([created, metadata(2, { instanceDelta }), metadata(3, { ...selection.patch, instanceDelta })]);
     await pull(from, via);

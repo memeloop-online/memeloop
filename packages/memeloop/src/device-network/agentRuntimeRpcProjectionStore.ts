@@ -19,6 +19,7 @@ import {
   type AgentDeviceRpcRequest,
   type AgentDeviceRpcTurnSummary,
 } from './agentDeviceRpc.js';
+import { projectRpcConversation } from './agentRpcConversation.js';
 
 /**
  * The host supplies only canonical, revisioned storage readers. Core owns the
@@ -144,7 +145,7 @@ export function createAgentRuntimeRpcReaders(
       assertConversationListScope(page.items, context);
       // The directory is newest-first, unlike chronological turn and message pages.
       return {
-        items: page.items,
+        items: page.items.map(projectRpcConversation),
         hasMoreBefore: page.hasMoreBefore,
         hasMoreAfter: page.hasMoreAfter,
         ...(page.hasMoreBefore && page.endCursor

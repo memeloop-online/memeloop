@@ -9,8 +9,9 @@
  * clock source should pass those values explicitly rather than creating
  * their own factory.
  */
+import { resolvePromptSource } from '../agent/promptSource.js';
 import type { AgentDefinition } from '../agent/types.js';
-import type { AgentFrameworkConfig } from '../promptUtilities/types.js';
+import type { PromptSource } from '../promptUtilities/types.js';
 import type { AgentInstanceLatestStatus, AgentInstanceMetadata, AgentInstanceModel } from '../types.js';
 import type { ConversationEventDraft } from './events.js';
 import { buildCanonicalChatMessageParts, projectChatMessageParts } from './parts.js';
@@ -154,11 +155,11 @@ const DEFAULT_INSTANCE_STATUS: AgentInstanceLatestStatus = {
  *   - `volatile`: Whether the instance is ephemeral
  *   - `closed`: Whether closed on creation
  *   - `isDelegatedAgentRun`, `parentAgentRunId`: Delegated agent relationship
- *   - `agentFrameworkConfig`: Per-instance framework config override
+
  */
 export function createAgentInstanceFromDefinition(
   definition: AgentDefinition,
-  overrides: {
+  overrides: PromptSource & {
     id: string;
     name?: string;
     status?: AgentInstanceLatestStatus;
@@ -166,7 +167,6 @@ export function createAgentInstanceFromDefinition(
     closed?: boolean;
     isDelegatedAgentRun?: boolean;
     parentAgentRunId?: string;
-    agentFrameworkConfig?: AgentFrameworkConfig;
   },
 ): AgentInstanceModel {
   const now = new Date();
@@ -183,7 +183,7 @@ export function createAgentInstanceFromDefinition(
     volatile: overrides.volatile ?? false,
     isDelegatedAgentRun: overrides.isDelegatedAgentRun,
     parentAgentRunId: overrides.parentAgentRunId,
-    agentFrameworkConfig: overrides.agentFrameworkConfig,
+    ...resolvePromptSource(definition, overrides),
   };
 }
 
@@ -212,7 +212,7 @@ export function materializeAgentInstanceModel(
     ...(metadata.modelConfig === undefined ? {} : { modelConfig: metadata.modelConfig }),
     ...(metadata.shortName === undefined ? {} : { shortName: metadata.shortName }),
     ...(metadata.avatarUrl === undefined ? {} : { avatarUrl: metadata.avatarUrl }),
-    ...(metadata.agentFrameworkConfig === undefined ? {} : { agentFrameworkConfig: metadata.agentFrameworkConfig }),
+    ...resolvePromptSource(definition, metadata),
     closed: metadata.closed,
     volatile: metadata.volatile,
   };

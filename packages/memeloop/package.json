@@ -1,7 +1,7 @@
 {
   "name": "memeloop",
-  "version": "0.5.0",
-  "description": "MemeLoop core runtime: agent framework, storage, sync engine, tools, IM adapter.",
+  "version": "0.6.0",
+  "description": "MemeLoop runtime for programmable agent workflows, Personas, tools, storage and cross-device sync.",
   "license": "MIT",
   "type": "module",
   "main": "dist/index.cjs",
@@ -15,7 +15,7 @@
   "sideEffects": false,
   "scripts": {
     "prepack": "node scripts/check-built-plugin-version.mjs",
-    "build": "node scripts/generate-loop-sources.mjs && node scripts/generate-profile-sources.mjs && tsup && tsup --config tsup.mobile.config.ts && tsup --config tsup.device-network-portable.config.ts && tsc -p tsconfig.build.json && node scripts/generate-declaration-entry-shims.mjs",
+    "build": "node scripts/generate-loop-sources.mjs && node scripts/generate-persona-sources.mjs && tsup && tsup --config tsup.mobile.config.ts && tsup --config tsup.device-network-portable.config.ts && tsc -p tsconfig.build.json && node scripts/generate-declaration-entry-shims.mjs",
     "build:scripts": "node scripts/generate-loop-sources.mjs",
     "catalog:sync": "node scripts/sync-model-catalog.mjs",
     "lint": "eslint \"src/**/*.{ts,tsx}\"",

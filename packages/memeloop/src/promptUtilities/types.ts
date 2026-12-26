@@ -1,24 +1,12 @@
 export interface PromptNode {
   id: string;
   text?: string;
-  /** TidGi IPrompt 兼容 */
   caption?: string;
   role?: 'system' | 'user' | 'assistant' | 'tool';
   enabled?: boolean;
   children?: PromptNode[];
-  /** UI 溯源，可选 */
-  source?: unknown;
-}
-
-/** 与 TidGi `IPrompt` 对齐的别名 */
-export type IPrompt = PromptNode;
-
-export interface PromptPluginConfig {
-  id: string;
-  toolId: string;
-  enabled?: boolean;
-  /** defineTool：`approval`（mode / allowPatterns / denyPatterns）等，类型见 `tools/types` */
-  [key: string]: unknown;
+  /** Field path for a compiled prompt's inspector. Not part of a saved Persona. */
+  source?: readonly string[];
 }
 
 /** Saved values belonging to a Persona. Workflows need not use a prompt. */
@@ -30,18 +18,19 @@ export interface PersonaContributions {
   promptTrees?: Readonly<Record<string, PromptNode[]>>;
 }
 
-/** Storage projection for existing conversation stores and prompt plugins.
- * Tool policy and per-chat inputs are not part of a portable Persona. */
-export interface AgentFrameworkConfig extends PersonaContributions {
-  /** User exclusions, applied to discovery and dispatch, never to stored history. */
+/** Executor-owned tool selection and parameters. A portable preset cannot issue grants. */
+export interface ToolPolicy {
+  /** Tools explicitly selected for native disclosure. */
+  allowedTools?: string[];
+  /** Exclusions take precedence over native and script discovery and execution. */
   disabledTools?: string[];
-  prompts: PromptNode[];
-  plugins: PromptPluginConfig[];
-  /** Conversation values indexed by the workflow's declared text input IDs. */
-  workflowInputs?: Readonly<Record<string, string>>;
+  /** Parameters by registered tool ID, without plugin wrappers or enablement flags. */
+  options?: Record<string, Record<string, unknown>>;
 }
 
-export interface AgentPromptDescription {
+/** Inputs to the compiler; only contributions are portable. */
+export interface PromptSource {
   contributions?: PersonaContributions;
-  agentFrameworkConfig?: AgentFrameworkConfig;
+  workflowInputs?: Readonly<Record<string, string>>;
+  toolPolicy?: ToolPolicy;
 }

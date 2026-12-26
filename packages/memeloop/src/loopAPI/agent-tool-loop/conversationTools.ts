@@ -3,8 +3,9 @@ import type { ValidateFunction } from 'ajv';
 import { assertPortableLlmJsonValue, type PortableLlmToolDefinition } from '../../llm/request.js';
 import type { PromptNode } from '../../promptUtilities/types.js';
 import { type ConversationToolPolicy, conversationToolPolicy } from '../../tools/defaultToolCapabilities.js';
+import { isToolDisabled, registryFallbackName } from '../../tools/toolPolicy.js';
 import { RUN_TOOL_SCRIPT_ID } from '../../tools/toolScript/schema.js';
-import type { AgentFrameworkContext, ConversationTool } from '../../types.js';
+import type { ConversationTool, WorkflowContext } from '../../types.js';
 import { waitForAbortable } from './llmStream.js';
 
 interface BoundTool {
@@ -19,7 +20,7 @@ interface BoundTool {
 // Context spreads (including compaction and plugin contexts) keep the snapshot.
 // Nothing is stored on the host registry, the profile, or the resumable state.
 const scope = Symbol('conversationTools');
-type ScopedContext = AgentFrameworkContext & {
+type ScopedContext = WorkflowContext & {
   [scope]?: { conversationId: string; tools: Map<string, BoundTool> };
 };
 
@@ -28,24 +29,26 @@ export function scopedTools(context: ScopedContext, conversationId: string): Rea
   return snapshot?.conversationId === conversationId ? snapshot.tools : undefined;
 }
 
-/** Keep collision checks and permission checks in sync with registry dispatch. */
-export function registryFallbackName(name: string): string {
-  return name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
-}
-
 function reportConflicts(context: ScopedContext, names: Set<string>) {
   if (names.size) context.logger?.warn?.(`[agentToolLoop] Ignoring conflicting conversation tools: ${JSON.stringify([...names].sort())}`);
 }
 
 // Prompt plugins can publish names only when the request is built. Remove
 // collisions from the same snapshot used by direct, plugin and script dispatch.
-export function conversationToolPrompts(context: ScopedContext, conversationId: string, names: Iterable<string>, includeGuides: boolean): PromptNode[] {
+export function conversationToolPrompts(
+  context: ScopedContext,
+  conversationId: string,
+  names: Iterable<string>,
+  includeGuides: boolean,
+  disabled: ReadonlySet<string>,
+): PromptNode[] {
   const snapshot = context[scope];
   if (!snapshot?.tools.size || snapshot.conversationId !== conversationId) return [];
   const reserved = new Set(Array.from(names, registryFallbackName));
   const conflicts = new Set<string>();
   const prompts: PromptNode[] = [];
   for (const [name, { guide }] of snapshot.tools) {
+    if (isToolDisabled(disabled, name)) continue;
     if (reserved.has(registryFallbackName(name))) {
       conflicts.add(name);
       snapshot.tools.delete(name);

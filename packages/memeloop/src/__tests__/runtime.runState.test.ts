@@ -7,11 +7,11 @@ import { LoopRegistryImpl } from '../loopAPI/registry.js';
 import type { AgentLoopInput } from '../loopAPI/types.js';
 import { type AgentRunRecord, type AgentRunState, MemoryAgentRunStateStore } from '../runState.js';
 import { createMemeLoopRuntime, type MemeLoopRunState, type MemeLoopRuntime } from '../runtime.js';
-import type { AgentFrameworkContext, FullAgentStorage, ToolInvocationContext } from '../types.js';
+import type { FullAgentStorage, ToolInvocationContext, WorkflowContext } from '../types.js';
 import { createTestStorage } from './testStorage.js';
 
-function createContext(runAgentToolLoop?: AgentFrameworkContext['runAgentToolLoop']): {
-  context: AgentFrameworkContext;
+function createContext(runAgentToolLoop?: WorkflowContext['runAgentToolLoop']): {
+  context: WorkflowContext;
   events: ConversationEvent[];
 } {
   const events: ConversationEvent[] = [];
@@ -383,10 +383,10 @@ function gate() {
   return { promise, release };
 }
 
-function workflowContext(run: NonNullable<AgentFrameworkContext['runAgentToolLoop']>) {
+function workflowContext(run: NonNullable<WorkflowContext['runAgentToolLoop']>) {
   const fixture = createContext(run);
   const registry = new LoopRegistryImpl();
-  registry.registerProfile({ id: 'profile', name: 'Profile', description: '', loopId: 'custom' });
+  registry.registerProfile({ id: 'profile', name: 'Profile', description: '', workflow: { kind: 'builtin', id: 'builtin:custom/default' } });
   registry.registerLoop({
     id: 'custom',
     name: 'Custom',

@@ -56,8 +56,8 @@ describe('orchestration .mjs examples', () => {
         id: 'example:declarative-agent-run',
         name: 'Declarative agent run example',
         description: 'Exercises the script-facing AgentClient.',
-        loopId: 'agent-agent-loop',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID },
+        engineId: 'agent-agent-loop',
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID },
         metadata: { childProfileId: 'worker:auditor', waitForCompletion: true },
       },
       runtime: { orchestration },
@@ -92,9 +92,9 @@ describe('orchestration .mjs examples', () => {
     const runner = createAgentAgentLoopDefinition().createRunner({
       profile: {
         id: 'restricted',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID },
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID },
         metadata: { agents: ['worker'], waitForCompletion: true },
-        agentFrameworkConfig: { disabledTools: ['waitForAgentRunCondition'] },
+        toolPolicy: { disabledTools: ['waitForAgentRunCondition'] },
       },
       runtime: { orchestration: { apply } },
     });
@@ -111,7 +111,7 @@ describe('orchestration .mjs examples', () => {
     const runner = createAgentAgentLoopDefinition().createRunner({
       profile: {
         id: 'review',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
         metadata: { mode, draftAgents: ['first', { profile: 'second' }], reviewAgents: ['reviewer'], maxIterations: 1 },
       },
       runtime: {
@@ -141,7 +141,7 @@ describe('orchestration .mjs examples', () => {
     const runner = createAgentAgentLoopDefinition().createRunner({
       profile: {
         id: 'cancel',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
         metadata: { mode: 'sequential', workers: ['first', 'second'], reviewers: ['reviewer'] },
       },
       runtime: {
@@ -193,8 +193,8 @@ describe('orchestration .mjs examples', () => {
         id: 'example:artifact-resource-lifecycle',
         name: 'Artifact resource lifecycle example',
         description: 'Exercises generic resource facade semantics.',
-        loopId: 'agent-agent-loop',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_ARTIFACT_RESOURCE_LIFECYCLE_SCRIPT_ID },
+        engineId: 'agent-agent-loop',
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_ARTIFACT_RESOURCE_LIFECYCLE_SCRIPT_ID },
         metadata: { contentHash: `sha256:${'a'.repeat(64)}` },
       },
       runtime: { orchestration },
@@ -230,8 +230,8 @@ describe('orchestration .mjs examples', () => {
         id: 'example:missing-orchestration',
         name: 'Missing orchestration example',
         description: 'Verifies fail-closed behavior.',
-        loopId: 'agent-agent-loop',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID },
+        engineId: 'agent-agent-loop',
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID },
         metadata: { childProfileId: 'worker:auditor' },
       },
     });

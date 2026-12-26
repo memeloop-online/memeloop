@@ -73,6 +73,50 @@ function turn(turnId: string): AgentDeviceRpcTurnSummary {
 }
 
 describe('Agent device RPC contract', () => {
+  it('accepts only unique, public Persona directory entries, never executable or legacy definitions', async () => {
+    const entry = { id: 'assistant', name: 'Assistant', description: 'Select this agent' };
+    const sendRpc = vi.fn().mockResolvedValue({ definitions: [entry] });
+    const client = createAgentDeviceRpcClient({ peerId: 'host', sendRpc });
+    await expect(client.getDefinitions()).resolves.toEqual({ definitions: [entry] });
+    for (const extra of [
+      { systemPrompt: 'private', tools: [], version: '1' },
+      { agentFrameworkConfig: {} }, { scriptReference: { kind: 'builtin', id: 'old' } }, { loopId: 'agent-tool-loop' },
+      { workflow: { kind: 'source', source: 'private' } }, { contributions: { prompts: [] } }, { version: '2' },
+      { toolPolicy: { allowedTools: [] } }, { workflowInputs: {} }, { modelConfig: {} }, { metadata: { secret: 'local' } },
+      { id: ' ' }, { name: '' }, { description: 1 },
+    ]) {
+      sendRpc.mockResolvedValueOnce({ definitions: [{ ...entry, ...extra }] });
+      await expect(client.getDefinitions()).rejects.toThrow('response.definitions');
+    }
+    const parse = (definitions: unknown[]) => parseAgentDeviceRpcResponse(AGENT_DEVICE_RPC_METHODS.getDefinitions, { definitions });
+    expect(() => parse([entry, entry])).toThrow('response.definitions');
+    expect(() => parse(Array.from({ length: AGENT_DEVICE_RPC_LIMITS.definitions + 1 }, (_, i) => ({ ...entry, id: String(i) })))).toThrow();
+    expect(() => parse([{ ...entry, description: 'a'.repeat(AGENT_DEVICE_RPC_LIMITS.definitionsBytes) }])).toThrow();
+  });
+
+  it('rejects private overrides, nested private fields and mismatched identities before sending a turn', async () => {
+    const sendRpc = vi.fn();
+    const client = createAgentDeviceRpcClient({ peerId: 'host', sendRpc });
+    const request = { requestId: 'request', turnId: 'turn', conversationId: 'chat', definitionId: 'assistant', message: 'hi' };
+    const meta = {
+      conversationId: 'chat', definitionId: 'assistant', title: 'Chat', lastMessagePreview: '', lastMessageTimestamp: 0,
+      messageCount: 0, originNodeId: 'desktop', originClock: 1, isUserInitiated: true,
+    };
+    for (const field of [
+      { instanceDelta: { workflowInputs: { secret: 'private' } } }, { toolPolicy: {} }, { agentFrameworkConfig: {} },
+      { lifecycle: { state: 'active' as const, at: 1, toolPolicy: {} } },
+      { avatar: { contentHash: `sha256:${'0'.repeat(64)}`, filename: 'a', mimeType: 'image/png', size: 1, token: 'private' } },
+    ]) {
+      const conversation = { ...meta, ...field };
+      await expect(client.runTurn({ ...request, conversation })).rejects.toThrow('request.conversation');
+      expect(() => parseAgentDeviceRpcResponse(AGENT_DEVICE_RPC_METHODS.getConversationMeta, { meta: conversation })).toThrow('response.meta');
+    }
+    for (const other of [{ definitionId: 'other' }, { conversationId: 'other' }]) {
+      await expect(client.runTurn({ ...request, conversation: { ...meta, ...other } })).rejects.toThrow('request.conversation');
+    }
+    expect(sendRpc).not.toHaveBeenCalled();
+  });
+
   it('validates the synced tool selection on every conversation metadata envelope', () => {
     const meta = {
       conversationId: 'chat', definitionId: 'assistant', title: 'Chat', lastMessagePreview: '', lastMessageTimestamp: 0,

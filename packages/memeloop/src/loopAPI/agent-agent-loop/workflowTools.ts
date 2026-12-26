@@ -3,18 +3,23 @@ import { z } from 'zod';
 import { linkAbortSignals } from '../../agent-management/abortSignals.js';
 import { createAgentClient } from '../../orchestration/agentClient.js';
 import { agentClientTools } from '../../orchestration/agentClientTools.js';
-import { checkPermission } from '../../permission/index.js';
 import { safeErrorFromUnknown } from '../../safeError.js';
 import { runScript, type ScriptContext, type ScriptTools } from '../../scripts.js';
-import { disabledBuiltinToolIds } from '../../tools/defaultToolCapabilities.js';
-import type { AgentFrameworkContext } from '../../types.js';
-import { buildLayeredPermissions, gateToolCallsWithPreToolUse, normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
-import type { AgentLoopInput, AgentLoopRuntime, AgentLoopStep, LoopProfile } from '../types.js';
-import type { AgentAgentRunAgentResult } from './loop.js';
+import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
+import type { WorkflowContext } from '../../types.js';
+import { createToolPermissionCheck, gateToolCallsWithPreToolUse, normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
+import type { AgentDefinition, AgentLoopInput, AgentLoopRuntime, AgentLoopStep } from '../types.js';
+
+export interface ChildAgentResult {
+  profileId: string;
+  conversationId: string;
+  steps: AgentLoopStep[];
+  text: string;
+}
 
 export interface AgentWorkflowToolOptions {
   input: AgentLoopInput;
-  context: Partial<AgentFrameworkContext> & { profile?: LoopProfile; runtime?: Partial<AgentLoopRuntime> };
+  context: Partial<WorkflowContext> & { profile?: AgentDefinition; runtime?: Partial<AgentLoopRuntime> };
   emit: (step: AgentLoopStep) => void;
 }
 
@@ -59,7 +64,7 @@ function childTool({ input, context, emit }: AgentWorkflowToolOptions) {
     name: 'runChildAgent',
     description: 'Run one child profile with an optional prompt, conversationId and runId. Returns profileId, conversationId, steps and full text.',
     schema: child,
-    async execute(arguments_: unknown, signal?: AbortSignal): Promise<AgentAgentRunAgentResult> {
+    async execute(arguments_: unknown, signal?: AbortSignal): Promise<ChildAgentResult> {
       if (!runtime?.runChildAgent) throw new Error('runChildAgent requires runtime.runChildAgent');
       const options = child.parse(arguments_);
       const { profileId, prompt = input.message } = options;
@@ -104,8 +109,8 @@ export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
     ...(runtime?.orchestration ? agentClientTools(createAgentClient(runtime.orchestration), isCancelled) : []),
   ];
   const definitionId = profile?.id ?? input.conversationId;
-  const permission = (name: string) => checkPermission(name, buildLayeredPermissions(context.agentToolLoop, definitionId));
-  const available = (name: string) => !disabledBuiltinToolIds(profile ?? {}).has(name) && permission(name) !== 'deny';
+  const permission = (name: string) => createToolPermissionCheck(context, definitionId)(name);
+  const available = (name: string) => !isToolDisabled(disabledToolNames(profile?.toolPolicy, context.tools), name) && permission(name) !== 'deny';
   const lookup = (name: string) => tools.find(tool => tool.name === name && available(name));
 
   async function execute(name: string, arguments_: Record<string, unknown>, signal?: AbortSignal) {

@@ -12,7 +12,7 @@ import {
   createAtomicAgentRetryReplacementPayload,
   digestAtomicAgentRetryPayload,
 } from '../storage/atomicAgentRetry.js';
-import type { AgentFrameworkContext, FullAgentStorage } from '../types.js';
+import type { FullAgentStorage, WorkflowContext } from '../types.js';
 import { createTestStorage, type TestStorage } from './testStorage.js';
 
 const CONVERSATION_ID = 'conversation-retry';
@@ -75,7 +75,7 @@ function createFixture(options: {
   });
   const store = options.store ?? new MemoryAgentRunStateStore();
   const executed = vi.fn();
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage,
     localNodeId: 'peer-local',
     llmProvider: { name: 'test', chat: vi.fn().mockResolvedValue('') },

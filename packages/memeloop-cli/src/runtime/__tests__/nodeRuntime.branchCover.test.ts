@@ -61,9 +61,7 @@ describe('createNodeRuntime branch coverage', () => {
             id: 'wiki-agent-1',
             name: 'W',
             description: '',
-            systemPrompt: '',
-            tools: [],
-            version: '1',
+            contributions: { prompts: [] },
           },
         ]),
       } as any;
@@ -185,7 +183,7 @@ describe('createNodeRuntime branch coverage', () => {
         exports: {
           agentProfiles: ['node-plugin:agent'],
           loopDefinitions: ['node-plugin:loop'],
-          loopProfiles: ['node-plugin:profile'],
+          personas: ['node-plugin:profile'],
           loopPlugins: ['node-plugin:loop-plugin'],
           modelProviders: ['node-plugin-provider'],
         },
@@ -200,17 +198,12 @@ export default {
     api.registerAgentProfile({
       id: 'node-plugin:agent',
       name: 'Node plugin agent',
+      description: 'Node plugin agent',
       type: 'plugin-role',
-      prompt: 'Plugin prompt',
+      role: { id: 'plugin-role', displayName: 'Plugin role' },
       permissions: { default: 'deny', rules: [] },
-      protocolDef: {
-        id: 'node-plugin:agent',
-        name: 'Node plugin agent',
-        description: 'Node plugin agent',
-        systemPrompt: 'Plugin prompt',
-        tools: [],
-        version: '1.0.0'
-      }
+      workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+      contributions: { prompts: [{ id: 'system', role: 'system', text: 'Plugin prompt' }] }
     });
     api.registerLoopDefinition({
       id: 'node-plugin:loop',
@@ -218,11 +211,11 @@ export default {
       description: 'Node plugin loop',
       createRunner: () => async function* () {}
     });
-    api.registerLoopProfile({
+    api.registerPersona({
       id: 'node-plugin:profile',
       name: 'Node plugin profile',
       description: 'Node plugin profile',
-      loopId: 'node-plugin:loop'
+      workflow: { kind: 'builtin', id: 'builtin:node-plugin:loop/default' }
     });
     api.registerLoopPlugin({
       id: 'node-plugin:loop-plugin',
@@ -261,7 +254,12 @@ export default {
       const assertInstalled = () => {
         expect(runtime.loadedPlugins.map(plugin => plugin.manifest.name))
           .toEqual(['node-non-tool-plugin']);
-        expect(runtime.context.agentProfiles?.getAgentProfile('node-plugin:agent')).toBeDefined();
+        expect(runtime.context.agentProfiles?.getAgentProfile('node-plugin:agent')).toMatchObject({
+          type: 'plugin-role',
+          permissions: { default: 'deny', rules: [] },
+          contributions: { prompts: [{ id: 'system', role: 'system', text: 'Plugin prompt' }] },
+        });
+        expect(runtime.context.agentToolLoop?.toolPermissions?.perAgent?.['node-plugin:agent']).toEqual({ default: 'deny', rules: [] });
         expect(runtime.context.loopRegistry?.getLoop('node-plugin:loop')).toBeDefined();
         expect(runtime.context.loopRegistry?.getProfile('node-plugin:profile')).toBeDefined();
         expect(runtime.context.loopRegistry?.getPlugin('node-plugin:loop-plugin')).toBeDefined();

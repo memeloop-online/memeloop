@@ -7,11 +7,11 @@ import { createTestStorage } from '../../__tests__/testStorage.js';
 import { buildLlmMessages } from '../../loopAPI/agent-tool-loop/modelMessages.js';
 import { compilePromptTemplate, findPromptById, flattenPrompts } from '../../promptUtilities/promptConcat.js';
 import type { PromptNode } from '../../promptUtilities/types.js';
-import type { AgentFrameworkContext } from '../../types.js';
-import { builtinProfileSources } from '../builtinProfileSources.js';
-import { getBuiltinLoopProfile, getBuiltinLoopProfiles, getBuiltinPersonas } from '../loadBuiltins.js';
+import type { WorkflowContext } from '../../types.js';
+import { builtinPersonaSources } from '../builtinPersonaSources.js';
+import { getBuiltinPersona, getBuiltinPersonas } from '../loadBuiltins.js';
 
-function createContext(): AgentFrameworkContext {
+function createContext(): WorkflowContext {
   return {
     storage: createTestStorage(),
     tools: { registerTool: () => {}, getTool: () => undefined, listTools: () => [] },
@@ -19,9 +19,12 @@ function createContext(): AgentFrameworkContext {
   };
 }
 
-function loadDefinition(id: string) {
-  const profile = getBuiltinLoopProfile(id)!;
-  return { ...profile, systemPrompt: profile.systemPrompt!, tools: profile.tools ?? [], version: profile.version! };
+function systemText(prompts: PromptNode[]): string {
+  const messages = flattenPrompts(prompts);
+  expect(messages).toStrictEqual([{ role: 'system', content: expect.any(String) }]);
+  const { content } = messages[0];
+  if (typeof content !== 'string') throw new TypeError('Expected a text system message');
+  return content;
 }
 
 // SHA-256 of the original single system message's UTF-8 text, before splitting it into nodes.
@@ -33,12 +36,13 @@ const originalPromptHashes = {
   'memeloop:playwright': '3a9ac7234d390d83c60f900c1bb165e47ae8ac82144770fbe24e269411ead499',
 };
 
-describe('getBuiltinLoopProfiles', () => {
+describe('getBuiltinPersonas', () => {
   it.each(Object.entries(originalPromptHashes))('preserves the exact system message sent for %s', async (id, hash) => {
-    const definition = loadDefinition(id);
+    const definition = getBuiltinPersona(id)!;
     const messages = await buildLlmMessages(createContext(), definition, []);
-    expect(messages).toStrictEqual([{ role: 'system', content: definition.systemPrompt }]);
-    expect(createHash('sha256').update(definition.systemPrompt, 'utf8').digest('hex')).toBe(hash);
+    const content = systemText(definition.contributions!.prompts!);
+    expect(messages).toStrictEqual([{ role: 'system', content }]);
+    expect(createHash('sha256').update(content, 'utf8').digest('hex')).toBe(hash);
   });
 
   it('loads each embedded template once in the public profile order', () => {
@@ -50,32 +54,28 @@ describe('getBuiltinLoopProfiles', () => {
       'memeloop:git-master',
       'memeloop:playwright',
     ]);
-    expect(getBuiltinLoopProfiles().map(profile => profile.id)).toEqual(ids);
-    expect(Object.keys(builtinProfileSources).map(name => `memeloop:${name}`).sort()).toEqual([...ids].sort());
-    expect(getBuiltinLoopProfile('memeloop:unknown')).toBeUndefined();
-    expect(getBuiltinLoopProfile('general-assistant')).toBeUndefined();
+    expect(ids.map(getBuiltinPersona)).toStrictEqual(getBuiltinPersonas());
+    expect(Object.keys(builtinPersonaSources).map(name => `memeloop:${name}`).sort()).toEqual([...ids].sort());
+    expect(getBuiltinPersona('memeloop:unknown')).toBeUndefined();
+    expect(getBuiltinPersona('general-assistant')).toBeUndefined();
   });
 
-  it.each(Object.entries(builtinProfileSources))('loads %s from JSON and derives its full legacy string', async (name, source) => {
+  it.each(Object.entries(builtinPersonaSources))('loads %s as the exact portable JSON template', async (name, source) => {
     const template: unknown = JSON.parse(await readFile(new URL(`../${name}.json`, import.meta.url), 'utf8'));
     expect(JSON.parse(source)).toStrictEqual(template);
 
     const persona = getBuiltinPersonas().find(item => item.id === `memeloop:${name}`)!;
     expect(persona).toStrictEqual(template);
-    expect(Object.keys(persona).sort()).toEqual(['contributions', 'description', 'id', 'name', 'scriptReference', 'version']);
-    const { contributions, ...common } = persona;
-    expect(Object.keys(contributions)).toEqual(['prompts']);
-    const { systemPrompt, ...profile } = getBuiltinLoopProfile(persona.id)!;
-    expect(profile).toStrictEqual({
-      ...common,
-      loopId: 'agent-tool-loop',
-      agentFrameworkConfig: { prompts: contributions.prompts, plugins: [] },
-    });
-    expect(flattenPrompts(contributions.prompts!)).toStrictEqual([{ role: 'system', content: systemPrompt }]);
+    expect(Object.keys(persona).sort()).toEqual(['contributions', 'description', 'id', 'name', 'version', 'workflow']);
+    expect(Object.keys(persona.contributions!)).toEqual(['prompts']);
+    const single = getBuiltinPersona(persona.id)!;
+    expect(single).toStrictEqual(template);
+    expect(single.contributions!.prompts).not.toBe(persona.contributions!.prompts);
+    expect(flattenPrompts(single.contributions!.prompts!)).toStrictEqual([{ role: 'system', content: expect.any(String) }]);
   });
 
   it.each(getBuiltinPersonas())('$id has one message with addressable sections and inline rules', persona => {
-    const prompts = persona.contributions.prompts!;
+    const prompts = persona.contributions!.prompts!;
     expect(prompts).toHaveLength(1);
     const [root] = prompts;
     expect(root).toMatchObject({ id: 'builtin-system', role: 'system' });
@@ -93,17 +93,16 @@ describe('getBuiltinLoopProfiles', () => {
     checkNode(root);
   });
 
-  it('applies leaf and root edits without falling back to a stale legacy string', async () => {
+  it('applies leaf and root edits, including explicitly clearing the entire prompt', async () => {
     const context = createContext();
-    const definition = loadDefinition('memeloop:code-assistant');
+    const definition = getBuiltinPersona('memeloop:code-assistant')!;
     const original = structuredClone(definition);
-    const { prompts } = definition.agentFrameworkConfig!;
+    const prompts = definition.contributions!.prompts!;
     const messages = () => buildLlmMessages(context, definition, []);
 
-    definition.systemPrompt = 'stale host value';
     const scope = findPromptById(prompts, 'code-edit-scope')!.prompt;
     scope.text = ' Limit edits to tests.';
-    const edited = original.systemPrompt.replace(' Prefer small, safe edits.', scope.text);
+    const edited = systemText(original.contributions!.prompts!).replace(' Prefer small, safe edits.', scope.text);
     expect(await messages()).toStrictEqual([{ role: 'system', content: edited }]);
     prompts[0].text = 'Project rules:\n';
     expect(await messages()).toStrictEqual([{ role: 'system', content: `Project rules:\n${edited}` }]);
@@ -111,13 +110,13 @@ describe('getBuiltinLoopProfiles', () => {
     expect(await messages()).toStrictEqual([]);
     prompts.length = 0;
     expect(await messages()).toStrictEqual([]);
-    expect(loadDefinition(definition.id)).toStrictEqual(original);
+    expect(getBuiltinPersona(definition.id)).toStrictEqual(original);
   });
 
   it('disables a single condition or its entire parent rule without changing neighboring rules', async () => {
-    const definition = loadDefinition('memeloop:git-master');
-    const { prompts } = definition.agentFrameworkConfig!;
-    const original = definition.systemPrompt;
+    const definition = getBuiltinPersona('memeloop:git-master')!;
+    const prompts = definition.contributions!.prompts!;
+    const original = systemText(prompts);
     const messages = () => buildLlmMessages(createContext(), definition, []);
     const condition = findPromptById(prompts, 'git-amend-ownership')!.prompt;
     condition.enabled = false;
@@ -137,8 +136,8 @@ describe('getBuiltinLoopProfiles', () => {
 
   it('moves a rule to another section, tracks its new scope and deletes it independently', async () => {
     const persona = getBuiltinPersonas().find(item => item.id === 'memeloop:playwright')!;
-    const prompts = persona.contributions.prompts!;
-    const original = getBuiltinLoopProfile(persona.id)!.systemPrompt!;
+    const prompts = persona.contributions!.prompts!;
+    const original = systemText(prompts);
     const { prompt, parent, index } = findPromptById(prompts, 'playwright-debugging')!;
     const automation = findPromptById(prompts, 'playwright-automation')!.prompt;
     parent.splice(index, 1);
@@ -157,14 +156,14 @@ describe('getBuiltinLoopProfiles', () => {
     });
     automation.children!.shift();
     expect(flattenPrompts(prompts)).toStrictEqual([{ role: 'system', content: withoutRule }]);
-    expect(getBuiltinLoopProfile(persona.id)!.systemPrompt).toBe(original);
+    expect(systemText(getBuiltinPersona(persona.id)!.contributions!.prompts!)).toBe(original);
   });
 
   it('isolates identical node IDs in the default tree and a workflow-selected prompt slot', async () => {
     const persona = getBuiltinPersonas().find(item => item.id === 'memeloop:code-assistant')!;
-    const original = getBuiltinLoopProfile(persona.id)!.systemPrompt!;
-    const review = structuredClone(persona.contributions.prompts!);
-    persona.contributions.promptTrees = { review };
+    const original = systemText(persona.contributions!.prompts!);
+    const review = structuredClone(persona.contributions!.prompts!);
+    persona.contributions!.promptTrees = { review };
     findPromptById(review, 'code-changes')!.prompt.enabled = false;
     const reviewText = original.replace(
       ' Prefer small, safe edits. Search and read the relevant files before changing code, then run appropriate builds and tests.',
@@ -173,7 +172,7 @@ describe('getBuiltinLoopProfiles', () => {
     const context = createContext();
     const compile = () => compilePromptTemplate(persona, [], context);
     expect((await compile()).flatPrompts).toStrictEqual([{ role: 'system', content: original }]);
-    context.workflowCapabilities = { promptTemplate: ['persona:review', 'profile'] };
+    context.workflowCapabilities = { promptTemplate: ['persona:review', 'persona'] };
     const selected = await compile();
     expect(selected.flatPrompts).toStrictEqual([
       { role: 'system', content: reviewText },

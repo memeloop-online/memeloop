@@ -1,9 +1,9 @@
 import type { AgentDefinition } from '../agent/types.js';
 import { ProviderRegistry } from '../llm/providerRegistry.js';
 import { HookRegistry } from '../loopAPI/hooks/registry.js';
-import type { AgentFrameworkContext, ILLMProvider } from '../types.js';
+import type { ILLMProvider, WorkflowContext } from '../types.js';
 
-export type ModelTestContext = AgentFrameworkContext & { llmProvider: ILLMProvider };
+export type ModelTestContext = WorkflowContext & { llmProvider: ILLMProvider };
 
 /**
  * Make a direct loop unit fixture satisfy the same explicit runtime contracts
@@ -11,7 +11,7 @@ export type ModelTestContext = AgentFrameworkContext & { llmProvider: ILLMProvid
  * runtime-owned hook registry. XML tool calls stay explicitly opt-in.
  */
 export function configureLoopTestContext(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   options: { definitionId?: string; textToolCallProtocolEnabled?: boolean } = {},
 ): ModelTestContext {
   const definitionId = options.definitionId ?? 'test:agent';
@@ -78,8 +78,8 @@ function defaultDefinition(id: string): AgentDefinition {
     id,
     name: 'Loop test agent',
     description: 'Loop test agent',
-    systemPrompt: 'You are a test agent.',
-    tools: [],
+    contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'You are a test agent.' }] },
+    toolPolicy: { allowedTools: [] },
     version: '1.0.0',
   };
 }

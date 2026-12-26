@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { defineTool } from '../defineTool.js';
-import { createAgentFrameworkHooks, createHooksWithPlugins, runProcessPromptsHooks, runResponseCompleteHooks } from '../pluginRegistry.js';
+import { createWorkflowHooks, createHooksWithPlugins, runProcessPromptsHooks, runResponseCompleteHooks } from '../pluginRegistry.js';
 import { ToolSchemaRegistry } from '../schemaRegistry.js';
 import type { PromptConcatTool } from '../types.js';
-import type { DefineToolAgentFrameworkContext } from '../types.js';
+import type { DefineToolWorkflowContext } from '../types.js';
 
 describe('tools framework', () => {
   it('registers tool parameter schema', () => {
@@ -32,26 +32,22 @@ describe('tools framework', () => {
       description: 'A test tool',
       configSchema,
       async onProcessPrompts(ctx) {
-        (ctx.prompts as { id: string }[]).push({ id: 'injected' });
+        ctx.prompts.push({ id: 'runtime-note' });
       },
     }, { pluginRegistry: promptPlugins });
 
     expect(def.toolId).toBe('test-tool');
     expect(promptPlugins.has('test-tool')).toBe(true);
 
-    const hooks = createAgentFrameworkHooks();
+    const hooks = createWorkflowHooks();
     const tool = promptPlugins.get('test-tool');
     if (tool) tool(hooks);
 
     const result = await runProcessPromptsHooks(hooks, {
       prompts: [],
       messages: [],
-      toolConfig: {
-        toolId: 'test-tool',
-        id: 'plugin-1',
-        'test-toolParam': {},
-      },
-      agentFrameworkContext: {} as DefineToolAgentFrameworkContext,
+      toolConfig: { toolId: 'test-tool' },
+      workflowContext: {} as DefineToolWorkflowContext,
     });
 
     expect(result.prompts).toHaveLength(1);
@@ -71,37 +67,22 @@ describe('tools framework', () => {
     }, { pluginRegistry: promptPlugins });
 
     const { hooks } = await createHooksWithPlugins({
-      plugins: [
-        {
-          toolId: 'yield-tool',
-          id: 'p1',
-          enabled: true,
-          'yield-toolParam': { flag: true },
-        },
-      ],
+      options: { 'yield-tool': { flag: true } },
     }, { pluginRegistry: promptPlugins });
 
     const persist = vi.fn().mockResolvedValue(undefined);
     const payload = {
-      agentFrameworkContext: {
+      workflowContext: {
         persistAgentMessage: persist,
         agent: { id: 'agent-1', messages: [] },
-      } as unknown as DefineToolAgentFrameworkContext,
+      } as unknown as DefineToolWorkflowContext,
       response: { status: 'done' as const, content: 'ok' },
       toolCalls: [],
       isParallel: false,
-      agentFrameworkConfig: {
-        plugins: [
-          {
-            toolId: 'yield-tool',
-            id: 'p1',
-            enabled: true,
-            'yield-toolParam': { flag: true },
-          },
-        ],
+      toolPolicy: {
+        options: { 'yield-tool': { flag: true } },
       },
       requestId: undefined,
-      toolConfig: { id: 'yield-tool', toolId: 'yield-tool' },
       actions: {} as { yieldNextRoundTo?: 'human' | 'self' },
     };
 

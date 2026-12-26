@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createTestStorage } from '../../__tests__/testStorage.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { DRIVER_REQUEST_API_VERSION, type DriverRequestEnvelope } from '../drivers/driverRequest.js';
 import type { LoopRuntimePreparePayload } from '../drivers/loopRuntimeManagement.js';
 import { createManagedLoopRuntimeAdapter, createManagedLoopRuntimeExecutionRoute } from '../drivers/managedLoopRuntimeAdapter.js';
@@ -86,7 +86,7 @@ function resolvedStartRequest(): LoopRunStartRequest {
   };
 }
 
-function frameworkContext(): AgentFrameworkContext {
+function workflowContext(): WorkflowContext {
   const storage = createTestStorage();
   return {
     storage,
@@ -114,7 +114,7 @@ describe('managed production Loop Runtime adapter', () => {
     };
     startRequest.scriptSource = 'export default async function* run() { yield { type: "message", data: "managed-ok" }; }';
     const adapter = createManagedLoopRuntimeAdapter(
-      createInProcessLoopRuntimeDriver(frameworkContext()),
+      createInProcessLoopRuntimeDriver(workflowContext()),
       {
         now,
         capabilities: {

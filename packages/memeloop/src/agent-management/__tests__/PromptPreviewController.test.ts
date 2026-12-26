@@ -85,6 +85,17 @@ function prepare(execution = preparedExecution()) {
 }
 
 describe('PromptPreviewController', () => {
+  it('preserves the difference between inherited, cleared and named contribution trees', async () => {
+    const prepareExecutionModelRequest = prepare();
+    const controller = new PromptPreviewController({ previewClient: client(), prepareExecutionModelRequest });
+    const edits = { prompts: [], settings: { show: false, count: 0 }, promptTrees: { rules: [], footer: [{ id: 'group', children: [{ id: 'leaf' }] }] } };
+    await controller.generate(undefined, 'chat');
+    await controller.generate(edits, 'chat', '');
+    expect(prepareExecutionModelRequest).toHaveBeenNthCalledWith(1, 'chat', undefined, { signal: expect.any(AbortSignal) });
+    expect(prepareExecutionModelRequest).toHaveBeenNthCalledWith(2, 'chat', edits, { inputText: '', signal: expect.any(AbortSignal) });
+    controller.close();
+  });
+
   it('pins inspection to the executor that prepared it, even after a target change', async () => {
     const rpc = {
       preparePromptPreviewExecutionModelRequest: prepare(preparedExecution('remote.session')),
@@ -100,8 +111,8 @@ describe('PromptPreviewController', () => {
       prepareExecutionModelRequest: prepare(),
       resolveExecutor: async () => useRemote ? endpoint : undefined,
     });
-    const config = { prompts: [], plugins: [] };
-    await controller.generate(config, 'chat', 'unsent', 'last-request');
+    const contributions = { prompts: [] };
+    await controller.generate(contributions, 'chat', 'unsent', 'last-request');
     expect(rpc.preparePromptPreviewExecutionModelRequest).toHaveBeenCalledWith({
       conversationId: 'chat',
       requestId: 'request-remote',
@@ -113,7 +124,7 @@ describe('PromptPreviewController', () => {
     await controller.getAuditDetail(detail);
     expect(rpc.getPromptPreviewAuditDetail).toHaveBeenCalledWith({ ...detail, conversationId: 'chat' }, expect.anything());
     expect(local.getAuditDetail).not.toHaveBeenCalled();
-    await controller.generate(config, 'chat');
+    await controller.generate(contributions, 'chat');
     expect(rpc.releasePromptPreviewAuditSession).toHaveBeenCalledWith({ ...handle, conversationId: 'chat' });
     controller.close();
     expect(local.releaseAuditSession).toHaveBeenCalledTimes(1);
@@ -122,7 +133,7 @@ describe('PromptPreviewController', () => {
   it('keeps an unsent draft out of the last dispatched request', async () => {
     const prepareExecutionModelRequest = prepare();
     const controller = new PromptPreviewController({ previewClient: client(), prepareExecutionModelRequest });
-    await controller.generate({ prompts: [], plugins: [] }, 'chat', 'draft', 'last-request');
+    await controller.generate({ prompts: [] }, 'chat', 'draft', 'last-request');
     expect(prepareExecutionModelRequest).toHaveBeenCalledWith('chat', expect.anything(), { source: 'last-request', signal: expect.any(AbortSignal) });
   });
 
@@ -131,17 +142,17 @@ describe('PromptPreviewController', () => {
     const previewClient = client();
     const prepareExecutionModelRequest = prepare(execution);
     const controller = new PromptPreviewController({ previewClient, prepareExecutionModelRequest });
-    const config = { prompts: [], plugins: [] };
+    const contributions = { prompts: [] };
 
-    const result = await controller.generate(config, 'conversation-long', 'continue');
+    const result = await controller.generate(contributions, 'conversation-long', 'continue');
 
     expect(prepareExecutionModelRequest).toHaveBeenCalledWith(
       'conversation-long',
-      config,
+      contributions,
       expect.objectContaining({ inputText: 'continue', signal: expect.any(AbortSignal) }),
     );
     expect(previewClient.generatePreview).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ processedPrompts: [], flatPrompts: [] });
+    expect(result).toStrictEqual({ audit: execution });
     expect(result).toEqual(expect.objectContaining({ audit: execution }));
     expect(result).not.toHaveProperty('modelRequest');
     expect(result).not.toHaveProperty('messages');
@@ -162,7 +173,7 @@ describe('PromptPreviewController', () => {
     const unsubscribeSecond = controller.subscribe(second);
 
     controller.open();
-    await controller.generate({ prompts: [], plugins: [] }, 'conversation');
+    await controller.generate({ prompts: [] }, 'conversation');
     expect(first).toHaveBeenCalled();
     expect(second).toHaveBeenCalled();
 
@@ -185,8 +196,8 @@ describe('PromptPreviewController', () => {
       .mockReturnValueOnce(first)
       .mockResolvedValueOnce(currentExecution);
     const previewClient = client({
-      generatePreview: vi.fn(async (_config, _execution, onProgress) => {
-        onProgress?.({ progress: 0.5, stepCode: 'plugin', stepDisplay: 'dynamic plugin detail' });
+      generatePreview: vi.fn(async (_contributions, _execution, onProgress) => {
+        onProgress?.({ progress: 0.5, stepCode: 'tool', stepDisplay: 'dynamic tool detail' });
         return { flatPrompts: [], processedPrompts: [] };
       }),
     });
@@ -194,8 +205,8 @@ describe('PromptPreviewController', () => {
     const states: string[] = [];
     controller.subscribe(state => states.push(state.currentStep));
 
-    const stale = controller.generate({ prompts: [], plugins: [] }, 'old');
-    const current = controller.generate({ prompts: [], plugins: [] }, 'new');
+    const stale = controller.generate({ prompts: [] }, 'old');
+    const current = controller.generate({ prompts: [] }, 'new');
     resolveFirst(preparedExecution('session.stale', 'revision.stale'));
 
     await expect(stale).resolves.toBeNull();
@@ -214,7 +225,7 @@ describe('PromptPreviewController', () => {
     let generationSignal: AbortSignal | undefined;
     let detailSignal: AbortSignal | undefined;
     const previewClient = client({
-      generatePreview: vi.fn((_config, _execution, _progress, options) => {
+      generatePreview: vi.fn((_contributions, _execution, _progress, options) => {
         generationSignal = options.signal;
         return Promise.resolve({ flatPrompts: [], processedPrompts: [] });
       }),
@@ -228,13 +239,13 @@ describe('PromptPreviewController', () => {
       }),
     });
     const controller = new PromptPreviewController({
-      prepareExecutionModelRequest: async (_conversationId, _config, options) => {
+      prepareExecutionModelRequest: async (_conversationId, _contributions, options) => {
         generationSignal = options.signal;
         return preparedExecution();
       },
       previewClient,
     });
-    await controller.generate({ prompts: [], plugins: [] }, 'conversation-close');
+    await controller.generate({ prompts: [] }, 'conversation-close');
     const pending = controller.getAuditDetail({
       sessionId: 'session.1',
       expectedRevision: 'revision.1',
@@ -273,7 +284,7 @@ describe('PromptPreviewController', () => {
       prepareExecutionModelRequest: prepare(),
       previewClient,
     });
-    await controller.generate({ prompts: [], plugins: [] }, 'conversation');
+    await controller.generate({ prompts: [] }, 'conversation');
 
     await expect(controller.getAuditPage({
       mode: 'around',

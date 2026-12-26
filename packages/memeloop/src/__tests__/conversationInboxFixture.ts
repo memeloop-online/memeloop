@@ -33,7 +33,14 @@ export function createInboxFixture(previewChars?: number) {
           isUserInitiated: true,
         })
         : null,
-    getAgentDefinition: async id => ({ id, name: 'Test', description: '', systemPrompt: 'Stable system policy', tools: [], version: '1' }),
+    getAgentDefinition: async id => ({
+      id,
+      name: 'Test',
+      description: '',
+      contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Stable system policy' }] },
+      toolPolicy: { allowedTools: [] },
+      version: '1',
+    }),
   });
   const store = createSqliteConversationInboxStore({ database, transaction, principalId: 'user' });
   const host: ConversationInboxHost = { store, storage, localNodeId: 'node', canAccessConversation: async id => allowed.has(id), previewChars, resolveAuthor: () => 'Author' };

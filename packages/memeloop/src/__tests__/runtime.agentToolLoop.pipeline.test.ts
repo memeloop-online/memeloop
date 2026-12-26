@@ -12,8 +12,7 @@ import { BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID } from '../loops/agent-
 import { BUILTIN_AGENT_TOOL_LOOP_DEFAULT_SCRIPT_ID } from '../loops/agent-tool-loop/builtinLoopSources.js';
 import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import { createMemeLoopRuntime } from '../runtime.js';
-import { mergeAgentToolsIntoFrameworkConfig } from '../tools/hostAgentTools.js';
-import type { AgentFrameworkContext, ILLMProvider, IToolRegistry } from '../types.js';
+import type { ILLMProvider, IToolRegistry, WorkflowContext } from '../types.js';
 import { createTestStorage, type TestStorage } from './testStorage.js';
 
 function textDelta(text: string, id = 'test-text'): PortableLlmStreamPart {
@@ -26,9 +25,9 @@ function updateError(update: unknown): string {
 }
 
 function withModelRoute(
-  context: Omit<AgentFrameworkContext, 'modelProviderRegistry' | 'defaultModelConfig'>,
+  context: Omit<WorkflowContext, 'modelProviderRegistry' | 'defaultModelConfig'>,
   provider: ILLMProvider,
-): AgentFrameworkContext {
+): WorkflowContext {
   const registry = new ProviderRegistry();
   const completeProvider: ILLMProvider = {
     ...provider,
@@ -68,7 +67,7 @@ function withModelRoute(
  */
 describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
   function buildContextWithEchoTool(): {
-    context: AgentFrameworkContext;
+    context: WorkflowContext;
     storage: TestStorage;
     llmRounds: { value: number };
     requests: unknown[];
@@ -94,8 +93,8 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
         id: definitionId,
         name: definitionId,
         description: 'Pipeline test agent',
-        systemPrompt: 'Use the echo tool when requested.',
-        tools: ['e2eEcho'],
+        contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Use the echo tool when requested.' }] },
+        toolPolicy: { allowedTools: ['e2eEcho'] },
         version: '1.0.0',
       })),
     });
@@ -113,7 +112,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       listTools: vi.fn().mockReturnValue(['e2eEcho']),
     };
     const conversationCancellation = new Set<string>();
-    const context: AgentFrameworkContext = withModelRoute({
+    const context: WorkflowContext = withModelRoute({
       storage,
       llmProvider,
       tools,
@@ -373,14 +372,10 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
         id,
         name: 'Profile Runtime',
         description: 'Profile runtime test',
-        systemPrompt: 'Use profile tools when needed.',
-        tools: ['profileEcho'],
-        loopId: 'agent-tool-loop',
-        plugins: [{ id: 'test:profile-echo' }],
-        agentFrameworkConfig: {
-          prompts: [{ id: 'system', role: 'system', text: 'Use profile tools when needed.' }],
-          plugins: [],
-        },
+        contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Use profile tools when needed.' }] },
+        toolPolicy: { allowedTools: ['profileEcho'] },
+        workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+        extensions: [{ id: 'test:profile-echo' }],
         version: '1.0.0',
       })),
     });
@@ -394,7 +389,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     };
     const loopRegistry = new LoopRegistryImpl();
     registerBuiltinLoops(loopRegistry);
-    const context: AgentFrameworkContext = withModelRoute({
+    const context: WorkflowContext = withModelRoute({
       storage,
       llmProvider,
       tools,
@@ -464,10 +459,9 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
         id: definitionId,
         name: 'LLM IO Script',
         description: 'LLM IO Script',
-        loopId: 'agent-tool-loop',
-        scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_TOOL_LOOP_DEFAULT_SCRIPT_ID },
-        systemPrompt: 'scripted',
-        tools: [],
+        workflow: { kind: 'builtin', id: BUILTIN_AGENT_TOOL_LOOP_DEFAULT_SCRIPT_ID },
+        contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'scripted' }] },
+        toolPolicy: { allowedTools: [] },
         version: '1.0.0',
       })),
     });
@@ -477,7 +471,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       getTool: vi.fn(),
       listTools: vi.fn().mockReturnValue([]),
     };
-    const context: AgentFrameworkContext = withModelRoute({
+    const context: WorkflowContext = withModelRoute({
       storage,
       llmProvider,
       tools,
@@ -514,7 +508,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     expect(messageLog.some(message => message.content.includes('agent-tool-loop-script-final'))).toBe(true);
   });
 
-  it('runs a merged host profile script through createMemeLoopRuntime child-agent support', async () => {
+  it('lets an inline workflow run a child through the runtime tool facade', async () => {
     const loopRegistry = new LoopRegistryImpl();
     registerBuiltinLoops(loopRegistry);
     const llmProvider: ILLMProvider = {
@@ -525,7 +519,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     };
     const source = `
       export default async function run(ctx) {
-        const result = await ctx.runAgent({ profile: 'profile:child', prompt: ctx.input.message, conversationId: 'child-conversation' });
+        const result = await ctx.tools.call('runChildAgent', { profileId: 'profile:child', prompt: ctx.input.message, conversationId: 'child-conversation' });
         ctx.finish('parent:' + result.text);
       }
     `;
@@ -536,11 +530,9 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
             id: 'profile:parent',
             name: 'Parent',
             description: 'Parent',
-            loopId: 'agent-agent-loop',
-            agentFrameworkConfig: mergeAgentToolsIntoFrameworkConfig({ prompts: [], plugins: [] }, []),
-            scriptReference: { kind: 'source', source, name: 'runtime-parent.mjs' },
-            systemPrompt: 'parent',
-            tools: [],
+            workflow: { kind: 'source', source, name: 'runtime-parent.mjs' },
+            contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'parent' }] },
+            toolPolicy: { allowedTools: [] },
             version: '1.0.0',
           };
         }
@@ -549,10 +541,9 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
             id: 'profile:child',
             name: 'Child',
             description: 'Child',
-            loopId: 'agent-tool-loop',
-            agentFrameworkConfig: mergeAgentToolsIntoFrameworkConfig({ prompts: [], plugins: [] }, []),
-            systemPrompt: 'child',
-            tools: [],
+            workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+            contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'child' }] },
+            toolPolicy: { allowedTools: [] },
             version: '1.0.0',
           };
         }
@@ -565,7 +556,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       getTool: vi.fn(),
       listTools: vi.fn().mockReturnValue([]),
     };
-    const context: AgentFrameworkContext = withModelRoute({
+    const context: WorkflowContext = withModelRoute({
       storage,
       llmProvider,
       tools,
@@ -584,7 +575,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     const { conversationId } = await runtime.createAgent({ definitionId: 'profile:parent' });
     const settled = new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        reject(new Error('agent-agent-loop timeout'));
+        reject(new Error('inline workflow timeout'));
       }, 15_000);
       const off = runtime.subscribeToUpdates(conversationId, update => {
         if ((update as { type?: string }).type === 'agent-done') {
@@ -628,11 +619,10 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
             id: 'profile:parent-bundled',
             name: 'Parent Bundled',
             description: 'Parent bundled',
-            loopId: 'agent-agent-loop',
-            scriptReference: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
+            workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID },
             metadata: { workers: ['profile:child-a'], reviewers: ['profile:child-b'] },
-            systemPrompt: 'parent',
-            tools: [],
+            contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'parent' }] },
+            toolPolicy: { allowedTools: [] },
             version: '1.0.0',
           };
         }
@@ -641,9 +631,9 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
             id: definitionId,
             name: definitionId,
             description: definitionId,
-            loopId: 'agent-tool-loop',
-            systemPrompt: 'child',
-            tools: [],
+            workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+            contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'child' }] },
+            toolPolicy: { allowedTools: [] },
             version: '1.0.0',
           };
         }
@@ -700,7 +690,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
       getTool: vi.fn(),
       listTools: vi.fn().mockReturnValue([]),
     };
-    const context: AgentFrameworkContext = withModelRoute({
+    const context: WorkflowContext = withModelRoute({
       storage,
       llmProvider,
       tools,

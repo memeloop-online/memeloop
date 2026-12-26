@@ -60,9 +60,9 @@ export type * from './loopAPI/controlStoreLoopCheckpointStore.js';
 export type * from './loopAPI/types.js';
 export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
 // Script editors display these static sources; execution stays in the host runtime.
-export { normalizeWorkflowProfile as toStoredPersona, type Persona, toPersona } from './loopAPI/workflowProfile.js';
-export { getBuiltinLoopProfile, getBuiltinLoopProfiles, getBuiltinPersonas } from './loopProfiles/loadBuiltins.js';
-export * from './loopProfiles/resolveCapabilities.js';
+export { assertPersona, assertPersonaContributions, assertToolPolicy, assertWorkflowReference, type Persona, toPersona, workflowHostId } from './loopAPI/persona.js';
+export { getBuiltinPersona, getBuiltinPersonas } from './personas/loadBuiltins.js';
+export * from './personas/resolveCapabilities.js';
 export { BUILTIN_AGENT_AGENT_LOOP_QUALITY_GATE_SCRIPT_ID, getBuiltinAgentAgentLoopSource } from './loops/agent-agent-loop/builtinLoopSources.js';
 export { BUILTIN_AGENT_TOOL_LOOP_DEFAULT_SCRIPT_ID, getBuiltinAgentToolLoopSource } from './loops/agent-tool-loop/builtinLoopSources.js';
 export * from './modelCatalog/index.js';
@@ -75,6 +75,7 @@ export type * from './plugin/index.js';
 // `sideEffects: false`.
 export { findPromptById, flattenPrompts, promptConcatStream } from './promptUtilities/promptConcat.js';
 export type { PromptConcatPluginPreview, PromptConcatStreamState } from './promptUtilities/promptConcat.js';
+export { effectiveToolPolicy, resolvePromptSource } from './agent/promptSource.js';
 export type * from './promptUtilities/types.js';
 export * from './runState.js';
 export * from './safeError.js';
@@ -125,7 +126,7 @@ export { readConversationToolActivity } from './storage/toolActivity.js';
 export type { ConversationToolActivity } from './storage/toolActivity.js';
 export type * from './sync/protocol.js';
 export type * from './types.js';
-export type { AgentFrameworkContext as WorkflowContext } from './types.js';
+export type { WorkflowContext } from './types.js';
 export * from './userMessageAdmission.js';
 
 export type { AgentInstanceModel } from './types.js';

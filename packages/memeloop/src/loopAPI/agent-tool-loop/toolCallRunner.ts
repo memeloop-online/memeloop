@@ -8,10 +8,10 @@ import { TOOL_PARAMETER_PARSE_ERROR_KEY } from '../../promptUtilities/responsePa
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { SUBMIT_ARTIFACT } from '../../tools/builtins/submitArtifact.js';
 import { canonicalizeToolResult, truncateToolSummary } from '../../tools/structuredToolResult.js';
-import type { AgentFrameworkContext, ToolInvocationContext } from '../../types.js';
-
+import { registryFallbackName } from '../../tools/toolPolicy.js';
+import type { ToolInvocationContext, WorkflowContext } from '../../types.js';
 import type { AgentLoopStep } from '../types.js';
-import { registryFallbackName, scopedTools } from './conversationTools.js';
+import { scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
 import type { PendingToolCall } from './toolUseGate.js';
 
@@ -138,7 +138,7 @@ function toolOperationRow(resource: ToolOperationResource): ToolRunRow {
 }
 
 async function executeToolOperation(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   conversationId: string,
   call: PendingToolCall,
   recentToolCalls: string[],
@@ -254,7 +254,7 @@ async function executeToolOperation(
 }
 
 async function executeRegistryTool(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   toolId: string,
   parameters: Record<string, unknown>,
   invocation: ToolInvocationContext,
@@ -305,7 +305,7 @@ function canonicalToolRunRow(raw: unknown): ToolRunRow {
 }
 
 export async function executeWithGuards(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   conversationId: string,
   recentToolCalls: string[],
   call: PendingToolCall,
@@ -338,7 +338,7 @@ export async function executeWithGuards(
 }
 
 export async function persistToolResult(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   conversationId: string,
   turnId: string,
   messageIdentity: string,
@@ -352,7 +352,7 @@ export async function persistToolResult(
 
 /** Use one publication boundary for direct calls and arbitrarily nested scripts. */
 export async function recordToolOutcome(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   conversationId: string,
   turnId: string,
   messageId: string,
@@ -412,8 +412,8 @@ export async function recordToolOutcome(
 }
 
 async function persistTerminalAwaitCompletion(
-  context: AgentFrameworkContext,
-  options: AgentFrameworkContext['agentToolLoop'],
+  context: WorkflowContext,
+  options: WorkflowContext['agentToolLoop'],
   conversationId: string,
   turnId: string,
   messageIdentity: string,
@@ -480,8 +480,8 @@ function toolStep(row: CompletedToolCall, parallel: boolean): AgentLoopStep {
 }
 
 export async function* runRegistryToolCalls(options: {
-  context: AgentFrameworkContext;
-  agentToolLoopOptions: AgentFrameworkContext['agentToolLoop'];
+  context: WorkflowContext;
+  agentToolLoopOptions: WorkflowContext['agentToolLoop'];
   conversationId: string;
   turnId: string;
   messageIdentity: string;

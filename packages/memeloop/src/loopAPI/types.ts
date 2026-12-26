@@ -4,13 +4,14 @@
  */
 
 import type { WorkflowGoalPolicy } from '../agent-management/goal.js';
-import type { AgentModelConfig } from '../agent/types.js';
+import type { AgentDefinition } from '../agent/types.js';
+export type { AgentDefinition, WorkflowExtension } from '../agent/types.js';
 import type { AttachmentReference, ChatMessage, ChatMessagePart, DetailReference, ToolCall } from '../conversation/index.js';
 import type { ResolvedAgentModelRoute } from '../llm/prepareModelRequest.js';
 import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import type { AgentOrchestrationClient, ScriptDeploymentClientConfig } from '../orchestration/index.js';
 import type { ScriptTrustClass } from '../orchestration/scripts/scriptAdmission.js';
-import type { AgentPromptDescription } from '../promptUtilities/types.js';
+
 
 export type { WorkflowContributionPoints, WorkflowHookDiagnostic, WorkflowHookHandler, WorkflowHooks } from './workflowHooks.js';
 
@@ -84,7 +85,7 @@ export interface LoopScriptCapabilities {
   /** Offer one stable script API instead of serializing the host catalog into every model request. */
   readonly toolDisclosure?: 'script' | 'native';
   /** Ordered template segments, before conversation history. The editable profile occurs exactly once. */
-  readonly promptTemplate?: readonly ('profile' | 'toolGuides' | `persona:${string}`)[];
+  readonly promptTemplate?: readonly ('persona' | 'toolGuides' | `persona:${string}`)[];
   readonly inbox?: boolean;
   readonly goal?: boolean;
   readonly goalPolicy?: WorkflowGoalPolicy;
@@ -136,7 +137,7 @@ export interface AgentLoopDefinition {
   /** Short description of this loop's behaviour. */
   description: string;
   /** Inspect the selected script through the same loader used by createRunner. */
-  resolveCapabilities?: (context: { profile: LoopProfile; scriptPolicy?: AgentLoopScriptPolicy }) => Promise<LoopScriptCapabilities>;
+  resolveCapabilities?: (context: { profile: AgentDefinition; scriptPolicy?: AgentLoopScriptPolicy }) => Promise<LoopScriptCapabilities>;
   /** Factory: create a loop runner function for the given context. */
   createRunner: (context: {
     [key: string]: unknown;
@@ -145,7 +146,7 @@ export interface AgentLoopDefinition {
 
 // ─── Loop Script Reference ────────────────────────────────────────────
 
-export type LoopProfileScriptReference =
+export type WorkflowReference =
   | { kind: 'builtin'; id: string }
   | { kind: 'specifier'; specifier: string }
   | { kind: 'source'; source: string; name?: string };
@@ -163,7 +164,7 @@ export interface ScriptLoadGateRequest {
   /** Canonical SHA-256 hex digest of the normalized source. */
   digest: string;
   /** The original script reference being loaded. */
-  reference: LoopProfileScriptReference;
+  reference: WorkflowReference;
   /** Script type label for diagnostics (e.g. "AgentAgentLoop script"). */
   scriptType: string;
 }
@@ -228,81 +229,6 @@ export interface LoopPlugin {
   ) => LoopPluginDisposer | undefined;
 }
 
-// ─── Loop Profile ──────────────────────────────────────────────────────
-
-/** A complete agent profile that describes which loop, which .mjs script, prompts, plugins, and hooks to use. */
-export interface LoopProfile extends AgentPromptDescription {
-  /** Unique profile id, e.g. "memeloop:general-assistant". */
-  id: string;
-  /** Display name. */
-  name: string;
-  /** Description. */
-  description: string;
-  /** Internal adapter key for older registrations. Built-in workflows resolve it from scriptReference. */
-  loopId?: string;
-  /** Structured reference to the loop script. */
-  scriptReference?: LoopProfileScriptReference;
-  /** System prompt (concise form; detailed prompts go to `prompts`). */
-  systemPrompt?: string;
-  /** Tool allowlist IDs. */
-  tools?: string[];
-  /** Agent-level tool configuration. */
-  agentTools?: Array<{
-    toolId: string;
-    enabled?: boolean;
-    parameters?: Record<string, unknown>;
-    tags?: string[];
-  }>;
-  /** System prompt(s) for the agent. */
-  prompts?: LoopProfilePrompt[];
-  /** Tool and prompt plugin configs. */
-  plugins?: LoopProfilePluginEntry[];
-  /** Model configuration. */
-  modelConfig?: AgentModelConfig;
-  /** Periodic auto-wake configuration. */
-  heartbeat?: {
-    enabled: boolean;
-    intervalSeconds: number;
-    message: string;
-    activeHoursStart?: string;
-    activeHoursEnd?: string;
-  };
-  /** Host-specific avatar or icon URL. */
-  avatarUrl?: string;
-  /** Tool permission configuration. */
-  permissions?: {
-    default?: 'allow' | 'ask' | 'deny';
-    rules?: Array<{ pattern: string; action: 'allow' | 'ask' | 'deny' }>;
-    perAgent?: Record<
-      string,
-      { default?: string; rules?: Array<{ pattern: string; action: string }> }
-    >;
-  };
-  /** Open schema for host-specific or loop-specific configuration. */
-  schema?: Record<string, unknown>;
-  /** Arbitrary metadata. */
-  metadata?: Record<string, unknown>;
-  /** Version string. */
-  version?: string;
-}
-
-export interface LoopProfilePrompt {
-  id: string;
-  role: string;
-  text: string;
-  caption?: string;
-  children?: LoopProfilePrompt[];
-}
-
-export interface LoopProfilePluginEntry {
-  /** Plugin id registered in the plugin registry. */
-  id: string;
-  /** Whether this plugin is enabled. */
-  enabled?: boolean;
-  /** Plugin-specific configuration. */
-  config?: Record<string, unknown>;
-}
-
 // ─── Loop Runtime Context ─────────────────────────────────────────────
 
 /** Canonical script checkpoint protocol identity shared by every host. */
@@ -363,7 +289,7 @@ export interface LoopScriptCheckpointBinding {
 /** Minimal runtime context passed to a loop runner. */
 export interface AgentLoopRuntime {
   /** Resolve a profile by id. */
-  resolveProfile: (profileId: string) => Promise<LoopProfile | null>;
+  resolveProfile: (profileId: string) => Promise<AgentDefinition | null>;
   /** Policy-scoped declarative manager facade available to this loop. */
   orchestration?: AgentOrchestrationClient;
   /** Host-bound script deployment configuration used to build `ctx.scriptClient` (plan 24.14). */

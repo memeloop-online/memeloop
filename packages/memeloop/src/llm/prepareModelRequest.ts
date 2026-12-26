@@ -1,7 +1,7 @@
 import { type AgentDefinition, type AgentModelConfig, assertAgentModelConfig, resolveAgentModelConfig, sameModelSelection } from '../agent/types.js';
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
 import type { ModelCatalogModel } from '../modelCatalog/types.js';
-import type { AgentFrameworkContext, ILLMProvider } from '../types.js';
+import type { WorkflowContext, ILLMProvider } from '../types.js';
 import {
   PROVIDER_OPTION_JSON_LIMITS,
   type ProviderApiMode,
@@ -54,7 +54,7 @@ export interface PreparedModelRequest {
 }
 
 export async function resolveExecutionModelRoute(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   definition: Pick<AgentDefinition, 'modelConfig'>,
   conversationId?: string,
 ): Promise<ResolvedAgentModelRoute> {

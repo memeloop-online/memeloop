@@ -5,7 +5,8 @@ import path from 'node:path';
 import {
   AGENT_RUN_KIND,
   type AgentDefinition,
-  type AgentFrameworkContext,
+  agentDefinitionForRole,
+  type WorkflowContext,
   type AgentModelConfig,
   AgentProfileRegistry,
   type AgentRunResource,
@@ -14,7 +15,6 @@ import {
   type ArtifactInspector,
   type ArtifactManagementDriver,
   type ArtifactManagementStateSnapshot,
-  assertAgentModelConfig,
   assertPortableLlmRequest,
   type AuditTelemetryManagementDriver,
   type BuiltinToolContext,
@@ -101,7 +101,7 @@ import {
   type ToolManagementDriver,
   type ToolOperationResource,
   ToolSchemaRegistry,
-  toStoredPersona,
+  validateAgentDefinition,
   WORKER_PROTOCOL_VERSION,
   WORKER_SESSION_API_VERSION,
   WORKER_SESSION_KIND,
@@ -111,7 +111,6 @@ import {
 } from 'memeloop';
 import { getApiKey } from '../auth/authStore.js';
 import type { NodeConfig } from '../config.js';
-import { normalizeAgentDefinition, resolveAgentPrompts } from '../config.js';
 import { type IWikiManager, TiddlyWikiWikiManager } from '../knowledge/wikiManager.js';
 import {
   createAdmittedExternalDriverRegistry,
@@ -137,6 +136,7 @@ import { SQLiteAgentStorage } from '../storage/sqliteStorage.js';
 import type { ITerminalSessionManager } from '../terminal/index.js';
 import { registerNodeEnvironmentTools } from '../tools/registerNodeEnvironmentTools.js';
 import { assertArtifactReadAllowed } from './artifactReadPermission.js';
+import { conversationDefinition } from './conversationDefinition.js';
 import { createDriverRequestBuilder, sha256DriverValue } from './envelopeBuilders.js';
 import { createPeerModelGateway } from './peerModelGateway.js';
 import { createProviderPreflight, providerCredentialMetadata } from './providerPreflight.js';
@@ -146,7 +146,7 @@ import { ToolRegistry } from './toolRegistry.js';
 import { createWorkerGatewayRuntime } from './workerGatewayRuntime.js';
 import { createWorkloadRuntime } from './workloadRuntime.js';
 
-type RuntimeChildAgent = NonNullable<AgentFrameworkContext['runChildAgent']>;
+type RuntimeChildAgent = NonNullable<WorkflowContext['runChildAgent']>;
 
 function assertRuntimeChildAgent(
   runtime: MemeLoopRuntime,
@@ -240,7 +240,7 @@ export type NodeRuntimeBuiltinToolOverrides = Pick<
   | 'localNodeId'
 >;
 
-type CoreAgentToolLoopOptions = NonNullable<AgentFrameworkContext['agentToolLoop']>;
+type CoreAgentToolLoopOptions = NonNullable<WorkflowContext['agentToolLoop']>;
 type NodeAgentToolLoopSessionCheckpoint = NonNullable<CoreAgentToolLoopOptions['sessionCheckpoint']> & {
   directory?: string;
 };
@@ -288,11 +288,11 @@ export interface NodeRuntimeOptions {
   /** Read the host's current default at each model request; undefined means no default selection. */
   resolveDefaultModelConfig?: () => AgentModelConfig | undefined | Promise<AgentModelConfig | undefined>;
   /** Resolve an explicitly selected remote owner without adding it to the local provider registry. */
-  resolvePeerModelRoute?: AgentFrameworkContext['resolvePeerModelRoute'];
+  resolvePeerModelRoute?: WorkflowContext['resolvePeerModelRoute'];
   /** Ordinary daemon only; never expose Wiki tools through worker or Cloud credentials. */
   pairedConversationTools?: PairedConversationTools;
   /** Optional executor-local request capture. Restricted and quarantine workers never opt in. */
-  onModelRequest?: AgentFrameworkContext['onModelRequest'];
+  onModelRequest?: WorkflowContext['onModelRequest'];
   /**
    * Custom tool registry (e.g. simple Map-based). If omitted, a `ToolRegistry` is created with `config.tools` permissions.
    */
@@ -331,21 +331,21 @@ export interface NodeRuntimeOptions {
   /** Passed to `registerNodeEnvironmentTools` (CLI default true; Electron worker often false). */
   includeVscodeCli?: boolean;
   network?: INetworkService;
-  logger?: AgentFrameworkContext['logger'];
+  logger?: WorkflowContext['logger'];
   /** Policy for script-backed loops. Source/dynamic scripts remain opt-in. */
-  loopScriptPolicy?: AgentFrameworkContext['loopScriptPolicy'];
+  loopScriptPolicy?: WorkflowContext['loopScriptPolicy'];
   /** Read host-persisted definitions at each turn boundary. */
   getAgentDefinition?: (definitionId: string) => Promise<AgentDefinition | undefined>;
   /** Device preferences for the selected workflow, before Persona overrides. */
-  getWorkflowSettings?: AgentFrameworkContext['getWorkflowSettings'];
+  getWorkflowSettings?: WorkflowContext['getWorkflowSettings'];
   /** Host-owned durable goal continuation, installed before run recovery. */
-  goals?: AgentFrameworkContext['goals'];
+  goals?: WorkflowContext['goals'];
   /** Host-owned inbox must be present before builtin tools capture their context. */
-  conversationInbox?: AgentFrameworkContext['conversationInbox'];
+  conversationInbox?: WorkflowContext['conversationInbox'];
   /** Explicit optional title/free-model capability. */
-  generateConversationTitle?: AgentFrameworkContext['generateConversationTitle'];
+  generateConversationTitle?: WorkflowContext['generateConversationTitle'];
   /** Host image transport and durable avatar updates, shared by local and remote turns. */
-  imageTools?: AgentFrameworkContext['imageTools'] | ((storage: FullAgentStorage) => NonNullable<AgentFrameworkContext['imageTools']>);
+  imageTools?: WorkflowContext['imageTools'] | ((storage: FullAgentStorage) => NonNullable<WorkflowContext['imageTools']>);
   /**
    * Trust class of this node (from `--mode` / worker enrollment). Drives the
    * default script load gate: generated scripts are admitted under this
@@ -357,7 +357,7 @@ export interface NodeRuntimeOptions {
   /** Share cancellation set with the host (e.g. worker `cancelAgent`). */
   conversationCancellation?: Set<string>;
   /** Optional controller state store; defaults to dataDir/control.db when dataDir is provided. */
-  controlStore?: AgentFrameworkContext['controlStore'];
+  controlStore?: WorkflowContext['controlStore'];
   /**
    * Plan 24.36: advertise this node's configured models as ModelClass/
    * ModelEndpoint resources with a health heartbeat so the scheduler can
@@ -597,7 +597,7 @@ export interface NodeRuntimeResult {
   toolRegistry: IToolRegistry;
   /** Plugins owned by this runtime and automatically unloaded by `stop()`. */
   loadedPlugins: LoadedPlugin[];
-  context: AgentFrameworkContext;
+  context: WorkflowContext;
   wikiManager?: IWikiManager;
   /** 供 RPC `memeloop.agent.getDefinitions` 使用 */
   agentDefinitions: AgentDefinition[];
@@ -712,7 +712,7 @@ function isAgentRunStateStore(value: unknown): value is AgentRunStateStore {
   );
 }
 
-const defaultLogger: NonNullable<AgentFrameworkContext['logger']> = {
+const defaultLogger: NonNullable<WorkflowContext['logger']> = {
   warn: (...arguments_: unknown[]) => {
     console.warn('[memeloop-cli]', ...arguments_);
   },
@@ -962,7 +962,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       maxArtifactBytes,
     });
   }
-  const defaultLoopScriptPolicy: AgentFrameworkContext['loopScriptPolicy'] = {
+  const defaultLoopScriptPolicy: WorkflowContext['loopScriptPolicy'] = {
     // Source scripts are allowed to reach the gate; the gate applies
     // AST validation + trust-class admission before any import().
     allowSource: true,
@@ -991,7 +991,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
 
   const definitionById = new Map<string, AgentDefinition>();
   for (const definition of [...getBuiltinPersonas(), ...(config.agents ?? [])]) {
-    definitionById.set(definition.id, normalizeAgentDefinition(definition));
+    definitionById.set(definition.id, validateAgentDefinition(definition));
   }
 
   const agentDefinitions: AgentDefinition[] = [];
@@ -1108,23 +1108,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     };
   }
 
-  // Seed per-agent tool permissions from registered task delegation profiles.
   const agentProfileRegistry = new AgentProfileRegistry();
-  const perAgent: NonNullable<
-    NonNullable<AgentFrameworkContext['agentToolLoop']>['toolPermissions']
-  >['perAgent'] = {};
-  for (const profile of agentProfileRegistry.listAgentProfiles()) {
-    perAgent[profile.id] = {
-      default: profile.permissions.default,
-      rules: profile.permissions.rules,
-    };
-  }
-  agentToolLoopConfig.toolPermissions = {
-    default: 'allow',
-    rules: [],
-    ...agentToolLoopOverrides.toolPermissions,
-    perAgent: { ...perAgent, ...agentToolLoopOverrides.toolPermissions?.perAgent },
-  };
 
   const syncNodeId = (options.localNodeId ?? 'memeloop-local').trim() || 'memeloop-local';
   let managedAuditTelemetryDriver: AuditTelemetryManagementDriver | undefined;
@@ -1268,7 +1252,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     }
   };
   // Builtin tools bind the current invocation to the receiver, not to script arguments.
-  const importArtifact: AgentFrameworkContext['importArtifact'] = workerTrustClass === 'trusted' && storage instanceof SQLiteAgentStorage
+  const importArtifact: WorkflowContext['importArtifact'] = workerTrustClass === 'trusted' && storage instanceof SQLiteAgentStorage
     ? async function(this: BuiltinToolContext, input) {
       const { conversationId, signal } = input;
       if (this.activeToolConversationId !== conversationId) throw new Error('Artifact requires the current conversation');
@@ -1286,7 +1270,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       });
     }
     : undefined;
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage,
     llmProvider,
     modelProviderRegistry: providerRegistry,
@@ -1336,37 +1320,23 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       const resolved = options.getAgentDefinition
         ? await options.getAgentDefinition(definitionId)
         : definitionById.get(definitionId) ?? await storage.getAgentDefinition(definitionId);
-      if (!resolved) return null;
-      const definition = toStoredPersona(resolved);
+      let definition: AgentDefinition;
+      if (resolved) {
+        definition = options.getAgentDefinition ? validateAgentDefinition(resolved) : resolved;
+      } else {
+        // Resolve registry roles here so the core fallback cannot bypass chat and host exclusions.
+        const role = agentProfileRegistry.getAgentProfile(definitionId);
+        if (!role) return null;
+        definition = agentDefinitionForRole(role);
+      }
       const conversation = resolution?.conversationId ? await storage.getConversationMeta(resolution.conversationId) : null;
       resolution?.signal?.throwIfAborted();
       if (conversation?.lifecycle && conversation.lifecycle.state !== 'active') return null;
       // Creation resolves the definition before its first metadata event exists.
       // Once persisted, the conversation must retain its explicit identity.
       if (conversation && conversation.definitionId !== definitionId) throw new Error('conversation_definition_changed');
-      const delta = conversation?.instanceDelta;
-      // Inherited defaults stay out of definitions so the request-time model
-      // resolver can observe host changes after the runtime was constructed.
-      const modelConfig = delta?.modelConfig ?? definition.modelConfig;
-      if (modelConfig !== undefined) assertAgentModelConfig(modelConfig);
-      // Only the resolved conversation sees project context. Never seed it in
-      // SQLite, the RPC definition list, or the next conversation's template.
-      const effective = delta?.agentFrameworkConfig
-        ? { ...definition, agentFrameworkConfig: { ...definition.agentFrameworkConfig, ...delta.agentFrameworkConfig } }
-        : definition;
-      const prompts = resolveAgentPrompts(effective, resolution?.conversationId ? projectMemory : undefined);
       const denied = toolRegistry instanceof ToolRegistry ? toolRegistry.deniedToolIds() : [];
-      if (conversation?.disabledTools !== undefined || denied.length) {
-        const framework = prompts.agentFrameworkConfig ?? { prompts: [], plugins: [] };
-        // An explicit [] resets the legacy conversation choice, never host policy.
-        const selection = conversation?.disabledTools ?? framework.disabledTools ?? [];
-        prompts.agentFrameworkConfig = { ...framework, disabledTools: [...new Set([...selection, ...denied])] };
-      }
-      return {
-        ...definition,
-        ...prompts,
-        ...(modelConfig ? { modelConfig } : {}),
-      };
+      return conversationDefinition(definition, conversation, denied, resolution?.conversationId ? projectMemory : undefined);
     },
   };
 
@@ -1426,7 +1396,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       for (const wid of wikiIds) {
         const defs = await currentWikiManager.listAgentDefinitionsFromWiki(wid);
         for (const d of defs) {
-          definitionById.set(d.id, d);
+          definitionById.set(d.id, validateAgentDefinition(d));
         }
       }
       rebuildAgentDefinitionsList();
@@ -1506,6 +1476,15 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       options.plugins.projectRoot,
     );
   }
+
+  // Include plugin roles as well as built-ins. Explicit host policy still takes precedence.
+  const perAgent = Object.fromEntries(agentProfileRegistry.listAgentProfiles().map(profile => [profile.id, profile.permissions]));
+  agentToolLoopConfig.toolPermissions = {
+    default: 'allow',
+    rules: [],
+    ...agentToolLoopOverrides.toolPermissions,
+    perAgent: { ...perAgent, ...agentToolLoopOverrides.toolPermissions?.perAgent },
+  };
 
   // Plan 24.36: advertise this node's models as ModelClass/ModelEndpoint
   // resources and keep their health/heartbeat fresh so the scheduler can

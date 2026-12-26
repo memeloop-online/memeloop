@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AGENT_AGENT_LOOP_ID, AGENT_TOOL_LOOP_ID, registerBuiltinLoops } from '../plugins/builtinLoopsPlugin.js';
 import { getBuiltinToolPlugins } from '../plugins/builtinToolsPlugin.js';
 import { LoopRegistryImpl } from '../registry.js';
-import type { LoopProfile } from '../types.js';
+import type { AgentDefinition } from '../types.js';
 
 interface InstallCall {
   id: string;
@@ -11,12 +11,12 @@ interface InstallCall {
   target: { [key: string]: unknown };
 }
 
-function makeProfile(overrides: Partial<LoopProfile> = {}): LoopProfile {
+function makeProfile(overrides: Partial<AgentDefinition> = {}): AgentDefinition {
   return {
     id: 'profile:test',
     name: 'Test Profile',
     description: 'Test profile',
-    loopId: 'agent-tool-loop',
+    workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
     ...overrides,
   };
 }
@@ -52,7 +52,32 @@ describe('LoopRegistry', () => {
     expect(registry.createRunner(AGENT_AGENT_LOOP_ID)).not.toBeNull();
   });
 
-  it('installs only enabled profile plugins and passes plugin config', () => {
+  it('selects independent registered engines from the workflow alone for the same profile ID', async () => {
+    for (const id of ['agent-tool-loop', 'custom']) {
+      registry.registerLoop({
+        id,
+        name: id,
+        description: 'Workflow selector fixture',
+        createRunner: () =>
+          async function*() {
+            yield { type: 'message', data: id };
+          },
+      });
+    }
+    async function execute(workflow: AgentDefinition['workflow']) {
+      const runner = registry.createRunnerForProfile(makeProfile({ workflow }));
+      expect(runner).not.toBeNull();
+      const steps = [];
+      for await (const step of runner!({ conversationId: 'chat', message: 'run' })) steps.push(step.data);
+      return steps;
+    }
+    expect(await execute({ kind: 'builtin', id: 'builtin:custom/task' })).toEqual(['custom']);
+    expect(await execute({ kind: 'source', source: 'export default () => "builtin:custom/task"' })).toEqual(['agent-tool-loop']);
+    expect(await execute({ kind: 'specifier', specifier: 'builtin:custom/task' })).toEqual(['agent-tool-loop']);
+    expect(registry.createRunnerForProfile(makeProfile({ workflow: { kind: 'builtin', id: 'builtin:unregistered/task' } }))).toBeNull();
+  });
+
+  it('installs only enabled profile extensions and passes plugin config', () => {
     const calls: InstallCall[] = [];
 
     registry.registerPlugin({
@@ -81,7 +106,7 @@ describe('LoopRegistry', () => {
     });
 
     const profile = makeProfile({
-      plugins: [
+      extensions: [
         { id: 'plugin:alpha', config: { threshold: 3 } },
         { id: 'plugin:beta', enabled: false, config: { ignored: true } },
       ],
@@ -117,7 +142,7 @@ describe('LoopRegistry', () => {
     });
 
     const runner = registry.createRunnerForProfile(
-      makeProfile({ loopId: 'loop:test', plugins: [{ id: 'plugin:alpha' }] }),
+      makeProfile({ workflow: { kind: 'builtin', id: 'builtin:loop:test/default' }, extensions: [{ id: 'plugin:alpha' }] }),
       target,
     );
 
@@ -150,8 +175,8 @@ describe('LoopRegistry', () => {
       install,
     });
     const runner = registry.createRunnerForProfile(makeProfile({
-      loopId: 'loop:profile-lifecycle',
-      plugins: [{ id: 'plugin:profile-lifecycle' }],
+      workflow: { kind: 'builtin', id: 'builtin:loop:profile-lifecycle/default' },
+      extensions: [{ id: 'plugin:profile-lifecycle' }],
     }));
     expect(install).not.toHaveBeenCalled();
 
@@ -358,7 +383,7 @@ describe('LoopRegistry', () => {
     };
 
     const runner = registry.createRunnerForProfile(
-      makeProfile({ loopId: 'loop:test', plugins: [{ id: 'plugin:selected' }] }),
+      makeProfile({ workflow: { kind: 'builtin', id: 'builtin:loop:test/default' }, extensions: [{ id: 'plugin:selected' }] }),
       { tools, toolRegistry: tools },
     );
     const steps = [];
@@ -394,8 +419,8 @@ describe('LoopRegistry', () => {
 
     registry.installPluginsForProfile(
       makeProfile({
-        loopId: 'agent-tool-loop',
-        plugins: [{ id: 'plugin:agent-agent-loop-only' }, { id: 'plugin:any-loop' }],
+        workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+        extensions: [{ id: 'plugin:agent-agent-loop-only' }, { id: 'plugin:any-loop' }],
       }),
       {},
     );
@@ -546,7 +571,7 @@ describe('LoopRegistry', () => {
       description: 'before',
       createRunner: () => async function*() {},
     };
-    const profile = makeProfile({ id: 'profile:snapshot', tools: ['safe.tool'] });
+    const profile = makeProfile({ id: 'profile:snapshot', toolPolicy: { allowedTools: ['safe.tool'] } });
     const plugin = {
       id: 'plugin:snapshot',
       providedToolIds: ['safe.tool'],
@@ -556,14 +581,14 @@ describe('LoopRegistry', () => {
     registry.registerPlugin(plugin);
 
     loop.description = 'after';
-    profile.tools?.push('hostile.tool');
+    profile.toolPolicy!.allowedTools!.push('hostile.tool');
     plugin.providedToolIds.push('hostile.tool');
 
     expect(registry.getLoop(loop.id)?.description).toBe('before');
-    expect(registry.getProfile(profile.id)?.tools).toEqual(['safe.tool']);
+    expect(registry.getProfile(profile.id)?.toolPolicy?.allowedTools).toEqual(['safe.tool']);
     expect(registry.getPlugin(plugin.id)?.providedToolIds).toEqual(['safe.tool']);
     expect(Object.isFrozen(registry.getLoop(loop.id))).toBe(true);
-    expect(Object.isFrozen(registry.getProfile(profile.id)?.tools)).toBe(true);
+    expect(Object.isFrozen(registry.getProfile(profile.id)?.toolPolicy?.allowedTools)).toBe(true);
     expect(Object.isFrozen(registry.getPlugin(plugin.id)?.providedToolIds)).toBe(true);
   });
 
@@ -586,20 +611,32 @@ describe('LoopRegistry', () => {
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 
-  it('scopes published host call names to their selected declaration', async () => {
+  it.each([false, true])('scopes published host call names to their selected declaration (disabled=%s)', async disabled => {
     registry.registerLoop({
       id: 'loop:host-names',
       name: 'Host',
       description: 'test',
       createRunner: context =>
         async function*() {
-          const tools = context.tools as { canCallFromScript(id: string): boolean };
-          yield { type: 'message', data: [tools.canCallFromScript('wiki-search'), tools.canCallFromScript('other-tool')] };
+          const tools = context.tools as { canCallFromScript(id: string): boolean; listTools(): string[]; getTool(id: string): unknown };
+          yield {
+            type: 'message',
+            data: {
+              alias: tools.canCallFromScript('wiki-search'),
+              unrelated: tools.canCallFromScript('other-tool'),
+              names: tools.listTools(),
+              direct: tools.getTool('wiki-search') !== undefined,
+            },
+          };
         },
     });
-    const runner = registry.createRunnerForProfile(makeProfile({ loopId: 'loop:host-names', agentTools: [{ toolId: 'wikiSearch' }] }), {
+    const profile = makeProfile({
+      workflow: { kind: 'builtin', id: 'builtin:loop:host-names/default' },
+      toolPolicy: { allowedTools: ['wikiSearch'], disabledTools: disabled ? ['wikiSearch'] : [] },
+    });
+    const runner = registry.createRunnerForProfile(profile, {
       tools: {
-        getTool: () => undefined,
+        getTool: () => vi.fn(),
         listTools: () => ['wikiSearch', 'wiki-search', 'other-tool'],
         hasTool: () => true,
         getToolCallNames: (id: string) => id === 'wikiSearch' ? ['wiki-search'] : [],
@@ -608,7 +645,12 @@ describe('LoopRegistry', () => {
     });
     const steps = [];
     for await (const step of runner?.({ conversationId: 'c', message: 'run' }) ?? []) steps.push(step);
-    expect(steps[0]?.data).toEqual([true, false]);
+    expect(steps[0]?.data).toEqual({
+      alias: !disabled,
+      unrelated: false,
+      names: disabled ? [] : ['wikiSearch', 'wiki-search'],
+      direct: !disabled,
+    });
   });
 
   it('passes only an explicit read/execute tool facade to profile runners', async () => {
@@ -636,7 +678,7 @@ describe('LoopRegistry', () => {
       listTools: () => ['safe.tool'],
     };
     const runner = registry.createRunnerForProfile(
-      makeProfile({ loopId: 'loop:facade', tools: ['safe.tool'] }),
+      makeProfile({ workflow: { kind: 'builtin', id: 'builtin:loop:facade/default' }, toolPolicy: { allowedTools: ['safe.tool'] } }),
       { tools },
     );
     const steps = [];

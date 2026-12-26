@@ -1,26 +1,15 @@
-import type { AgentDefinition as ProtocolAgentDefinition, AgentModelConfig } from './types.js';
+import type { AgentDefinition } from './types.js';
 
-/**
- * Extended agent definition used by the agent profile registry.
- * Wraps the protocol-level AgentDefinition with additional runtime metadata.
- */
-export interface AgentProfile {
-  /** Unique ID for this agent (matches protocol id convention like "memeloop:build") */
-  id: string;
-  /** Display name */
-  name: string;
-  /** Agent type / role */
+/** A delegatable definition with searchable role metadata and an explicit permission policy. */
+export interface AgentProfile extends AgentDefinition {
   type: AgentProfileType;
-  /** Optional portable role metadata for host UIs and plugin-contributed roles. */
   role?: AgentRoleDescriptor;
-  /** System prompt / instructions for the agent */
-  prompt: string;
-  /** Tool permission rules (mutually exclusive with permissive defaults) */
   permissions: ToolPermissionRules;
-  /** Optional exact model override. Provider identity is never inferred from modelId. */
-  modelConfig?: AgentModelConfig;
-  /** Underlying protocol-compatible definition for framework integration */
-  protocolDef: ProtocolAgentDefinition;
+}
+
+/** Drop registry-only search fields when handing a role to the execution host. */
+export function agentDefinitionForRole({ type: _type, role: _role, ...definition }: AgentProfile): AgentDefinition {
+  return definition;
 }
 
 export type BuiltinAgentProfileType = 'build' | 'plan' | 'explore' | 'oracle' | 'librarian';
@@ -44,28 +33,18 @@ function makeBuiltinDefinition(
   id: string,
   name: string,
   type: AgentProfileType,
+  description: string,
   prompt: string,
   permissions: ToolPermissionRules,
-  modelConfig?: AgentModelConfig,
 ): AgentProfile {
-  const systemPrompt = prompt;
-  const tools: string[] = []; // runtime tools; permissions govern access
   return {
     id,
     name,
     type,
-    prompt,
+    description,
+    contributions: { prompts: [{ id: 'system', role: 'system', text: prompt }] },
+    version: '1.0.0',
     permissions,
-    ...(modelConfig === undefined ? {} : { modelConfig }),
-    protocolDef: {
-      id,
-      name,
-      description: prompt.slice(0, 200),
-      systemPrompt,
-      tools,
-      version: '1.0.0',
-      ...(modelConfig === undefined ? {} : { modelConfig }),
-    },
   };
 }
 
@@ -77,6 +56,7 @@ export const buildAgent: AgentProfile = makeBuiltinDefinition(
   'memeloop:build',
   'Build Agent',
   'build',
+  'Implement changes, edit files, and run commands.',
   "You are a build agent capable of executing tasks, writing and editing files, running commands, and making changes. Use tools to accomplish the user's goals efficiently.",
   { default: 'allow', rules: [] },
 );
@@ -89,6 +69,7 @@ export const planAgent: AgentProfile = makeBuiltinDefinition(
   'memeloop:plan',
   'Plan Agent',
   'plan',
+  'Analyze requirements and plan work without editing files or running commands.',
   'You are a planning agent. Your role is to analyze requirements, decompose tasks, and create structured plans. You CANNOT write files or execute terminal commands. Only use read and search tools.',
   {
     default: 'deny',
@@ -110,6 +91,7 @@ export const exploreAgent: AgentProfile = makeBuiltinDefinition(
   'memeloop:explore',
   'Explore Agent',
   'explore',
+  'Find code, files, and patterns without modifying the project.',
   'You are an exploration agent specialized in fast codebase search and discovery. You have read and search tools. Do NOT modify files or run terminal commands. Focus on finding relevant code, files, and patterns.',
   {
     default: 'deny',
@@ -131,6 +113,7 @@ export const oracleAgent: AgentProfile = makeBuiltinDefinition(
   'memeloop:oracle',
   'Oracle Agent',
   'oracle',
+  'Review code, architecture, and constraints with read-only access.',
   'You are an oracle agent specialized in architecture analysis, code review, and constraint verification. You have read access only. Review code, identify issues, and provide expert architectural guidance.',
   {
     default: 'deny',
@@ -153,6 +136,7 @@ export const librarianAgent: AgentProfile = makeBuiltinDefinition(
   'memeloop:librarian',
   'Librarian Agent',
   'librarian',
+  'Research documentation and examples using local and web search.',
   'You are a librarian agent specialized in external documentation lookup, web search, and context gathering. Use web search tools to find relevant documentation, APIs, and examples. Do NOT modify files or run terminal commands.',
   {
     default: 'deny',

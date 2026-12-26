@@ -1,14 +1,14 @@
 import type { Device } from '../../device-network/types.js';
 
 import type { AgentLoopGenerator, AgentLoopInput } from '../../loopAPI/types.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import type { QuestionWaitBroker } from './questionWaitRegistry.js';
 
 /**
  * Context passed to builtin tool implementations.
- * Extends AgentFrameworkContext with optional capabilities for MCP proxy, spawn and remote agent.
+ * Extends WorkflowContext with optional capabilities for MCP proxy, spawn and remote agent.
  */
-export interface BuiltinToolContext extends AgentFrameworkContext {
+export interface BuiltinToolContext extends WorkflowContext {
   /**
    * Cooperative cancellation for the current durable ToolOperation.
    * Implementations that block on I/O should pass this signal downstream.

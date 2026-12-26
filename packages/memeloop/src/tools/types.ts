@@ -5,13 +5,14 @@ import type { ChatMessage } from '../conversation/index.js';
 import type { PortableLlmToolDefinition } from '../llm/request.js';
 import type { AgentLoopStep } from '../loopAPI/types.js';
 import type { ToolCallingMatch } from '../promptUtilities/responsePatternUtility.js';
-import type { IPrompt } from '../promptUtilities/types.js';
-import type { AgentFrameworkContext, AgentInstanceModel } from '../types.js';
+import type { PromptNode, PromptSource } from '../promptUtilities/types.js';
+import type { AgentInstanceModel, WorkflowContext } from '../types.js';
+import type { ToolHookBinding } from './toolPolicy.js';
 
 export type { AgentLoopStep };
 
 /** 供 defineTool / 审批使用：agent 视图包含完整 AgentInstance。 */
-export type DefineToolAgentFrameworkContext = AgentFrameworkContext & {
+export type DefineToolWorkflowContext = WorkflowContext & {
   agent: AgentInstanceModel;
 };
 
@@ -50,30 +51,16 @@ export interface ToolActions {
   toolCalling?: ToolCallingMatch;
 }
 
-export interface BaseToolContext {
-  agentFrameworkContext: DefineToolAgentFrameworkContext;
+export interface BaseToolContext extends PromptSource {
+  workflowContext: DefineToolWorkflowContext;
   metadata?: Record<string, unknown>;
   actions?: ToolActions;
 }
 
-/** 与 TidGi IPromptConcatTool 对齐的插件行 */
-export interface FrameworkPluginToolConfig {
-  id: string;
-  toolId: string;
-  enabled?: boolean;
-  caption?: string;
-  content?: string;
-  forbidOverrides?: boolean;
-  approval?: ToolApprovalConfig;
-  timeoutMs?: number;
-  [key: string]: unknown;
-}
-
 export interface PromptConcatHookContext extends BaseToolContext {
   messages: ChatMessage[];
-  prompts: IPrompt[];
-  toolConfig: FrameworkPluginToolConfig;
-  pluginIndex?: number;
+  prompts: PromptNode[];
+  toolConfig: ToolHookBinding;
   /** Register one turn-scoped native model tool discovered by this plugin. */
   /** Dynamic adapters may opt a specific, validated name into this request's script catalog. */
   registerModelTool: (tool: PortableLlmToolDefinition, options?: { scriptCallable?: boolean }) => void;
@@ -90,8 +77,6 @@ export interface AIStreamResponseSubset {
 }
 
 export interface AIResponseContext extends BaseToolContext {
-  toolConfig: FrameworkPluginToolConfig;
-  agentFrameworkConfig?: { plugins?: FrameworkPluginToolConfig[] };
   response: AIStreamResponseSubset;
   /** Canonical calls already normalized from the provider stream (or the explicitly enabled text protocol). */
   toolCalls: Array<ToolCallingMatch & { found: true }>;

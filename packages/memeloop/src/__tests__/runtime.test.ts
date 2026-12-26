@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { orchestrationWorkflow } from './testWorkflows.js';
 
+import { AgentProfileRegistry } from '../agent/agentProfileRegistry.js';
 import type { AgentDefinition } from '../agent/types.js';
 import type { PortableLlmRequest } from '../llm/request.js';
+import { resolveAgentDefinitionModel } from '../loopAPI/agent-tool-loop/modelMessages.js';
 import {
   createAgentLoopRunner as createProfileLoopRunner,
   createAgentLoopScriptRunner as createProfileScriptRunner,
   createAgentProfileRunner as createResolvedProfileRunner,
+  resolveAgentDefinition,
 } from '../loopAPI/profileRunner.js';
 import type { AgentOrchestrationClient } from '../orchestration/index.js';
 import { createAgentLoopRunner, createAgentLoopScriptRunner, createAgentProfileRunner, createMemeLoopRuntime } from '../runtime.js';
@@ -80,6 +84,28 @@ describe('createMemeLoopRuntime', () => {
     })).rejects.toThrow('belongs to memeloop:general-assistant');
   });
 
+  it('resolves the same restricted role at startup and model request time without leaking search metadata', async () => {
+    const context = createMocks();
+    context.agentProfiles = new AgentProfileRegistry();
+    const definition = {
+      id: 'review:reader',
+      name: 'Reader',
+      description: 'Review documents',
+      workflow: { kind: 'builtin' as const, id: 'builtin:agent-tool-loop/default' },
+      permissions: { default: 'deny' as const, rules: [{ pattern: 'read', action: 'ask' as const }] },
+      toolPolicy: { disabledTools: ['edit'] },
+      modelConfig: { providerId: 'dummy', modelId: 'test-model' },
+      contributions: { prompts: [] },
+    };
+    context.agentProfiles.registerAgentProfile({
+      ...definition,
+      type: 'review',
+      role: { id: 'reader', displayName: 'Document reviewer' },
+    });
+    await expect(resolveAgentDefinition(context, definition.id)).resolves.toStrictEqual(definition);
+    await expect(resolveAgentDefinitionModel(context, definition.id)).resolves.toStrictEqual(definition);
+  });
+
   it('resolves the latest persisted prompt definition at every user turn', async () => {
     const context = createMocks();
     const storage = context.storage as ReturnType<typeof createTestStorage>;
@@ -91,11 +117,8 @@ describe('createMemeLoopRuntime', () => {
       id,
       name: 'Live prompt agent',
       description: 'Exercises host-backed prompt configuration',
-      systemPrompt: '',
-      tools: [],
-      agentFrameworkConfig: {
+      contributions: {
         prompts: [{ id: 'system', role: 'system', text: persistedPrompt }],
-        plugins: [],
       },
       version: persistedPrompt,
     }));
@@ -162,7 +185,7 @@ describe('createMemeLoopRuntime', () => {
     } as unknown as AgentOrchestrationClient;
     const parentSource = `
       export default async function run(ctx) {
-        const child = await ctx.runAgent({ profileId: 'profile:child', conversationId: 'child-run' });
+        const child = await ctx.tools.call('runChildAgent', { profileId: 'profile:child', conversationId: 'child-run' });
         ctx.finish(child.text);
       }
     `;
@@ -178,13 +201,9 @@ describe('createMemeLoopRuntime', () => {
       id: definitionId,
       name: definitionId,
       description: definitionId,
-      loopId: 'agent-agent-loop',
-      scriptReference: {
-        kind: 'source',
-        source: definitionId === 'profile:parent' ? parentSource : childSource,
-      },
+      workflow: orchestrationWorkflow(definitionId === 'profile:parent' ? parentSource : childSource),
       version: '1.0.0',
-    } as never);
+    });
 
     const runner = await createAgentLoopRunner(context, {
       definitionId: 'profile:parent',

@@ -3,11 +3,10 @@ import { resolveExecutionModelRoute } from '../../llm/prepareModelRequest.js';
 
 import { matchAllToolCallings, type ToolCallingMatch } from '../../promptUtilities/responsePatternUtility.js';
 import { AGENT_RUN_ERROR_MESSAGE_KEYS, AgentRunFailure, createAgentRunError } from '../../runState.js';
-import { disabledBuiltinToolIds } from '../../tools/defaultToolCapabilities.js';
-import { createHooksWithPlugins, resolvePromptPluginMap, runPostProcessHooks, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
+import { createHooksWithPlugins, runPostProcessHooks, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
 import { RUN_TOOL_SCRIPT_ID } from '../../tools/toolScript/schema.js';
-import type { AIResponseContext, DefineToolAgentFrameworkContext, PostProcessContext, YieldNextRoundTarget } from '../../tools/types.js';
-import type { AgentFrameworkContext, AgentInstanceModel } from '../../types.js';
+import type { AIResponseContext, DefineToolWorkflowContext, PostProcessContext, YieldNextRoundTarget } from '../../tools/types.js';
+import type { AgentInstanceModel, WorkflowContext } from '../../types.js';
 import { assertPendingAgentUserMessageWithinLimits, normalizeAgentUserMessageForAdmission } from '../../userMessageAdmission.js';
 import type { AgentStopData } from '../hooks/types.js';
 import type { AgentLoopInput, AgentLoopStep } from '../types.js';
@@ -68,7 +67,7 @@ class TransientMessagePublisher {
 
   public constructor(
     private readonly project: (message: ChatMessage) => void,
-    private readonly publish: AgentFrameworkContext['onTransientMessage'],
+    private readonly publish: WorkflowContext['onTransientMessage'],
     private readonly warn: (error: unknown) => void,
     signal?: AbortSignal,
   ) {
@@ -256,11 +255,11 @@ export async function fingerprintPluginToolCalls(
 }
 
 async function evaluateBatchProgress(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   input: AgentLoopInput,
   state: AgentToolLoopState,
   calls: Array<ToolCallingMatch & { found: true }>,
-  hookContext: DefineToolAgentFrameworkContext,
+  hookContext: DefineToolWorkflowContext,
 ): Promise<{ blocked: false } | { blocked: true; message: string }> {
   if (calls.length === 0) return { blocked: false };
 
@@ -299,7 +298,7 @@ export function createAgentToolLoopState(): AgentToolLoopState {
  * allowing an editor save to affect the next prompt build.
  */
 export async function refreshAgentToolLoopDefinition(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   input: AgentLoopInput,
   state: AgentToolLoopState,
 ): Promise<NonNullable<AgentToolLoopState['definition']>> {
@@ -330,7 +329,7 @@ function finishAgentToolLoopThinking(
 }
 
 export async function startAgentToolLoopTurn(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   input: AgentLoopInput,
   state: AgentToolLoopState,
 ): Promise<AgentToolLoopTurnStartResult> {
@@ -465,7 +464,7 @@ export async function startAgentToolLoopTurn(
 }
 
 export async function* runAgentToolLoopIteration(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   input: AgentLoopInput,
   state: AgentToolLoopState,
 ): AgentToolLoopIterationGenerator {
@@ -519,7 +518,7 @@ export async function* runAgentToolLoopIteration(
     ? await context.resolveAgentRuntimeView(input.conversationId, history)
     : ({ id: input.conversationId, messages: history } as AgentInstanceModel);
 
-  const hookContext: DefineToolAgentFrameworkContext = {
+  const hookContext: DefineToolWorkflowContext = {
     ...context,
     operationSignal: input.signal,
     agent: runtimeAgent,
@@ -709,8 +708,6 @@ export async function* runAgentToolLoopIteration(
   );
 
   input.signal?.throwIfAborted();
-  const frameworkConfig = definition.agentFrameworkConfig;
-  const hasPlugins = Array.isArray(frameworkConfig?.plugins) && frameworkConfig.plugins.length > 0;
 
   // Text tool tags are an explicit provider protocol. Never infer or parse
   // them unless the host opted in; native provider-issued calls remain the
@@ -818,29 +815,31 @@ export async function* runAgentToolLoopIteration(
     : [];
   if (calls.length && !allowedCalls.length) return { action: 'continue' };
   const extensions = scopedTools(context, input.conversationId);
-  if (hasPlugins && frameworkConfig) {
-    const disabled = disabledBuiltinToolIds(definition);
-    const plugins = frameworkConfig.plugins.filter(plugin => plugin.enabled !== false && !disabled.has(plugin.toolId));
-    const { hooks } = await createHooksWithPlugins({ plugins }, {
-      pluginRegistry: resolvePromptPluginMap(context),
-    });
+  const { toolPolicy, contributions, workflowInputs } = definition;
+  const { hooks, pluginConfigs } = await createHooksWithPlugins(toolPolicy, context);
+  const hasPlugins = pluginConfigs.length > 0;
+  if (hasPlugins) {
     const responseCompletePayload: AIResponseContext = {
-      agentFrameworkContext: hookContext,
+      workflowContext: hookContext,
+      toolPolicy,
+      contributions,
+      workflowInputs,
       response: { status: 'done', content: assistantText },
       toolCalls: allowedCalls.filter(call => !extensions?.has(call.toolId) && call.toolId !== RUN_TOOL_SCRIPT_ID),
       isParallel: parallel,
-      agentFrameworkConfig: frameworkConfig,
       requestId: input.runId,
-      toolConfig: { id: '_memeloop', toolId: '_memeloop' },
       actions: {},
     };
     await runResponseCompleteHooks(hooks, responseCompletePayload);
 
     // The assistant message is already durable. Hooks can request the next turn, not replace its text.
     let postProcessTarget: YieldNextRoundTarget | undefined;
-    for (const toolConfig of plugins) {
+    for (const toolConfig of pluginConfigs) {
       const postProcess: PostProcessContext = {
-        agentFrameworkContext: hookContext,
+        workflowContext: hookContext,
+        toolPolicy,
+        contributions,
+        workflowInputs,
         messages: hookContext.agent.messages,
         prompts: [],
         toolConfig,
@@ -1000,7 +999,7 @@ function previousToolProgressObservation(
 }
 
 function modelContextByteBudget(
-  autoCompact: NonNullable<AgentFrameworkContext['agentToolLoop']>['autoCompact'] | undefined,
+  autoCompact: NonNullable<WorkflowContext['agentToolLoop']>['autoCompact'] | undefined,
 ): number {
   if (autoCompact) {
     const maximumTokens = autoCompact.maxTokens ?? 128_000;
@@ -1012,7 +1011,7 @@ function modelContextByteBudget(
 }
 
 export async function stopAgentToolLoopTurn(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   input: AgentLoopInput,
   state: AgentToolLoopState,
   reason?: AgentStopData['reason'],

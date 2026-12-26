@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { LoopRegistryImpl } from '../../loopAPI/registry.js';
-import { getBuiltinLoopProfiles, registerBuiltinLoopProfiles } from '../loadBuiltins.js';
-import { LOOP_PROFILE_TOOL_CAPABILITY_MISSING, MissingLoopProfileToolCapabilityError, resolveLoopProfileCapabilities } from '../resolveCapabilities.js';
+import { getBuiltinPersonas, registerBuiltinPersonas } from '../loadBuiltins.js';
+import { MissingPersonaToolCapabilityError, PERSONA_TOOL_CAPABILITY_MISSING, resolvePersonaCapabilities } from '../resolveCapabilities.js';
 
 function capabilities(toolIds: readonly string[]) {
   const registered = new Set(toolIds);
@@ -12,17 +12,29 @@ function capabilities(toolIds: readonly string[]) {
   };
 }
 
-describe('resolveLoopProfileCapabilities', () => {
+describe('resolvePersonaCapabilities', () => {
   it('resolves every bundled persona without any host tools', () => {
     const loopRegistry = new LoopRegistryImpl();
-    registerBuiltinLoopProfiles(loopRegistry);
+    registerBuiltinPersonas(loopRegistry);
 
-    for (const { id, systemPrompt } of getBuiltinLoopProfiles()) {
-      const profile = resolveLoopProfileCapabilities({ profileId: id, loopRegistry, toolRegistry: capabilities([]) });
-      expect(profile.id).toBe(id);
-      expect(profile.systemPrompt).toBe(systemPrompt);
-      expect(profile.tools).toBeUndefined();
+    for (const persona of getBuiltinPersonas()) {
+      const profile = resolvePersonaCapabilities({ profileId: persona.id, loopRegistry, toolRegistry: capabilities([]) });
+      expect(profile).toStrictEqual(persona);
+      expect(profile.toolPolicy).toBeUndefined();
     }
+  });
+
+  it('does not require missing tools selected through a disabled group or a spelling alias', () => {
+    const loopRegistry = new LoopRegistryImpl();
+    const profileId = 'notes';
+    loopRegistry.registerProfile({
+      id: profileId,
+      name: 'Notes',
+      description: '',
+      toolPolicy: { allowedTools: ['notes', 'writeNote', 'write-note', 'readNote'], disabledTools: ['notes'] },
+    });
+    const toolRegistry = { ...capabilities(['readNote']), getToolCallNames: (id: string) => id === 'notes' ? ['writeNote'] : [] };
+    expect(resolvePersonaCapabilities({ profileId, loopRegistry, toolRegistry }).id).toBe(profileId);
   });
 
   it('fails closed with a typed error listing exact missing capabilities', () => {
@@ -31,35 +43,35 @@ describe('resolveLoopProfileCapabilities', () => {
       id: 'required-tools',
       name: 'Required tools',
       description: '',
-      tools: ['ask-question', 'conversation_readMessages', 'conversation_send', 'mcpForward'],
+      toolPolicy: { allowedTools: ['ask-question', 'conversation_readMessages', 'conversation_send', 'mcpForward', 'disabled'], disabledTools: ['disabled'] },
     });
 
     expect(() =>
-      resolveLoopProfileCapabilities({
+      resolvePersonaCapabilities({
         profileId: 'required-tools',
         loopRegistry,
         toolRegistry: capabilities(['mcpClient', 'spawnAgent']),
       })
     ).toThrowError(expect.objectContaining({
-      code: LOOP_PROFILE_TOOL_CAPABILITY_MISSING,
+      code: PERSONA_TOOL_CAPABILITY_MISSING,
       missingToolIds: ['ask-question', 'conversation_readMessages', 'conversation_send', 'mcpForward'],
     }));
 
     try {
-      resolveLoopProfileCapabilities({
+      resolvePersonaCapabilities({
         profileId: 'required-tools',
         loopRegistry,
         toolRegistry: capabilities(['mcpClient', 'spawnAgent']),
       });
     } catch (error) {
-      expect(error).toBeInstanceOf(MissingLoopProfileToolCapabilityError);
+      expect(error).toBeInstanceOf(MissingPersonaToolCapabilityError);
     }
   });
 
   it('returns a detached, deeply immutable profile snapshot', () => {
     const loopRegistry = new LoopRegistryImpl();
-    registerBuiltinLoopProfiles(loopRegistry);
-    const profile = resolveLoopProfileCapabilities({
+    registerBuiltinPersonas(loopRegistry);
+    const profile = resolvePersonaCapabilities({
       profileId: 'memeloop:general-assistant',
       loopRegistry,
       toolRegistry: capabilities([
@@ -73,10 +85,11 @@ describe('resolveLoopProfileCapabilities', () => {
     });
 
     expect(Object.isFrozen(profile)).toBe(true);
-    expect(Object.isFrozen(profile.agentFrameworkConfig?.prompts)).toBe(true);
-    expect(Object.isFrozen(profile.agentFrameworkConfig?.prompts[0])).toBe(true);
-    expect(() => profile.agentFrameworkConfig?.prompts.push({ id: 'extra' })).toThrow();
-    expect(loopRegistry.getProfile(profile.id)?.agentFrameworkConfig?.prompts).toHaveLength(1);
+    const prompts = profile.contributions!.prompts!;
+    expect(Object.isFrozen(prompts)).toBe(true);
+    expect(Object.isFrozen(prompts[0])).toBe(true);
+    expect(() => prompts.push({ id: 'extra' })).toThrow();
+    expect(loopRegistry.getProfile(profile.id)?.contributions?.prompts).toHaveLength(1);
   });
 
   it('does not invoke accessors returned by a third-party loop registry', () => {
@@ -86,17 +99,17 @@ describe('resolveLoopProfileCapabilities', () => {
       id: { enumerable: true, value: 'hostile-profile' },
       name: { enumerable: true, value: 'Hostile profile' },
       description: { enumerable: true, value: '' },
-      tools: {
+      toolPolicy: {
         enumerable: true,
         get: () => {
           getterCalls += 1;
-          return ['terminal'];
+          return { allowedTools: ['terminal'] };
         },
       },
     });
 
     expect(() =>
-      resolveLoopProfileCapabilities({
+      resolvePersonaCapabilities({
         profileId: 'hostile-profile',
         loopRegistry: { getProfile: () => hostile as never },
         toolRegistry: capabilities(['terminal']),

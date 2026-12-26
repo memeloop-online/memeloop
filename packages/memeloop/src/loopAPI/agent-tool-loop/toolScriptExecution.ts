@@ -7,10 +7,11 @@ import { type AttachmentReference, type ChatMessage, type ChatToolResultPart, co
 import type { PortableLlmToolDefinition } from '../../llm/request.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { runScript, type ScriptTools } from '../../scripts.js';
-import { createHooksWithPlugins, resolvePromptPluginMap, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
+import { createHooksWithPlugins, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
 import { canonicalizeToolResult } from '../../tools/structuredToolResult.js';
+import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
 import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
-import type { DefineToolAgentFrameworkContext, FrameworkPluginToolConfig } from '../../tools/types.js';
+import type { DefineToolWorkflowContext } from '../../tools/types.js';
 import type { ToolInvocationContext } from '../../types.js';
 import { scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
@@ -79,7 +80,7 @@ function returnedAttachments(value: unknown, available: ReadonlyMap<string, Atta
 
 /** The authorized execution catalog is independent of the provider's advertised schemas. */
 export function createToolScriptExecutor(options: {
-  context: DefineToolAgentFrameworkContext;
+  context: DefineToolWorkflowContext;
   parentMessage: ChatMessage;
   definition: AgentDefinition;
   tools: readonly PortableLlmToolDefinition[];
@@ -89,13 +90,15 @@ export function createToolScriptExecutor(options: {
   recentToolCalls: string[];
   validators?: Map<string, ValidateFunction>;
   ancestors?: readonly string[];
-  rootStorage?: DefineToolAgentFrameworkContext['storage'];
+  rootStorage?: DefineToolWorkflowContext['storage'];
 }): (call: PendingToolCall, invocation: ToolInvocationContext) => Promise<ToolRunRow> {
   const { context, definition, recentToolCalls } = options;
   const rootStorage = options.rootStorage ?? context.storage;
   const extensions = scopedTools(context, options.parentMessage.conversationId);
+  const disabled = disabledToolNames(definition.toolPolicy, context.tools);
   const canCall = (name: string, parameters?: Record<string, unknown>) =>
-    name === RUN_TOOL_SCRIPT_ID || extensions?.has(name) || options.scriptTools?.has(name) || context.tools.canCallFromScript?.(name, parameters) === true;
+    !isToolDisabled(disabled, name) &&
+    (name === RUN_TOOL_SCRIPT_ID || extensions?.has(name) || options.scriptTools?.has(name) || context.tools.canCallFromScript?.(name, parameters) === true);
   const catalog = options.tools.filter(tool => (tool.name === RUN_TOOL_SCRIPT_ID || !options.ancestors?.includes(tool.name)) && canCall(tool.name))
     .map(tool => tool.description || typeof tool.inputSchema.description !== 'string' ? tool : { ...tool, description: tool.inputSchema.description });
   const active = new Map(catalog.map(tool => [tool.name, tool]));
@@ -120,6 +123,7 @@ export function createToolScriptExecutor(options: {
     if (candidate.argumentError || !accepts(candidate.parameters)) throw new Error(`Invalid arguments for ${candidate.toolId}`);
   };
   return async (call, invocation) => {
+    if (isToolDisabled(disabled, call.toolId)) return { text: `Tool is disabled: ${call.toolId}`, isError: true };
     const scoped = extensions?.has(call.toolId);
     if (!scoped && call.toolId !== RUN_TOOL_SCRIPT_ID) {
       return executeWithGuards(context, invocation.conversationId, recentToolCalls, call, invocation);
@@ -177,7 +181,7 @@ export function createToolScriptExecutor(options: {
             if (event.kind === 'message') childMessages.push(conversationEventToMessage(event));
             return event;
           };
-          const childContext: DefineToolAgentFrameworkContext = {
+          const childContext: DefineToolWorkflowContext = {
             ...context,
             storage,
             operationSignal: childInvocation.signal,
@@ -217,18 +221,19 @@ export function createToolScriptExecutor(options: {
             const allowed = gated.value[0];
             if (allowed) {
               validate(allowed);
-              const framework = definition.agentFrameworkConfig as { plugins?: FrameworkPluginToolConfig[] } | undefined;
-              if (allowed.toolId !== RUN_TOOL_SCRIPT_ID && !extensions?.has(allowed.toolId) && framework?.plugins?.length) {
-                const { hooks } = await createHooksWithPlugins(framework, { pluginRegistry: resolvePromptPluginMap(childContext) });
+              const { toolPolicy, contributions, workflowInputs } = definition;
+              if (allowed.toolId !== RUN_TOOL_SCRIPT_ID && !extensions?.has(allowed.toolId) && toolPolicy?.options) {
+                const { hooks } = await createHooksWithPlugins(toolPolicy, childContext);
                 const actions: { yieldNextRoundTo?: 'human' | 'self' } = {};
                 await runResponseCompleteHooks(hooks, {
-                  agentFrameworkContext: childContext,
+                  workflowContext: childContext,
                   response: { status: 'done', content: '' },
                   toolCalls: [allowed],
                   isParallel: false,
-                  agentFrameworkConfig: framework,
+                  toolPolicy,
+                  contributions,
+                  workflowInputs,
                   requestId: invocation.runId,
-                  toolConfig: { id: '_memeloop', toolId: '_memeloop' },
                   actions,
                 });
                 if (actions.yieldNextRoundTo === 'human' && options.interaction) options.interaction.awaitingAnswer = true;

@@ -14,6 +14,7 @@ import {
   createAgentDeviceRpcRequestId,
   isLibp2pRpcResponse,
   LIBP2P_RPC_REQUEST_TYPE,
+  parseAgentDeviceRpcResponse,
 } from 'memeloop/device-network/portable';
 import { DEVICE_SYNC_MAX_PASSES, RPC_PROTOCOL, SYNC_TOTAL_TIMEOUT_MS } from './protocolConstants.js';
 import { abortSignalError, elapsedMilliseconds, linkedTimeoutController, raceWithAbortSignal, readStreamJson, writeStreamJson } from './streamIO.js';
@@ -75,6 +76,8 @@ export async function sendRpc<T>(
   if (!isLibp2pRpcResponse(response)) throw new Error('invalid_rpc_response');
   if (response.id !== request.id) throw new Error('rpc_response_id_mismatch');
   if (!response.ok) throw new Error(response.error.code);
+  // Raw sendRpc callers must not receive a legacy or host-enriched Persona.
+  if (method === AGENT_DEVICE_RPC_METHODS.getDefinitions) parseAgentDeviceRpcResponse(method, response.result);
   return response.result as T;
 }
 

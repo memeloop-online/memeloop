@@ -6,11 +6,11 @@ title: 在应用中嵌入智能体
 
 ## 1. 先在本地跑通
 
-用 Node.js 24 或更高版本，在空目录中保存[完整的 embed.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/embed.mjs)（已克隆仓库的话，复制 `website/examples/embed.mjs` 即可），然后运行：
+使用 Node.js 24 或更高版本。示例和 SDK 应取自同一次检出，不能假设 npm 上的版本已支持本页的身份格式。按[仓库说明](https://github.com/memeloop-online/memeloop#repository)构建工作区，再把 [`website/examples/embed.mjs`](https://github.com/memeloop-online/memeloop/blob/master/website/examples/embed.mjs) 复制到空目录。在这个目录中运行，替换为已构建的包路径：
 
 ```sh
 npm init -y
-npm install --save-exact memeloop@0.3.29
+npm install /path/to/memeloop/packages/memeloop
 node embed.mjs
 ```
 
@@ -26,7 +26,7 @@ OK: 1 tool call, 3 model requests, 1 conversation
 
 ## 2. 让宿主决定模型和工具
 
-`definition` 定义助手的提示词和工具列表。`storage.getAgentDefinition(id)` 按 ID 返回它。模型则由宿主在创建运行时时绑定：
+`persona.workflow` 选定默认 MJS，`persona.contributions.prompts` 保存库存助手的系统节点。宿主在 `definition` 中展开这份身份，再加上 `toolPolicy`。`storage.getAgentDefinition(id)` 按 ID 返回该定义。模型由宿主在创建运行时时绑定：
 
 ```js
 const route = { modelId: 'stock', wireModelId: 'local-stock-v1', apiMode: 'chat-completions' };
@@ -41,9 +41,9 @@ const runtime = createMemeLoopRuntime({
 
 助手没有指定模型，因此使用 `defaultModelConfig`。`providerId` 选中已注册的提供方，`modelId` 是应用内的名称，`wireModelId` 是上游实际接受的模型名，`apiMode` 指定请求协议。只改一个显示名称不会切换模型。
 
-这个固定版本的示例演示原生调用，模型直接看到 `lookupStock`。当前[默认工作流](./workflows.md)启用脚本发现时，模型只看到 `runToolScript`。若宿主已允许脚本调用库存工具，脚本内可用 `await tools.call('lookupStock', { sku: 'A1' })`。
+示例在 `toolPolicy.disabledTools` 中禁用 `runToolScript`，让[默认工作流](./workflows.md)走原生调用。开启脚本发现时模型只看到 `runToolScript`，不能沿用本例模拟提供方直接请求 `lookupStock` 的写法。若宿主授权，脚本内可用 `await tools.call('lookupStock', { sku: 'A1' })`。
 
-原生示例中有三处要对齐：`definition.tools` 列出 `lookupStock`，`tools.getToolParameterSchema` 提供参数结构，`tools.getTool` 返回宿主执行的函数。观察一次调用：
+原生示例中有三处要对齐：`definition.toolPolicy.allowedTools` 选择 `lookupStock`，`tools.getToolParameterSchema` 提供参数结构，`tools.getTool` 返回宿主执行的函数。观察一次调用：
 
 1. `provider.chat(request)` 在 `request.tools` 里找到工具，发出结构化调用，然后以 `tool-calls` 结束本轮生成。
 

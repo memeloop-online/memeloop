@@ -6,7 +6,7 @@ import { type ChatMessage, type ConversationCompactionEvent, projectChatMessageP
 import { ProviderRegistry } from '../../llm/providerRegistry.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import type { CompactionCandidatePage, ConversationReadCallOptions, GetCompactionCandidatePageOptions } from '../../storage/ports.js';
-import type { AgentFrameworkContext, ILLMProvider } from '../../types.js';
+import type { ILLMProvider, WorkflowContext } from '../../types.js';
 import { createDefaultCompactionPolicy } from '../agent-tool-loop/defaultWorkflow.js';
 import { loadAgentExecutionModelContext, prepareAgentExecutionModelRequest } from '../agent-tool-loop/executionModelContext.js';
 import { estimateRequestTokens, modelInputBudget } from '../agent-tool-loop/modelRequestBudget.js';
@@ -35,8 +35,8 @@ function definition(): AgentDefinition {
     id: 'definition-exact',
     name: 'Exact route',
     description: '',
-    systemPrompt: 'Continue exactly.',
-    tools: [],
+    contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Continue exactly.' }] },
+    toolPolicy: { allowedTools: [] },
     modelConfig: { providerId: 'provider-exact', modelId: 'logical-exact' },
     version: '1',
   };
@@ -144,7 +144,7 @@ function contextFixture(messageCount = 6) {
     tools: {},
     syncAdapters: [],
     network: { start: vi.fn(), stop: vi.fn() },
-  } as unknown as AgentFrameworkContext;
+  } as unknown as WorkflowContext;
   return { context, storage, chat };
 }
 
@@ -307,7 +307,7 @@ describe('workflow-selected compaction', () => {
     const { context, chat, storage } = contextFixture(67);
     const loaded = await loadWorkflowModelContext(context, options);
     loaded.route = { ...loaded.route, limit: { context: 5000 } };
-    loaded.definition = { ...loaded.definition, tools: ['test-tool'] };
+    loaded.definition = { ...loaded.definition, toolPolicy: { allowedTools: ['test-tool'] } };
     const baseline = await prepareWorkflowModelRequest(context, loaded, { ...options, policy: undefined });
     const result = await prepareWorkflowModelRequest(context, loaded, options);
     expect(chat).toHaveBeenCalledOnce();
@@ -366,7 +366,7 @@ describe('workflow-selected compaction', () => {
     const { context, storage } = contextFixture(9);
     const loaded = await loadWorkflowModelContext(context, options);
     loaded.route = { ...loaded.route, limit: { context: 5000 } };
-    const writeAndRead = vi.fn<NonNullable<AgentFrameworkContext['workflowKnowledge']>['writeAndRead']>()
+    const writeAndRead = vi.fn<NonNullable<WorkflowContext['workflowKnowledge']>['writeAndRead']>()
       .mockRejectedValueOnce(new Error('readback failed'))
       .mockResolvedValue('wiki://dedicated/note?revision=42');
     context.workflowKnowledge = { writeAndRead };

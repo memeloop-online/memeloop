@@ -1,11 +1,12 @@
 import {
   AGENT_DEVICE_RPC_METHODS,
-  type AgentFrameworkContext,
+  agentDefinitionForRole,
+  type WorkflowContext,
   type AgentRuntimeDeviceRpcHandlerOptions,
   createAgentRuntimeDeviceRpcHandler,
   createPromptInspectionHost,
   type DeviceAuthorizer,
-  getBuiltinLoopProfile,
+  getBuiltinPersona,
   LatestModelRequests,
   resolveAgentLoopCapabilities,
   resolveWorkflowSettings,
@@ -91,7 +92,7 @@ export function createDaemonPromptInspection(mode: WorkerMode, executor: () => P
 
 /** The daemon's actual RPC registration. Core authorizes agent.read and
  * resolves the conversation scope before calling the inspection port. */
-export function createDaemonAgentRpcHandler(context: AgentFrameworkContext, authorizer: DeviceAuthorizer, ports: DaemonPorts) {
+export function createDaemonAgentRpcHandler(context: WorkflowContext, authorizer: DeviceAuthorizer, ports: DaemonPorts) {
   return createAgentRuntimeDeviceRpcHandler({
     ...ports,
     authorize: authorizeAgentRuntimeRpcWithDeviceAuthorizer(authorizer),
@@ -105,16 +106,17 @@ export function createDaemonAgentRpcHandler(context: AgentFrameworkContext, auth
           // Use the executor's current profile resolver, registry and script
           // gate. Never accept a definition or source from the requesting peer.
           const { definitionId } = meta;
-          const profile = context.loopRegistry?.getProfile(definitionId) ??
-            context.agentProfiles?.getAgentProfile(definitionId)?.protocolDef ??
+          const registered = context.loopRegistry?.getProfile(definitionId);
+          const role = registered ? undefined : context.agentProfiles?.getAgentProfile(definitionId);
+          const definition = registered ?? (role && agentDefinitionForRole(role)) ??
             await context.resolveAgentDefinition?.(definitionId, { conversationId }) ??
             await context.storage.getAgentDefinition(definitionId) ??
-            getBuiltinLoopProfile(definitionId);
-          if (!profile) return { goal: false };
-          const capabilities = await resolveAgentLoopCapabilities(context, { conversationId, definitionId }, profile);
+            getBuiltinPersona(definitionId);
+          if (!definition) return { goal: false };
+          const capabilities = await resolveAgentLoopCapabilities(context, { conversationId, definitionId }, definition);
           const { sendModes } = capabilities;
-          const deviceSettings = await context.getWorkflowSettings?.(profile);
-          const personaSettings = (profile.contributions ?? profile.agentFrameworkConfig)?.settings;
+          const deviceSettings = await context.getWorkflowSettings?.(definition);
+          const personaSettings = definition.contributions?.settings;
           const { defaultSendMode } = resolveWorkflowSettings(capabilities, deviceSettings, personaSettings);
           return {
             // A script declaration alone cannot back the Wiki goal dialog.

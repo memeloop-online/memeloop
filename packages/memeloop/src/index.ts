@@ -23,9 +23,10 @@ export * from './userMessageAdmission.js';
 // SolidPodSyncAdapter is intentionally not public: v2 raw-event/blob semantics
 // are not implemented yet. Do not expose an internal source path that package
 // exports cannot resolve; hosts must use a conforming ConversationEventStore.
-export { normalizeWorkflowProfile as toStoredPersona, type Persona, toPersona } from './loopAPI/workflowProfile.js';
-export { getBuiltinLoopProfile, getBuiltinLoopProfiles, getBuiltinPersonas } from './loopProfiles/loadBuiltins.js';
-export * from './loopProfiles/resolveCapabilities.js';
+export { assertPersona, assertPersonaContributions, assertToolPolicy, assertWorkflowReference, type Persona, toPersona, workflowHostId } from './loopAPI/persona.js';
+export { getBuiltinPersona, getBuiltinPersonas } from './personas/loadBuiltins.js';
+export * from './personas/resolveCapabilities.js';
+export { effectiveToolPolicy, resolvePromptSource } from './agent/promptSource.js';
 export type { PersonaContributions } from './promptUtilities/types.js';
 export * from './storage/atomicAgentRetry.js';
 export { assertStorageConformance, runStorageConformance, STORAGE_CONFORMANCE_CHECKS } from './storage/conformance.js';
@@ -131,7 +132,7 @@ export { createCheckpointRecord, parseCheckpointRecord, serializeCheckpointRecor
 export type { CheckpointRecord, CheckpointStore, CheckpointSummary } from './storage/sessionStorage.js';
 export { readConversationToolActivity } from './storage/toolActivity.js';
 export type { ConversationToolActivity } from './storage/toolActivity.js';
-export type { AgentFrameworkContext as WorkflowContext } from './types.js';
+export type { WorkflowContext } from './types.js';
 
 // Agent definition/profile types
 export * from './agent/agentProfileRegistry.js';
@@ -185,7 +186,7 @@ export * from './plugin/index.js';
 export { findPromptById, flattenPrompts, promptConcatStream } from './promptUtilities/promptConcat.js';
 export type { PromptConcatPluginPreview, PromptConcatStreamState } from './promptUtilities/promptConcat.js';
 export * from './promptUtilities/responsePatternUtility.js';
-export type { AgentFrameworkConfig, AgentPromptDescription, IPrompt, PromptNode, PromptPluginConfig } from './promptUtilities/types.js';
+export type { PromptNode, PromptSource, ToolPolicy } from './promptUtilities/types.js';
 export * from './tools/index.js';
 
 export { lightweightToolListProjectionSql } from './storage/toolListProjection.js';

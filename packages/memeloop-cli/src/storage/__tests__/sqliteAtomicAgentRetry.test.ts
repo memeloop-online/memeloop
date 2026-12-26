@@ -11,7 +11,7 @@ import {
   digestAtomicAgentRetryPayload,
   messageToConversationEvent,
 } from 'memeloop';
-import type { AgentFrameworkContext, AgentRunRecord, AtomicAgentRetryInput, ChatMessage, ConversationMessagePayload, ConversationMeta } from 'memeloop';
+import type { WorkflowContext, AgentRunRecord, AtomicAgentRetryInput, ChatMessage, ConversationMessagePayload, ConversationMeta } from 'memeloop';
 
 import { SQLiteAgentStorage } from '../sqliteStorage.js';
 
@@ -257,7 +257,7 @@ describe('SQLiteAgentStorage AtomicAgentRetryStore', () => {
   it('executes once across two runtime-local maps through the physical SQLite claim', async () => {
     const storage = await storageWithSource();
     let executions = 0;
-    const runtimeContext = (): AgentFrameworkContext => ({
+    const runtimeContext = (): WorkflowContext => ({
       storage,
       localNodeId: 'local-node',
       llmProvider: { name: 'test', chat: async () => '' },

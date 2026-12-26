@@ -3,23 +3,28 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { normalizeAgentDefinition } from '../../config.js';
+import { loadConfig, saveConfig } from '../../config.js';
 import { createNodeRuntime } from '../nodeRuntime.js';
 
 describe('live host loop definitions', () => {
-  it('preserves script fields in configuration normalization', () => {
+  it('preserves the workflow and host bindings across a YAML round trip', () => {
     const definition: AgentDefinition = {
       id: 'configured',
       name: 'Configured',
       description: 'Configured',
-      systemPrompt: '',
-      tools: [],
-      version: '1',
-      loopId: 'agent-agent-loop',
-      scriptReference: { kind: 'source', source: 'export default function run() {}' },
+      workflow: { kind: 'source', source: 'export default function run() {}' },
       metadata: { child: 'worker' },
+      workflowInputs: { note: 'private' },
+      toolPolicy: { disabledTools: ['file.write'] },
     };
-    expect(normalizeAgentDefinition(definition)).toMatchObject(definition);
+    const dir = mkdtempSync(join(tmpdir(), 'host-yaml-'));
+    try {
+      const file = join(dir, 'config.yaml');
+      saveConfig({ agents: [definition] }, file);
+      expect(loadConfig(file).agents).toStrictEqual([definition]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('executes the latest saved host script after the Node runtime was started', async () => {
@@ -45,12 +50,16 @@ describe('live host loop definitions', () => {
         id: 'host-saved',
         name: 'Host script',
         description: 'Host script',
-        systemPrompt: '',
-        tools: [],
-        version: '1',
-        loopId: 'agent-agent-loop',
-        scriptReference: { kind: 'source', source: 'export default function run(ctx) { ctx.finish(ctx.profile.metadata.result); }' },
-        metadata: { result: 'first' },
+        workflow: {
+          kind: 'source',
+          source: `export default function run({ persona, finish }) {
+            if ('workflowInputs' in persona || 'toolPolicy' in persona) throw new Error('Host data in Persona');
+            finish(persona.contributions.settings.result);
+          }`,
+        },
+        contributions: { settings: { result: 'first' } },
+        workflowInputs: { note: 'private' },
+        toolPolicy: { disabledTools: ['file.read'] },
       };
       definitions.set(definition.id, definition);
       const { conversationId } = await runtime.runtime.createAgent({ definitionId: definition.id, conversationId: 'host-conversation' });
@@ -70,7 +79,7 @@ describe('live host loop definitions', () => {
         }
       };
       expect(await collect()).toContainEqual({ type: 'message', data: 'first' });
-      definitions.set(definition.id, { ...definition, metadata: { result: 'edited' } });
+      definitions.set(definition.id, { ...definition, workflow: { kind: 'source', source: `export default ({ finish }) => finish('edited')` } });
       expect(await collect()).toContainEqual({ type: 'message', data: 'edited' });
       const page = await runtime.storage.getMessagePage(conversationId, { limit: 10, maxBytes: 64 * 1024 });
       expect(page.reset).toBe(false);

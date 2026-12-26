@@ -5,6 +5,7 @@ import { type AgentDefinition, sameModelSelection } from '../agent/types.js';
 import type { ChatMessage, ConversationMessageEvent, ConversationTombstoneEvent } from '../conversation/index.js';
 import { decodeBase64, encodeBase64 } from '../encoding/base64.js';
 import { canonicalJsonBytes } from '../encoding/canonicalJson.js';
+import { validateAgentDefinition } from '../loopAPI/registry.js';
 import type { MemeLoopRunStatus, MemeLoopRuntime } from '../runtime.js';
 import {
   assertConversationFullContentMessagePage,
@@ -50,6 +51,7 @@ import {
 } from './agentDeviceRpc.js';
 import type { AgentPromptInspectionHost, ConversationModelParametersHost, ConversationWorkflowCapabilitiesHost } from './agentInspectionRpc.js';
 import { encodePromptPreviewRpcDetail } from './agentInspectionRpc.js';
+import { projectRpcConversation } from './agentRpcConversation.js';
 import {
   type AgentRuntimeRpcCollectionQueryContext,
   type AgentRuntimeRpcReadContext,
@@ -440,14 +442,14 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         if (!conversation) throw new Error('rpc_resource_not_found');
         signal?.throwIfAborted();
         await options.setMainConversationId(request.conversationId);
-        return validatedResponse(method, { conversation }, request);
+        return validatedResponse(method, { conversation: projectRpcConversation(conversation) }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.getMainConversation: {
         const conversation = resources.conversationId
           ? await options.storage.getConversationMeta(resources.conversationId, { signal })
           : null;
         signal?.throwIfAborted();
-        return validatedResponse(method, { conversation }, parameters as AgentDeviceRpcRequest<typeof method>);
+        return validatedResponse(method, { conversation: conversation ? projectRpcConversation(conversation) : null }, parameters as AgentDeviceRpcRequest<typeof method>);
       }
       case AGENT_DEVICE_RPC_METHODS.loadConversationEditSource: {
         const request = parameters as AgentDeviceRpcRequest<typeof method>;
@@ -504,17 +506,24 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
       case AGENT_DEVICE_RPC_METHODS.getDefinitions: {
         const request = parameters as AgentDeviceRpcRequest<typeof method>;
         const scope = collectionQueryContext(presentedGrant, signal);
-        if (scope.allowedDefinitionIds?.length === 0) {
+        if (!options.getAgentDefinitions || scope.allowedDefinitionIds?.length === 0) {
           return validatedResponse(method, { definitions: [] }, request);
         }
-        const definitions = await options.getAgentDefinitions?.({
+        const definitions = await options.getAgentDefinitions({
           allowedDefinitionIds: scope.allowedDefinitionIds,
           scopeKey: scope.scopeKey,
           ...(signal === undefined ? {} : { signal }),
-        }) ?? [];
+        });
         signal?.throwIfAborted();
+        if (!Array.isArray(definitions) || definitions.length > AGENT_DEVICE_RPC_LIMITS.definitions) throw new Error('invalid_rpc_definitions');
         assertDefinitionsWithinGrant(method, definitions, presentedGrant);
-        return validatedResponse(method, { definitions }, request);
+        // Validate before picking fields: silently dropping old selectors would
+        // advertise an identity the execution host can no longer run.
+        const directory = definitions.map(definition => {
+          const { id, name, description } = validateAgentDefinition(definition);
+          return { id, name, description };
+        });
+        return validatedResponse(method, { definitions: directory }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.create: {
         const request = parameters as AgentDeviceRpcRequest<typeof method>;
@@ -543,10 +552,8 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         return validatedResponse(method, { ok: true, ...handle }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.runTurn: {
-        const request = parameters as AgentDeviceRpcRunTurnRequest;
-        if (request.conversation && request.conversation.definitionId !== request.definitionId) {
-          throw new Error('invalid_rpc_params');
-        }
+        // A caller's directory snapshot is never a source of execution policy.
+        const { conversation: _conversation, ...request } = parameters as AgentDeviceRpcRunTurnRequest;
         await options.runtime.createAgent({
           definitionId: request.definitionId,
           conversationId: request.conversationId,
@@ -687,7 +694,7 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         const meta = await options.storage.getConversationMeta(request.conversationId, { signal });
         signal?.throwIfAborted();
         return validatedResponse(method, {
-          meta,
+          meta: meta ? projectRpcConversation(meta) : null,
         }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.getMessagePage: {
@@ -1110,7 +1117,9 @@ function assertDefinitionsWithinGrant(
 ): void {
   if (grant === undefined) return;
   for (const definition of definitions) {
-    if (!deviceConnectionGrantAllowsRpc(grant, { method, definitionId: definition.id })) {
+    // Do not inspect an out-of-scope payload or execute a host accessor.
+    const id: unknown = Object.getOwnPropertyDescriptor(definition, 'id')?.value;
+    if (typeof id !== 'string' || !deviceConnectionGrantAllowsRpc(grant, { method, definitionId: id })) {
       throw new Error('rpc_collection_scope_violation');
     }
   }

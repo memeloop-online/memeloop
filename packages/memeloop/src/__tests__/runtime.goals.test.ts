@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { workflowFixtures } from './testWorkflows.js';
+
 import type { AgentGoal, AgentGoalStatus, GoalStore } from '../agent-management/goal.js';
 import { GoalCoordinator } from '../agent-management/GoalCoordinator.js';
 import { domainSeparatedCanonicalJsonBytes } from '../encoding/canonicalJson.js';
@@ -13,7 +15,7 @@ import { createTestStorage } from './testStorage.js';
 
 describe('durable goal execution', () => {
   it.each(['accepted', 'queued'] as const)('replays a %s goal acceptance before its user event was saved', async state => {
-    const definition = { id: 'personal', name: 'Personal', description: 'Recovery test', systemPrompt: '', tools: [], version: '1' };
+    const definition = { id: 'personal', name: 'Personal', description: 'Recovery test', contributions: { prompts: [] }, toolPolicy: { allowedTools: [] }, version: '1' };
     const storage = createTestStorage(undefined, { getAgentDefinition: async () => definition });
     storage.state.conversations.set('chat', {
       conversationId: 'chat',
@@ -128,7 +130,7 @@ describe('durable goal execution', () => {
     status: AgentGoalStatus;
     runState: MemeLoopRunState;
   }) => {
-    const definition = { id: 'personal', name: 'Personal', description: 'Recovery test', systemPrompt: '', tools: [], version: '1' };
+    const definition = { id: 'personal', name: 'Personal', description: 'Recovery test', contributions: { prompts: [] }, toolPolicy: { allowedTools: [] }, version: '1' };
     const storage = createTestStorage(undefined, { getAgentDefinition: async () => definition });
     storage.state.conversations.set('chat', {
       conversationId: 'chat',
@@ -247,25 +249,20 @@ describe('durable goal execution', () => {
     }
   });
 
-  it.each(['agent-agent-loop', 'agent-tool-loop'])('completes a persistent goal explicitly from a custom %s mjs facade', async loopId => {
+  it.each(workflowFixtures)('completes a persistent goal explicitly from a custom $engine MJS facade', async ({ workflow }) => {
     const definition = {
       id: 'custom',
       name: 'Custom loop',
       description: 'Custom goal workflow',
-      systemPrompt: '',
-      tools: [],
+      contributions: { prompts: [] },
+      toolPolicy: { allowedTools: [] },
       version: '1',
-      loopId,
-      scriptReference: {
-        kind: 'source' as const,
-        source: `export default async function run(ctx) {
+      workflow: workflow(`export default async function run(ctx) {
           const goal = await ctx.goal.get();
           if (goal.round === 1) { ctx.finish("First round progress"); return; }
           await ctx.goal.complete("Verified full objective: " + goal.objective);
           ctx.finish("Custom loop finished");
-        }`,
-        name: 'custom-goal.mjs',
-      },
+        }`),
     };
     const storage = createTestStorage(undefined, { getAgentDefinition: async () => definition });
     let goal: AgentGoal | null = null;
@@ -316,8 +313,8 @@ describe('durable goal execution', () => {
       id: 'personal',
       name: 'Personal',
       description: 'Personal assistant',
-      systemPrompt: '',
-      tools: [],
+      contributions: { prompts: [] },
+      toolPolicy: { allowedTools: [] },
       version: '1',
     };
     const storage = createTestStorage(undefined, { getAgentDefinition: async () => definition });
@@ -403,8 +400,8 @@ describe('durable goal execution', () => {
       id: 'personal',
       name: 'Personal',
       description: 'Personal assistant',
-      systemPrompt: 'Complete the assigned work.',
-      tools: [],
+      contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Complete the assigned work.' }] },
+      toolPolicy: { allowedTools: [] },
       version: '1',
     };
     const storage = createTestStorage(undefined, { getAgentDefinition: async () => definition });
@@ -477,7 +474,7 @@ describe('durable goal execution', () => {
           expect.objectContaining({ toolName: 'goal', isError: false, parentCallId: 'complete-goal' }),
           expect.objectContaining({ toolName: 'runToolScript', isError: false }),
         ]);
-      expect(definition.tools).toEqual([]);
+      expect(definition.toolPolicy.allowedTools).toEqual([]);
       expect(storage.state.messages.filter(message => message.role === 'user')).toHaveLength(1);
       expect(storage.state.messages.find(message => message.role === 'user')?.content).toBe('Save and verify the note.');
       const manual = await runtime.sendMessage({ conversationId, message: 'Ordinary chat.' });

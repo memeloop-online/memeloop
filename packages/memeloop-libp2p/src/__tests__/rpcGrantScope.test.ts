@@ -218,6 +218,17 @@ describe('portable inbound RPC grant scopes', () => {
     expect(rpcHandler).not.toHaveBeenCalled();
   });
 
+  it('never serializes private Persona data from a custom handler, even for an all-definitions grant', async () => {
+    const method = AGENT_DEVICE_RPC_METHODS.getDefinitions;
+    const { response } = await invokeRpc({
+      method, parameters: {}, grant: connectionGrant({ methods: [method] }),
+      rpcHandler: async () => ({
+        definitions: [{ id: 'agent', name: 'Agent', description: '', toolPolicy: { options: { local: { token: 'private' } } } }],
+      }),
+    });
+    expect(response).toEqual({ type: 'memeloop-rpc-response-v2', id: 'request-1', ok: false, error: { code: 'rpc_handler_failed' } });
+  });
+
   it('resolves run-id authorization from the durable owner and resources', async () => {
     const rpcHandler = vi.fn(async () => ({ status: 'ok' }));
     const resolveRunGrantResources = vi.fn(async () => ({

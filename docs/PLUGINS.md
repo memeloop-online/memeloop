@@ -6,60 +6,73 @@ Use a runtime plugin to add trusted executable capabilities to a host. Use a pro
 
 Runtime plugins execute with the host process's privileges. File discovery is disabled by default in `memeloop-cli`, including ordinary mode. Enabling plugins requires a non-empty allowlist of exact plugin directories; merely entering a repository containing `.memeloop/plugins` never authorizes its code.
 
-Example CLI configuration for a plugin discovered under `MEMELOOP_PLUGINS_DIR=/opt/memeloop/plugins`. The [file loader](../packages/memeloop-cli/src/plugin/filePluginLoader.ts) checks the discovered directory against the allowlist; an allowlist entry alone is not a search path.
+### Register a Persona
+
+This example contributes a reviewer to one runtime. With `MEMELOOP_PLUGINS_DIR=/opt/memeloop/plugins`, allow its directory in the CLI configuration. The [file loader](../packages/memeloop-cli/src/plugin/filePluginLoader.ts) checks the discovered directory against the allowlist; an allowlist entry alone is not a search path.
 
 ```yaml
 plugins:
   enabled: true
   allowedPaths:
-    - /opt/memeloop/plugins/tiddlywiki-tools
+    - /opt/memeloop/plugins/team-review
 ```
 
-Each allowed directory contains `memeloop-plugin.json` and an ESM entry file:
+In `team-review/memeloop-plugin.json`, declare each Persona ID in `manifest.exports.personas`. `minMemeloopVersion` refers to the SDK, not the CLI:
 
 ```json
 {
-  "name": "tiddlywiki-tools",
+  "name": "team-review",
   "version": "1.0.0",
-  "description": "TiddlyWiki runtime tools",
-  "minMemeloopVersion": ">=0.4.0",
+  "description": "Review reports against their sources",
+  "minMemeloopVersion": ">=0.6.0",
   "entry": "index.mjs",
   "exports": {
-    "tools": ["tiddlywiki.getTiddler"],
-    "hooks": ["PreToolUse"]
+    "personas": ["team:reviewer"]
   }
 }
 ```
 
-The manifest is a strict contract. Unknown fields, invalid semver, control characters, oversized values, and entries escaping the plugin directory are rejected. Every declared export set must exactly match activation: `tools`, `hooks`, `agentProfiles`, `loopDefinitions`, `loopProfiles`, `loopPlugins`, and `modelProviders`.
+In `team-review/index.mjs`, call `api.registerPersona` with the same ID. The plugin supplies instructions; the host must supply the selected `file.read` tool.
 
 ```javascript
 export default {
-  name: "tiddlywiki-tools",
+  name: "team-review",
   activate(api) {
-    api.registerTool("tiddlywiki.getTiddler", async ({ title }) => {
-      // Call a host-owned, permission-scoped adapter here.
-      return { result: await wiki.getTiddler(title) };
+    api.registerPersona({
+      id: "team:reviewer",
+      name: "Reviewer",
+      description: "Check reports against their sources.",
+      workflow: { kind: "builtin", id: "builtin:agent-tool-loop/default" },
+      contributions: {
+        prompts: [{ id: "system", role: "system", text: "Flag unsupported claims." }],
+      },
+      toolPolicy: { allowedTools: ["file.read"] },
     });
-    api.registerHook(
-      "PreToolUse",
-      async (_context, data) => ({
-        allowed: data.toolId !== "tiddlywiki.deleteTiddler",
-        reason: "Deletion is not available to this plugin",
-      }),
-      "protect-delete",
-    );
-
-    return async () => {
-      await wiki.close();
-    };
   },
 };
 ```
 
-Activation is atomic: conflicts, export drift, timeouts, or activation errors roll back registrations. On unload, the loader first closes the plugin to new tool requests, drains calls that already started, bounds asynchronous cleanup, and removes the plugin's tools, schemas, and hooks even when another disposer fails. The default activation, drain, and cleanup budgets are 10 seconds and can be configured on `PluginLoader`. Loader errors are surfaced through the host's `onError`/logger rather than silently ignored.
+`registerPersona` accepts an `AgentDefinition`. Its `toolPolicy` stays with the host, outside the [portable Persona](WORKFLOWS.md#what-belongs-in-a-persona). The loader removes the registration on unload; it does not create or delete a user's stored definition. For a role callable by `task`, use [delegation profiles](AGENTS.md) instead.
 
-Executable extension registrations are runtime-owned and disappear on unload. Durable `AgentDefinition` records are deliberately not a plugin export: definitions are user data owned by storage and must not be deleted merely because executable plugin code unloads. A plugin may instead contribute an unloadable `AgentProfile` with `registerAgentProfile`.
+### Check required tools
+
+Supply `apiOptions.loopRegistry` to `PluginLoader`. After activation, use that same registry and the host's tool registry to check the registered ID:
+
+```ts
+import { resolvePersonaCapabilities, type ResolvePersonaCapabilitiesOptions } from "memeloop";
+
+export function checkReviewer(registries: Pick<ResolvePersonaCapabilitiesOptions, "loopRegistry" | "toolRegistry">) {
+  return resolvePersonaCapabilities({ ...registries, profileId: "team:reviewer" });
+}
+```
+
+The result is a detached, frozen definition. A missing registration raises `PERSONA_NOT_FOUND`. Missing IDs from `toolPolicy.allowedTools`, excluding explicitly disabled IDs, raise `PERSONA_TOOL_CAPABILITY_MISSING` with `missingToolIds`. Checking availability neither installs a tool nor authorizes a call.
+
+### Activation and ownership
+
+The CLI resolves `entry` inside the plugin directory and removes that field before passing the manifest to Core. Unknown fields, invalid semver, control characters and oversized values are rejected. Every export set must match activation: `personas`, `agentProfiles`, `tools`, `hooks`, `loopDefinitions`, `loopPlugins` and `modelProviders`. For example, `api.registerTool` contributes a tool ID and `api.registerOwnedHook` contributes a [hook type](HOOKS.md).
+
+Activation is atomic: conflicts, export drift, timeouts, or activation errors roll back registrations. On unload, the loader first closes the plugin to new tool requests, drains calls that already started, bounds asynchronous cleanup, and removes the plugin's tools, schemas, and hooks even when another disposer fails. The default activation, drain, and cleanup budgets are 10 seconds and can be configured on `PluginLoader`. Loader errors are surfaced through the host's `onError`/logger rather than silently ignored.
 
 Programmatic hosts should create one `PluginLoader` and `PluginRegistryManager` per runtime, inject the host's permission-aware registries through `apiOptions`, and call `await loader.unloadAllPlugins()` during shutdown. There is no process-global plugin loader or registration manager.
 
@@ -69,73 +82,81 @@ For TiddlyWiki/Electron integrations, keep wiki IPC, storage, permission, and li
 
 ## Prompt plugins
 
-Prompt plugin configuration belongs to the host. `toStoredPersona(persona)` starts with an empty `agentFrameworkConfig.plugins` array. Add configuration data there, not to the portable [Persona](WORKFLOWS.md). `id` identifies the instance and `toolId` selects the registered `PromptConcatTool`. Keep user tool exclusions in `agentFrameworkConfig.disabledTools`.
+Keep reusable instructions in the [Persona](WORKFLOWS.md). A host can register a handler to change a working copy of the main tree at request time. Its configuration belongs in `toolPolicy.options`, keyed by the registered tool ID. Use `extensions` only to select registered workflow extensions, not to store tool parameters.
 
 ### Host configuration
 
-This stored configuration fragment selects the `contentInjector` registered below. Its `targetPromptId` refers to a node in the main prompt tree.
+Each `toolPolicy.options` key binds one registered handler. Its value is the parameter object itself. Use `{}` for a handler with no required parameters; omit the key to leave it unbound. Only `contributions` in this host definition fragment belongs to the portable Persona.
 
 ```json
 {
-  "agentFrameworkConfig": {
-    "prompts": [{ "id": "system", "role": "system", "text": "You are a custom agent." }],
-    "plugins": [
-      {
-        "id": "injector-1",
-        "toolId": "contentInjector",
-        "contentInjectorParam": {
-          "targetPromptId": "system",
-          "injectText": "Remember to use TypeScript strict mode."
-        }
-      }
-    ]
+  "contributions": {
+    "prompts": [{ "id": "system", "role": "system", "text": "Review the notes." }],
+    "promptTrees": { "rules": [{ "id": "brief", "text": "Keep the review short." }] }
+  },
+  "toolPolicy": {
+    "options": {
+      "notes": { "limit": 2 }
+    }
   }
 }
 ```
 
 ### Register the handler
 
-Supply the same map as `WorkflowContext.promptPlugins` or through `tools.getPromptPlugins()`. `defineTool` parses the configuration under the key `${toolId}Param`. This example uses Zod as its parser.
+Supply the same map as `WorkflowContext.promptPlugins` or through `tools.getPromptPlugins()`. In every phase, `defineTool` excludes the reserved `approval`, `optional` and runtime-only `toolId` fields before parsing the parameters into `ctx.config`. Here that leaves `{ limit: 2 }`. The host still uses `approval` for execution and `optional` for missing handlers.
 
 ```typescript
-import { defineTool, type PromptConcatTool } from "memeloop";
+import { defineTool, toolSchemaToJsonSchema, type PromptConcatTool } from "memeloop";
 import { z } from "zod";
 
 const promptPlugins = new Map<string, PromptConcatTool>();
 
-const configSchema = z.object({
-  targetPromptId: z.string(),
-  injectText: z.string(),
-});
+const selectNotes = z.object({ notes: z.array(z.string()) });
 
 defineTool(
   {
-    toolId: "contentInjector",
-    displayName: "Content Injector",
-    description: "Injects custom text into a target prompt",
-    configSchema,
-
-    // Called during prompt preparation
+    toolId: "notes",
+    displayName: "Notes",
+    description: "Select a short list of notes",
+    configSchema: z.strictObject({ limit: z.number().int().positive() }),
+    llmToolSchemas: { selectNotes },
     onProcessPrompts(ctx) {
-      const { targetPromptId, injectText } = ctx.config;
-
-      ctx.injectContent({
-        targetId: targetPromptId,
-        content: injectText,
-        position: "after", // "before" | "after" | "child"
-        caption: "Injected by contentInjector",
+      ctx.registerModelTool({
+        name: "selectNotes",
+        description: `Keep the first ${ctx.config.limit} notes.`,
+        inputSchema: toolSchemaToJsonSchema(selectNotes),
       });
+    },
+    async onResponseComplete(ctx) {
+      const config = ctx.config;
+      if (!config) return;
+      await ctx.executeToolCall("selectNotes", async ({ notes }) => ({
+        success: true,
+        data: JSON.stringify(notes.slice(0, config.limit)),
+      }));
     },
   },
   { pluginRegistry: promptPlugins },
 );
 ```
 
+`llmToolSchemas` validates call arguments. Only `onProcessPrompts` exposes `registerModelTool` to advertise a native schema. Registration neither appends schema text to prompts nor grants permission to execute. Pass `{ scriptCallable: true }` as the second argument to opt a tool into the script catalog.
+
 ## Prompt order and history
 
-The [registry](../packages/memeloop/src/tools/pluginRegistry.ts) skips disabled entries. A missing enabled handler fails unless marked `optional: true`. Test registration with `createHooksWithPlugins(config, { pluginRegistry: promptPlugins })` where `config` is the inner `agentFrameworkConfig` object above.
+The [registry](../packages/memeloop/src/tools/pluginRegistry.ts) skips disabled tools. A missing handler fails unless marked `optional: true`. To test this binding, pass the `toolPolicy` object to `await createHooksWithPlugins(toolPolicy, { pluginRegistry: promptPlugins })`. Use `createWorkflowHooks()` for a fresh set of prompt hooks without configured handlers.
 
-Prompt plugins process a working copy of `contributions.prompts`. The [workflow](WORKFLOWS.md) selects the processed main tree, named Persona trees and tool guides through `capabilities.promptTemplate`. In script mode, workspace guides are read on demand with `await tools.describe(name)`.
+For request-specific edits, use `ctx.prompts` or `ctx.findPrompt(id)` in `onProcessPrompts` to work on a copy of the main tree. The [workflow](WORKFLOWS.md) selects and orders that tree, named Persona trees and tool guides in its MJS module:
+
+```js
+export const capabilities = {
+  toolDisclosure: "native",
+  promptTemplate: ["persona", "persona:rules", "toolGuides"],
+};
+```
+
+Here `persona:rules` selects `contributions.promptTrees.rules`. System messages still come first. Omitting `toolGuides` leaves out guide text without removing registered schemas. In script mode, workspace guides are read on demand with `await tools.describe(name)`.
 
 `onResponseComplete` can handle approved tool calls. Completion and post-processing hooks can influence who acts next, for example by yielding for user input. The [turn implementation](../packages/memeloop/src/loopAPI/agent-tool-loop/turnPrimitives.ts) has already saved the assistant message at this point. Do not rely on post-processing to rewrite history or remove secrets. Filter sensitive data before persisting it or sending it to a provider.
 

@@ -10,77 +10,13 @@ import path from 'node:path';
 
 import {
   type AgentDefinition,
-  type AgentFrameworkConfig,
   type AgentModelConfig,
-  assertAgentModelConfig,
-  findPromptById,
-  flattenPrompts,
   type IMPlatformType,
   normalizeProviderAccountConfig,
   type ProviderAccountConfig,
-  toStoredPersona,
+  validateAgentDefinition,
 } from 'memeloop';
 import { resolveInputSecretPlaceholder } from './auth/authStore.js';
-
-/** YAML 中的 Agent 定义片段（缺省字段在 normalize 时补齐）。 */
-export type AgentDefinitionYaml = Partial<Omit<AgentDefinition, 'id' | 'agentFrameworkConfig'>> & {
-  id: string;
-  agentFrameworkConfig?: Partial<AgentFrameworkConfig>;
-};
-
-const PROJECT_MEMORY_ID = 'cli:project-memory';
-
-/** Import legacy text only when no template was supplied, including on partial framework overrides. */
-export function resolveAgentPrompts(
-  definition: Pick<AgentDefinitionYaml, 'systemPrompt' | 'contributions' | 'agentFrameworkConfig'>,
-  projectMemory?: string,
-): Pick<AgentDefinition, 'systemPrompt' | 'agentFrameworkConfig'> {
-  const { contributions, agentFrameworkConfig } = definition;
-  if (contributions !== undefined && agentFrameworkConfig !== undefined) {
-    throw new TypeError('Provide only Persona contributions, not both configuration fields');
-  }
-  const framework = contributions === undefined ? agentFrameworkConfig : toStoredPersona({ contributions }).agentFrameworkConfig;
-  let prompts = framework?.prompts;
-  if (prompts === undefined) {
-    const legacy = definition.systemPrompt?.trim();
-    if (!legacy && !framework) return { systemPrompt: '', agentFrameworkConfig: undefined };
-    prompts = legacy ? [{ id: 'system', role: 'system', text: legacy }] : [];
-  }
-
-  // Keep the compatibility field a projection of the saved template, not host-local context.
-  const systemPrompt = flattenPrompts(prompts)
-    .filter(message => message.role === 'system')
-    .map(message => message.content)
-    .join('\n\n');
-  if (projectMemory && systemPrompt && !findPromptById(prompts, PROJECT_MEMORY_ID)) {
-    const text = `--- Project Memory ---\n${projectMemory}`;
-    // Older CLI versions may already have seeded this suffix into a legacy definition.
-    if (!systemPrompt.endsWith(text)) {
-      prompts = [...prompts, { id: PROJECT_MEMORY_ID, caption: 'Project Memory', role: 'system', text, source: [] }];
-    }
-  }
-  return { systemPrompt, agentFrameworkConfig: { ...framework, prompts, plugins: framework?.plugins ?? [] } };
-}
-
-export function normalizeAgentDefinition(raw: AgentDefinitionYaml): AgentDefinition {
-  if (Object.hasOwn(raw, 'aiApiConfig')) {
-    throw new Error(`agent '${raw.id}' uses removed aiApiConfig; use modelConfig`);
-  }
-  if (raw.modelConfig !== undefined) assertAgentModelConfig(raw.modelConfig);
-  return {
-    id: raw.id,
-    name: raw.name ?? raw.id,
-    description: raw.description ?? '',
-    ...resolveAgentPrompts(raw),
-    tools: Array.isArray(raw.tools) ? raw.tools : [],
-    loopId: raw.loopId,
-    scriptReference: raw.scriptReference,
-    metadata: raw.metadata,
-    modelConfig: raw.modelConfig,
-    promptSchema: raw.promptSchema,
-    version: raw.version ?? '1',
-  };
-}
 
 const REMOVED_PROVIDER_FIELDS = new Set([
   'name',
@@ -169,8 +105,19 @@ export interface NodeConfig {
     enabled?: boolean;
     allowedPaths?: string[];
   };
-  /** 暴露给 `memeloop.agent.getDefinitions` 的本地 Agent 定义 */
-  agents?: AgentDefinitionYaml[];
+  /** A portable Persona is sufficient; all host bindings are optional. */
+  agents?: AgentDefinition[];
+}
+
+function validateAgents(agents: unknown): void {
+  if (!Array.isArray(agents)) throw new TypeError('agents must be an array');
+  agents.forEach((definition, index) => {
+    try {
+      validateAgentDefinition(definition);
+    } catch (error) {
+      throw new TypeError(`invalid agents[${index}]: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  });
 }
 
 const DEFAULT_CONFIG_PATH = 'memeloop-cli.yaml';
@@ -194,6 +141,7 @@ export function loadRawConfig(configPath?: string): NodeConfig {
       const data = yaml.load(raw);
       if (data && typeof data === 'object' && !Array.isArray(data)) {
         const config = { ...(data as Record<string, unknown>) };
+        if (Object.hasOwn(config, 'agents')) validateAgents(config.agents);
         if (Object.hasOwn(config, 'providers')) {
           if (!Array.isArray(config.providers)) {
             throw new Error('providers must be a canonical array of ProviderAccountConfig');
@@ -236,6 +184,7 @@ export function getHomeConfigPath(): string {
 }
 
 export function saveConfig(config: NodeConfig, configPath?: string): void {
+  if (config.agents !== undefined) validateAgents(config.agents);
   const p = configPath ?? getDefaultConfigPath();
   const normalized: NodeConfig = {
     ...config,

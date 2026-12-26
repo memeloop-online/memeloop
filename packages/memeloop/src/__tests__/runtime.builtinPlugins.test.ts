@@ -4,10 +4,10 @@ import { sha256HexSync } from '../encoding/sha256.js';
 import { ProviderRegistry } from '../llm/providerRegistry.js';
 import type { PortableLlmRequest } from '../llm/request.js';
 import { LoopRegistryImpl } from '../loopAPI/registry.js';
-import type { LoopPlugin, LoopProfile } from '../loopAPI/types.js';
+import type { AgentDefinition, LoopPlugin } from '../loopAPI/types.js';
 import { MemoryAgentRunStateStore } from '../runState.js';
 import { createAgentLoopRunner, createMemeLoopRuntime, type MemeLoopRuntime } from '../runtime.js';
-import type { AgentFrameworkContext, ILLMProvider, IToolRegistry } from '../types.js';
+import type { ILLMProvider, IToolRegistry, WorkflowContext } from '../types.js';
 import { createTestStorage, type TestStorage } from './testStorage.js';
 
 const GENERAL_SCRIPT_TOOLS = ['mcpClient', 'mcpForward', 'spawnAgent', 'ask-question'];
@@ -28,7 +28,7 @@ function runtimeContext(options: {
   provider: ILLMProvider;
   tools?: IToolRegistry;
   loopRegistry?: LoopRegistryImpl;
-}): { context: AgentFrameworkContext; storage: TestStorage } {
+}): { context: WorkflowContext; storage: TestStorage } {
   const storage = createTestStorage();
   const providers = new ProviderRegistry();
   providers.register(
@@ -278,14 +278,14 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
         return dispose;
       },
     };
-    const profile: LoopProfile = {
+    const profile: AgentDefinition = {
       id: 'test:runtime-profile',
       name: 'Runtime profile',
       description: 'Runtime plugin isolation test',
-      loopId: 'agent-tool-loop',
-      systemPrompt: 'Call runtimeTool.',
-      tools: ['runtimeTool'],
-      plugins: [{ id: plugin.id }],
+      workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+      contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Call runtimeTool.' }] },
+      toolPolicy: { allowedTools: ['runtimeTool'] },
+      extensions: [{ id: plugin.id }],
     };
     const loopRegistry = new LoopRegistryImpl();
     loopRegistry.registerPlugin(plugin);

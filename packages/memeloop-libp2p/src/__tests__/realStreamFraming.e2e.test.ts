@@ -164,7 +164,7 @@ describe('real libp2p v2 framing matrix', () => {
       rpcCleaned.resolve();
       return { late: true };
     }
-    return { echo: input.parameters };
+    return { definitions: [{ id: 'fixture', name: 'Fixture', description: 'Frame test' }] };
   });
   const syncStorage = {
     getEventVersionFrontiersForKeys: vi.fn(async (

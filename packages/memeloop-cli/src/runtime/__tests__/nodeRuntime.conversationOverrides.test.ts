@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createNodeRuntime } from '../nodeRuntime.js';
 
-it('uses current canonical conversation model and framework overrides for preview and execution', async () => {
+it('uses current conversation model and Persona overrides for preview and execution', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'conversation-overrides-'));
   const chat = vi.fn<ILLMProvider['chat']>().mockResolvedValue('answer');
   const provider: ILLMProvider = { name: 'real', chat };
@@ -42,21 +42,21 @@ it('uses current canonical conversation model and framework overrides for previe
         id: 'definition',
         name: 'Test',
         description: 'Test definition',
-        systemPrompt: 'Base system',
-        tools: [],
-        version: '1',
-        agentFrameworkConfig: { prompts: [], plugins: [] },
+        workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+        contributions: { prompts: [], settings: { keep: true }, promptTrees: { note: [{ id: 'note', text: 'Saved' }] } },
+        workflowInputs: { origin: 'local' },
+        toolPolicy: { disabledTools: ['file.write'], options: { review: { limit: 1 } } },
       }, {
         id: 'other-definition',
         name: 'Other',
         description: 'Other definition',
-        systemPrompt: 'Other system',
-        tools: [],
-        version: '1',
+        contributions: { prompts: [{ id: 'system', role: 'system', text: 'Other system' }] },
       }],
     },
   });
   try {
+    const review = vi.fn();
+    runtime.context.promptPlugins!.set('review', review);
     expect(runtime.context.goals).toBe(goals);
     expect(runtime.context.conversationInbox).toBe(conversationInbox);
     const send = runtime.toolRegistry.getTool('conversation_send');
@@ -83,17 +83,30 @@ it('uses current canonical conversation model and framework overrides for previe
         definitionId: 'definition',
         instanceDelta: {
           modelConfig: { providerId: 'real', modelId: 'logical', parameters: { reasoningEffort: 'high', maxOutputTokens: 1234 } },
-          agentFrameworkConfig: { prompts: [{ id: 'instance-prompt', role: 'system', text: 'Conversation instructions', enabled: true }] },
+          contributions: {
+            prompts: [{ id: 'instance-prompt', role: 'system', text: 'Conversation instructions', enabled: true }],
+            settings: { extra: 1 },
+            promptTrees: { note: [] },
+          },
+          workflowInputs: { task: 'draft' },
+          toolPolicy: { allowedTools: ['file.write'], disabledTools: ['terminal.execute'] },
         },
       },
     });
     const options = { conversationId: 'conversation', signal: new AbortController().signal, stream: false, inputText: 'Hello' };
     const preview = await prepareAgentExecutionModelRequest(runtime.context, options);
     const execution = await prepareAgentExecutionModelRequest(runtime.context, options);
-    expect(preview.definition.agentFrameworkConfig).toEqual({
+    expect(preview.definition.contributions).toEqual({
       prompts: [{ id: 'instance-prompt', role: 'system', text: 'Conversation instructions', enabled: true }],
-      plugins: [],
+      settings: { keep: true, extra: 1 },
+      promptTrees: { note: [] },
     });
+    expect(preview.definition.workflowInputs).toEqual({ origin: 'local', task: 'draft' });
+    expect(preview.definition.toolPolicy).toMatchObject({
+      disabledTools: expect.arrayContaining(['file.write', 'terminal.execute']),
+      options: { review: { limit: 1 } },
+    });
+    expect(review).toHaveBeenCalled();
     expect(preview.prepared.request.messages).toContainEqual({ role: 'system', content: 'Conversation instructions' });
     expect(execution.prepared.request).toEqual(preview.prepared.request);
     expect(execution.prepared.request).toMatchObject({
@@ -118,7 +131,10 @@ it('uses current canonical conversation model and framework overrides for previe
     });
     const edited = await prepareAgentExecutionModelRequest(runtime.context, options);
     expect(edited.prepared.request.reasoningEffort).toBe('low');
-    expect(edited.definition.agentFrameworkConfig).toEqual({ prompts: [], plugins: [] });
+    expect(edited.definition.contributions).toEqual({ prompts: [], settings: { keep: true }, promptTrees: { note: [{ id: 'note', text: 'Saved' }] } });
+    expect(edited.definition.workflowInputs).toEqual({ origin: 'local' });
+    expect(edited.definition.toolPolicy?.disabledTools).toContain('file.write');
+    expect(edited.definition.toolPolicy?.disabledTools).not.toContain('terminal.execute');
     const runnerSnapshot = { ...runtime.context };
     await runtime.storage.appendLocalEvent({
       eventId: 'inherit',
@@ -166,9 +182,8 @@ it('uses live inherited defaults for preview and durable execution without bypas
         id: 'definition',
         name: 'Live defaults',
         description: 'Inherits host model selection',
-        systemPrompt: 'Answer briefly',
-        tools: [],
-        version: '1',
+        workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+        contributions: { prompts: [{ id: 'system', role: 'system', text: 'Answer briefly' }] },
       }],
     },
   });

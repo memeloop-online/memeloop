@@ -2,23 +2,18 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { AgentProfileRegistry } from '../agentProfileRegistry.js';
 import type { AgentProfile } from '../agentProfiles.js';
-import { buildAgent, BUILTIN_AGENT_PROFILES, exploreAgent, librarianAgent, oracleAgent, planAgent } from '../agentProfiles.js';
+import { agentDefinitionForRole, buildAgent, BUILTIN_AGENT_PROFILES, exploreAgent, librarianAgent, oracleAgent, planAgent } from '../agentProfiles.js';
 
 function makeTestDef(overrides?: Partial<AgentProfile>): AgentProfile {
   return {
     id: 'test:custom',
     name: 'Custom Test Agent',
     type: 'build',
-    prompt: 'You are a test agent.',
+    description: 'Test agent',
+    contributions: { prompts: [{ id: 'system', role: 'system', text: 'You are a test agent.' }] },
+    toolPolicy: { allowedTools: [] },
+    version: '1.0.0',
     permissions: { default: 'allow', rules: [] },
-    protocolDef: {
-      id: 'test:custom',
-      name: 'Custom Test Agent',
-      description: 'Test agent',
-      systemPrompt: 'You are a test agent.',
-      tools: [],
-      version: '1.0.0',
-    },
     ...overrides,
   };
 }
@@ -49,32 +44,77 @@ describe('AgentProfileRegistry', () => {
     expect(registry.getAgentProfile('test:custom')).toEqual(def);
   });
 
-  it('preserves workflow choice, tool exclusions and declared inputs on a persona', () => {
-    const def = makeTestDef();
-    def.protocolDef.loopId = 'agent-tool-loop';
-    def.protocolDef.agentFrameworkConfig = { prompts: [], plugins: [], disabledTools: ['wikiSearch'], workflowInputs: { brief: 'Read only' } };
+  it('strips only registry search fields and keeps the exact permission and execution bindings', () => {
+    const def = makeTestDef({
+      type: 'review',
+      role: { id: 'review', displayName: 'Reviewer', description: '', category: 'audit' },
+      permissions: { default: 'deny', rules: [{ pattern: 'read', action: 'ask' }] },
+      workflow: { kind: 'builtin', id: 'builtin:review/check' },
+      contributions: { prompts: [], settings: { notes: false, limit: 0 } },
+      toolPolicy: {
+        allowedTools: ['read', 'wikiSearch'],
+        disabledTools: ['wikiSearch'],
+        options: { read: { approval: { mode: 'confirm', denyPatterns: ['private/*'] }, response: 'handler option' } },
+      },
+      workflowInputs: { brief: 'Read only', suffix: '' },
+      modelConfig: { ownerPeerId: 'desktop', providerId: 'local', modelId: 'review', parameters: { temperature: 0 } },
+      heartbeat: { enabled: false, intervalSeconds: 60, message: 'Review pending changes' },
+      avatarUrl: 'https://example.org/reviewer.png',
+      promptSchema: { type: 'object' },
+    });
+    delete def.version;
     registry.registerAgentProfile(def);
-    expect(registry.getAgentProfile(def.id)?.protocolDef).toEqual(def.protocolDef);
+    const stored = registry.getAgentProfile(def.id)!;
+    expect(stored).toStrictEqual(def);
+    const definition = agentDefinitionForRole(stored);
+    expect(definition).not.toHaveProperty('type');
+    expect(definition).not.toHaveProperty('role');
+    expect({ ...definition, type: def.type, role: def.role }).toStrictEqual(def);
+    expect(definition.permissions).toBe(stored.permissions);
+    expect(definition.modelConfig).toBe(stored.modelConfig);
+    expect(definition.contributions).toBe(stored.contributions);
+    expect(stored).toStrictEqual(def);
   });
 
-  it('rejects obsolete response templates without rejecting tool-specific settings', () => {
+  it.each(
+    [
+      ['unknown contribution', { contributions: { prompts: [], response: [] } }, /Invalid Persona contributions/],
+      ['host setting in contributions', { contributions: { toolPolicy: {} } }, /Invalid Persona contributions/],
+      ['invalid workflow', { workflow: { kind: 'builtin', id: '' } }, /Invalid workflow reference/],
+      ['non-string input', { workflowInputs: { brief: false } }, /Workflow inputs must be strings/],
+      ['empty exclusion', { toolPolicy: { disabledTools: [''] } }, /Invalid tool selection/],
+      ['wrapped options', { toolPolicy: { options: { read: { enabled: true } } } }, /Invalid tool options/],
+      ['duplicate node ID', { contributions: { prompts: [{ id: 'root', children: [{ id: 'root' }] }] } }, /distinct IDs/],
+      ['malformed prompt slot', { contributions: { promptTrees: { review: [{ id: 'root', children: null }] } } }, /prompt tree/],
+      ['null prompts', { contributions: { prompts: null } }, /prompt tree/],
+      ['nested definition', { protocolDef: {} }, /unknown fields/],
+      ['extra prompt string', { prompt: 'duplicate' }, /unknown fields/],
+      ['host metadata', { metadata: {} }, /unknown fields/],
+      ['host schema', { schema: {} }, /unknown fields/],
+      ['host extensions', { extensions: [] }, /unknown fields/],
+      ['invalid model parameter', { modelConfig: { providerId: 'local', modelId: 'model', parameters: { temperature: -1 } } }, /temperature/],
+      ['invalid heartbeat', { heartbeat: { enabled: true, intervalSeconds: 0, message: 'tick' } }, /intervalSeconds/],
+      ['unknown role field', { role: { id: 'role', displayName: 'Reader', permissions: {} } }, /unknown fields/],
+      ['missing permission default', { permissions: { rules: [] } }, /permission default/],
+      ['missing permission rules', { permissions: { default: 'deny' } }, /permission rules/],
+      ['nested permission override', { permissions: { default: 'deny', rules: [], perAgent: {} } }, /unknown fields/],
+      ['extra rule field', { permissions: { default: 'deny', rules: [{ pattern: '*', action: 'allow', extra: true }] } }, /unknown fields/],
+      ['empty rule pattern', { permissions: { default: 'deny', rules: [{ pattern: '', action: 'allow' }] } }, /rule pattern/],
+    ] as const,
+  )('rejects %s before registering the profile', (_, fields, error) => {
     const def = makeTestDef();
-    const config = { prompts: [], plugins: [{ id: 'custom', toolId: 'custom', response: 'handler option' }] };
-    const legacy = { ...config, response: [] };
-    def.protocolDef.agentFrameworkConfig = legacy;
-    expect(() => registry.registerAgentProfile(def)).toThrow('Workflow config has unknown fields');
-    def.protocolDef.agentFrameworkConfig = config;
-    registry.registerAgentProfile(def);
-    expect(registry.getAgentProfile(def.id)?.protocolDef.agentFrameworkConfig).toEqual(config);
+    Object.assign(def, fields);
+    expect(() => registry.registerAgentProfile(def)).toThrow(error);
+    expect(registry.getAgentProfile(def.id)).toBeUndefined();
   });
 
   it('rejects accidental override of an existing agent profile', () => {
     const updated: AgentProfile = {
       ...buildAgent,
-      prompt: 'Updated build agent prompt.',
+      contributions: { prompts: [{ id: 'system', role: 'system', text: 'Updated build agent prompt.' }] },
     };
     expect(() => registry.registerAgentProfile(updated)).toThrow('already registered');
-    expect(registry.getAgentProfile('memeloop:build')?.prompt).toBe(buildAgent.prompt);
+    expect(registry.getAgentProfile('memeloop:build')).toStrictEqual(buildAgent);
   });
 
   it('throws when registering an agent with empty id', () => {
@@ -95,10 +135,24 @@ describe('AgentProfileRegistry', () => {
     }).toThrow(/must have a type/);
   });
 
-  it('throws when registering an agent without a prompt', () => {
-    expect(() => {
-      registry.registerAgentProfile(makeTestDef({ prompt: '' }));
-    }).toThrow(/must have a prompt/);
+  it.each(['description', 'permissions'] as const)('requires %s even when no prompt is supplied', field => {
+    const def = makeTestDef();
+    delete def.contributions;
+    Reflect.deleteProperty(def, field);
+    expect(() => registry.registerAgentProfile(def)).toThrow(new RegExp(field));
+  });
+
+  it.each([
+    { label: 'absent contributions', fields: {} },
+    { label: 'omitted prompts', fields: { contributions: { settings: { enabled: false } } } },
+    { label: 'empty prompt tree', fields: { contributions: { prompts: [] } } },
+    { label: 'empty text', fields: { contributions: { prompts: [{ id: 'blank', text: '' }] } } },
+  ])('preserves $label without injecting a default prompt', ({ fields }) => {
+    const profile = makeTestDef({ description: '' });
+    delete profile.contributions;
+    Object.assign(profile, fields);
+    registry.registerAgentProfile(profile);
+    expect(registry.getAgentProfile(profile.id)).toStrictEqual(profile);
   });
 
   it('getAgentProfile returns undefined for non-existent profile', () => {
@@ -144,15 +198,22 @@ describe('AgentProfileRegistry', () => {
     const profile = registry.getAgentProfile('memeloop:build');
     expect(profile).toBeDefined();
     profile!.permissions.default = 'deny';
-    profile!.protocolDef.tools.push('hostile.tool');
+    profile!.contributions!.prompts![0].text = 'hostile prompt';
 
     expect(registry.getAgentProfile('memeloop:build')?.permissions.default).toBe('allow');
-    expect(registry.getAgentProfile('memeloop:build')?.protocolDef.tools).toEqual([]);
+    expect(registry.getAgentProfile('memeloop:build')?.contributions).toStrictEqual(buildAgent.contributions);
+    const custom = makeTestDef();
+    registry.registerAgentProfile(custom);
+    registry.getAgentProfile(custom.id)!.toolPolicy!.allowedTools!.push('hostile.tool');
+    expect(registry.getAgentProfile(custom.id)?.toolPolicy?.allowedTools).toEqual([]);
+    const listed = registry.listAgentProfilesByType('plan')[0];
+    listed.permissions.rules[0].action = 'deny';
+    expect(registry.getAgentProfile(planAgent.id)?.permissions).toStrictEqual(planAgent.permissions);
   });
 
   it.each([
     ['Map', () => makeTestDef({ permissions: new Map() as never })],
-    ['Date', () => makeTestDef({ protocolDef: new Date() as never })],
+    ['Date in options', () => makeTestDef({ toolPolicy: { options: { read: { date: new Date() } } } })],
     ['invalid type', () => makeTestDef({ type: 42 as never })],
     ['invalid rule', () =>
       makeTestDef({
@@ -181,18 +242,20 @@ describe('AgentProfileRegistry', () => {
 
     expect(() =>
       registry.registerAgentProfile(makeTestDef({
-        prompt: 'x'.repeat(300_000),
+        contributions: { prompts: [{ id: 'system', role: 'system', text: 'x'.repeat(300_000) }] },
       }))
     ).toThrow();
   });
 
   it('detaches registered input from later mutation', () => {
-    const profile = makeTestDef();
+    const profile = makeTestDef({ modelConfig: { providerId: 'host', modelId: 'local', parameters: { temperature: 0 } } });
+    const original = structuredClone(profile);
     registry.registerAgentProfile(profile);
     profile.name = 'mutated';
     profile.permissions.default = 'deny';
-    expect(registry.getAgentProfile('test:custom')?.name).toBe('Custom Test Agent');
-    expect(registry.getAgentProfile('test:custom')?.permissions.default).toBe('allow');
+    profile.contributions!.prompts![0].text = 'mutated';
+    profile.modelConfig!.parameters!.temperature = 1;
+    expect(registry.getAgentProfile('test:custom')).toStrictEqual(original);
   });
 });
 
@@ -246,12 +309,13 @@ describe('pre-defined agents', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it('all pre-defined agents have a protocolDef', () => {
-    for (const agent of BUILTIN_AGENT_PROFILES) {
-      expect(agent.protocolDef).toBeDefined();
-      expect(agent.protocolDef.id).toBe(agent.id);
-      expect(agent.protocolDef.name).toBe(agent.name);
-      expect(agent.protocolDef.systemPrompt).toBe(agent.prompt);
-    }
+  it.each(BUILTIN_AGENT_PROFILES)('$id supplies one system instruction and a single executable definition', agent => {
+    const definition = agentDefinitionForRole(agent);
+    expect(Object.keys(definition).sort()).toEqual(['contributions', 'description', 'id', 'name', 'permissions', 'version']);
+    expect(definition.id).toBe(`memeloop:${agent.type}`);
+    expect(definition.name).toBe(agent.name);
+    expect(definition.permissions).toEqual(agent.permissions);
+    expect(definition.contributions?.prompts).toStrictEqual([{ id: 'system', role: 'system', text: expect.stringMatching(/\S/) }]);
+    expect(definition.description).not.toBe(definition.contributions?.prompts?.[0].text);
   });
 });

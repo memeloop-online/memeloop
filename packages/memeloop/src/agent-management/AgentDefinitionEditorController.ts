@@ -8,6 +8,7 @@
  */
 
 import type { AgentDefinition } from '../agent/types.js';
+import type { WorkflowReference } from '../loopAPI/types.js';
 import type {
   AgentDefinitionEditorState,
   AgentDefinitionRepository,
@@ -71,6 +72,8 @@ export class AgentDefinitionEditorController {
     promptSchema: null,
   };
   private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private loadRevision = 0;
+  private schemaRevision = 0;
 
   constructor(options: AgentDefinitionEditorControllerOptions) {
     this.options = {
@@ -83,7 +86,9 @@ export class AgentDefinitionEditorController {
 
   /** Load an agent definition and its prompt schema. */
   async loadDefinition(definitionId: string): Promise<void> {
-    this.emit({ isLoading: true });
+    const revision = ++this.loadRevision;
+    ++this.schemaRevision;
+    this.emit({ isLoading: true, agentDefinition: null, agentName: '', promptSchema: null, previewAgentId: null });
 
     try {
       const [definition, previewAgentId] = await Promise.all([
@@ -91,45 +96,36 @@ export class AgentDefinitionEditorController {
         this.findOrCreatePreviewAgent(definitionId),
       ]);
 
+      if (revision !== this.loadRevision) return;
       if (!definition) {
         this.emit({ isLoading: false });
         return;
       }
 
-      let promptSchema: Record<string, unknown> | null = null;
-      const loopId = definition.loopId;
-      if (loopId) {
-        try {
-          promptSchema = await this.options.agentInstanceClient.getFrameworkConfigSchema(
-            loopId,
-          );
-        } catch (error) {
-          this.options.onError(error, 'load-prompt-schema');
-          promptSchema = null;
-        }
-      }
-
-      this.state = {
+      const schema = definition.promptSchema;
+      const promptSchema = schema && typeof schema === 'object' && !Array.isArray(schema) ? schema as Record<string, unknown> : null;
+      this.emit({
         agentDefinition: definition,
-        agentName: definition.name ?? '',
+        agentName: definition.name,
         previewAgentId,
-        isLoading: false,
         isSaving: false,
         promptSchema,
-      };
-      this.emit(this.state);
+      });
+      if (!promptSchema && definition.workflow) await this.resolveSchema(definition.workflow, 'load-prompt-schema');
     } catch (error) {
-      this.options.onError(error, 'load-definition');
-      this.emit({ isLoading: false });
+      if (revision === this.loadRevision) this.options.onError(error, 'load-definition');
+    } finally {
+      if (revision === this.loadRevision) this.emit({ isLoading: false });
     }
   }
 
   /** Update the agent definition field. Triggers debounced autosave. */
   updateDefinition(change: Partial<AgentDefinition> & { id: string }): void {
-    if (!this.state.agentDefinition) return;
+    if (this.state.agentDefinition?.id !== change.id) return;
     const updated = { ...this.state.agentDefinition, ...change };
-    this.state = { ...this.state, agentDefinition: updated, agentName: updated.name ?? '' };
-    this.emit({ agentDefinition: updated, agentName: this.state.agentName });
+    const workflowChanged = updated.workflow !== this.state.agentDefinition.workflow;
+    this.emit({ agentDefinition: updated, agentName: updated.name });
+    if (workflowChanged) void this.reloadSchema(updated.workflow);
     this.scheduleAutosave(updated);
   }
 
@@ -149,14 +145,20 @@ export class AgentDefinitionEditorController {
     }
   }
 
-  /** Reload the prompt schema for a framework ID. */
-  async reloadSchema(frameworkId: string): Promise<void> {
+  /** An injected workflow may have no reference; never silently choose a built-in. */
+  async reloadSchema(workflow: WorkflowReference | undefined): Promise<void> {
+    await this.resolveSchema(workflow, 'reload-prompt-schema');
+  }
+
+  private async resolveSchema(workflow: WorkflowReference | undefined, operation: 'load-prompt-schema' | 'reload-prompt-schema'): Promise<void> {
+    const revision = ++this.schemaRevision;
+    this.emit({ promptSchema: null });
+    if (!workflow) return;
     try {
-      const schema = await this.options.agentInstanceClient.getFrameworkConfigSchema(frameworkId);
-      this.emit({ promptSchema: schema });
+      const schema = await this.options.agentInstanceClient.getWorkflowSchema(workflow);
+      if (revision === this.schemaRevision) this.emit({ promptSchema: schema });
     } catch (error) {
-      this.options.onError(error, 'reload-prompt-schema');
-      this.emit({ promptSchema: null });
+      if (revision === this.schemaRevision) this.options.onError(error, operation);
     }
   }
 
@@ -211,6 +213,7 @@ export class AgentDefinitionEditorController {
   // ── Private ───────────────────────────────────────────────────
 
   private emit(change: EditorStateChange): void {
+    this.state = { ...this.state, ...change };
     this.listener?.(change);
   }
 

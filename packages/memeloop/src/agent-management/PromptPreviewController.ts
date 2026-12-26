@@ -7,7 +7,7 @@
  */
 
 import type { AgentDeviceRpcClient } from '../device-network/agentDeviceRpcClient.js';
-import type { AgentFrameworkConfig } from '../promptUtilities/types.js';
+import type { PersonaContributions } from '../promptUtilities/types.js';
 import {
   assertPromptPreviewAuditDetailChunk,
   assertPromptPreviewAuditDetailRequest,
@@ -40,7 +40,7 @@ export interface PromptPreviewEndpoint {
    */
   prepareExecutionModelRequest(
     conversationId: string,
-    agentFrameworkConfig: AgentFrameworkConfig,
+    contributions: PersonaContributions | undefined,
     options: { inputText?: string; signal: AbortSignal; source?: 'last-request' },
   ): Promise<PromptPreviewPreparedExecution>;
 }
@@ -64,7 +64,7 @@ export function createDevicePromptPreviewEndpoint(
   createId: () => string,
 ): PromptPreviewEndpoint {
   return {
-    prepareExecutionModelRequest(id, _config, { inputText, signal, source }) {
+    prepareExecutionModelRequest(id, _contributions, { inputText, signal, source }) {
       if (id !== conversationId) throw new Error('prompt_preview_conversation_mismatch');
       return rpc.preparePromptPreviewExecutionModelRequest({
         requestId: createId(),
@@ -102,7 +102,7 @@ export class PromptPreviewController {
     progress: 0,
     currentStep: 'idle',
     currentStepDisplay: null,
-    currentPlugin: null,
+    currentTool: null,
     result: null,
     lastUpdated: null,
     formFieldsToScrollTo: [],
@@ -124,7 +124,7 @@ export class PromptPreviewController {
       currentStep: 'starting',
       lastRequestUnavailable: false,
       currentStepDisplay: null,
-      currentPlugin: null,
+      currentTool: null,
       result: null,
       lastUpdated: null,
       formFieldsToScrollTo: [],
@@ -159,14 +159,14 @@ export class PromptPreviewController {
 
   /**
    * Generate a preview of the prompt tree.
-   * @param agentFrameworkConfig  The agent's framework configuration
+   * @param contributions  Portable edits; absence inherits, an empty tree clears.
    * @param conversationId        Durable conversation identity. The controller
    *                              loads execution-equivalent context itself;
    *                              UI resident messages are never accepted.
    * @param inputText             Optional input text to include in the preview
    */
   async generate(
-    agentFrameworkConfig: AgentFrameworkConfig,
+    contributions: PersonaContributions | undefined,
     conversationId: string,
     inputText?: string,
     source?: 'last-request',
@@ -195,7 +195,7 @@ export class PromptPreviewController {
       abortController.signal.throwIfAborted();
       const execution = await endpoint.prepareExecutionModelRequest(
         conversationId,
-        agentFrameworkConfig,
+        contributions,
         {
           ...(source ? { source } : inputText === undefined ? {} : { inputText }),
           signal: abortController.signal,
@@ -207,9 +207,9 @@ export class PromptPreviewController {
         return null;
       }
       this.activeExecution = { descriptor: execution, client: endpoint.previewClient };
-      // Both views navigate the exact retained request. Running prompt plugins
+      // Both views navigate the exact retained request. Running prompt hooks
       // again here would create a different tree and omit appended history.
-      const resultWithAudit: PromptPreviewResult = { flatPrompts: [], processedPrompts: [], audit: execution };
+      const resultWithAudit: PromptPreviewResult = { audit: execution };
 
       this.state = {
         ...this.state,
@@ -217,7 +217,7 @@ export class PromptPreviewController {
         progress: 1,
         currentStep: 'complete',
         currentStepDisplay: null,
-        currentPlugin: null,
+        currentTool: null,
         result: resultWithAudit,
         lastUpdated: new Date(),
       };
@@ -234,7 +234,7 @@ export class PromptPreviewController {
         lastRequestUnavailable: source === 'last-request' && error instanceof Error &&
           /(?:^|\s)prompt_preview_last_request_unavailable$/u.test(error.message),
         currentStepDisplay: null,
-        currentPlugin: null,
+        currentTool: null,
         result: null,
       };
       this.emit();

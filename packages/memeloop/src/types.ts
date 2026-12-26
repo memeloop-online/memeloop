@@ -6,7 +6,7 @@ import type { AgentProfileRegistry } from './agent/agentProfileRegistry.js';
 import type { AgentDefinition, AgentModelConfig } from './agent/types.js';
 import type { ChatMessage, ContextCompactionProgress } from './conversation/index.js';
 import type { AgentOrchestrationClient, NodeTrustClass, ScriptDeploymentClientConfig, ToolOperationEffect } from './orchestration/index.js';
-import type { AgentFrameworkConfig } from './promptUtilities/types.js';
+import type { PromptSource } from './promptUtilities/types.js';
 import type { AgentRunError, AgentRunStateStore } from './runState.js';
 import type { ScriptTools, ScriptWorkerFactory } from './scripts.js';
 import type { Sha256HexProvider } from './storage/atomicAgentRetry.js';
@@ -21,7 +21,7 @@ import type { PortableLlmStreamPart } from './llm/response.js';
 import type { HookExecutionRegistry } from './loopAPI/hooks/types.js';
 import type { LoopRegistry } from './loopAPI/registry.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, LoopCheckpointScope } from './loopAPI/types.js';
-import type { LoopProfile, LoopScriptCapabilities, LoopScriptCheckpointStore, WorkflowHookHandler, WorkflowSettings } from './loopAPI/types.js';
+import type { LoopScriptCapabilities, LoopScriptCheckpointStore, WorkflowHookHandler, WorkflowSettings } from './loopAPI/types.js';
 import type { ControlStore } from './orchestration/controlStore.js';
 import type { CheckpointStore } from './storage/sessionStorage.js';
 import type { ToolApprovalBroker } from './tools/approval.js';
@@ -235,7 +235,7 @@ export interface AgentToolLoopOptions {
   }>;
 }
 
-export interface AgentFrameworkContext {
+export interface WorkflowContext {
   /** Native hosts without Web Workers can supply their own disposable script execution thread. */
   createScriptWorker?: ScriptWorkerFactory;
   /** Optional explicit title/free-model capability; never falls back to the execution model. */
@@ -255,7 +255,7 @@ export interface AgentFrameworkContext {
   /** Host-declared fallback used only when the resolved agent has no modelConfig. */
   defaultModelConfig?: AgentModelConfig;
   /** Read the current provider routes and default when preparing a new request. */
-  resolveModelBindings?: (conversationId?: string, selection?: AgentModelConfig) => Promise<Pick<AgentFrameworkContext, 'modelProviderRegistry' | 'defaultModelConfig'>>;
+  resolveModelBindings?: (conversationId?: string, selection?: AgentModelConfig) => Promise<Pick<WorkflowContext, 'modelProviderRegistry' | 'defaultModelConfig'>>;
   /** Resolve an explicit owner before local credential lookup. Return undefined only for this device. */
   resolvePeerModelRoute?: (selection: AgentModelConfig, conversationId?: string) => Promise<ResolvedAgentModelRoute | undefined>;
   /** Current run cancellation, present only on per-run context projections. */
@@ -301,7 +301,7 @@ export interface AgentFrameworkContext {
     points: readonly string[];
     signal?: AbortSignal;
   }) => Promise<readonly WorkflowHookHandler[]>;
-  getWorkflowSettings?: (profile: LoopProfile) => WorkflowSettings | Promise<WorkflowSettings>;
+  getWorkflowSettings?: (profile: AgentDefinition) => WorkflowSettings | Promise<WorkflowSettings>;
   resolveSmallModelRoute?: () => Promise<ResolvedAgentModelRoute>;
   workflowKnowledge?: {
     /** Save a handoff in the selected knowledge base and return its verified reference. */
@@ -411,7 +411,7 @@ export interface AgentInstanceLatestStatus {
  * subscription, and IPC reads must not fabricate definition fields or attach
  * an unbounded `messages` array merely to satisfy the execution model shape.
  */
-export interface AgentInstanceMetadata {
+export interface AgentInstanceMetadata extends PromptSource {
   id: string;
   executionPeerId?: string;
   agentDefId: string;
@@ -422,8 +422,6 @@ export interface AgentInstanceMetadata {
   modified?: Date;
   modelConfig?: AgentModelConfig;
   avatarUrl?: string;
-  /** Persisted host field; author new presets as Persona contributions. */
-  agentFrameworkConfig?: AgentFrameworkConfig;
   closed: boolean;
   volatile: boolean;
   /** True only for renderer-created disposable previews. */
@@ -432,7 +430,7 @@ export interface AgentInstanceMetadata {
 
 /** Exact mutable subset accepted by an instance metadata store. */
 export type AgentInstanceMetadataUpdate = Partial<
-  Pick<AgentInstanceMetadata, 'name' | 'status' | 'modelConfig' | 'avatarUrl' | 'agentFrameworkConfig' | 'closed'>
+  Pick<AgentInstanceMetadata, 'name' | 'status' | 'modelConfig' | 'avatarUrl' | keyof PromptSource | 'closed'>
 >;
 
 export interface AgentInstanceModel extends Omit<AgentDefinition, 'name'> {

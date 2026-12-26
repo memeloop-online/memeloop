@@ -3,17 +3,16 @@ import { MAX_PROMPT_PREVIEW_INLINE_BYTES, MAX_PROMPT_PREVIEW_INLINE_SOURCES } fr
 import type { ChatMessage } from '../conversation/index.js';
 import { canonicalJsonBytes } from '../encoding/canonicalJson.js';
 import type { PortableLlmToolDefinition } from '../llm/request.js';
-import { normalizeWorkflowProfile } from '../loopAPI/workflowProfile.js';
 import { safeErrorMessageFromUnknown } from '../safeError.js';
+import { createHooksWithPlugins, runProcessPromptsHooks } from '../tools/pluginRegistry.js';
+import { disabledToolNames, isToolDisabled } from '../tools/toolPolicy.js';
+import type { WorkflowContext } from '../types.js';
+import type { PromptNode, PromptSource } from './types.js';
 
-import { createAgentFrameworkHooks, resolvePromptPluginMap, runProcessPromptsHooks } from '../tools/pluginRegistry.js';
-import type { AgentFrameworkContext } from '../types.js';
-import type { AgentPromptDescription, PromptNode, PromptPluginConfig } from './types.js';
-
-/** 将 prompt 节点 `id` 映射到 agentFrameworkConfig.prompts 树中的索引路径（供 UI / schema 注解）。 */
+/** Map prompt node IDs to indexed paths for UI and schema annotations. */
 export function collectPromptSourcePaths(
   prompts: PromptNode[],
-  basePath = 'agentFrameworkConfig.prompts',
+  basePath = 'contributions.prompts',
 ): Record<string, string> {
   const out: Record<string, string> = {};
   function walk(nodes: PromptNode[], prefix: string): void {
@@ -130,7 +129,7 @@ export interface PromptConcatStreamState {
   flatPrompts: PromptFlatModelMessage[];
   step: 'flatten' | 'complete' | 'plugin' | 'finalize';
   isComplete: boolean;
-  /** prompt 节点 id → JSON 路径（如 agentFrameworkConfig.prompts.0） */
+  /** Indexed prompt paths, e.g. contributions.prompts.0. */
   sourcePaths?: Record<string, string>;
   /** Desktop UI: plugin currently being processed. */
   currentPlugin?: PromptConcatPluginPreview;
@@ -148,14 +147,15 @@ export interface PromptConcatOptions {
 
 /** Compile the template only. The execution path projects structured history separately. */
 export async function compilePromptTemplate(
-  agentConfig: AgentPromptDescription,
+  source: PromptSource,
   messages: ChatMessage[],
-  agentFrameworkContext: AgentFrameworkContext,
+  workflowContext: WorkflowContext,
   guides?: (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) => PromptNode[],
 ): Promise<PromptConcatStreamState & { provenance: PromptPreviewEntryProvenance[]; scriptTools: ReadonlySet<string> }> {
-  const frameworkConfig = normalizeWorkflowProfile(agentConfig).agentFrameworkConfig;
-  const promptConfigs: PromptNode[] = frameworkConfig?.prompts ?? [];
-  const plugins: PromptPluginConfig[] = frameworkConfig?.plugins.filter(plugin => plugin.enabled !== false) ?? [];
+  const { toolPolicy, workflowInputs } = source;
+  const contributions = structuredClone(source.contributions);
+  const promptConfigs = contributions?.prompts ?? [];
+  const disabled = disabledToolNames(toolPolicy, workflowContext.tools);
   const editablePaths = new Map<string, string[]>();
   const collectEditablePaths = (nodes: PromptNode[], parent: string[]) => {
     for (const node of nodes) {
@@ -166,28 +166,21 @@ export async function compilePromptTemplate(
   };
   collectEditablePaths(promptConfigs, ['prompts']);
 
-  const hooks = createAgentFrameworkHooks();
+  const { hooks, pluginConfigs } = await createHooksWithPlugins(toolPolicy, workflowContext);
   const modelTools = new Map<string, PortableLlmToolDefinition>();
   const scriptTools = new Set<string>();
-  if (plugins.length) {
-    const pluginMap = resolvePromptPluginMap(agentFrameworkContext);
-    for (const toolId of new Set(plugins.map(plugin => plugin.toolId))) {
-      pluginMap.get(toolId)?.(hooks);
-    }
-  }
-
-  // Run processPrompts hooks once per plugin so each handler sees its own toolConfig.
-  // Desktop defineTool handlers check toolConfig.toolId and skip non-matching plugins.
   let processedContext = { prompts: promptConfigs };
-  for (let index = 0; index < plugins.length; index++) {
-    const plugin = plugins[index];
+  for (const toolConfig of pluginConfigs) {
     processedContext = await runProcessPromptsHooks(hooks, {
       prompts: processedContext.prompts,
       messages,
-      toolConfig: plugin,
-      pluginIndex: index,
-      agentFrameworkContext,
+      toolConfig,
+      toolPolicy,
+      workflowInputs,
+      contributions,
+      workflowContext,
       registerModelTool: (tool: PortableLlmToolDefinition, options?: { scriptCallable?: boolean }) => {
+        if (isToolDisabled(disabled, tool.name)) return;
         if (modelTools.has(tool.name)) {
           throw new Error(`Prompt plugins registered duplicate model tool: ${tool.name}`);
         }
@@ -198,7 +191,7 @@ export async function compilePromptTemplate(
   }
 
   const registeredTools = [...modelTools.values()];
-  const order = agentFrameworkContext.workflowCapabilities?.promptTemplate ?? ['profile'];
+  const order = workflowContext.workflowCapabilities?.promptTemplate ?? ['persona'];
   // Resolve tool-name collisions even when the workflow omits the guide segment.
   const toolGuides = guides?.(registeredTools, order.includes('toolGuides')) ?? [];
   const fromSlot = (nodes: PromptNode[], parent: string[]): PromptNode[] =>
@@ -207,10 +200,10 @@ export async function compilePromptTemplate(
       return { ...node, source, ...(node.children && { children: fromSlot(node.children, source) }) };
     });
   const processed = order.flatMap(part => {
-    if (part === 'profile') return processedContext.prompts;
+    if (part === 'persona') return processedContext.prompts;
     if (part === 'toolGuides') return toolGuides;
     const slot = part.slice('persona:'.length);
-    const trees = frameworkConfig?.promptTrees;
+    const trees = contributions?.promptTrees;
     return trees && Object.hasOwn(trees, slot) ? fromSlot(trees[slot], ['promptTrees', slot]) : [];
   });
   const sourceNode = (node: PromptNode): PromptPreviewPromptPathNode => {
@@ -259,12 +252,12 @@ export async function compilePromptTemplate(
 }
 
 export async function* promptConcatStream(
-  agentConfig: AgentPromptDescription,
+  source: PromptSource,
   messages: ChatMessage[],
-  agentFrameworkContext: AgentFrameworkContext,
+  workflowContext: WorkflowContext,
   options?: PromptConcatOptions,
 ): AsyncGenerator<PromptConcatStreamState, PromptConcatStreamState, unknown> {
-  const state = await compilePromptTemplate(agentConfig, messages, agentFrameworkContext);
+  const state = await compilePromptTemplate(source, messages, workflowContext);
   const { flatPrompts: flat, provenance } = state;
   // Standalone callers expect the latest user input as well as the template.
   const last = messages[messages.length - 1];

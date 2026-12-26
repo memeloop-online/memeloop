@@ -4,11 +4,11 @@ import type { AgentDefinition } from '../../agent/types.js';
 import { resolveAgentModelRoute } from '../../llm/prepareModelRequest.js';
 import { ProviderRegistry } from '../../llm/providerRegistry.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
-import { getBuiltinLoopProfiles } from '../../loopProfiles/loadBuiltins.js';
+import { getBuiltinPersona } from '../../personas/loadBuiltins.js';
 import { conversationReadSchema, conversationSendSchema } from '../../tools/builtins/conversationInbox.js';
 import { RuntimeToolRegistry } from '../../tools/runtimeToolRegistry.js';
 import { ToolSchemaRegistry } from '../../tools/schemaRegistry.js';
-import type { AgentFrameworkContext, ILLMProvider } from '../../types.js';
+import type { ILLMProvider, WorkflowContext } from '../../types.js';
 import { createAgentToolLoopDefinition } from '../agent-tool-loop/loop.js';
 import { prepareAgentModelRequest } from '../agent-tool-loop/modelMessages.js';
 import { getBuiltinToolPlugins } from '../plugins/builtinToolsPlugin.js';
@@ -21,7 +21,7 @@ it('enables the default tools while respecting custom selection and absent host 
   const registry = new ProviderRegistry();
   registry.register({ ownerId: 'host', kind: 'host' }, provider, { models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'chat-completions' }] });
   const route = resolveAgentModelRoute(registry, { providerId: 'test', modelId: 'model' });
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     workflowCapabilities: { toolDisclosure: 'native' },
     storage: fixture.storage,
     conversationInbox: fixture.inbox,
@@ -35,24 +35,30 @@ it('enables the default tools while respecting custom selection and absent host 
     syncAdapters: [],
     network: { start: async () => {}, stop: async () => {} },
   };
-  const profile = getBuiltinLoopProfiles().find(item => item.id === 'memeloop:general-assistant')!;
-  expect(profile.tools).toBeUndefined();
-  const definition = { id: 'custom', name: 'Custom', description: '', systemPrompt: 'Policy', tools: ['conversation_send'], version: '1' };
+  const profile = getBuiltinPersona('memeloop:general-assistant')!;
+  expect(profile).not.toHaveProperty('toolPolicy');
+  const definition: AgentDefinition = {
+    id: 'custom',
+    name: 'Custom',
+    description: '',
+    contributions: { prompts: [{ id: 'system', role: 'system', text: 'Policy' }] },
+    toolPolicy: { allowedTools: ['conversation_send'] },
+  };
   const options = { route, conversationId: 'source', stream: true };
   expect((await prepareAgentModelRequest(context, definition, [], options)).request.tools?.map(tool => tool.name)).toEqual(['conversation_send']);
-  expect((await prepareAgentModelRequest(context, { ...definition, tools: [] }, [], options)).request.tools).toBeUndefined();
+  expect((await prepareAgentModelRequest(context, { ...definition, toolPolicy: { allowedTools: [] } }, [], options)).request.tools).toBeUndefined();
   expect((await prepareAgentModelRequest({ ...context, conversationInbox: undefined }, definition, [], options)).request.tools).toBeUndefined();
   fixture.database.close();
 });
 
-it('projects real Core schemas for a renamed legacy default and respects saved disablement on every request', async () => {
+it('projects real Core schemas for a renamed Persona and respects saved disablement on every request', async () => {
   const fixture = createInboxFixture();
   const provider: ILLMProvider = { name: 'test', chat: vi.fn(async () => 'unused') };
   const providers = new ProviderRegistry();
   providers.register({ ownerId: 'host', kind: 'host' }, provider, { models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'chat-completions' }] });
   const tools = new RuntimeToolRegistry({ registerTool: vi.fn(), getTool: vi.fn(), listTools: () => [] }, new Map(), new ToolSchemaRegistry());
   let imagesAvailable = false;
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage: fixture.storage,
     tools,
     conversationInbox: fixture.inbox,
@@ -64,16 +70,15 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
   const dispose = getBuiltinToolPlugins().map(plugin => plugin.install?.({ ...context, toolRegistry: tools }));
   const definition: AgentDefinition = {
     id: 'memeloop:general-assistant',
-    name: 'My renamed old assistant',
-    description: 'Existing default',
-    systemPrompt: 'Keep my prompt',
-    tools: [],
+    name: 'My renamed assistant',
+    description: 'Edited default',
+    contributions: { prompts: [{ id: 'system', role: 'system', text: 'Keep my prompt' }] },
     version: '1',
-    scriptReference: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+    workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
   };
   const original = structuredClone(definition);
   const options = { route: resolveAgentModelRoute(providers, { providerId: 'test', modelId: 'model' }), conversationId: 'source', stream: true };
-  let scopedContext: AgentFrameworkContext | undefined;
+  let scopedContext: WorkflowContext | undefined;
   const loops = new LoopRegistryImpl();
   context.loopRegistry = loops;
   context.loopScriptPolicy = { allowSource: true, scriptLoadGate: { admitScriptLoad: async () => ({ allowed: true }) } };
@@ -84,7 +89,7 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
     description: 'Request scope test',
     createRunner: scoped =>
       async function*() {
-        scopedContext = scoped as unknown as AgentFrameworkContext;
+        scopedContext = scoped as unknown as WorkflowContext;
         yield { type: 'message', message: 'ready' } as never;
       },
   });
@@ -118,32 +123,24 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
   expect(await request()).toEqual(first);
   const disabled: AgentDefinition = {
     ...definition,
-    agentFrameworkConfig: {
-      prompts: [{ id: 'system', role: 'system', text: definition.systemPrompt }],
-      plugins: [
-        { id: 'builtin:conversation-send', toolId: 'conversation_send', enabled: false },
-        { id: 'builtin:conversation-inbox-read', toolId: 'conversation_readMessages', enabled: false },
-        { id: 'builtin:generate-image', toolId: 'generateImage', enabled: false },
-        { id: 'avatar-editor', toolId: 'updateAvatar', enabled: false },
-      ],
-    },
+    toolPolicy: { disabledTools: ['conversation_send', 'conversation_readMessages', 'generateImage', 'updateAvatar'] },
   };
   expect(await request(disabled)).toEqual(first);
   const disabledNames = (await prepare(disabled)).executionTools.map(tool => tool.name);
-  for (const tool of disabled.agentFrameworkConfig!.plugins) expect(disabledNames).not.toContain(tool.toolId);
+  for (const name of disabled.toolPolicy!.disabledTools!) expect(disabledNames).not.toContain(name);
   expect(await request({ ...definition, id: 'custom' })).toEqual(first);
   const workflow = (defaultTools: string[]): AgentDefinition => ({
     ...definition,
     id: 'custom',
-    scriptReference: {
+    workflow: {
       kind: 'source',
       source: `export const capabilities = { inbox: true, defaultTools: ${JSON.stringify(defaultTools)} }; export default () => {}`,
     },
   });
   expect((await request(workflow([]))).tools).toBeUndefined();
   expect((await request(workflow(['updateAvatar', 'ungrantedTool']))).tools?.map(tool => tool.name)).toEqual(['updateAvatar', 'runToolScript']);
-  expect((await request({ ...workflow(['generateImage']), agentTools: [{ toolId: 'generateImage', enabled: false }] })).tools).toBeUndefined();
-  expect((await request({ ...definition, scriptReference: { kind: 'source', source: 'export default () => {}' } })).tools).toBeUndefined();
+  expect((await request({ ...workflow(['generateImage']), toolPolicy: { allowedTools: ['generateImage'], disabledTools: ['generateImage'] } })).tools).toBeUndefined();
+  expect((await request({ ...definition, workflow: { kind: 'source', source: 'export default () => {}' } })).tools).toBeUndefined();
   const avatarOnly = await scope(workflow(['updateAvatar', 'ungrantedTool']));
   expect(avatarOnly.getTool('updateAvatar')).toBeDefined();
   expect(avatarOnly.getTool('generateImage')).toBeUndefined();
@@ -152,7 +149,7 @@ it('projects real Core schemas for a renamed legacy default and respects saved d
   expect((await scope(workflow([]))).getTool('generateImage')).toBeUndefined();
   const restrictedScript: AgentDefinition = {
     ...definition,
-    scriptReference: {
+    workflow: {
       kind: 'source',
       source: `export const capabilities = { toolDisclosure: "script", defaultTools: ["updateAvatar"] }; export default () => {}`,
     },
@@ -184,11 +181,10 @@ it.each([
     id,
     name: 'Chosen workflow',
     description: 'Inbox request regression',
-    systemPrompt: 'Read source history when notified',
-    tools: [],
+    contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Read source history when notified' }] },
+    ...(disabled ? { toolPolicy: { disabledTools: ['conversation_send', 'conversation_readMessages'] } } : {}),
     version: '1',
-    loopId: 'agent-tool-loop',
-    scriptReference: kind === 'other builtin profile' ? { kind: 'builtin', id: 'builtin:agent-tool-loop/default' } : {
+    workflow: kind === 'other builtin profile' ? { kind: 'builtin', id: 'builtin:agent-tool-loop/default' } : {
       kind: 'source',
       source: `export const capabilities = { inbox: ${optedIn} };
 export default async function* run(ctx) {
@@ -197,7 +193,6 @@ export default async function* run(ctx) {
   for (;;) { if ((yield* ctx.runIteration(state)).action === 'stop') return; }
 }`,
     },
-    ...(disabled ? { agentTools: [{ toolId: 'conversation_send', enabled: false }, { toolId: 'conversation_readMessages', enabled: false }] } : {}),
   };
   const getMeta = fixture.storage.getConversationMeta.bind(fixture.storage);
   fixture.storage.getConversationMeta = async conversationId => {
@@ -224,7 +219,7 @@ export default async function* run(ctx) {
   };
   const providers = new ProviderRegistry();
   providers.register({ ownerId: 'host', kind: 'host' }, provider, { models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'chat-completions' }] });
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage: fixture.storage,
     conversationInbox: fixture.inbox,
     localNodeId: 'node',

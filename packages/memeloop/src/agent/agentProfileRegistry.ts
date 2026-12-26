@@ -1,5 +1,5 @@
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
-import { assertPersonaContributions } from '../loopAPI/workflowProfile.js';
+import { assertPersonaContributions, assertToolPolicy, assertWorkflowReference } from '../loopAPI/persona.js';
 import type { AgentProfile, AgentProfileType } from './agentProfiles.js';
 import { BUILTIN_AGENT_PROFILES } from './agentProfiles.js';
 import { assertAgentModelConfig } from './types.js';
@@ -11,36 +11,28 @@ const PROFILE_LIMITS = Object.freeze({
   maxStringBytes: 65_536,
   maxBytes: 262_144,
 });
+// Registration accepts only the host bindings supported for delegated roles,
+// not every field a host may attach to its own AgentDefinition.
 const PROFILE_KEYS = new Set([
   'id',
   'name',
   'type',
   'role',
-  'prompt',
   'permissions',
-  'modelConfig',
-  'protocolDef',
-]);
-const ROLE_KEYS = new Set(['id', 'displayName', 'description', 'category']);
-const PERMISSION_KEYS = new Set(['default', 'rules']);
-const PERMISSION_RULE_KEYS = new Set(['pattern', 'action']);
-const DEFINITION_KEYS = new Set([
-  'id',
-  'name',
   'description',
-  'systemPrompt',
-  'loopId',
-  'tools',
+  'workflow',
+  'toolPolicy',
+  'workflowInputs',
   'modelConfig',
   'promptSchema',
-  'agentFrameworkConfig',
   'contributions',
-  'agentTools',
   'avatarUrl',
   'heartbeat',
   'version',
 ]);
-const AGENT_TOOL_KEYS = new Set(['toolId', 'enabled', 'parameters', 'tags']);
+const ROLE_KEYS = new Set(['id', 'displayName', 'description', 'category']);
+const PERMISSION_KEYS = new Set(['default', 'rules']);
+const PERMISSION_RULE_KEYS = new Set(['pattern', 'action']);
 const HEARTBEAT_KEYS = new Set([
   'enabled',
   'intervalSeconds',
@@ -70,27 +62,6 @@ function requireString(value: unknown, field: string, allowEmpty = false): strin
   return value;
 }
 
-function assertStringArray(value: unknown, field: string): asserts value is string[] {
-  if (!Array.isArray(value) || value.length > 1_024) throw new TypeError(`${field} must be a bounded array`);
-  for (const item of value) requireString(item, `${field} item`);
-}
-
-function assertAgentTools(value: unknown): void {
-  if (!Array.isArray(value) || value.length > 1_024) throw new TypeError('agent tools must be a bounded array');
-  for (const item of value) {
-    if (!isRecord(item)) throw new TypeError('agent tool must be an object');
-    assertOnlyKeys(item, AGENT_TOOL_KEYS, 'agent tool');
-    requireString(item.toolId, 'agent toolId');
-    if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
-      throw new TypeError('agent tool enabled must be boolean');
-    }
-    if (item.parameters !== undefined && !isRecord(item.parameters)) {
-      throw new TypeError('agent tool parameters must be an object');
-    }
-    if (item.tags !== undefined) assertStringArray(item.tags, 'agent tool tags');
-  }
-}
-
 function assertHeartbeat(value: unknown): void {
   if (!isRecord(value)) throw new TypeError('agent heartbeat must be an object');
   assertOnlyKeys(value, HEARTBEAT_KEYS, 'agent heartbeat');
@@ -104,36 +75,17 @@ function assertHeartbeat(value: unknown): void {
   if (value.activeHoursEnd !== undefined) requireString(value.activeHoursEnd, 'agent heartbeat activeHoursEnd');
 }
 
-function assertProtocolDefinition(value: unknown): void {
-  if (!isRecord(value)) throw new TypeError('Agent profile must have a protocolDef object');
-  assertOnlyKeys(value, DEFINITION_KEYS, 'Agent protocolDef');
-  requireString(value.id, 'Agent protocolDef id');
-  requireString(value.name, 'Agent protocolDef name');
-  requireString(value.description, 'Agent protocolDef description', true);
-  requireString(value.systemPrompt, 'Agent protocolDef systemPrompt', true);
-  assertStringArray(value.tools, 'Agent protocolDef tools');
-  if (value.loopId !== undefined) requireString(value.loopId, 'Workflow host ID');
-  requireString(value.version, 'Agent protocolDef version');
+function assertDefinitionFields(value: Record<string, unknown>): void {
+  requireString(value.description, 'Agent profile description', true);
+  if (value.workflow !== undefined) assertWorkflowReference(value.workflow);
+  if (value.version !== undefined) requireString(value.version, 'Agent profile version');
   if (value.modelConfig !== undefined) assertAgentModelConfig(value.modelConfig);
-  if (value.agentTools !== undefined) assertAgentTools(value.agentTools);
+  if (value.toolPolicy !== undefined) assertToolPolicy(value.toolPolicy);
   if (value.avatarUrl !== undefined) requireString(value.avatarUrl, 'Agent avatarUrl');
   if (value.heartbeat !== undefined) assertHeartbeat(value.heartbeat);
-  if (value.contributions !== undefined) {
-    if (value.agentFrameworkConfig !== undefined) throw new TypeError('Conflicting Persona configuration fields');
-    assertPersonaContributions(value.contributions);
-  }
-  if (value.agentFrameworkConfig !== undefined) {
-    const framework = value.agentFrameworkConfig;
-    if (!isRecord(framework)) throw new TypeError('Workflow config must be an object');
-    assertOnlyKeys(framework, new Set(['prompts', 'plugins', 'disabledTools', 'workflowInputs', 'settings', 'promptTrees']), 'Workflow config');
-    assertPersonaContributions({ settings: framework.settings, promptTrees: framework.promptTrees });
-    if (framework.disabledTools !== undefined) assertStringArray(framework.disabledTools, 'Disabled tools');
-    if (framework.workflowInputs !== undefined && (!isRecord(framework.workflowInputs) || Object.values(framework.workflowInputs).some(input => typeof input !== 'string'))) {
-      throw new TypeError('Workflow inputs must be strings');
-    }
-    if (!Array.isArray(framework.prompts) || !Array.isArray(framework.plugins)) {
-      throw new TypeError('Workflow config prompts/plugins must be arrays');
-    }
+  if (value.contributions !== undefined) assertPersonaContributions(value.contributions);
+  if (value.workflowInputs !== undefined && (!isRecord(value.workflowInputs) || Object.values(value.workflowInputs).some(input => typeof input !== 'string'))) {
+    throw new TypeError('Workflow inputs must be strings');
   }
 }
 
@@ -161,11 +113,7 @@ function assertAgentProfile(value: unknown): asserts value is AgentProfile {
   } catch {
     throw new TypeError('Agent profile must have a type');
   }
-  try {
-    requireString(normalized.prompt, 'Agent profile prompt');
-  } catch {
-    throw new TypeError('Agent profile must have a prompt');
-  }
+  assertDefinitionFields(normalized);
   if (normalized.role !== undefined) {
     if (!isRecord(normalized.role)) throw new TypeError('Agent profile role must be an object');
     assertOnlyKeys(normalized.role, ROLE_KEYS, 'Agent profile role');
@@ -188,8 +136,6 @@ function assertAgentProfile(value: unknown): asserts value is AgentProfile {
     requireString(rule.pattern, 'Agent profile permission rule pattern');
     if (!isPermissionAction(rule.action)) throw new TypeError('Agent profile permission rule action is invalid');
   }
-  if (normalized.modelConfig !== undefined) assertAgentModelConfig(normalized.modelConfig);
-  assertProtocolDefinition(normalized.protocolDef);
 }
 
 function normalizeAgentProfile(value: unknown): AgentProfile {
@@ -227,7 +173,7 @@ export class AgentProfileRegistry {
   }
 
   /**
-   * Register a new agent profile or override an existing one.
+   * Register a new agent profile without replacing an existing one.
    * Throws if the profile is invalid.
    */
   registerAgentProfile(profile: AgentProfile): () => boolean {

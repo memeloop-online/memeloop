@@ -14,33 +14,35 @@ npm install memeloop
 
 ## Customize a Persona
 
-A `Persona` is a portable preset. Its `scriptReference` selects the MJS workflow
-that controls the turn. To change instructions without changing the workflow:
+A `Persona` is a portable preset. Its `workflow` selects the MJS module that controls
+the turn. Keep that workflow and give a reviewer its own instructions:
 
 ```ts
-import { getBuiltinPersonas, toPersona, toStoredPersona, type Persona } from "memeloop";
+import { getBuiltinPersona, type AgentDefinition, type Persona } from "memeloop";
 
-const presets: Persona[] = getBuiltinPersonas();
-const reviewer = presets.find(p => p.id === "memeloop:general-assistant");
-if (!reviewer) throw new Error("Missing general assistant");
-reviewer.contributions.prompts = [
-  { id: "review", role: "system", text: "Check reports against their sources." },
-];
-const profile = toStoredPersona(reviewer);
-const editable = toPersona(profile);
-console.log(editable.contributions.prompts);
+const base = getBuiltinPersona("memeloop:general-assistant");
+if (!base?.workflow) throw new Error("Missing general assistant workflow");
+const reviewer: Persona = {
+  id: "team:reviewer",
+  name: "Reviewer",
+  description: "Check reports against their sources.",
+  workflow: base.workflow,
+  contributions: {
+    prompts: [{ id: "system", role: "system", text: "Flag unsupported claims." }],
+  },
+};
+const definition: AgentDefinition = {
+  ...reviewer,
+  toolPolicy: { disabledTools: ["conversation_send"] },
+};
 ```
 
-`getBuiltinPersonas()` returns fresh presets. `contributions` can supply a main tree (`prompts`),
-named trees (`promptTrees`) and primitive `settings`. The workflow selects trees
-with `capabilities.promptTemplate`. `toStoredPersona(reviewer)` converts the preset
-to the host's storage format without saving it. `toPersona(profile)` returns a
-detached preset without host tool policy, plugins or model routes. It throws
-`TypeError` if the profile lacks an explicit `scriptReference`.
-
-Both `agent-tool-loop` and `agent-agent-loop` expose a read-only `ctx.persona`
-getter to workflow scripts. Each read returns a detached Persona if the active
-profile has an explicit `scriptReference`, otherwise `undefined`.
+Use `getBuiltinPersonas()` to populate a picker. Store the Persona as written.
+`AgentDefinition` extends it with host fields; share `reviewer`, not the host's
+`definition`. The optional `contributions` can supply main roots (`prompts`),
+named trees (`promptTrees`) and scalar `settings`. Omit a tree to inherit it;
+use `[]` to clear it. In the workflow's `capabilities.promptTemplate`, `persona`
+selects the main tree and `persona:rules` selects `contributions.promptTrees.rules`.
 
 The default workflow uses script discovery when available. Its `runToolScript`
 module can delegate with `tools.call('spawnAgent', ...)` and deliver a file with
@@ -75,8 +77,8 @@ in the caller and cooperates with cancellation through `({ input, tools, signal 
 
 A workflow can export text actions alongside its MJS entry point. Each action has a stable
 `id`, a `label` for the search menu, and optional `fieldLabel` and `description`.
-The host can store submitted text in `agentFrameworkConfig.workflowInputs` for
-the conversation, outside the Persona. For example, declare `brief` in the module:
+The host can store submitted text in `workflowInputs` on the conversation override,
+alongside `toolPolicy` and outside `contributions`. For example, declare `brief` in the module:
 
 ```js
 export const capabilities = {

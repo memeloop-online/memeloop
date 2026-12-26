@@ -1,10 +1,10 @@
 # Agent definitions and delegation profiles
 
-For subagent orchestration, use the [workflow tool catalog](WORKFLOWS.md). Three kinds of data serve different purposes:
+For subagent orchestration, use the [workflow tool catalog](WORKFLOWS.md#choose-the-right-tool-surface). Distinguish a portable preset from the local resources that run it:
 
-- **Agent definitions** are serializable descriptions of available agents (`AgentDefinition`). They are loaded from built-in prompt JSON files, node YAML, or remote node RPC.
-- **Personas** (`Persona`) are portable presets. `getBuiltinPersonas()` returns editable copies. Each selects a workflow with `scriptReference` and supplies prompt trees and settings in `contributions`. The [workflow](WORKFLOWS.md) decides how to use them. Neither the instructions nor the settings grant tool access.
-- **Delegation profiles** (`AgentProfile`) are runtime-scoped presets for `task`. They define an id, prompt, optional model override and tool permission rules. These IDs are not a list of installed workflow modules.
+- A **Persona** supplies an identity, a `workflow` for executable presets and optional [prompt trees and settings](WORKFLOWS.md#what-belongs-in-a-persona).
+- An **agent definition** (`AgentDefinition`) is that same Persona with optional host fields such as `modelConfig`, `toolPolicy` and `workflowInputs`. The host resolves the definition by ID, without copying the preset into a second record.
+- A **delegation profile** (`AgentProfile`) extends `AgentDefinition` directly. It adds a required `type`, required `permissions` and optional searchable `role` metadata for `task`. Keep the instructions in `contributions.prompts` on that same object.
 
 ## Built-in delegation profiles
 
@@ -26,15 +26,15 @@ import { AgentProfileRegistry, type AgentProfile } from "memeloop";
 // Create one registry per runtime/host ownership domain.
 const registry = new AgentProfileRegistry();
 
-const profiles = registry.listAgentProfiles();
-const build = registry.getAgentProfile("memeloop:build");
-const readOnly = registry.listAgentProfilesByType("plan");
-
 const reviewer: AgentProfile = {
   id: "myteam:reviewer",
   name: "Code Reviewer",
+  description: "Security-focused code reviewer",
+  workflow: { kind: "builtin", id: "builtin:agent-tool-loop/default" },
+  contributions: {
+    prompts: [{ id: "system", role: "system", text: "Review code for security, correctness, and maintainability." }],
+  },
   type: "oracle",
-  prompt: "Review code for security, correctness, and maintainability.",
   permissions: {
     default: "deny",
     rules: [
@@ -44,37 +44,25 @@ const reviewer: AgentProfile = {
       { pattern: "lsp.*", action: "allow" },
     ],
   },
-  protocolDef: {
-    id: "myteam:reviewer",
-    name: "Code Reviewer",
-    description: "Security-focused code reviewer",
-    systemPrompt: "Review code for security, correctness, and maintainability.",
-    tools: [],
-    version: "1.0.0",
-  },
 };
 
-const unregisterReviewer = registry.registerAgentProfile(reviewer);
-
-// Pass this same instance as runtime context.agentProfiles. Release only the
-// registration owned by this integration when it unloads.
-unregisterReviewer();
-registry.reset(); // host shutdown/test reset; restores built-ins
+export const unregisterReviewer = registry.registerAgentProfile(reviewer);
+export const agentProfiles = registry;
 ```
 
-Registration applies a strict, bounded plain-data schema. It rejects cycles, accessors, exotic objects, oversized values, invalid permission actions, and unknown fields before retaining a detached snapshot.
+Supply `agentProfiles` to the runtime's `WorkflowContext`. Inspect a registration with `agentProfiles.getAgentProfile("myteam:reviewer")` and call `unregisterReviewer()` on teardown. Registration rejects cycles, accessors, exotic objects, oversized values, invalid permission actions and unknown fields before retaining a detached snapshot.
 
-Trusted executable runtime plugins may register profiles through `PluginAPI.registerAgentProfile` when the host supplies `agentProfileRegistry` in `PluginLoader.apiOptions`. The loader owns that registration and removes it on unload. Plugin JavaScript still executes with the host process's authority; this ownership boundary provides collision isolation and lifecycle cleanup, not a security sandbox. Only load allowlisted, trusted plugin code.
+For a plugin-owned `task` role, declare the ID in `manifest.exports.agentProfiles` and call `api.registerAgentProfile(reviewer)`. The host supplies `apiOptions.agentProfileRegistry`. To offer a Persona without registering a delegation role, use [the Persona plugin API](PLUGINS.md#register-a-persona).
 
 ## Task Delegation
 
 The built-in `task` tool resolves `arguments.agent` through the explicit `context.agentProfiles` instance. It fails closed when the runtime has not supplied that registry; there is no process-global fallback.
 
-A task-tool call uses an input such as `{ agent: "memeloop:explore", prompt: "Find callers of createMemeLoopRuntime" }`. On success, the result includes the delegated `conversationId`, `agentId`, and a structured `detailRef` of type `agent-run`.
+For example, call `task` with `{ agent: "myteam:reviewer", prompt: "Review the changes to the upload handler" }`. Here `prompt` is the task for this call, not a field of the registered profile. On success, the result includes the delegated `conversationId`, `agentId`, and a structured `detailRef` of type `agent-run`.
 
 Setting `background: true` returns immediately with a `taskId` while retaining the same runtime-scoped profile resolution.
 
-The local runner applies the selected profile's rules through `agentToolLoop.toolPermissions.perAgent[profile.id]`. This policy controls use of tools that exist on the host; it cannot install a missing capability.
+The local runner applies the selected profile's rules through `agentToolLoop.toolPermissions.perAgent[profile.id]`. This policy cannot install a missing capability or re-enable an ID excluded by the host's `toolPolicy.disabledTools`.
 
 ## Runtime Permissions
 

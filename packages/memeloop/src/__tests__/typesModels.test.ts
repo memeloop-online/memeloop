@@ -28,8 +28,8 @@ describe('memeloop types/models alignment', () => {
       id: 'd1',
       name: 'base',
       description: 'desc',
-      systemPrompt: 'sys',
-      tools: ['t1'],
+      contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'sys' }] },
+      toolPolicy: { allowedTools: ['t1'] },
       modelConfig: {
         providerId: 'p1',
         modelId: 'm1',
@@ -53,6 +53,17 @@ describe('memeloop types/models alignment', () => {
     expect(delta).toHaveProperty('description', 'new-desc');
     expect(delta).toHaveProperty('modelConfig');
     expect(Object.keys(delta)).not.toContain('name');
+    expect(delta).not.toHaveProperty('contributions');
+    expect(delta).not.toHaveProperty('toolPolicy');
+
+    const cleared = {
+      contributions: { prompts: [] },
+      toolPolicy: { allowedTools: [], disabledTools: [] },
+      workflowInputs: { brief: '' },
+    };
+    expect(createInstanceDeltaFromDefinition(base, cleared)).toStrictEqual(cleared);
+    expect(base.contributions?.prompts?.[0].text).toBe('sys');
+    expect(base.toolPolicy?.allowedTools).toEqual(['t1']);
   });
 
   it('AgentInstanceModel / ChatMessage runtime shape is consistent', () => {
@@ -80,8 +91,8 @@ describe('memeloop types/models alignment', () => {
       id: 'def1',
       agentDefId: 'def1',
       description: 'd',
-      systemPrompt: 's',
-      tools: [],
+      contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 's' }] },
+      toolPolicy: { allowedTools: [] },
       version: '1.0.0',
       messages: [msg],
       status,

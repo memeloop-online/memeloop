@@ -46,9 +46,9 @@ describe('CLI daemon workflow inspection RPC', () => {
             prompts: [{ id: 'system', role: 'system', text: 'private prompt' }],
             ...(personaMode && { settings: { defaultSendMode: personaMode } }),
           },
-          tools: [],
-          version: '1',
-          scriptReference: { kind: 'source', source },
+          workflowInputs: { note: 'host only' },
+          toolPolicy: { disabledTools: ['file.read'] },
+          workflow: { kind: 'source', source },
         }],
       },
     });
@@ -81,6 +81,41 @@ describe('CLI daemon workflow inspection RPC', () => {
       });
     return { node, handler, client, conversationId, chat, authorizer, storage, getWorkflowSettings };
   }
+
+  it('lists public identities without disclosing prompts, workflow code or host bindings', async () => {
+    const { client, node, storage, conversationId, chat } = await setup('interrupt');
+    const owner = client('owner');
+    await expect(client('stranger').getDefinitions()).rejects.toThrow('rpc_permission_denied');
+    await expect(owner.getDefinitions()).resolves.toStrictEqual({
+      definitions: node.agentDefinitions.map(({ id, name, description }) => ({ id, name, description })),
+    });
+    await storage.appendLocalEvent({
+      kind: 'metadataPatch', conversationId, eventId: 'mode', originNodeId: 'cli', timestamp: Date.now(),
+      patch: { instanceDelta: { contributions: { settings: { defaultSendMode: 'queue' } } } },
+    });
+    await expect(owner.getConversationWorkflowCapabilities({ conversationId })).resolves.toStrictEqual({
+      goal: false, sendModes, defaultSendMode: 'queue',
+    });
+    expect((await storage.getAgentDefinition('custom'))?.contributions?.settings).toEqual({ defaultSendMode: 'interrupt' });
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it('resolves a registered role without exporting role metadata or dropping its tool restrictions', async () => {
+    const { node, client, chat, getWorkflowSettings } = await setup();
+    const role = node.context.agentProfiles!.getAgentProfile('memeloop:plan')!;
+    const { conversationId } = await node.runtime.createAgent({ definitionId: role.id, conversationId: 'review' });
+    const inspect = (peer: string) => client(peer).getConversationWorkflowCapabilities({ conversationId });
+    getWorkflowSettings.mockClear();
+    await expect(inspect('stranger')).rejects.toThrow('rpc_permission_denied');
+    expect(getWorkflowSettings).not.toHaveBeenCalled();
+    await expect(inspect('owner')).resolves.toMatchObject({ goal: false });
+    expect(getWorkflowSettings).toHaveBeenCalledWith(expect.objectContaining({
+      id: role.id, contributions: role.contributions, permissions: role.permissions,
+    }));
+    expect(getWorkflowSettings).not.toHaveBeenCalledWith(expect.objectContaining({ type: role.type }));
+    expect(node.context.agentToolLoop?.toolPermissions?.perAgent?.[role.id]).toMatchObject({ default: 'deny' });
+    expect(chat).not.toHaveBeenCalled();
+  });
 
   it.each([
     [undefined, 'queue', 'queue'],
@@ -147,7 +182,7 @@ describe('CLI daemon workflow inspection RPC', () => {
     const admit = vi.spyOn(gate, 'admitScriptLoad');
     await expect(handler({ ...query, remotePeerId: 'stranger' })).rejects.toThrow('rpc_permission_denied');
     await expect(handler({ ...query, parameters: { conversationId: 'missing' } })).rejects.toThrow('rpc_resource_not_found');
-    await expect(handler({ ...query, parameters: { conversationId, scriptReference: { kind: 'source', source } } })).rejects.toThrow();
+    await expect(handler({ ...query, parameters: { conversationId, workflow: { kind: 'source', source } } })).rejects.toThrow();
     expect(admit).not.toHaveBeenCalled();
 
     admit.mockResolvedValueOnce({ allowed: false, reason: 'private local path' });

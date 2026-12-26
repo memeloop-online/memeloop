@@ -1,9 +1,10 @@
 import type { AgentDefinition } from '../agent/types.js';
-import type { LoopProfile, LoopScriptCapabilities } from '../loopAPI/types.js';
-import type { AgentFrameworkContext } from '../types.js';
+import type { LoopScriptCapabilities } from '../loopAPI/types.js';
+import type { WorkflowContext } from '../types.js';
 import { CONVERSATION_READ_TOOL_ID, CONVERSATION_SEND_TOOL_ID } from './builtins/conversationInbox.js';
 import { GENERATE_IMAGE_TOOL_ID, UPDATE_AVATAR_TOOL_ID } from './builtins/imageTools.js';
 import { SUBMIT_ARTIFACT } from './builtins/submitArtifact.js';
+import { disabledToolNames } from './toolPolicy.js';
 
 /** Name reservations survive profile filtering without exposing hidden implementations. */
 export const conversationToolPolicy = Symbol('conversationToolPolicy');
@@ -14,16 +15,10 @@ export interface ConversationToolPolicy {
   };
 }
 
-type ToolSelection = Pick<LoopProfile, 'agentTools' | 'plugins'> & Pick<AgentDefinition, 'agentFrameworkConfig'>;
+type ToolSelection = Pick<AgentDefinition, 'toolPolicy'>;
 const inboxTools = [CONVERSATION_SEND_TOOL_ID, CONVERSATION_READ_TOOL_ID];
 const imageTools = [GENERATE_IMAGE_TOOL_ID, UPDATE_AVATAR_TOOL_ID];
-const optionalTools = new Map([
-  [SUBMIT_ARTIFACT, 'builtin:submit-artifact'],
-  [CONVERSATION_SEND_TOOL_ID, 'builtin:conversation-send'],
-  [CONVERSATION_READ_TOOL_ID, 'builtin:conversation-inbox-read'],
-  [GENERATE_IMAGE_TOOL_ID, 'builtin:generate-image'],
-  [UPDATE_AVATAR_TOOL_ID, 'builtin:update-avatar'],
-]);
+const optionalTools = new Set([SUBMIT_ARTIFACT, ...inboxTools, ...imageTools]);
 
 /** Optional adapters are selected by workflow policy, never by catalog enumeration. */
 export function isOptionalHostTool(id: string): boolean {
@@ -32,18 +27,7 @@ export function isOptionalHostTool(id: string): boolean {
 
 /** Explicit saved choices win over bundled defaults, including choices made in the prompt editor. */
 export function disabledBuiltinToolIds(definition: ToolSelection): Set<string> {
-  const config = definition.agentFrameworkConfig;
-  const disabled = new Set(config?.disabledTools);
-  for (const tool of definition.agentTools ?? []) if (tool.enabled === false) disabled.add(tool.toolId);
-  const plugins = [...(definition.plugins ?? []), ...(config?.plugins ?? [])];
-  for (const plugin of plugins) {
-    if (plugin.enabled !== false) continue;
-    if ('toolId' in plugin && typeof plugin.toolId === 'string') disabled.add(plugin.toolId);
-    for (const [toolId, pluginId] of optionalTools) {
-      if (plugin.id === pluginId) disabled.add(toolId);
-    }
-  }
-  return disabled;
+  return disabledToolNames(definition.toolPolicy);
 }
 
 /** Legacy scripts opted in to both inbox tools by declaring inbox or calling freezeInbox. */
@@ -67,7 +51,7 @@ export function isConversationInboxDisabled(definition: ToolSelection): boolean 
 }
 
 /** The optional adapter, not the prompt compiler, owns capability checks. */
-export async function unavailableHostTools(context: AgentFrameworkContext, requested: ReadonlySet<string>): Promise<Set<string>> {
+export async function unavailableHostTools(context: WorkflowContext, requested: ReadonlySet<string>): Promise<Set<string>> {
   const unavailable = new Set<string>();
   if (!context.importArtifact && !context.imageTools) unavailable.add(SUBMIT_ARTIFACT);
   if (!context.conversationInbox) for (const name of inboxTools) unavailable.add(name);

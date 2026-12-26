@@ -1,4 +1,4 @@
-import type { AgentFrameworkContext, ControllerRunnerHandle, ControlStore, ControlStoreActor, ToolOperationExecutionController, ToolOperationResource } from 'memeloop';
+import type { WorkflowContext, ControllerRunnerHandle, ControlStore, ControlStoreActor, ToolOperationExecutionController, ToolOperationResource } from 'memeloop';
 import { isToolOperation, TOOL_OPERATION_KIND } from 'memeloop';
 
 export interface ToolOperationControllers {
@@ -18,7 +18,7 @@ export interface ToolOperationLifecycleOptions {
     name: string;
   };
   executorActor: ControlStoreActor;
-  logger: NonNullable<AgentFrameworkContext['logger']>;
+  logger: NonNullable<WorkflowContext['logger']>;
 }
 
 /**

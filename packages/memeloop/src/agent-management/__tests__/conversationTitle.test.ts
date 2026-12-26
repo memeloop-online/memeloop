@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { conversationIdentityPrompt, generateTaskConversationTitle, initialConversationTitle, parseConversationIdentity } from '../conversationTitle.js';
 
 describe('child conversation titles', () => {
@@ -10,7 +10,7 @@ describe('child conversation titles', () => {
   });
   it('keeps the durable first line without a title capability or after cancellation', async () => {
     const resolveModelBindings = vi.fn();
-    await expect(generateTaskConversationTitle({ resolveModelBindings } as unknown as AgentFrameworkContext, 'child', 'First line\nDetails')).resolves.toBe(false);
+    await expect(generateTaskConversationTitle({ resolveModelBindings } as unknown as WorkflowContext, 'child', 'First line\nDetails')).resolves.toBe(false);
     expect(resolveModelBindings).not.toHaveBeenCalled();
     const controller = new AbortController();
     controller.abort(new Error('Stop'));
@@ -21,7 +21,7 @@ describe('child conversation titles', () => {
         generateConversationTitle,
         localNodeId: 'desktop',
         operationSignal: controller.signal,
-        storage: { setConversationTitleIfUnchanged } as unknown as AgentFrameworkContext['storage'],
+        storage: { setConversationTitleIfUnchanged } as unknown as WorkflowContext['storage'],
       },
       'child',
       'Task',
@@ -38,7 +38,7 @@ it('generates an independent short name in the same title request, including unc
     {
       generateConversationTitle,
       localNodeId: 'desktop',
-      storage: { setConversationTitleIfUnchanged } as unknown as AgentFrameworkContext['storage'],
+      storage: { setConversationTitleIfUnchanged } as unknown as WorkflowContext['storage'],
     },
     'child',
     'Task',

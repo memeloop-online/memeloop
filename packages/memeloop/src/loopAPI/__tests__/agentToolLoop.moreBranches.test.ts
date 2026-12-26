@@ -8,7 +8,7 @@ import type { ChatMessage } from '../../conversation/index.js';
 import { defineTool as defineToolForRegistry } from '../../tools/defineTool.js';
 import type { ToolDefinition } from '../../tools/defineToolTypes.js';
 import type { PromptConcatTool } from '../../tools/types.js';
-import type { AgentFrameworkContext, ILLMProvider, IToolRegistry } from '../../types.js';
+import type { ILLMProvider, IToolRegistry, WorkflowContext } from '../../types.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 import { HookRegistry } from '../hooks/registry.js';
 import type { AgentLoopStep } from '../types.js';
@@ -37,7 +37,7 @@ function makeContext(log: ChatMessage[], llmChat: Parameters<typeof typedTextCha
     listTools: vi.fn().mockReturnValue(['echo']),
     ...tools,
   };
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage: makeStorage(log),
     llmProvider: { name: 'mock', chat: typedTextChat(llmChat) },
     tools: registry,
@@ -55,15 +55,13 @@ function makeContext(log: ChatMessage[], llmChat: Parameters<typeof typedTextCha
 
 function makeDefinition(
   id: string,
-  agentFrameworkConfig: NonNullable<AgentDefinition['agentFrameworkConfig']>,
+  fields: Pick<AgentDefinition, 'contributions' | 'toolPolicy'>,
 ): AgentDefinition {
   return {
     id,
     name: id,
     description: 'test definition',
-    systemPrompt: '',
-    tools: [],
-    agentFrameworkConfig,
+    ...fields,
     version: 'test',
   };
 }
@@ -104,8 +102,8 @@ describe('agentToolLoop more branch cases', () => {
     });
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
-        prompts: [],
-        plugins: [{ toolId: 'plugin-echo', id: 'p1', 'plugin-echoParam': {} }],
+        contributions: { prompts: [] },
+        toolPolicy: { options: { 'plugin-echo': {} } },
       });
     context.agentToolLoop = { textToolCallProtocolEnabled: true };
 
@@ -133,8 +131,8 @@ describe('agentToolLoop more branch cases', () => {
     });
     context.resolveAgentDefinition = async () =>
       makeDefinition('test:agent', {
-        prompts: [],
-        plugins: [{ toolId: 'plugin-noop', id: 'p1', 'plugin-noopParam': {} }],
+        contributions: { prompts: [] },
+        toolPolicy: { options: { 'plugin-noop': {} } },
       });
     context.agentToolLoop = { fallbackRegistryTools: false, textToolCallProtocolEnabled: true };
 
@@ -191,7 +189,7 @@ describe('agentToolLoop more branch cases', () => {
       getTool: vi.fn(),
       listTools: vi.fn().mockReturnValue([]),
     };
-    const context: AgentFrameworkContext = {
+    const context: WorkflowContext = {
       storage,
       llmProvider,
       tools,

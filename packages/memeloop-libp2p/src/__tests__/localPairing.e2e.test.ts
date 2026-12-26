@@ -40,7 +40,6 @@ import {
 } from 'memeloop';
 import type {
   AgentDefinition,
-  AgentFrameworkContext,
   AttachmentReference,
   ChatMessage,
   ConversationEvent,
@@ -61,6 +60,7 @@ import type {
   IToolRegistry,
   MessageVersionFrontierCursor,
   TrustedDeviceRecord,
+  WorkflowContext,
 } from 'memeloop';
 
 import { BrowserLibp2pDeviceNetworkService } from '../browserLibp2pDeviceNetworkService.js';
@@ -1430,9 +1430,9 @@ describe('local pairing e2e', () => {
       id: 'memeloop:test-agent',
       name: 'Test Agent',
       description: 'Test remote execution agent',
-      systemPrompt: 'Run the test turn.',
-      tools: [],
-      version: '1.0.0',
+      contributions: { prompts: [{ id: 'system', role: 'system', text: 'Run the test turn.' }] },
+      workflowInputs: { local: 'executor-only' },
+      toolPolicy: { disabledTools: ['file.read'] },
     };
     const llmProvider: ILLMProvider = {
       name: 'test',
@@ -1445,7 +1445,7 @@ describe('local pairing e2e', () => {
       getTool: vi.fn(),
       listTools: vi.fn().mockReturnValue([]),
     };
-    const context: AgentFrameworkContext = {
+    const context: WorkflowContext = {
       localNodeId: remotePeerId,
       storage: remoteStorage,
       llmProvider,
@@ -1506,8 +1506,14 @@ describe('local pairing e2e', () => {
       await mockPeer.service.acceptPairing(inbound!.sessionId);
       await local.acceptPairing(outbound.sessionId);
 
+      const client = createAgentDeviceRpcClient({
+        peerId: mockPeer.identity.peerId,
+        sendRpc: (peerId, method, parameters, options) => local.sendRpc(peerId, method, parameters, options),
+      });
+      const { definitions } = await client.getDefinitions();
+      expect(definitions).toEqual([{ id: definition.id, name: definition.name, description: definition.description }]);
       const conversation = createConversation('conv-remote-run', localIdentity.peerId);
-      conversation.definitionId = definition.id;
+      conversation.definitionId = definitions[0].id;
       localStorage.conversations.set(conversation.conversationId, conversation);
       const localUserMessage = createMessage({
         messageId: 'conv-remote-run:user-1',
@@ -1518,10 +1524,10 @@ describe('local pairing e2e', () => {
       });
 
       await expect(
-        local.sendRpc(mockPeer.identity.peerId, 'memeloop.agent.runTurn', {
+        client.runTurn({
           conversation,
           conversationId: conversation.conversationId,
-          definitionId: definition.id,
+          definitionId: conversation.definitionId,
           message: 'do it remotely',
           requestId: 'remote-run-request-1',
           turnId: localUserMessage.messageId,

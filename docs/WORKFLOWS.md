@@ -4,44 +4,56 @@ For examples of conversation tool discovery, delegation and file delivery see th
 
 ## What belongs in a Persona?
 
-A workflow is executable MJS: it controls iteration, delegation, tool disclosure and prompt order. A `Persona` is a portable preset for one workflow. Change the Persona to give two reviewers different instructions. Change the workflow to require both reviews before delivery. The host supplies tools and enforces access in either case.
+A workflow is executable MJS: it controls iteration, delegation, tool disclosure and prompt order. A [Persona](../packages/memeloop/src/loopAPI/persona.ts) is a portable preset for one workflow. Change the Persona to give two reviewers different instructions. Change the workflow to require both reviews before delivery. The host supplies tools and enforces access in either case.
 
-Import `getBuiltinPersonas`, `toPersona`, `toStoredPersona` and `type Persona` from `memeloop`. `getBuiltinPersonas()` returns fresh editable presets. To change a bundled preset in this repository, edit its [JSON](../packages/memeloop/src/loopProfiles/), not the generated sources.
+Import `getBuiltinPersonas`, `getBuiltinPersona` and `type Persona` from `memeloop`. List editable presets with `getBuiltinPersonas()` or look one up by ID with `getBuiltinPersona(id)`; a missing ID returns `undefined`. To change a bundled preset, edit its [JSON](../packages/memeloop/src/personas/), not the generated sources. For a runtime plugin, [register a Persona and check its required tools](PLUGINS.md#register-a-persona).
 
 | Portable Persona field | Meaning |
 | --- | --- |
 | `id`, `name`, `description`, `version?` | Required identifier, display name and description; optional version string |
-| `scriptReference` | Workflow to run, e.g. `{ kind: 'builtin', id: 'builtin:agent-tool-loop/default' }` |
-| `contributions` | Required object; `{}` is valid. Its only fields are the three optional entries below. |
+| `workflow?: WorkflowReference` | One MJS reference, e.g. `{ kind: 'builtin', id: 'builtin:agent-tool-loop/default' }` |
+| `contributions?` | Optional instructions and saved workflow settings, described below |
 | `contributions.prompts?: PromptNode[]` | Root nodes of the main prompt tree |
-| `contributions.promptTrees?: Record<string, PromptNode[]>` | Additional trees keyed by name, e.g. `rules` |
-| `contributions.settings?: Record<string, string \| number \| boolean>` | Saved values, not a settings schema. Numbers must be finite. |
+| `contributions.promptTrees?: Readonly<Record<string, PromptNode[]>>` | Additional trees keyed by name, e.g. `rules` |
+| `contributions.settings?: Readonly<Record<string, string \| number \| boolean>>` | Saved values, not a settings schema. Numbers must be finite. |
+
+Set `workflow` on an executable preset. A host that injects a script or runs no MJS can omit it. A reference names a built-in (`kind: 'builtin'`, `id`), an import (`kind: 'specifier'`, `specifier`) or inline code (`kind: 'source'`, `source`, optional `name`). The host admits executable code. Core derives the executor internally with `workflowHostId({ workflow })`; source and specifier modules use the ordinary conversation engine. The MJS controls its own loop.
 
 The [workflow settings resolver](../packages/memeloop/src/loopAPI/workflowCapabilities.ts) checks declared settings against the selected MJS. For a new run it prefers a valid Persona value, then the host preference, then the declared default.
 
-## Convert a profile or read the active Persona
+## Store the definition and expose only the Persona
 
-`toPersona(profile)` returns a detached `Persona` from a `LoopProfile`. It throws `TypeError` without an explicit `scriptReference`. It copies the identity, script reference, prompt trees and saved settings, excluding host permissions, model routes, plugins and conversation inputs. If the profile has no prompt template, it can import legacy `systemPrompt` text as a root node. An explicit `[]` stays empty.
+`AgentDefinition` extends `Persona`. Persist its fields directly, as in the [reviewer example](../packages/memeloop/README.md#customize-a-persona). The following host fields can also be conversation overrides. This example assumes a registered `lookupStock` tool and a workflow that declares a `brief` action:
 
-Use `toStoredPersona(persona)` at a host storage boundary. It validates `contributions` and replaces it with `agentFrameworkConfig`, defaulting omitted `prompts` to `[]` and initializing `plugins: []`. It does not write to storage. Never pass both representations. Keep [prompt plugins](PLUGINS.md), tool exclusions (`disabledTools`) and per-conversation text (`workflowInputs`) in the host configuration, not in `contributions`. Credentials and device grants stay with the host.
+```json
+{
+  "toolPolicy": {
+    "allowedTools": ["lookupStock"],
+    "disabledTools": ["conversation_send"]
+  },
+  "workflowInputs": { "brief": "Check the west warehouse only." }
+}
+```
 
-Both `agent-tool-loop` and `agent-agent-loop` workflow scripts expose a read-only `ctx.persona` getter. Each read returns a detached copy if the active profile has an explicit `scriptReference`, otherwise `undefined`. Editing the copy does not update the running workflow. For example, `ctx.persona?.contributions.settings?.threshold` reads the saved override, not the resolved value after host preferences and defaults.
+`allowedTools` selects tools for native disclosure. `disabledTools` excludes actual tool or group IDs from discovery, native calls and script dispatch. A conversation selection or approval cannot lift a host denial. `toolPolicy.options` passes per-tool configuration to [registered handlers](PLUGINS.md#host-configuration); it neither registers nor grants a tool. `workflowInputs` holds strings keyed by workflow action ID. Keep host preferences, model routes, credentials and grants out of `contributions`.
+
+For MJS, `toPersona(definition)` projects trusted portable fields into a detached copy. It is not a load or save step. Read `ctx.persona?.contributions?.settings?.threshold` for a saved value, not the resolved default. The projection excludes host policy, conversation inputs and device-specific fields.
 
 ## How prompt trees reach the model
 
-The [default workflow](../packages/memeloop/src/loops/agent-tool-loop/default.mjs) selects `['profile', 'toolGuides']`. A custom MJS can select a named tree as well:
+The [default workflow](../packages/memeloop/src/loops/agent-tool-loop/default.mjs) selects `['persona', 'toolGuides']`. A custom MJS can select a named tree as well:
 
 ```js
 export const capabilities = {
-  promptTemplate: ['profile', 'persona:rules', 'toolGuides'],
+  promptTemplate: ['persona', 'persona:rules', 'toolGuides'],
 };
 ```
 
-`profile` selects the main tree after prompt plugins run. `persona:rules` selects `contributions.promptTrees.rules`. Unselected trees and missing slots contribute nothing. `toolGuides` supplies authorized guides in native mode and is empty during script discovery. Include `profile` exactly once and never repeat a segment.
+`persona` selects the main tree after prompt plugins run. `persona:rules` selects `contributions.promptTrees.rules`. Unselected trees and missing slots contribute nothing. `toolGuides` supplies authorized guides in native mode and is empty during script discovery. Include `persona` exactly once and never repeat a segment.
 
-The [compiler](../packages/memeloop/src/promptUtilities/promptConcat.ts) walks each tree in order. Give nodes distinct IDs within a tree. A root defaults to `system`; a child without a role appends text to its nearest message, while a child with a role starts a separate message. A disabled node skips its subtree. An empty main tree stays empty, even if a stored definition has legacy `systemPrompt` text.
+The [compiler](../packages/memeloop/src/promptUtilities/promptConcat.ts) walks each tree in order. Give nodes distinct IDs within a tree. A root defaults to `system`; a child without a role appends text to its nearest message, while a child with a role starts a separate message. A disabled node skips its subtree. In an override, omission inherits the tree and `[]` deliberately clears it. Keep the tree intact for editing and storage; flatten it only when a consumer needs text.
 
-The [request builder](../packages/memeloop/src/loopAPI/agent-tool-loop/modelMessages.ts) prefixes **all system messages**, including retained compaction summaries, before examples, guides and ordinary history. A `system` rule therefore precedes a `user` example even when `persona:rules` follows `profile`. Reordering guides does not change their role or grant tool access.
+The [request builder](../packages/memeloop/src/loopAPI/agent-tool-loop/modelMessages.ts) prefixes **all system messages**, including retained compaction summaries, before examples, guides and ordinary history. A `system` rule therefore precedes a `user` example even when `persona:rules` follows `persona`. Reordering guides does not change their role or grant tool access.
 
 ## Choose the right tool surface
 
@@ -53,17 +65,17 @@ The [request builder](../packages/memeloop/src/loopAPI/agent-tool-loop/modelMess
 
 Tools belong to the caller's catalog. The host supplies `WorkflowContext` to the runtime. A workflow's script context is narrower; do not add workflow-only control operations to a provider's list of model tools. `runScript` outside a conversation receives only the operations its caller supplies.
 
-Both [core](../packages/memeloop/src/loopAPI/agent-tool-loop/directRunner.ts) and [orchestration](../packages/memeloop/src/loopAPI/agent-agent-loop/loop.ts) workflows bind `ctx.tools`. Check `await ctx.tools.list()` for available operations. This MJS example destructures `ctx` and assumes `runChildAgent` is available:
+Both [core](../packages/memeloop/src/loopAPI/agent-tool-loop/directRunner.ts) and [orchestration](../packages/memeloop/src/loopAPI/agent-agent-loop/loop.ts) workflows bind `ctx.tools`. Check `await ctx.tools.list()` for available operations. This MJS example assumes `runChildAgent` is available and passes the first child's text to the second:
 
 ```js
-export default async function run({ tools, input, finish }) {
-  const draft = await tools.call('runChildAgent', {
-    profileId: 'memeloop:general-assistant', prompt: input.message,
+export default async function run(ctx) {
+  const draft = await ctx.tools.call('runChildAgent', {
+    profileId: 'memeloop:general-assistant', prompt: ctx.input.message,
   });
-  const review = await tools.call('runChildAgent', {
+  const review = await ctx.tools.call('runChildAgent', {
     profileId: 'memeloop:code-assistant', prompt: `Check this draft:\n${draft.text}`,
   });
-  finish(review.text);
+  ctx.finish(review.text);
 }
 ```
 

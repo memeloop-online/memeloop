@@ -38,8 +38,8 @@ describe('PromptTree', () => {
     const onFieldSelect = vi.fn();
     const prompts: PromptNode[] = [
       { id: 'system', caption: 'System', role: 'system', text: 'system' },
-      { id: 'search-tools', caption: 'Search tools', role: 'tool', text: 'search', source: ['plugins', 'search-plugin'] },
-      { id: 'wiki-tools', caption: 'Wiki tools', role: 'tool', text: 'wiki', source: ['plugins', 'wiki-plugin'] },
+      { id: 'search-tools', caption: 'Search tools', role: 'tool', text: 'search', source: ['toolPolicy', 'options', 'search'] },
+      { id: 'wiki-tools', caption: 'Wiki tools', role: 'tool', text: 'wiki', source: ['toolPolicy', 'options', 'wiki'] },
     ];
     render(
       <PromptTree
@@ -62,7 +62,7 @@ describe('PromptTree', () => {
 
     fireEvent.click(screen.getByText('Generated tools'));
     fireEvent.click(screen.getByText('Search tools'));
-    expect(onFieldSelect).toHaveBeenCalledWith(['plugins', 'search-plugin']);
+    expect(onFieldSelect).toHaveBeenCalledWith(['toolPolicy', 'options', 'search']);
   });
 });
 

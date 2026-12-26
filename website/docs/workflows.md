@@ -6,24 +6,24 @@ title: 工作流、子代理与制品
 
 ## 从内置 Persona 创建审稿助手
 
-`getBuiltinPersonas()` 每次都返回一组可编辑的预设。下面的 `Persona` 沿用通用助手的 `scriptReference`，也就是默认工作流 `builtin:agent-tool-loop/default`。它有自己的主提示词树、名为 `rules` 的树和上下文压缩阈值。
+用 `getBuiltinPersonas()` 列出身份，或用 `getBuiltinPersona(id)` 取出一份可编辑的预设。下面的审稿身份沿用通用助手的 `workflow`，即 `builtin:agent-tool-loop/default`。它提供一棵主提示词树、一棵名为 `rules` 的树和一个上下文压缩阈值。
 
 ```ts
-import { getBuiltinPersonas, toPersona, toStoredPersona, type Persona } from 'memeloop';
+import { getBuiltinPersona, type AgentDefinition, type Persona } from 'memeloop';
 
-const base = getBuiltinPersonas().find(p => p.id === 'memeloop:general-assistant');
-if (!base) throw new Error('Missing general assistant');
+const base = getBuiltinPersona('memeloop:general-assistant');
+if (!base?.workflow) throw new Error('Missing general assistant workflow');
 
 const reviewer: Persona = {
   id: 'team:reviewer',
   name: 'Reviewer',
   description: 'Check reports against their sources.',
   version: '1.0.0',
-  scriptReference: base.scriptReference,
+  workflow: base.workflow,
   contributions: {
     prompts: [{
-      id: 'review', role: 'system',
-      children: [{ id: 'scope', text: 'Review the report.' }],
+      id: 'review', role: 'system', text: 'Review the report.',
+      children: [{ id: 'scope', text: '\nFlag unsupported claims.' }],
     }],
     promptTrees: {
       rules: [{ id: 'cite', role: 'system', text: 'Cite a source for each finding.' }],
@@ -31,28 +31,32 @@ const reviewer: Persona = {
     settings: { threshold: 0.8 },
   },
 };
-const profile = toStoredPersona(reviewer);
-const editable = toPersona(profile);
-console.log(editable.contributions.promptTrees?.rules);
-```
 
-`id`、`name`、`description`、`scriptReference` 和 `contributions` 必填，`version` 可省略。`contributions` 可以是 `{}`，也可以提供主树的根节点数组 `prompts`、按名称保存的其他树 `promptTrees` 和设置值 `settings`。设置值只接受字符串、有限数字或布尔值。工作流声明哪些设置生效。提示词树由作者编写，运行时不会从对话中自动提取技能。
-
-`toStoredPersona(reviewer)` 把 `contributions` 转为宿主使用的 `agentFrameworkConfig`，不会写入数据库或启动会话。不要同时传入两种格式。`toPersona(profile)` 从宿主配置中取出独立的 Persona 副本，供编辑或复用。副本不包含提示词插件、工具权限、设备模型路由或会话输入。若未显式提供 `scriptReference`，`toPersona(profile)` 会抛出 `TypeError`。
-
-在对话工作流（`agent-tool-loop`）和编排工作流（`agent-agent-loop`）的 MJS 中，都可以通过只读属性 `ctx.persona` 读取当前身份。若当前配置显式指定了 `scriptReference`，每次读取都会返回独立副本，否则返回 `undefined`。例如，`ctx.persona?.contributions.settings?.threshold` 读取身份保存的阈值。修改副本不会改变正在运行的工作流。
-
-## 为什么没有看到审稿规则？
-
-默认 MJS 的 `capabilities.promptTemplate` 是 `['profile', 'toolGuides']`，所以只保存 `rules` 不会让它进入请求。要使用它，在自定义工作流 MJS 中声明下面的顺序，并让 Persona 的 `scriptReference` 指向该工作流：
-
-```js
-export const capabilities = {
-  promptTemplate: ['profile', 'persona:rules', 'toolGuides'],
+const definition: AgentDefinition = {
+  ...reviewer,
+  toolPolicy: { disabledTools: ['conversation_send'] },
 };
 ```
 
-1. `profile` 取 `contributions.prompts`，必须出现一次。模板是 `PromptNode` 树：节点在树内有唯一的 `id`；无 `role` 的子节点把文字接到父消息，有 `role` 的子节点单独成条。禁用节点也会跳过其子树。
+[身份（Persona）](pathname:///api/interfaces/index.Persona.html)只要求 `id`、`name` 和 `description`。可执行的预设用 `workflow` 指定一个 MJS；由宿主注入脚本或不用 MJS 时可省略。`version` 和 `contributions` 也可省略。覆盖身份时，不传某棵树表示继承，传 `[]` 表示清空这棵树。
+
+`AgentDefinition` 在身份上补充宿主字段。上例仅在这个宿主禁用发信，分享 `reviewer` 不会带走这条策略。会话填写的文本放在 `workflowInputs`，与 `toolPolicy`、`contributions` 同级。身份和宿主定义按各自的字段直接读写。
+
+`settings` 只保存工作流声明的字符串、有限数字或布尔值。在 MJS 中，`ctx.persona?.contributions?.settings?.threshold` 读取身份保存的阈值，不是宿主补齐默认值后的结果。修改这份副本不会改变运行中的身份。
+
+要通过[运行时插件](https://github.com/memeloop-online/memeloop/blob/master/docs/PLUGINS.md#register-a-persona)提供这份身份，在 `manifest.exports.personas` 声明 `team:reviewer`，激活时调用 `api.registerPersona(definition)`。宿主用 [`resolvePersonaCapabilities`](pathname:///api/functions/index.resolvePersonaCapabilities.html) 检查所需工具是否存在。这个检查不会授予权限。
+
+## 为什么没有看到审稿规则？
+
+默认 MJS 的 `capabilities.promptTemplate` 是 `['persona', 'toolGuides']`，所以只保存 `rules` 不会让它进入请求。要使用它，在自定义工作流 MJS 中声明下面的顺序，并让身份的 `workflow` 指向这个模块：
+
+```js
+export const capabilities = {
+  promptTemplate: ['persona', 'persona:rules', 'toolGuides'],
+};
+```
+
+1. `persona` 取 `contributions.prompts`，必须出现一次。模板是 `PromptNode` 树：节点在树内有唯一的 `id`；无 `role` 的子节点把文字接到父消息，有 `role` 的子节点单独成条。禁用节点也会跳过其子树。
 2. `persona:rules` 取 `contributions.promptTrees.rules`。没有对应树时该段为空，未选中的树也不会自动追加。
 3. `toolGuides` 在原生模式下放入已获准的工具指南；脚本发现模式下为空，由脚本按需查询。每个片段最多出现一次。
 
@@ -73,7 +77,7 @@ export default async ({ tools }) => {
 
 四个方法都是异步的。`await tools.list()` 和 `await tools.search(query)` 只返回名称和简短说明；`await tools.describe(name)` 才返回完整说明和宿主提供的 `parameters`。已知签名时可直接 `await tools.call('wikiRead', { title: 'Home' })`，工具名按返回值原样使用。
 
-宿主在 `agentFrameworkConfig.disabledTools` 中保存实际工具或工具组 ID，不存显示名。禁用组也会禁用宿主登记的调用别名；之前发现过的工具也要重新校验。脚本模式下，增删 Wiki 工具或禁用子工具只改变可发现、可调用的目录，不改写模型请求前缀。实际目录以执行端宿主提供的工具和会话授权为准。
+宿主在 `toolPolicy.allowedTools` 里选择原生工具，在 `toolPolicy.options` 里按实际工具 ID 提供参数。`toolPolicy.disabledTools` 排除工具或工具组及其已登记的调用别名，对发现、原生调用和脚本调用都有效。会话勾选和单次审批不能解除宿主禁用。脚本发现保持开启时，增删 Wiki 工具或禁用子工具只改变目录，不改写模型请求前缀。
 
 需要让模型直接调用各个工具时，在自定义工作流 MJS 中导出 `export const capabilities = { toolDisclosure: 'native' };`。此时模型会收到各工具的参数定义，目录变化可能改变请求前缀。脚本入口不可用时也走原生路径。
 

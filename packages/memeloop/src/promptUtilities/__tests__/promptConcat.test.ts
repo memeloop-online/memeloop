@@ -2,35 +2,88 @@ import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { createTestStorage } from '../../__tests__/testStorage.js';
-import type { AgentDefinition } from '../../agent/types.js';
 import { buildLlmMessages } from '../../loopAPI/agent-tool-loop/modelMessages.js';
+import { loadAgentToolLoopScript } from '../../loopAPI/agent-tool-loop/scriptLoader.js';
 import { LoopRegistryImpl } from '../../loopAPI/registry.js';
+import { getLoadedScriptCapabilities } from '../../loopAPI/scriptLoader.js';
+import { createScriptLoadGate } from '../../orchestration/scripts/scriptDeploymentPipeline.js';
 import { defineTool } from '../../tools/defineTool.js';
+import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
 import type { PromptConcatTool } from '../../tools/types.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { collectPromptSourcePaths, compilePromptTemplate, findPromptById, flattenPrompts, promptConcatStream } from '../promptConcat.js';
 
 describe('promptConcat', () => {
+  it('orders trees and guides from MJS while excluding a disabled alias from guides and both catalogs', async () => {
+    const script = await loadAgentToolLoopScript({
+      kind: 'source',
+      source: `
+        export const capabilities = { toolDisclosure: 'native', promptTemplate: ['persona:rules', 'toolGuides', 'persona'] };
+        export default async function* run() {}
+      `,
+    }, { allowSource: true, scriptLoadGate: createScriptLoadGate({ authorTrust: 'trusted', requestedInterfaces: [] }) });
+    const promptPlugins = new Map<string, PromptConcatTool>();
+    const source = {
+      contributions: {
+        prompts: [{ id: 'guide', text: 'Notes:' }],
+        promptTrees: { rules: [{ id: 'rule', text: 'Be concise.' }] },
+      },
+      toolPolicy: { options: { notes: { limit: 2 } }, disabledTools: ['write-note'] },
+      workflowInputs: { title: 'Home' },
+    };
+    const seen: unknown[] = [];
+    const llmToolSchemas = {
+      readNote: z.object({ title: z.string() }),
+      writeNote: z.object({ text: z.string() }),
+    };
+    defineTool({
+      toolId: 'notes',
+      displayName: 'Notes',
+      description: 'Read and write notes',
+      configSchema: z.object({ limit: z.number() }),
+      llmToolSchemas,
+      onProcessPrompts(ctx) {
+        seen.push(ctx.config, ctx.toolConfig, ctx.workflowInputs, ctx.toolPolicy);
+        for (const [name, schema] of Object.entries(llmToolSchemas)) {
+          ctx.registerModelTool({ name, inputSchema: toolSchemaToJsonSchema(schema) }, { scriptCallable: true });
+        }
+      },
+    }, { pluginRegistry: promptPlugins });
+    const compiled = await compilePromptTemplate(source, [], {
+      storage: createTestStorage(),
+      tools: { registerTool: () => {}, getTool: () => undefined, listTools: () => [] },
+      promptPlugins,
+      workflowCapabilities: getLoadedScriptCapabilities(script),
+    }, (tools, includeGuides) => includeGuides ? tools.map(tool => ({ id: tool.name, text: `Use ${tool.name}.` })) : []);
+    expect(seen).toEqual([{ limit: 2 }, { toolId: 'notes', limit: 2 }, source.workflowInputs, source.toolPolicy]);
+    expect(source.toolPolicy.options.notes).toStrictEqual({ limit: 2 });
+    expect(compiled.modelTools).toEqual([{ name: 'readNote', inputSchema: toolSchemaToJsonSchema(llmToolSchemas.readNote) }]);
+    expect([...compiled.scriptTools]).toEqual(['readNote']);
+    expect(compiled.flatPrompts.map(prompt => prompt.content)).toEqual(['Be concise.', 'Use readNote.', 'Notes:']);
+    expect(compiled.provenance[0].promptPath?.[0].fieldPaths).toEqual(['promptTrees', 'rules', 'rule']);
+    expect(compiled.provenance[2].promptPath?.[0].fieldPaths).toEqual(['prompts', 'guide']);
+    expect(source.contributions.prompts[0]).not.toHaveProperty('children');
+  });
+
   it('keeps inline contributions separate from message ancestry without changing text or order', async () => {
     const compiled = await compilePromptTemplate(
       {
-        agentFrameworkConfig: {
+        contributions: {
           prompts: [{
             id: 'root',
             role: 'system',
             text: 'A',
             children: [
-              { id: 'group', children: [{ id: 'one', text: 'B', source: ['plugins', 'one'] }] },
+              { id: 'group', children: [{ id: 'one', text: 'B', source: ['toolPolicy', 'options', 'one'] }] },
               { id: 'skip', enabled: false, text: 'hidden' },
               { id: 'container', children: [{ id: 'other', role: 'user', text: 'D' }] },
               { id: 'two', text: 'C', source: [] },
             ],
           }],
-          plugins: [],
         },
       },
       [],
-      {} as AgentFrameworkContext,
+      {} as WorkflowContext,
     );
     expect(compiled.flatPrompts).toEqual([{ role: 'system', content: 'ABC' }, { role: 'user', content: 'D' }]);
     expect(compiled.provenance[0]).toEqual({
@@ -38,7 +91,7 @@ describe('promptConcat', () => {
       promptPath: [{ id: 'root', fieldPaths: ['prompts', 'root'] }],
       inlineSources: [
         { id: 'group', depth: 1, fieldPaths: ['prompts', 'root', 'group'] },
-        { id: 'one', depth: 2, fieldPaths: ['plugins', 'one'] },
+        { id: 'one', depth: 2, fieldPaths: ['toolPolicy', 'options', 'one'] },
         { id: 'two', depth: 1, fieldPaths: [] },
       ],
     });
@@ -50,10 +103,10 @@ describe('promptConcat', () => {
     const children = Array.from({ length: 100 }, (_, index) => ({ id: String(index), caption, text: 'X', source: [] }));
     const compiled = await compilePromptTemplate(
       {
-        agentFrameworkConfig: { prompts: [{ id: 'parent', children }], plugins: [] },
+        contributions: { prompts: [{ id: 'parent', children }] },
       },
       [],
-      {} as AgentFrameworkContext,
+      {} as WorkflowContext,
     );
     const { inlineSources = [], omittedInlineSources } = compiled.provenance[0];
     expect(inlineSources.length).toBe(caption === 'small' ? 32 : 0);
@@ -64,8 +117,8 @@ describe('promptConcat', () => {
   it('collectPromptSourcePaths and findPromptById handle nested prompts', () => {
     const prompts: any[] = [{ id: 'a', children: [{ id: 'b' }] }, { id: 'c' }];
     const paths = collectPromptSourcePaths(prompts);
-    expect(paths.a).toBe('agentFrameworkConfig.prompts.0');
-    expect(paths.b).toBe('agentFrameworkConfig.prompts.0.children.0');
+    expect(paths.a).toBe('contributions.prompts.0');
+    expect(paths.b).toBe('contributions.prompts.0.children.0');
     expect(findPromptById(prompts, 'b')?.prompt.id).toBe('b');
     expect(findPromptById(prompts, 'missing')).toBeUndefined();
   });
@@ -83,7 +136,7 @@ describe('promptConcat', () => {
 
   it('promptConcatStream appends user text and attachment variants', async () => {
     const baseConfig: any = {
-      agentFrameworkConfig: { prompts: [{ role: 'system', text: 'sys' }], plugins: [] },
+      contributions: { prompts: [{ id: 'system', role: 'system', text: 'sys' }] },
     };
     const ctx: any = { tools: { getPromptPlugins: () => new Map() } };
 
@@ -115,43 +168,33 @@ describe('promptConcat', () => {
     expect((s4.flatPrompts.at(-1) as any).content).not.toEqual(expect.any(Array));
   });
 
-  it('gives ToolDefinition injection a mutable copy of a frozen profile prompt tree', async () => {
+  it('lets a programmable hook edit a working copy of a frozen profile prompt tree', async () => {
     const registry = new LoopRegistryImpl();
     registry.registerProfile({
       id: 'profile:frozen-prompts',
       name: 'Frozen prompts',
       description: '',
-      systemPrompt: '',
-      tools: [],
-      version: '1',
-      agentFrameworkConfig: {
+      contributions: {
         prompts: [{ id: 'frozen-target', role: 'system', text: 'base:' }],
-        plugins: [{
-          id: 'injector-config',
-          toolId: 'test-injector',
-          'test-injectorParam': {},
-        }],
       },
+      toolPolicy: { options: { runtimeNote: { note: 'today' } } },
     });
     const profile = registry.getProfile('profile:frozen-prompts')!;
-    expect(Object.isFrozen(profile.agentFrameworkConfig?.prompts)).toBe(true);
-    expect(Object.isFrozen(profile.agentFrameworkConfig?.prompts[0])).toBe(true);
+    expect(Object.isFrozen(profile.contributions?.prompts)).toBe(true);
+    expect(Object.isFrozen(profile.contributions?.prompts?.[0])).toBe(true);
 
     const promptPlugins = new Map<string, PromptConcatTool>();
     defineTool({
-      toolId: 'test-injector',
-      displayName: 'Test injector',
-      description: 'Injects a prompt child',
-      configSchema: z.object({}),
-      async onProcessPrompts(context) {
-        context.injectContent({
-          targetId: 'frozen-target',
-          position: 'child',
-          content: 'injected',
-        });
+      toolId: 'runtimeNote',
+      displayName: 'Runtime note',
+      description: 'Adds a note for this request',
+      configSchema: z.object({ note: z.string() }),
+      onProcessPrompts(context) {
+        const target = context.findPrompt('frozen-target');
+        if (target) target.prompt.children = [{ id: 'runtime-note', text: context.config.note, source: [] }];
       },
     }, { pluginRegistry: promptPlugins });
-    const context: AgentFrameworkContext = {
+    const context: WorkflowContext = {
       storage: createTestStorage(),
       llmProvider: {
         name: 'unused',
@@ -165,11 +208,11 @@ describe('promptConcat', () => {
 
     const messages = await buildLlmMessages(
       context,
-      profile as unknown as AgentDefinition,
+      profile,
       [],
     );
 
-    expect(messages.map(message => message.content)).toEqual(['base:injected']);
-    expect(profile.agentFrameworkConfig?.prompts[0]?.children).toBeUndefined();
+    expect(messages.map(message => message.content)).toEqual(['base:today']);
+    expect(profile.contributions?.prompts?.[0]?.children).toBeUndefined();
   });
 });

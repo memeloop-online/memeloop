@@ -8,13 +8,13 @@ Use the runtime's `HookRegistry` to observe turns or gate tools. For prompt asse
 | ------------------ | ----------------------------------------------------------------- | ---------------------------------------- |
 | `AgentStart`       | When the workflow starts a turn                                  | logging, metrics, setup                  |
 | `UserPromptSubmit` | When the workflow receives a user prompt                         | routing, validation, auditing            |
-| `PreToolUse`       | Before a tool call executes                                       | permission override, argument mutation   |
+| `PreToolUse`       | Before a tool call executes                                       | denial, approval requests, argument changes |
 | `PostToolUse`      | After a tool call completes                                       | logging, result inspection, side effects |
 | `AgentStop`        | When the agent completes, errors or cancels                       | cleanup, notifications                   |
 
 ## API
 
-Register handlers before passing `hooks` in `WorkflowContext` to `createMemeLoopRuntime`. The factory forks a supplied `HookRegistry`. The following standalone example exercises the original registry with a host-provided `context`.
+Register handlers before passing `hooks` in `WorkflowContext` to `createMemeLoopRuntime`. The factory forks a supplied `HookRegistry`. The following example exercises the original registry with a host-provided `context`.
 
 ```typescript
 import { HookRegistry, type HookContext, type HookResult } from "memeloop";
@@ -31,16 +31,18 @@ const dispose = hooks.registerOwnedHook(
   "ask-before-rm",
 );
 
-const result = await hooks.executeHooks("PreToolUse", context, {
-  toolId: "terminal.rm",
-  parameters: { path: "example.tmp" },
-  conversationId: "c1",
-});
+export async function checkRemoval(context: HookContext) {
+  return hooks.executeHooks("PreToolUse", context, {
+    toolId: "terminal.rm",
+    parameters: { path: "example.tmp" },
+    conversationId: "c1",
+  });
+}
 
-dispose();
+export { dispose };
 ```
 
-Hooks run in registration order. `{ allowed: false }` ends that handler chain. The caller decides its effect: `PreToolUse` can block one tool, while `PostToolUse` observes an already completed operation. `modified` values feed later handlers. `PreToolUse` also supports `permissionAction` (`allow`, `ask`, `deny`).
+Hooks run in registration order. `{ allowed: false }` ends that handler chain. The caller decides its effect: `PreToolUse` can block one tool, while `PostToolUse` observes an already completed operation. `modified` values feed later handlers. `PreToolUse` also supports `permissionAction` (`allow`, `ask`, `deny`). Neither an `allow` decision nor a user approval overrides the [host's tool exclusions](WORKFLOWS.md#store-the-definition-and-expose-only-the-persona).
 
 ## Source Map
 

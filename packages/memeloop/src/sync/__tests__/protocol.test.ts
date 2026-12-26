@@ -5,10 +5,11 @@ import type { ConversationMetadataPatchFields } from '../../conversation/events.
 import { computeMissingVersionRanges, type ConversationMeta, isConversationMeta, parseVersionVectorKey, versionVectorKey } from '../protocol.js';
 
 describe('conversation tool selection contract', () => {
-  it('exposes the same optional top-level field on the patch, synced metadata and runtime view', () => {
+  it('syncs only the exclusion list and keeps runtime tool options local', () => {
     expectTypeOf<Pick<ConversationMetadataPatchFields, 'disabledTools'>>().toEqualTypeOf<{ disabledTools?: string[] }>();
     expectTypeOf<Pick<ConversationMeta, 'disabledTools'>>().toEqualTypeOf<{ disabledTools?: string[] }>();
-    expectTypeOf<Pick<AgentRuntimeView, 'disabledTools'>>().toEqualTypeOf<{ disabledTools?: string[] }>();
+    expectTypeOf<NonNullable<AgentRuntimeView['toolPolicy']>['disabledTools']>().toEqualTypeOf<ConversationMeta['disabledTools']>();
+    expectTypeOf<'toolPolicy' extends keyof ConversationMetadataPatchFields ? true : false>().toEqualTypeOf<false>();
     const meta: ConversationMeta = {
       conversationId: 'chat', definitionId: 'assistant', title: 'Chat', lastMessagePreview: '', lastMessageTimestamp: 0,
       messageCount: 0, originNodeId: 'desktop', originClock: 1, isUserInitiated: true,

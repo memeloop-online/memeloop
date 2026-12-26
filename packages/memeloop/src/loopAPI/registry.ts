@@ -1,12 +1,13 @@
 /**
  * Agent loop registry.
  *
- * Discovers, registers, and resolves loop types, loop profiles, and loop plugins.
+ * Discovers, registers, and resolves loop types, Personas, and loop plugins.
  * Core does NOT hard-import any loop implementation; all are registered by host or plugin.
  */
 
 import { canonicalJsonString } from '../encoding/canonicalJson.js';
-import { conversationToolPolicy, disabledBuiltinToolIds, isOptionalHostTool, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
+import { conversationToolPolicy, isOptionalHostTool, optionalHostToolIds } from '../tools/defaultToolCapabilities.js';
+import { bindToolExclusions, disabledToolNames, isToolDisabled } from '../tools/toolPolicy.js';
 import { RUN_TOOL_SCRIPT_ID } from '../tools/toolScript/schema.js';
 import type {
   AgentLoopDefinition,
@@ -14,13 +15,14 @@ import type {
   AgentLoopInput,
   AgentLoopScriptPolicy,
   LoopPlugin,
-  LoopProfile,
-  LoopProfilePluginEntry,
+  AgentDefinition,
+  WorkflowExtension,
   LoopScriptCapabilities,
 } from './types.js';
-import { normalizeWorkflowProfile, workflowHostId } from './workflowProfile.js';
+import { assertAgentModelConfig } from '../agent/types.js';
+import { assertExecutionContributions, assertToolPolicy, assertWorkflowReference, workflowHostId } from './persona.js';
 
-export type LoopPluginSelection = string | LoopProfilePluginEntry;
+export type LoopPluginSelection = string | WorkflowExtension;
 
 interface LoopPluginInstall {
   plugin: LoopPlugin;
@@ -52,15 +54,12 @@ const PROFILE_KEYS = new Set([
   'id',
   'name',
   'description',
-  'loopId',
-  'scriptReference',
-  'systemPrompt',
-  'tools',
-  'agentTools',
-  'agentFrameworkConfig',
+  'workflow',
   'contributions',
-  'prompts',
-  'plugins',
+  'workflowInputs',
+  'toolPolicy',
+  'extensions',
+  'promptSchema',
   'modelConfig',
   'heartbeat',
   'avatarUrl',
@@ -174,36 +173,37 @@ function normalizeLoopPlugin(value: LoopPlugin): LoopPlugin {
   }) as LoopPlugin;
 }
 
-function normalizeLoopProfile(value: LoopProfile): LoopProfile {
+export function validateAgentDefinition(value: unknown): AgentDefinition {
   const normalized = normalizePlainData(value);
-  const profile = assertDataObject(normalized, PROFILE_KEYS, 'Loop profile');
-  requireIdentifier(profile.id, 'Loop profile id');
-  requireString(profile.name, 'Loop profile name');
-  requireString(profile.description, 'Loop profile description', true);
-  if (profile.loopId !== undefined) requireIdentifier(profile.loopId, 'Loop profile loopId');
-  for (const field of ['tools'] as const) {
-    const items = profile[field];
-    if (items !== undefined) {
-      if (!Array.isArray(items) || items.length > 1_024) throw new TypeError(`Loop profile ${field} must be a bounded array`);
-      for (const item of items) requireIdentifier(item, `Loop profile ${field} item`);
-    }
+  const profile = assertDataObject(normalized, PROFILE_KEYS, 'Persona');
+  requireIdentifier(profile.id, 'Persona id');
+  requireString(profile.name, 'Persona name');
+  requireString(profile.description, 'Persona description', true);
+  if (profile.workflow !== undefined) assertWorkflowReference(profile.workflow);
+  if (profile.contributions !== undefined) assertExecutionContributions(profile.contributions);
+  if (profile.toolPolicy !== undefined) assertToolPolicy(profile.toolPolicy);
+  if (profile.workflowInputs !== undefined && (!isPlainRecord(profile.workflowInputs) || Object.values(profile.workflowInputs).some(v => typeof v !== 'string'))) {
+    throw new TypeError('Invalid workflow inputs');
   }
-  if (profile.plugins !== undefined) {
-    if (!Array.isArray(profile.plugins) || profile.plugins.length > 1_024) {
-      throw new TypeError('Loop profile plugins must be a bounded array');
+  if (profile.version !== undefined) requireString(profile.version, 'Persona version');
+  if (profile.metadata !== undefined && !isPlainRecord(profile.metadata)) throw new TypeError('Invalid Persona metadata');
+  if (profile.modelConfig !== undefined) assertAgentModelConfig(profile.modelConfig);
+  if (profile.extensions !== undefined) {
+    if (!Array.isArray(profile.extensions) || profile.extensions.length > 1_024) {
+      throw new TypeError('Workflow extensions must be a bounded array');
     }
-    for (const entry of profile.plugins) {
-      const item = assertDataObject(entry, new Set(['id', 'enabled', 'config']), 'Loop profile plugins entry');
-      requireIdentifier(item.id, 'Loop profile plugins id');
+    for (const entry of profile.extensions) {
+      const item = assertDataObject(entry, new Set(['id', 'enabled', 'config']), 'Workflow extensions entry');
+      requireIdentifier(item.id, 'Workflow extensions id');
       if (item.enabled !== undefined && typeof item.enabled !== 'boolean') {
-        throw new TypeError('Loop profile plugins enabled must be boolean');
+        throw new TypeError('Workflow extensions enabled must be boolean');
       }
       if (item.config !== undefined && !isPlainRecord(item.config)) {
-        throw new TypeError('Loop profile plugins config must be an object');
+        throw new TypeError('Workflow extensions config must be an object');
       }
     }
   }
-  return Object.freeze(normalizeWorkflowProfile(normalized as LoopProfile));
+  return normalized as AgentDefinition;
 }
 
 function normalizePluginConfig(config?: Record<string, unknown>): {
@@ -221,26 +221,26 @@ export interface LoopRegistry {
   replaceLoop(definition: AgentLoopDefinition): () => void;
   getLoop(id: string): AgentLoopDefinition | undefined;
   listLoops(): AgentLoopDefinition[];
-  registerProfile(profile: LoopProfile): () => void;
-  replaceProfile(profile: LoopProfile): () => void;
-  getProfile(id: string): LoopProfile | undefined;
-  listProfiles(): LoopProfile[];
+  registerProfile(profile: AgentDefinition): () => void;
+  replaceProfile(profile: AgentDefinition): () => void;
+  getProfile(id: string): AgentDefinition | undefined;
+  listProfiles(): AgentDefinition[];
   registerPlugin(plugin: LoopPlugin): () => void;
   replacePlugin(plugin: LoopPlugin): () => void;
   getPlugin(id: string): LoopPlugin | undefined;
   listPlugins(): LoopPlugin[];
   installPluginsForLoop(
-    loopId: string,
+    engineId: string,
     target: { [key: string]: unknown },
     selected?: LoopPluginSelection[],
   ): () => void;
-  installPluginsForProfile(profile: LoopProfile, target: { [key: string]: unknown }): () => void;
+  installPluginsForProfile(profile: AgentDefinition, target: { [key: string]: unknown }): () => void;
   createRunnerForProfile(
-    profile: string | LoopProfile,
+    profile: string | AgentDefinition,
     context?: { [key: string]: unknown },
   ): ((input: AgentLoopInput) => AgentLoopGenerator) | null;
   createRunner(
-    loopId: string,
+    engineId: string,
     context?: { [key: string]: unknown },
   ): ((input: AgentLoopInput) => AgentLoopGenerator) | null;
   reset(): void;
@@ -248,10 +248,10 @@ export interface LoopRegistry {
 
 function normalizePluginSelections(
   selected?: LoopPluginSelection[],
-): Map<string, LoopProfilePluginEntry> | undefined {
+): Map<string, WorkflowExtension> | undefined {
   if (!selected) return undefined;
 
-  const result = new Map<string, LoopProfilePluginEntry>();
+  const result = new Map<string, WorkflowExtension>();
   for (const entry of selected) {
     if (typeof entry === 'string') {
       result.set(entry, { id: entry, enabled: true });
@@ -267,10 +267,10 @@ function normalizePluginSelections(
 
 export class LoopRegistryImpl implements LoopRegistry {
   private readonly loops = new Map<string, AgentLoopDefinition>();
-  private readonly profiles = new Map<string, LoopProfile>();
+  private readonly profiles = new Map<string, AgentDefinition>();
   private readonly plugins = new Map<string, LoopPlugin>();
   private readonly loopRegistrations = new Map<string, Array<{ value: AgentLoopDefinition; active: boolean }>>();
-  private readonly profileRegistrations = new Map<string, Array<{ value: LoopProfile; active: boolean }>>();
+  private readonly profileRegistrations = new Map<string, Array<{ value: AgentDefinition; active: boolean }>>();
   private readonly pluginRegistrations = new Map<string, Array<{ value: LoopPlugin; active: boolean }>>();
   private readonly runtimeInstallsByOwner = new WeakMap<object, Map<string, LoopPluginInstall>>();
   private readonly runtimeInstalls = new Set<LoopPluginInstall>();
@@ -302,25 +302,25 @@ export class LoopRegistryImpl implements LoopRegistry {
 
   // ── Profile registration ──
 
-  registerProfile(profile: LoopProfile): () => void {
-    const stored = normalizeLoopProfile(profile);
+  registerProfile(profile: AgentDefinition): () => void {
+    const stored = validateAgentDefinition(profile);
     if (this.profiles.has(stored.id)) {
-      throw new Error(`Loop profile is already registered: ${stored.id}`);
+      throw new Error(`Persona is already registered: ${stored.id}`);
     }
     return this.addRegistration(this.profiles, this.profileRegistrations, stored.id, stored);
   }
 
   /** Trusted host-only override capability. Ordinary registration is collision-safe. */
-  replaceProfile(profile: LoopProfile): () => void {
-    const stored = normalizeLoopProfile(profile);
+  replaceProfile(profile: AgentDefinition): () => void {
+    const stored = validateAgentDefinition(profile);
     return this.addRegistration(this.profiles, this.profileRegistrations, stored.id, stored);
   }
 
-  getProfile(id: string): LoopProfile | undefined {
+  getProfile(id: string): AgentDefinition | undefined {
     return this.profiles.get(id);
   }
 
-  listProfiles(): LoopProfile[] {
+  listProfiles(): AgentDefinition[] {
     return Array.from(this.profiles.values());
   }
 
@@ -351,7 +351,7 @@ export class LoopRegistryImpl implements LoopRegistry {
   }
 
   installPluginsForLoop(
-    loopId: string,
+    engineId: string,
     target: { [key: string]: unknown },
     selected?: LoopPluginSelection[],
   ): () => void {
@@ -362,7 +362,7 @@ export class LoopRegistryImpl implements LoopRegistry {
       for (const plugin of this.plugins.values()) {
         const entry = selectedEntries?.get(plugin.id);
         if (selectedEntries && !entry) continue;
-        if (plugin.targetLoopId && plugin.targetLoopId !== '*' && plugin.targetLoopId !== loopId) {
+        if (plugin.targetLoopId && plugin.targetLoopId !== '*' && plugin.targetLoopId !== engineId) {
           continue;
         }
         if (plugin.install) {
@@ -380,16 +380,16 @@ export class LoopRegistryImpl implements LoopRegistry {
     return this.onceDisposer(installed);
   }
 
-  installPluginsForProfile(profile: LoopProfile, target: { [key: string]: unknown }): () => void {
-    const storedProfile = normalizeLoopProfile(profile);
-    const loopId = workflowHostId(storedProfile);
-    const selectedEntries = normalizePluginSelections(storedProfile.plugins ?? []);
+  installPluginsForProfile(profile: AgentDefinition, target: { [key: string]: unknown }): () => void {
+    const storedProfile = validateAgentDefinition(profile);
+    const engineId = workflowHostId(storedProfile);
+    const selectedEntries = normalizePluginSelections(storedProfile.extensions ?? []);
     const installed: Array<() => void> = [];
     try {
       for (const plugin of this.plugins.values()) {
         const entry = selectedEntries?.get(plugin.id);
         if (!entry || plugin.activationScope === 'runtime') continue;
-        if (plugin.targetLoopId && plugin.targetLoopId !== '*' && plugin.targetLoopId !== loopId) {
+        if (plugin.targetLoopId && plugin.targetLoopId !== '*' && plugin.targetLoopId !== engineId) {
           continue;
         }
         if (plugin.install) installed.push(this.installProfilePlugin(plugin, target, entry.config));
@@ -402,29 +402,32 @@ export class LoopRegistryImpl implements LoopRegistry {
   }
 
   createRunnerForProfile(
-    profile: string | LoopProfile,
+    profile: string | AgentDefinition,
     context: { [key: string]: unknown } = {},
   ): ((input: AgentLoopInput) => AgentLoopGenerator) | null {
     const storedProfile = typeof profile === 'string'
       ? this.profiles.get(profile)
-      : normalizeLoopProfile(profile);
+      : validateAgentDefinition(profile);
     if (!storedProfile) return null;
-    const loopId = workflowHostId(storedProfile);
-    const definition = this.loops.get(loopId);
+    const engineId = workflowHostId(storedProfile);
+    const definition = this.loops.get(engineId);
     if (!definition) return null;
     const installProfilePlugins = this.installPluginsForProfile.bind(this);
+    const resolveToolNames = this.resolveToolNames.bind(this);
     const assertProfileToolCapabilities = this.assertProfileToolCapabilities.bind(this);
     const scopeContextForProfile = this.scopeContextForProfile.bind(this);
     return async function* profileRunner(input: AgentLoopInput): AgentLoopGenerator {
       const dispose = installProfilePlugins(storedProfile, context);
       try {
-        assertProfileToolCapabilities(storedProfile, context);
+        const names = resolveToolNames(context);
+        const disabled = disabledToolNames(storedProfile.toolPolicy, names);
+        assertProfileToolCapabilities(storedProfile, context, disabled);
         const capabilities = await definition.resolveCapabilities?.({
           profile: storedProfile,
           scriptPolicy: (context.scriptPolicy ?? context.loopScriptPolicy) as AgentLoopScriptPolicy | undefined,
         }) ?? context.workflowCapabilities as LoopScriptCapabilities | undefined;
         const scopedContext = {
-          ...scopeContextForProfile(storedProfile, context, capabilities ?? {}),
+          ...scopeContextForProfile(storedProfile, context, capabilities ?? {}, disabled, names),
           profile: storedProfile,
         };
         const runner = definition.createRunner(scopedContext);
@@ -438,10 +441,10 @@ export class LoopRegistryImpl implements LoopRegistry {
   // ── Lifecycle ──
 
   createRunner(
-    loopId: string,
+    engineId: string,
     context: { [key: string]: unknown } = {},
   ): ((input: AgentLoopInput) => AgentLoopGenerator) | null {
-    const definition = this.loops.get(loopId);
+    const definition = this.loops.get(engineId);
     if (!definition) return null;
     return definition.createRunner(context);
   }
@@ -628,21 +631,38 @@ export class LoopRegistryImpl implements LoopRegistry {
     if (errors.length > 0) throw new AggregateError(errors, 'Loop plugin cleanup failed');
   }
 
+  private resolveToolNames(context: Record<string, unknown>) {
+    const lookups: Array<(id: string) => string[]> = [];
+    for (const candidate of new Set([context.tools, context.toolRegistry])) {
+      if (!candidate || typeof candidate !== 'object') continue;
+      const lookup = this.findDataMethod(candidate, 'getToolCallNames');
+      if (lookup) {
+        lookups.push(id => {
+          const names = lookup.call(candidate, id);
+          return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string') : [];
+        });
+      }
+    }
+    return { getToolCallNames: (id: string) => lookups.flatMap(lookup => lookup(id)) };
+  }
+
   private scopeContextForProfile(
-    profile: LoopProfile,
+    profile: AgentDefinition,
     context: { [key: string]: unknown },
     capabilities: LoopScriptCapabilities,
+    disabled: ReadonlySet<string>,
+    names: { getToolCallNames(id: string): string[] },
   ): { [key: string]: unknown } {
-    const allowed = this.profileToolIds(profile);
-    for (const toolId of optionalHostToolIds(context, capabilities)) allowed.add(toolId);
-    const disabled = disabledBuiltinToolIds(profile);
-    for (const toolId of disabled) allowed.delete(toolId);
+    const selected = this.profileToolIds(profile);
+    for (const toolId of optionalHostToolIds(context, capabilities)) selected.add(toolId);
+    for (const id of selected) if (isToolDisabled(disabled, id)) selected.delete(id);
 
     const cache = new Map<object, object>();
     const scope = (candidate: unknown): unknown => {
       if (candidate === null || typeof candidate !== 'object') return candidate;
       const cached = cache.get(candidate);
       if (cached) return cached;
+      const allowed = new Set(selected);
       const getTool = this.findDataMethod(candidate, 'getTool');
       const listTools = this.findDataMethod(candidate, 'listTools');
       let scoped: object;
@@ -657,17 +677,13 @@ export class LoopRegistryImpl implements LoopRegistry {
         // exposed by the host. A prompt plugin is not itself a callable tool.
         if (capabilities.toolDisclosure === 'script' && canCallFromScript) {
           for (const id of listTools.call(candidate) as string[]) {
-            if (isOptionalHostTool(id) || disabled.has(id)) continue;
+            if (isOptionalHostTool(id) || isToolDisabled(disabled, id)) continue;
             if (canCallFromScript.call(candidate, id) === true && getTool.call(candidate, id) !== undefined) allowed.add(id);
           }
         }
-        for (const id of [...disabled]) {
-          for (const name of (getToolCallNames?.call(candidate, id) ?? []) as string[]) disabled.add(name);
-        }
-        for (const name of disabled) allowed.delete(name);
         for (const id of [...allowed]) {
           const names = getToolCallNames?.call(candidate, id);
-          if (Array.isArray(names)) for (const name of names) if (typeof name === 'string' && !disabled.has(name)) allowed.add(name);
+          if (Array.isArray(names)) for (const name of names) if (typeof name === 'string' && !isToolDisabled(disabled, name)) allowed.add(name);
         }
         if (!disabled.has(RUN_TOOL_SCRIPT_ID) && (capabilities.toolDisclosure === 'script' || [...allowed].some(id => canCallFromScript?.call(candidate, id) === true))) {
           allowed.add(RUN_TOOL_SCRIPT_ID);
@@ -722,6 +738,7 @@ export class LoopRegistryImpl implements LoopRegistry {
         }
         scoped = Object.freeze(map);
       }
+      bindToolExclusions(scoped, disabled, names);
       cache.set(candidate, scoped);
       return scoped;
     };
@@ -733,12 +750,9 @@ export class LoopRegistryImpl implements LoopRegistry {
     };
   }
 
-  private profileToolIds(profile: LoopProfile): Set<string> {
-    const allowed = new Set<string>(profile.tools ?? []);
-    for (const tool of profile.agentTools ?? []) {
-      if (tool.enabled !== false) allowed.add(tool.toolId);
-    }
-    const selected = normalizePluginSelections(profile.plugins ?? []);
+  private profileToolIds(profile: AgentDefinition): Set<string> {
+    const allowed = new Set<string>(profile.toolPolicy?.allowedTools ?? []);
+    const selected = normalizePluginSelections(profile.extensions ?? []);
     for (const pluginId of selected?.keys() ?? []) {
       for (const toolId of this.plugins.get(pluginId)?.providedToolIds ?? []) allowed.add(toolId);
     }
@@ -746,15 +760,16 @@ export class LoopRegistryImpl implements LoopRegistry {
   }
 
   private assertProfileToolCapabilities(
-    profile: LoopProfile,
+    profile: AgentDefinition,
     context: { [key: string]: unknown },
+    disabled: ReadonlySet<string>,
   ): void {
     const required = this.profileToolIds(profile);
-    for (const toolId of disabledBuiltinToolIds(profile)) required.delete(toolId);
+    for (const id of required) if (isToolDisabled(disabled, id)) required.delete(id);
     if (required.size === 0) return;
     const candidate = context.toolRegistry ?? context.tools;
     if (candidate === null || typeof candidate !== 'object') {
-      throw new Error(`Loop profile tools are unavailable: ${[...required].join(', ')}`);
+      throw new Error(`Persona tools are unavailable: ${[...required].join(', ')}`);
     }
     const hasTool = this.findDataMethod(candidate, 'hasTool');
     const listTools = this.findDataMethod(candidate, 'listTools');
@@ -769,7 +784,7 @@ export class LoopRegistryImpl implements LoopRegistry {
         : descriptors?.[id]?.value === undefined
     );
     if (missing.length > 0) {
-      throw new Error(`Loop profile tools are unavailable: ${missing.join(', ')}`);
+      throw new Error(`Persona tools are unavailable: ${missing.join(', ')}`);
     }
   }
 

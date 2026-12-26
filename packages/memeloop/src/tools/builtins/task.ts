@@ -169,27 +169,6 @@ export const taskToolConfigSchema = {
   required: ['agent', 'prompt'],
 } as const;
 
-/**
- * Set up per-agent tool permissions on the framework context so that
- * the AgentToolLoop's resolveToolPermission picks up the agent's restrictions.
- */
-function applyAgentPermissions(
-  context: { agentToolLoop?: { toolPermissions?: Record<string, unknown> } },
-  agentId: string,
-  defaultAction: 'allow' | 'ask' | 'deny',
-  rules: Array<{ pattern: string; action: 'allow' | 'ask' | 'deny' }>,
-): void {
-  const tp = context.agentToolLoop ?? (context.agentToolLoop = {});
-  const tperm = (tp.toolPermissions ?? (tp.toolPermissions = {})) as {
-    perAgent?: Record<
-      string,
-      { default?: string; rules?: Array<{ pattern: string; action: string }> }
-    >;
-  };
-  const perAgent = tperm.perAgent ?? (tperm.perAgent = {});
-  perAgent[agentId] = { default: defaultAction, rules };
-}
-
 export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
   context.operationSignal?.throwIfAborted();
   const agentId = arguments_.agent as string | undefined;
@@ -213,11 +192,6 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
     };
   }
 
-  const permissions = {
-    default: agentProfile.permissions.default,
-    rules: agentProfile.permissions.rules,
-  };
-
   const conversationId = `${agentProfile.id}:${crypto.randomUUID()}`;
 
   try {
@@ -230,7 +204,7 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
         background,
         context.localNodeId,
         conversationId,
-        permissions,
+        agentProfile.permissions,
         context.operationSignal,
       );
     }
@@ -243,13 +217,7 @@ export const taskToolImpl: BuiltinToolImpl = async (arguments_, context) => {
       };
     }
 
-    applyAgentPermissions(
-      context as { agentToolLoop?: { toolPermissions?: Record<string, unknown> } },
-      agentProfile.id,
-      permissions.default,
-      permissions.rules,
-    );
-
+    // The local gate checks the role separately. Never overwrite shared host policy.
     return await runTaskLocally(
       run,
       context,

@@ -2,7 +2,7 @@
   "id": "memeloop:frontend-ui-ux",
   "name": "Frontend UI/UX",
   "description": "Designer-turned-developer who crafts stunning UI/UX even without design mockups.",
-  "scriptReference": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
+  "workflow": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
   "contributions": {
     "prompts": [
       {

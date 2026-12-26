@@ -1,15 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
+import { inlineWorkflow, workflowFixtures } from '../../__tests__/testWorkflows.js';
+
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import type { AgentDefinition } from '../../agent/types.js';
+import { getBuiltinAgentAgentLoopSource } from '../../loops/agent-agent-loop/builtinLoopSources.js';
 import { resolveAgentLoopCapabilities } from '../../runtime.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { createDefaultCompactionPolicy, defaultWorkflowCapabilities } from '../agent-tool-loop/defaultWorkflow.js';
 import { createAgentToolLoopDefinition } from '../agent-tool-loop/loop.js';
 import { getLoadedScriptCapabilities, getLoadedScriptMetadata, loadAgentLoopScript } from '../scriptLoader.js';
 import { resolveWorkflowSettings, workflowRunSettings } from '../workflowCapabilities.js';
 
 const policy = { allowSource: true, scriptLoadGate: { admitScriptLoad: async () => ({ allowed: true }) } };
-function context(): AgentFrameworkContext {
+function context(): WorkflowContext {
   return {
     storage: createTestStorage(),
     llmProvider: {
@@ -24,16 +27,15 @@ function context(): AgentFrameworkContext {
     loopScriptPolicy: policy,
   };
 }
-function definition(source: string, loopId = 'agent-tool-loop'): AgentDefinition {
+function definition(source: string, workflow = inlineWorkflow): AgentDefinition {
   return {
     id: 'custom',
     name: 'Custom',
     description: 'A workflow',
-    systemPrompt: '',
-    tools: [],
+    contributions: { prompts: [] },
+    toolPolicy: { allowedTools: [] },
     version: '1',
-    loopId,
-    scriptReference: { kind: 'source', source },
+    workflow: workflow(source),
   };
 }
 
@@ -74,19 +76,19 @@ describe('selected MJS workflow capabilities', () => {
     });
   });
 
-  it.each(['agent-tool-loop', 'agent-agent-loop'])('follows live source changes for %s and preserves ordinary execution', async loopId => {
+  it.each(workflowFixtures)('follows live source changes for $engine and preserves ordinary execution', async ({ workflow }) => {
     const ctx = context();
-    let selected = definition('export const capabilities = { goal: true }; export default () => "ordinary";', loopId);
+    let selected = definition('export const capabilities = { goal: true }; export default () => "ordinary";', workflow);
     const resolve = vi.fn(async () => selected);
     ctx.resolveAgentDefinition = resolve;
     const options = { definitionId: 'custom', conversationId: 'chat' };
     await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({ goal: true });
     expect(resolve).toHaveBeenCalledWith('custom', { conversationId: 'chat' });
-    selected = definition('export default () => "ordinary";', loopId);
+    selected = definition('export default () => "ordinary";', workflow);
     await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({});
-    const script = await loadAgentLoopScript<() => string>(selected.scriptReference!, policy);
+    const script = await loadAgentLoopScript<() => string>(selected.workflow!, { ...policy, getBuiltinScriptSource: getBuiltinAgentAgentLoopSource });
     expect(script()).toBe('ordinary');
-    selected = definition('export const capabilities = { goal: false }; export default () => "ordinary";', loopId);
+    selected = definition('export const capabilities = { goal: false }; export default () => "ordinary";', workflow);
     await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({ goal: false });
   });
 
@@ -112,17 +114,16 @@ describe('selected MJS workflow capabilities', () => {
       id: 'custom',
       name: 'Plain',
       description: 'Plain',
-      systemPrompt: '',
-      tools: [],
+      contributions: { prompts: [] },
+      toolPolicy: { allowedTools: [] },
       version: '1',
-      loopId: 'agent-tool-loop',
     });
     await expect(resolveAgentLoopCapabilities(ctx, { definitionId: 'custom' })).resolves.toMatchObject({ inbox: true, goal: true, toolDisclosure: 'script' });
   });
 
   it('uses the same specifier declarations at lookup and execution without creating checkpoint metadata', async () => {
     const ctx = context();
-    const profile = { id: 'custom', name: 'Custom', description: 'A workflow', scriptReference: { kind: 'specifier' as const, specifier: 'my-workflow' } };
+    const profile = { id: 'custom', name: 'Custom', description: 'A workflow', workflow: { kind: 'specifier' as const, specifier: 'my-workflow' } };
     const capabilities = {
       sendModes: [{ id: 'later', label: 'Later', delivery: 'queue' }],
       settings: { topic: { type: 'select', label: 'Topic', options: [{ id: 'work', label: 'Work' }], default: 'work' } },
@@ -148,9 +149,9 @@ describe('selected MJS workflow capabilities', () => {
     expect(Object.isFrozen(selected.settings?.topic.options?.[0])).toBe(true);
   });
 
-  it('uses the existing script admission gate before importing a capability declaration', async () => {
+  it.each(workflowFixtures)('checks admission before importing a $engine capability declaration', async ({ workflow }) => {
     const ctx = context();
-    ctx.resolveAgentDefinition = async () => definition('export const capabilities = { goal: true }; export default () => "denied";');
+    ctx.resolveAgentDefinition = async () => definition('export const capabilities = { goal: true }; export default () => "denied";', workflow);
     const importModule = vi.fn();
     ctx.loopScriptPolicy = { allowSource: true, importModule };
     await expect(resolveAgentLoopCapabilities(ctx, { definitionId: 'custom' })).rejects.toThrow('denied');
@@ -160,8 +161,8 @@ describe('selected MJS workflow capabilities', () => {
   it('does not transfer declarations between modules sharing a default export', async () => {
     const run = () => 'shared';
     const importModule = async (id: string) => id === 'goals' ? { default: run, capabilities: { goal: true } } : { default: run };
-    const goals = await loadAgentLoopScript('goals', { importModule });
-    const plain = await loadAgentLoopScript('plain', { importModule });
+    const goals = await loadAgentLoopScript({ kind: 'specifier', specifier: 'goals' }, { importModule });
+    const plain = await loadAgentLoopScript({ kind: 'specifier', specifier: 'plain' }, { importModule });
     expect(getLoadedScriptCapabilities(plain)).toBeUndefined();
     expect(getLoadedScriptCapabilities(goals)).toEqual({ goal: true });
   });

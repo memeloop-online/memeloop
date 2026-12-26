@@ -6,6 +6,7 @@ Then run `npm ci --prefix website` and `npm start --prefix website`.
 `npm run build --prefix website` builds the Docusaurus site in `website/build/`.
 TypeDoc reads the entry points from `packages/memeloop/tsconfig.build.json`, so new
 package entry points and their TSDoc comments are picked up on the next build.
+
 ## Where to edit
 
 Use [the topic map](../docs/README.md) before adding a page. The Simplified
@@ -16,9 +17,9 @@ explicit. Use relative `.md` links between pages so Docusaurus selects the local
 
 Add page IDs to `sidebars.js`; translate new navbar labels in
 `i18n/en/docusaurus-theme-classic/navbar.json`. Use TypeScript comments for
-API signatures and the [embedding guide](docs/embed.md) for the exact offline
-demo dependency. Run the example in an isolated directory before replacing
-its screenshot. The demo's native tool list is not the current default workflow.
+API signatures. Run [embed.mjs](examples/embed.mjs) against the SDK from the
+same revision, following the [embedding guide](docs/embed.md), before replacing
+its screenshot. The demo's host disables script discovery to test native calls.
 
 Pull requests build a Pages artifact. The `master` workflow publishes it at
 https://memeloop-online.github.io/memeloop/ using GitHub Actions as the Pages source.

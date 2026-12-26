@@ -2,7 +2,7 @@
  * AgentToolLoop runner — convenience API for driving a full loop turn.
  */
 
-import type { AgentFrameworkContext, AgentInstanceState } from '../../types.js';
+import type { AgentInstanceState, WorkflowContext } from '../../types.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopStep } from '../types.js';
 import { createAgentToolLoopRunner } from './directRunner.js';
 
@@ -35,7 +35,7 @@ export function resolveAgentToolLoopTerminalState(
 }
 
 export async function runAgentToolLoopTurn(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   input: AgentLoopInput,
   callbacks: RunAgentToolLoopTurnCallbacks = {},
 ): Promise<RunAgentToolLoopTurnResult> {

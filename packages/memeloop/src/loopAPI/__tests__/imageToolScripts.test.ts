@@ -6,7 +6,7 @@ import type { ChatMessage } from '../../conversation/index.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import { generateImageConfigSchema, generateImageImpl, updateAvatarConfigSchema, updateAvatarImpl } from '../../tools/builtins/imageTools.js';
 import { submitArtifactImpl, submitArtifactSchema } from '../../tools/builtins/submitArtifact.js';
-import type { AgentFrameworkContext, ToolInvocationContext } from '../../types.js';
+import type { ToolInvocationContext, WorkflowContext } from '../../types.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
 
 const uploaded = { contentHash: 'sha256:' + 'a'.repeat(64), filename: 'uploaded.png', mimeType: 'image/png', size: 100 };
@@ -57,12 +57,12 @@ describe('image tools in nested tool scripts', () => {
       id: 'test:agent',
       name: 'Test',
       description: '',
-      systemPrompt: '',
+      contributions: { prompts: [] },
       version: '1',
-      tools: ['runToolScript', 'generateImage', 'updateAvatar', 'submitArtifact'],
+      toolPolicy: { allowedTools: ['runToolScript', 'generateImage', 'updateAvatar', 'submitArtifact'] },
     };
     const requests: PortableLlmRequest[] = [];
-    const context: AgentFrameworkContext = {
+    const context: WorkflowContext = {
       storage,
       localNodeId: 'node',
       syncAdapters: [],

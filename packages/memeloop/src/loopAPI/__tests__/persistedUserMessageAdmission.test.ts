@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { configureLoopTestContext } from '../../__tests__/testLoopContext.js';
 import { createTestStorage } from '../../__tests__/testStorage.js';
 import type { ChatMessage } from '../../conversation/index.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { AGENT_USER_MESSAGE_LIMITS } from '../../userMessageAdmission.js';
 import { createAgentToolLoopState, startAgentToolLoopTurn } from '../agent-tool-loop/turnPrimitives.js';
 
@@ -22,7 +22,7 @@ describe('persisted user-message admission', () => {
       syncAdapters: [],
       network: { start: vi.fn(), stop: vi.fn() },
       localNodeId: 'persisted-limit-local-node',
-    } as unknown as AgentFrameworkContext);
+    } as unknown as WorkflowContext);
     const persistedUserMessage: ChatMessage = {
       messageId: 'persisted-limit-turn',
       turnId: 'persisted-limit-turn',

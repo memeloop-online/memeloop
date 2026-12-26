@@ -19,8 +19,8 @@ export * from './loopAPI/types.js';
 export * from './runtime.js';
 
 // Profiles (now embedded at build time, no fs/path runtime deps)
-export { getBuiltinLoopProfile, getBuiltinLoopProfiles, registerBuiltinLoopProfiles } from './loopProfiles/loadBuiltins.js';
-export * from './loopProfiles/resolveCapabilities.js';
+export { getBuiltinPersona, getBuiltinPersonas, registerBuiltinPersonas } from './personas/loadBuiltins.js';
+export * from './personas/resolveCapabilities.js';
 
 // Agent definitions / categories (shared types, no runtime deps)
 export * from './agent/agentProfileRegistry.js';
@@ -30,7 +30,7 @@ export * from './agent/types.js';
 
 // Core runtime types (storage, LLM, tools, network — needed by host adapters)
 export type {
-  AgentFrameworkContext,
+  WorkflowContext,
   AgentInstanceLatestStatus,
   AgentInstanceModel,
   AgentInstanceState,

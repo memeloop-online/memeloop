@@ -1,6 +1,6 @@
 # MemeLoop Declarative Agent Orchestration Plan
 
-This is a design record for declarative multi-node orchestration, not a list of shipped capabilities. Sections 1–23 describe the target design. Section 24 preserves the original terminology and evidence of earlier milestones. For the current runtime see [workflow execution](WORKFLOWS.md) and [host integration](HOST_INTEGRATION.md).
+> **Design and historical record, not an SDK reference.** Sections 1–23 describe a proposed design. Section 24 preserves the names, paths and test results from each milestone. For current MJS delegation use `await ctx.tools.call('runChildAgent', { profileId, prompt })` when available. See [workflow examples](WORKFLOWS.md#choose-the-right-tool-surface) and [host integration](HOST_INTEGRATION.md).
 
 The infrastructure artifact driver below concerns workload evidence and storage. For a file delivered to a chat via `submitArtifact`, see the [workflow guide](../website/i18n/en/docusaurus-plugin-content-docs/current/workflows.md).
 

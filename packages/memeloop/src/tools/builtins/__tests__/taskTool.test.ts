@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createTestStorage } from '../../../__tests__/testStorage.js';
 import { AgentProfileRegistry } from '../../../agent/agentProfileRegistry.js';
+import { createToolPermissionCheck } from '../../../loopAPI/agent-tool-loop/toolUseGate.js';
 import type { AgentOrchestrationClient } from '../../../orchestration/index.js';
 import type { IChatSyncAdapter, ILLMProvider, INetworkService, IToolRegistry } from '../../../types.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY } from '../../structuredToolResult.js';
@@ -220,23 +221,18 @@ describe('taskToolImpl', () => {
     expect(structured.detailRef.type).toBe('agent-run');
   });
 
-  it('applies per-agent tool permissions to the context', async () => {
-    async function* runLocal(): AsyncIterable<{ type: 'message'; data: string }> {
-      yield { type: 'message', data: 'done' };
-    }
-    const context = createMinimalContext({ runLocalAgent: runLocal });
-    // Change the plan agent to have deny-write permissions
-    // The task tool should apply these to the context
-    await taskToolImpl({ agent: 'memeloop:plan', prompt: 'plan something' }, context);
-
-    // Verify per-agent permissions were set
-    const perAgent = (context.agentToolLoop?.toolPermissions as { perAgent?: Record<string, unknown> })?.perAgent ??
-      {};
-    expect(perAgent['memeloop:plan']).toBeDefined();
-    expect((perAgent['memeloop:plan'] as { default: string }).default).toBe('deny');
-    expect((perAgent['memeloop:plan'] as { rules: Array<{ pattern: string }> }).rules).toEqual(
-      expect.arrayContaining([expect.objectContaining({ pattern: 'file.read', action: 'allow' })]),
-    );
+  it('enforces role restrictions without replacing shared host policy during local delegation', async () => {
+    const agent = 'memeloop:plan';
+    const context = createMinimalContext({
+      agentToolLoop: { toolPermissions: { perAgent: { [agent]: { rules: [{ pattern: 'file.*', action: 'ask' }] } } } },
+      async *runLocalAgent() {
+        const check = createToolPermissionCheck(context, agent);
+        yield { type: 'message', data: [check('file.read'), check('file.write'), check('grep.search')].join(',') };
+      },
+    });
+    const original = structuredClone(context.agentToolLoop);
+    expect(await taskToolImpl({ agent, prompt: 'plan something' }, context)).toMatchObject({ result: 'ask,deny,allow' });
+    expect(context.agentToolLoop).toStrictEqual(original);
   });
 
   it('keeps parallel delegates distinct and returns each final reply', async () => {

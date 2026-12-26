@@ -6,24 +6,24 @@ To change how an assistant critiques a report, edit the instructions in its Pers
 
 ## Create a reviewer from a built-in Persona
 
-`getBuiltinPersonas()` returns fresh editable presets on every call. This `Persona` keeps the general assistant's `scriptReference`, which selects the default workflow `builtin:agent-tool-loop/default`. It supplies its own main prompt tree, a tree named `rules` and a context compaction threshold.
+List presets with `getBuiltinPersonas()` or get an editable copy with `getBuiltinPersona(id)`. This reviewer keeps the general assistant's `workflow`, `builtin:agent-tool-loop/default`. It supplies a main prompt tree, a tree named `rules` and a context compaction threshold.
 
 ```ts
-import { getBuiltinPersonas, toPersona, toStoredPersona, type Persona } from 'memeloop';
+import { getBuiltinPersona, type AgentDefinition, type Persona } from 'memeloop';
 
-const base = getBuiltinPersonas().find(p => p.id === 'memeloop:general-assistant');
-if (!base) throw new Error('Missing general assistant');
+const base = getBuiltinPersona('memeloop:general-assistant');
+if (!base?.workflow) throw new Error('Missing general assistant workflow');
 
 const reviewer: Persona = {
   id: 'team:reviewer',
   name: 'Reviewer',
   description: 'Check reports against their sources.',
   version: '1.0.0',
-  scriptReference: base.scriptReference,
+  workflow: base.workflow,
   contributions: {
     prompts: [{
-      id: 'review', role: 'system',
-      children: [{ id: 'scope', text: 'Review the report.' }],
+      id: 'review', role: 'system', text: 'Review the report.',
+      children: [{ id: 'scope', text: '\nFlag unsupported claims.' }],
     }],
     promptTrees: {
       rules: [{ id: 'cite', role: 'system', text: 'Cite a source for each finding.' }],
@@ -31,28 +31,32 @@ const reviewer: Persona = {
     settings: { threshold: 0.8 },
   },
 };
-const profile = toStoredPersona(reviewer);
-const editable = toPersona(profile);
-console.log(editable.contributions.promptTrees?.rules);
-```
 
-`id`, `name`, `description`, `scriptReference` and `contributions` are required. `version` is optional. `contributions` can be `{}` or supply the main tree's root nodes (`prompts`), additional trees by name (`promptTrees`) and saved values (`settings`). Values must be strings, finite numbers or booleans. The workflow declares which settings it uses. You author the prompt trees; the runtime does not extract skills from conversations.
-
-`toStoredPersona(reviewer)` converts `contributions` to the host's `agentFrameworkConfig`. It does not write to a database or start a conversation. Never pass both representations. `toPersona(profile)` returns a detached Persona for editing or reuse. It omits prompt plugins, tool permissions, device-specific model routes and conversation inputs. Without an explicit `scriptReference`, `toPersona(profile)` throws `TypeError`.
-
-Both conversation (`agent-tool-loop`) and orchestration (`agent-agent-loop`) workflow modules expose a read-only `ctx.persona` getter. If the active profile has an explicit `scriptReference`, each read returns a fresh copy; otherwise it returns `undefined`. For example, `ctx.persona?.contributions.settings?.threshold` reads the Persona's saved threshold. Editing the copy does not change the running workflow.
-
-## Why are the review rules missing?
-
-The default MJS sets `capabilities.promptTemplate` to `['profile', 'toolGuides']`, so saving `rules` alone does not include it in a request. To use it, declare this order in a custom workflow MJS and point the Persona's `scriptReference` at that workflow:
-
-```js
-export const capabilities = {
-  promptTemplate: ['profile', 'persona:rules', 'toolGuides'],
+const definition: AgentDefinition = {
+  ...reviewer,
+  toolPolicy: { disabledTools: ['conversation_send'] },
 };
 ```
 
-1. `profile` selects `contributions.prompts` and must appear exactly once. The template is a tree of `PromptNode` objects with distinct IDs. A child without a `role` adds text to its parent message; a child with a `role` starts a separate message. Disabling a node skips its subtree.
+A [Persona](pathname:///api/interfaces/index.Persona.html) requires only `id`, `name` and `description`. Set `workflow` to one MJS reference for an executable preset. A host can omit it when injecting a script or running no MJS. `version` and `contributions` are optional. In an override, omit a tree to inherit it or pass `[]` to clear it.
+
+`AgentDefinition` extends the Persona with host fields. Here, the host disables sending messages. Sharing `reviewer` does not share that policy. Store text entered for a conversation in `workflowInputs`, alongside `toolPolicy` and `contributions`. Read and write the Persona and host definition directly.
+
+`settings` holds strings, finite numbers or booleans for settings declared by the workflow. In MJS, `ctx.persona?.contributions?.settings?.threshold` reads the saved threshold, not a default resolved by the host. Editing this copy does not change the active Persona.
+
+To supply this Persona through a [runtime plugin](https://github.com/memeloop-online/memeloop/blob/master/docs/PLUGINS.md#register-a-persona), declare `team:reviewer` in `manifest.exports.personas` and call `api.registerPersona(definition)` during activation. The host can check that required tools exist with [`resolvePersonaCapabilities`](pathname:///api/functions/index.resolvePersonaCapabilities.html). This check grants no permissions.
+
+## Why are the review rules missing?
+
+The default MJS sets `capabilities.promptTemplate` to `['persona', 'toolGuides']`, so saving `rules` alone does not include it in a request. To use it, declare this order in a custom MJS module and point the Persona's `workflow` at that module:
+
+```js
+export const capabilities = {
+  promptTemplate: ['persona', 'persona:rules', 'toolGuides'],
+};
+```
+
+1. `persona` selects `contributions.prompts` and must appear exactly once. The template is a tree of `PromptNode` objects with distinct IDs. A child without a `role` adds text to its parent message; a child with a `role` starts a separate message. Disabling a node skips its subtree.
 2. `persona:rules` selects `contributions.promptTrees.rules`. A missing tree contributes nothing. Unselected trees are not appended.
 3. `toolGuides` includes authorized guides in native mode. It stays empty during script discovery, where scripts look up guides on demand. No segment may appear twice.
 
@@ -73,7 +77,7 @@ export default async ({ tools }) => {
 
 All four methods are asynchronous. `await tools.list()` and `await tools.search(query)` return only names and short descriptions. `await tools.describe(name)` returns the full description and any `parameters` supplied by the host. If you know the signature, call `await tools.call('wikiRead', { title: 'Home' })` directly. Use the exact name returned by discovery.
 
-The host stores tool or group IDs in `agentFrameworkConfig.disabledTools`, not display labels. Disabling a group also disables its registered call aliases. Calls are checked even after discovery. In script mode, changing Wiki tools or exclusions changes the script catalog without rewriting the model request prefix. The executor's host and conversation permissions determine the actual catalog.
+The host selects native tools in `toolPolicy.allowedTools` and supplies parameters by tool ID in `toolPolicy.options`. `toolPolicy.disabledTools` excludes actual tool or group IDs and their registered call aliases from discovery, native calls and script dispatch. Conversation selections and individual approvals cannot lift host denials. While script discovery stays active, changing Wiki tools or excluding a child tool changes the catalog without rewriting the model request prefix.
 
 For direct model calls, export `export const capabilities = { toolDisclosure: 'native' };` from a custom workflow MJS module. The model receives individual tool schemas, so catalog changes can change the request prefix. The runtime also takes the native path when the script entry point is unavailable.
 

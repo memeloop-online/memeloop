@@ -4,10 +4,10 @@
  */
 
 import type { PermissionAction } from '../../permission/types.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 
 /** Context passed to all hook handlers. */
-export type HookContext = AgentFrameworkContext;
+export type HookContext = WorkflowContext;
 
 /** Result returned by a hook handler. */
 export interface HookResult {

@@ -2,7 +2,7 @@
   "id": "memeloop:general-assistant",
   "name": "通用身份",
   "description": "可靠的通用智能体，用于对话、知识工作、目标推进和日常计算机操作。",
-  "scriptReference": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
+  "workflow": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
   "contributions": {
     "prompts": [
       {

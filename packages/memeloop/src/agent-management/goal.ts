@@ -74,7 +74,7 @@ export interface GoalToolHost {
   blockFromRun(conversationId: string, runId: string, reason: string): Promise<AgentGoal>;
 }
 
-/** A custom loop controls only the goal belonging to its current durable run. */
+/** A custom workflow controls only the goal belonging to its current durable run. */
 export interface GoalScriptClient {
   get(): Promise<AgentGoal | null>;
   complete(evidence: string): Promise<AgentGoal>;

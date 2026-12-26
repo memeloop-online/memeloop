@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3';
 import {
-  type AgentFrameworkContext,
+  type WorkflowContext,
   ChatSyncEngine,
   type ChatSyncPeer,
   type ConversationInboxDelivery,
@@ -34,7 +34,13 @@ function replica(directory: string, nodeId: string, previewChars: number, toolBo
     transaction: work => queue.transaction(work)(),
     principalId: 'user',
   });
-  vi.spyOn(storage, 'getAgentDefinition').mockResolvedValue({ id: 'test-agent', name: 'Test', description: '', systemPrompt: 'Stable policy', tools: [], version: '1' });
+  vi.spyOn(storage, 'getAgentDefinition').mockResolvedValue({
+    id: 'test-agent',
+    name: 'Test',
+    description: '',
+    workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
+    contributions: { prompts: [{ id: 'system', role: 'system', text: 'Stable policy' }] },
+  });
   const requests: PortableLlmRequest[] = [];
   const errors: unknown[] = [];
   const gate = deferred();
@@ -54,7 +60,7 @@ function replica(directory: string, nodeId: string, previewChars: number, toolBo
   };
   const registry = new ProviderRegistry();
   registry.register({ ownerId: 'host', kind: 'host' }, provider, { models: [{ modelId: 'model', wireModelId: 'model', apiMode: 'chat-completions' }] });
-  const context: AgentFrameworkContext = {
+  const context: WorkflowContext = {
     storage,
     localNodeId: nodeId,
     llmProvider: provider,

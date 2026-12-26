@@ -11,10 +11,8 @@ export type {
   AgentToolLoopIterationResult,
   AgentToolLoopScript,
   AgentToolLoopScriptContext,
-  AgentToolLoopScriptReference,
   AgentToolLoopState,
   AgentToolLoopTurnStartResult,
-  LoadAgentToolLoopScriptOptions,
 } from './contracts.js';
 
 export { createAgentToolLoopRunner } from './directRunner.js';
@@ -25,8 +23,8 @@ export function createAgentToolLoopDefinition(name = 'AgentToolLoop'): AgentLoop
     name,
     description: 'Agent/tool loop that alternates between LLM output and external tool execution.',
     resolveCapabilities: async ({ profile, scriptPolicy }) => {
-      if (!profile.scriptReference) return defaultWorkflowCapabilities;
-      const script = await loadAgentToolLoopScript(profile.scriptReference, scriptPolicy);
+      if (!profile.workflow) return defaultWorkflowCapabilities;
+      const script = await loadAgentToolLoopScript(profile.workflow, scriptPolicy);
       return getLoadedScriptCapabilities(script) ?? {};
     },
     createRunner: (rawContext) => {

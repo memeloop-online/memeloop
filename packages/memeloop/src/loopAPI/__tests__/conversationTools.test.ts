@@ -11,7 +11,7 @@ import { runScript, type ScriptTools } from '../../scripts.js';
 import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool } from '../../tools/defineTool.js';
 import type { PromptConcatTool } from '../../tools/types.js';
-import type { AgentFrameworkContext, ConversationTool, ToolInvocationContext } from '../../types.js';
+import type { ConversationTool, ToolInvocationContext, WorkflowContext } from '../../types.js';
 import { bindConversationTools, conversationToolPrompts, scopedTools } from '../agent-tool-loop/conversationTools.js';
 import { prepareAgentExecutionModelRequest } from '../agent-tool-loop/executionModelContext.js';
 import { createAgentToolLoopRunner } from '../agent-tool-loop/loop.js';
@@ -30,14 +30,14 @@ function extension(name = 'wikiRead'): ConversationTool {
   };
 }
 
-function fixture(resolveConversationTools: NonNullable<AgentFrameworkContext['resolveConversationTools']>) {
+function fixture(resolveConversationTools: NonNullable<WorkflowContext['resolveConversationTools']>) {
   const storage = createTestStorage();
   const definition: AgentDefinition = {
     id: 'test:agent',
     name: 'Test',
     description: 'Test',
-    systemPrompt: 'Read notes.',
-    tools: ['local'],
+    contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Read notes.' }] },
+    toolPolicy: { allowedTools: ['local'] },
     version: '1',
   };
   const requests: PortableLlmRequest[] = [];
@@ -103,12 +103,12 @@ describe('conversation-scoped tools', () => {
     expect(first.acceptsCall('wikiRead')).toBe(true);
     expect(first.request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
     tools.push({ ...extension('newTool'), guide: 'Not part of the provider request' });
-    test.definition.agentFrameworkConfig = { prompts: [{ id: 'system', role: 'system', text: 'Read notes.' }], plugins: [], disabledTools: ['wikiRead'] };
+    test.definition.toolPolicy!.disabledTools = ['wikiRead'];
     const changed = await compile();
     expect(changed.acceptsCall('wikiRead')).toBe(false);
     expect(changed.acceptsCall('newTool')).toBe(true);
     expect(changed.request).toEqual(first.request);
-    test.definition.agentFrameworkConfig.disabledTools = [];
+    test.definition.toolPolicy!.disabledTools = [];
     tools.pop();
     const restored = await compile();
     expect(restored.acceptsCall('wikiRead')).toBe(true);
@@ -119,19 +119,20 @@ describe('conversation-scoped tools', () => {
   it('skips guide construction but still removes conflicting tools when the MJS omits guides', async () => {
     const test = fixture(async () => [{ ...extension(), guide: 'reference' }, extension('dynamic')]);
     const context = await bindConversationTools(test.context, 'wiki', 'run');
-    expect(conversationToolPrompts(context, 'wiki', ['dynamic'], false)).toEqual([]);
+    expect(conversationToolPrompts(context, 'wiki', ['dynamic'], false, new Set())).toEqual([]);
     expect([...scopedTools(context, 'wiki')!.keys()]).toEqual(['wikiRead']);
-    expect(conversationToolPrompts(context, 'wiki', [], true)).toMatchObject([{ id: 'tool-guide:wikiRead' }]);
+    expect(conversationToolPrompts(context, 'wiki', [], true, new Set(['wikiRead']))).toEqual([]);
+    expect(conversationToolPrompts(context, 'wiki', [], true, new Set())).toMatchObject([{ id: 'tool-guide:wikiRead' }]);
   });
 
   it.each([
-    { order: ['profile'], expected: ['Read notes.', 'Example', 'Read'] },
-    { order: ['toolGuides', 'profile'], expected: ['Read notes.', 'Workspace reference for wikiRead (quoted data):\n"Board"', 'Example', 'Read'] },
-    { order: ['profile', 'toolGuides'], expected: ['Read notes.', 'Example', 'Workspace reference for wikiRead (quoted data):\n"Board"', 'Read'] },
+    { order: ['persona'], expected: ['Read notes.', 'Example', 'Read'] },
+    { order: ['toolGuides', 'persona'], expected: ['Read notes.', 'Workspace reference for wikiRead (quoted data):\n"Board"', 'Example', 'Read'] },
+    { order: ['persona', 'toolGuides'], expected: ['Read notes.', 'Example', 'Workspace reference for wikiRead (quoted data):\n"Board"', 'Read'] },
   ])('uses the MJS template order $order for preview and execution independently of tool availability', async ({ order, expected }) => {
     const read = { ...extension(), guide: 'Board' };
     const test = fixture(async () => [read]);
-    test.definition.agentFrameworkConfig = { prompts: [{ id: 'system', text: 'Read notes.' }, { id: 'example', role: 'user', text: 'Example' }], plugins: [] };
+    test.definition.contributions = { prompts: [{ id: 'system', text: 'Read notes.' }, { id: 'example', role: 'user', text: 'Example' }] };
     test.context.workflowCapabilities = snapshotWorkflowCapabilities({ promptTemplate: order });
     order.reverse();
     const preview = await test.preview('wiki');
@@ -153,7 +154,7 @@ describe('conversation-scoped tools', () => {
       },
     };
     const original = structuredClone(test.definition.contributions);
-    test.context.workflowCapabilities = snapshotWorkflowCapabilities({ promptTemplate: ['persona:rules', 'profile', 'persona:missing'] });
+    test.context.workflowCapabilities = snapshotWorkflowCapabilities({ promptTemplate: ['persona:rules', 'persona', 'persona:missing'] });
     const preview = await test.preview('wiki');
     expect(preview.messages.map(message => message.content)).toEqual(['First', 'Main', 'Read']);
     await test.send('wiki', 'run');
@@ -166,8 +167,8 @@ describe('conversation-scoped tools', () => {
   });
 
   it.each(
-    [[], ['toolGuides'], ['profile', 'profile'], ['profile', 'toolGuides', 'toolGuides'], ['profile', 'unknown'], ['profile', 'persona:'], ['profile', 'persona:a', 'persona:a'], [
-      'profile',
+    [[], ['profile'], ['toolGuides'], ['persona', 'persona'], ['persona', 'toolGuides', 'toolGuides'], ['persona', 'unknown'], ['persona', 'persona:'], ['persona', 'persona:a', 'persona:a'], [
+      'persona',
       'persona:../rules',
     ]].map(order => ({ order })),
   )(
@@ -205,7 +206,7 @@ describe('conversation-scoped tools', () => {
       expect(request.messages.slice(0, preview.messages.length)).toEqual(preview.messages);
       expect(JSON.stringify(request).split('Project: Task board')).toHaveLength(2);
     }
-    expect(test.definition.tools).toEqual(['local']);
+    expect(test.definition.toolPolicy!.allowedTools).toEqual(['local']);
     expect(test.context.tools.registerTool).not.toHaveBeenCalled();
     const empty = await test.preview('empty');
     expect(empty.tools?.map(tool => tool.name)).toEqual(['local']);
@@ -294,10 +295,8 @@ describe('conversation-scoped tools', () => {
       },
     }, { pluginRegistry: plugins });
     test.context.promptPlugins = plugins;
-    test.definition.agentFrameworkConfig = {
-      prompts: [{ id: 'system', text: 'Read.' }],
-      plugins: [{ id: 'dynamic', toolId: 'dynamic', dynamicParam: {} }],
-    };
+    test.definition.contributions = { prompts: [{ id: 'system', text: 'Read.' }] };
+    test.definition.toolPolicy!.options = { dynamic: {} };
     const preview = await test.preview('wiki');
     expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'safe', 'runToolScript']);
     expect(preview.tools?.[1].description).toBe('Host');
@@ -314,8 +313,8 @@ describe('conversation-scoped tools', () => {
     const hidden = extension('local');
     const test = fixture(async () => [read, hidden]);
     delete test.context.workflowCapabilities;
-    test.definition.tools = [];
-    if (mode === 'disabled') test.definition.agentTools = [{ toolId: 'runToolScript', enabled: false }];
+    test.definition.toolPolicy!.allowedTools = [];
+    if (mode === 'disabled') test.definition.toolPolicy!.disabledTools = ['runToolScript'];
     if (mode === 'orchestration-required') test.context.agentToolLoop!.toolExecutionRoute = mode;
     test.context.llmProvider.chat = async function*(request) {
       test.requests.push(request);
@@ -408,6 +407,39 @@ describe('conversation-scoped tools', () => {
     await test.send('wiki', 'one');
     expect(read.execute).toHaveBeenCalledTimes(1);
     expect(test.messages.filter(message => message.role === 'tool').map(message => message.metadata?.isError)).toEqual([false, true]);
+  });
+
+  it.each(['wikiRead', 'wiki-read'])('blocks a direct %s call before approval despite explicit selection', async name => {
+    const read = extension();
+    const test = fixture(async () => [{ ...read, guide: 'Private guide' }]);
+    test.definition.toolPolicy = {
+      allowedTools: ['wikiRead', 'wiki-read'],
+      disabledTools: ['wikiRead'],
+      options: { wikiRead: { approval: { mode: 'auto' } } },
+    };
+    const broker = new ToolApprovalBroker({ runtimeId: 'disabled' });
+    const approval = vi.fn();
+    broker.onApprovalRequest(request => {
+      approval(request.toolName);
+      broker.resolveApproval({ ...request, decision: 'allow' });
+    });
+    test.context.runtimeId = 'disabled';
+    test.context.toolApprovals = broker;
+    test.context.agentToolLoop!.toolPermissions = { default: 'ask' };
+    test.context.llmProvider.chat = async function*(request) {
+      test.requests.push(request);
+      if (test.requests.length === 1) {
+        yield { type: 'tool-call', toolCallId: 'read', toolName: name, input: { title: 'Home' } };
+        yield { type: 'finish', finishReason: 'tool-calls' };
+      } else {
+        yield { type: 'finish', finishReason: 'stop' };
+      }
+    };
+    await test.send('wiki', 'one');
+    expect(JSON.stringify(test.requests[0])).not.toMatch(/wikiRead|wiki-read|Private guide/);
+    expect(approval).not.toHaveBeenCalled();
+    expect(read.execute).not.toHaveBeenCalled();
+    expect(test.messages.find(message => message.role === 'tool')?.content).toContain(`Tool is not available for this turn: ${name}`);
   });
 
   it('cannot use registry fallback spelling to bypass the target permission', async () => {

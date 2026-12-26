@@ -3,11 +3,11 @@ import type { MergedPermissions, PermissionAction, PermissionSet } from '../../p
 import { checkPermission, mergePermissionSets } from '../../permission/index.js';
 import type { ToolCallingMatch } from '../../promptUtilities/responsePatternUtility.js';
 import { canonicalizePreToolUseHookResult, canonicalizeToolCallIdentity, ToolArgumentNormalizationError } from '../../tools/structuredToolArguments.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import { registryFallbackName } from '../../tools/toolPolicy.js';
+import type { WorkflowContext } from '../../types.js';
 import type { HookHandler, HookResult, PreToolUseData } from '../hooks/types.js';
-
 import type { AgentLoopStep } from '../types.js';
-import { registryFallbackName, scopedTools } from './conversationTools.js';
+import { scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
 
 export const TOOL_ARGUMENT_NORMALIZATION_ERROR_KEY = '__memeloopToolArgumentError';
@@ -89,7 +89,7 @@ function buildPendingToolCall(
  * trusted workers keep the historical allow default.
  */
 export function buildLayeredPermissions(
-  options: AgentFrameworkContext['agentToolLoop'],
+  options: WorkflowContext['agentToolLoop'],
   definitionId: string,
   userSet?: PermissionSet,
 ): MergedPermissions {
@@ -142,21 +142,36 @@ export function buildLayeredPermissions(
   return mergePermissionSets(sets);
 }
 
-export function createPermissionPreToolUseHook(
-  options: AgentFrameworkContext['agentToolLoop'],
+/** A delegated role can only restrict the executor's existing policy. Merging
+ * the two rule lists would allow an exact grant to override a wildcard denial. */
+export function createToolPermissionCheck(
+  context: Pick<WorkflowContext, 'agentProfiles' | 'agentToolLoop'>,
   definitionId: string,
+  options = context.agentToolLoop,
   userSet?: PermissionSet,
-): HookHandler {
-  const mergedPermissions = buildLayeredPermissions(options, definitionId, userSet);
+): (name: string) => PermissionAction {
+  const host = buildLayeredPermissions(options, definitionId, userSet);
+  const permissions = context.agentProfiles?.getAgentProfile(definitionId)?.permissions;
+  const role = permissions && buildLayeredPermissions({ toolPermissions: permissions }, definitionId);
+  return name => {
+    const hostAction = checkPermission(name, host);
+    if (!role || hostAction === 'deny') return hostAction;
+    const roleAction = checkPermission(name, role);
+    if (roleAction === 'deny') return 'deny';
+    return roleAction === 'ask' ? 'ask' : hostAction;
+  };
+}
+
+function createPermissionPreToolUseHook(permission: (name: string) => PermissionAction): HookHandler {
   return async (context, data) => {
     const toolId = typeof data.toolId === 'string' ? data.toolId : '';
-    let action = checkPermission(toolId, mergedPermissions);
+    let action = permission(toolId);
     const fallback = registryFallbackName(toolId);
     if (
       action !== 'deny' && fallback !== toolId && typeof data.conversationId === 'string' &&
       !scopedTools(context, data.conversationId)?.has(toolId) && !context.tools.hasTool?.(toolId)
     ) {
-      const target = checkPermission(fallback, mergedPermissions);
+      const target = permission(fallback);
       if (target !== 'allow' && context.tools.getTool(toolId) === undefined) action = target;
     }
     if (action === 'allow') {
@@ -200,7 +215,7 @@ function normalizePreToolUseResult(result: HookResult): {
 }
 
 async function persistDeniedToolResult(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   conversationId: string,
   turnId: string,
   messageIdentity: string,
@@ -237,7 +252,7 @@ async function persistDeniedToolResult(
 }
 
 async function* resolveAskAction(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   runId: string,
   conversationId: string,
   call: PendingToolCall,
@@ -270,7 +285,7 @@ async function* resolveAskAction(
 }
 
 async function runPreToolUseHook(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
   data: PreToolUseData,
 ): Promise<HookResult> {
   const hooks = context.hooks;
@@ -289,8 +304,8 @@ async function runPreToolUseHook(
 }
 
 export async function* gateToolCallsWithPreToolUse(
-  context: AgentFrameworkContext,
-  options: AgentFrameworkContext['agentToolLoop'],
+  context: WorkflowContext,
+  options: WorkflowContext['agentToolLoop'],
   definitionId: string,
   conversationId: string,
   turnId: string,
@@ -300,8 +315,8 @@ export async function* gateToolCallsWithPreToolUse(
   signal?: AbortSignal,
   acceptsCall?: (name: string) => boolean,
 ): AsyncGenerator<AgentLoopStep, PendingToolCall[], unknown> {
-  const hookContext: AgentFrameworkContext = { ...context, operationSignal: signal };
-  const permissionHook = createPermissionPreToolUseHook(options, definitionId);
+  const hookContext: WorkflowContext = { ...context, operationSignal: signal };
+  const permissionHook = createPermissionPreToolUseHook(createToolPermissionCheck(context, definitionId, options));
   const allowedCalls: PendingToolCall[] = [];
 
   for (const [callIndex, originalCall] of calls.entries()) {

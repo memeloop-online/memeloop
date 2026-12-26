@@ -49,13 +49,13 @@ vi.mock('../parallelExecution.js', () => ({
 import { defineTool as defineToolForRegistry } from '../defineTool.js';
 import type { ToolDefinition } from '../defineToolTypes.js';
 import {
-  createAgentFrameworkHooks,
   createHooksWithPlugins as createHooksWithRegistry,
   runPostProcessHooks,
   runProcessPromptsHooks,
   runResponseCompleteHooks,
 } from '../pluginRegistry.js';
-import type { DefineToolAgentFrameworkContext } from '../types.js';
+import { toolSchemaToJsonSchema } from '../schemaRegistry.js';
+import type { DefineToolWorkflowContext } from '../types.js';
 import type { PromptConcatTool } from '../types.js';
 
 const promptPlugins = new Map<string, PromptConcatTool>();
@@ -98,7 +98,7 @@ function makePayload(content: string) {
   const parsed = matchAllToolCallings(content);
   return {
     payload: {
-      agentFrameworkContext: {
+      workflowContext: {
         storage,
         localNodeId: 'test-node',
         runtimeId: 'test-runtime',
@@ -107,25 +107,17 @@ function makePayload(content: string) {
         },
         agentToolLoop: { textToolCallProtocolEnabled: true },
         agent,
-      } as unknown as DefineToolAgentFrameworkContext,
+      } as unknown as DefineToolWorkflowContext,
       response: { status: 'done' as const, content },
       toolCalls: parsed.calls.map((call, index) => ({
         ...call,
         toolCallId: call.toolCallId ?? `test-call-${index}`,
       })),
       isParallel: parsed.parallel,
-      agentFrameworkConfig: {
-        plugins: [
-          {
-            toolId: 'deep-tool',
-            id: 'p1',
-            enabled: true,
-            'deep-toolParam': { toolResultDuration: 3 },
-          },
-        ] as Array<Record<string, unknown>>,
+      toolPolicy: {
+        options: { 'deep-tool': { toolResultDuration: 3 } } as Record<string, Record<string, unknown>>,
       },
       requestId: 'r1',
-      toolConfig: { id: 'p1', toolId: 'deep-tool' },
       actions: {} as { yieldNextRoundTo?: 'human' | 'self' },
     },
     persist,
@@ -136,6 +128,69 @@ function makePayload(content: string) {
 describe('defineTool deep behavior', () => {
   beforeEach(() => {
     promptPlugins.clear();
+    vi.clearAllMocks();
+  });
+
+  it('parses only direct tool parameters in every phase and keeps approval on the binding', async () => {
+    const configs: unknown[] = [];
+    defineTool({
+      toolId: 'deep-tool',
+      displayName: 'Deep Tool',
+      description: 'deep',
+      configSchema: z.strictObject({ limit: z.number() }),
+      llmToolSchemas: { echo: z.object({}) },
+      onProcessPrompts(ctx) {
+        configs.push(ctx.config);
+      },
+      async onResponseComplete(ctx) {
+        configs.push(ctx.config);
+        await ctx.executeToolCall('echo', async () => ({ success: true }));
+      },
+      onPostProcess(ctx) {
+        configs.push(ctx.config);
+      },
+    });
+    const { payload } = makePayload('<tool_use name="echo">{}</tool_use>');
+    const approval = { mode: 'confirm' as const };
+    payload.toolPolicy.options = { 'deep-tool': { limit: 2, optional: true, approval } };
+    const { hooks, pluginConfigs } = await createHooksWithPlugins(payload.toolPolicy);
+    const context = { ...payload, toolConfig: pluginConfigs[0], prompts: [], messages: [] };
+    await runProcessPromptsHooks(hooks, context);
+    await runResponseCompleteHooks(hooks, payload);
+    await runPostProcessHooks(hooks, { ...context, llmResponse: 'done' });
+    expect(configs).toEqual([{ limit: 2 }, { limit: 2 }, { limit: 2 }]);
+    expect(mocks.evaluateApproval).toHaveBeenCalledWith(approval, 'echo', {});
+    expect(payload.toolPolicy.options['deep-tool']).toStrictEqual({ limit: 2, optional: true, approval });
+
+    const unbound = await createHooksWithPlugins({ options: {} });
+    expect(unbound.pluginConfigs).toEqual([]);
+    await runResponseCompleteHooks(hooks, { ...payload, toolPolicy: { options: {} } });
+    expect(configs).toHaveLength(3);
+  });
+
+  it.each(['deep-tool', 'echo'])('does not approve or dispatch a disabled %s from a stale hook binding', async disabled => {
+    const execute = vi.fn(async () => ({ success: true }));
+    defineTool({
+      toolId: 'deep-tool',
+      displayName: 'Deep Tool',
+      description: 'deep',
+      configSchema: z.object({}),
+      llmToolSchemas: { echo: z.object({}) },
+      async onResponseComplete(ctx) {
+        await ctx.executeToolCall('echo', execute);
+        await ctx.executeAllMatchingToolCalls('echo', execute);
+      },
+    });
+    const { payload } = makePayload('<tool_use name="echo">{}</tool_use>');
+    const { hooks } = await createHooksWithPlugins(payload.toolPolicy);
+    await runResponseCompleteHooks(hooks, {
+      ...payload,
+      toolPolicy: { ...payload.toolPolicy, disabledTools: [disabled] },
+    });
+    expect(mocks.evaluateApproval).not.toHaveBeenCalled();
+    expect(mocks.requestApproval).not.toHaveBeenCalled();
+    expect(mocks.executeToolCallsSequential).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
   });
   it('executeToolCall success path adds tool result and yields self', async () => {
     defineTool({
@@ -150,14 +205,7 @@ describe('defineTool deep behavior', () => {
     });
 
     const { hooks } = await createHooksWithPlugins({
-      plugins: [
-        {
-          toolId: 'deep-tool',
-          id: 'p1',
-          enabled: true,
-          'deep-toolParam': { toolResultDuration: 3 },
-        },
-      ],
+      options: { 'deep-tool': { toolResultDuration: 3 } },
     });
     const content = `<tool_use name="echo">{"q":"x"}</tool_use>`;
     const { payload, persist } = makePayload(content);
@@ -165,7 +213,7 @@ describe('defineTool deep behavior', () => {
 
     expect(payload.actions.yieldNextRoundTo).toBe('self');
     expect(persist).toHaveBeenCalled();
-    const toolMsgs = (payload.agentFrameworkContext as any).agent.messages.filter(
+    const toolMsgs = (payload.workflowContext as any).agent.messages.filter(
       (m: any) => m.role === 'tool',
     );
     expect(toolMsgs.length).toBe(1);
@@ -185,7 +233,7 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'deep-tool', id: 'p1', enabled: true, 'deep-toolParam': {} }],
+      options: { 'deep-tool': {} },
     });
     const { payload } = makePayload('');
     payload.toolCalls = [{
@@ -217,20 +265,20 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'deep-tool', id: 'p1', enabled: true, 'deep-toolParam': {} }],
+      options: { 'deep-tool': {} },
     });
     const content = `<tool_use name="echo">{"q":"x"}</tool_use>`;
 
     const p1 = makePayload(content).payload;
     await runResponseCompleteHooks(hooks, p1 as any);
-    const msg1 = (p1.agentFrameworkContext as any).agent.messages.find(
+    const msg1 = (p1.workflowContext as any).agent.messages.find(
       (m: any) => m.role === 'tool',
     );
     expect(msg1.content).toContain('denied by approval policy');
 
     const p2 = makePayload(content).payload;
     await runResponseCompleteHooks(hooks, p2 as any);
-    const msg2 = (p2.agentFrameworkContext as any).agent.messages.find(
+    const msg2 = (p2.workflowContext as any).agent.messages.find(
       (m: any) => m.role === 'tool',
     );
     expect(msg2.content).toContain('denied by user');
@@ -248,7 +296,7 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'deep-tool', id: 'p1', enabled: true, 'deep-toolParam': {} }],
+      options: { 'deep-tool': {} },
     });
 
     const parallelContent = `<parallel_tool_calls>
@@ -265,52 +313,51 @@ describe('defineTool deep behavior', () => {
     expect(mocks.executeToolCallsSequential).toHaveBeenCalled();
   });
 
-  it('onProcessPrompts injects tool list/content and handles skip branches', async () => {
+  it('registers a native input schema only for an enabled, configured hook without changing prompts', async () => {
+    const schema = z.object({ q: z.string() });
     defineTool({
       toolId: 'proc-tool',
       displayName: 'Proc Tool',
       description: 'proc',
       configSchema: z.object({}),
-      llmToolSchemas: { t1: z.object({}) },
-      async onProcessPrompts(ctx) {
-        ctx.injectToolList({ targetId: 'p1', position: 'child' });
-        ctx.injectContent({ targetId: 'p1', position: 'after', content: 'extra' });
+      llmToolSchemas: { t1: schema },
+      onProcessPrompts(ctx) {
+        ctx.registerModelTool({ name: 't1', description: 'Search', inputSchema: toolSchemaToJsonSchema(schema) });
       },
     });
-    const hooks = createAgentFrameworkHooks();
-    const tool = (
-      await createHooksWithPlugins({
-        plugins: [{ toolId: 'proc-tool', id: 'p1', 'proc-toolParam': {} }],
-      })
-    ).hooks;
-    // register plugin into fresh hooks through createHooksWithPlugins result
-    Object.assign(hooks, tool);
-
-    const prompts: any[] = [{ id: 'p1', text: 'base', children: [] }];
+    const { hooks, pluginConfigs } = await createHooksWithPlugins({
+      options: { 'proc-tool': {} },
+    });
+    const registerModelTool = vi.fn();
     const baseCtx = {
-      prompts,
+      prompts: [{ id: 'p1', text: 'base' }],
       messages: [],
-      toolConfig: { toolId: 'proc-tool', id: 'p1', 'proc-toolParam': {} },
-      agentFrameworkContext: {} as any,
-      pluginIndex: 0,
+      toolConfig: pluginConfigs[0],
+      workflowContext: {},
+      registerModelTool,
     };
-    const out = await runProcessPromptsHooks(hooks as any, baseCtx);
-    expect(out.prompts[0].children.length).toBe(1);
-    expect(out.prompts.length).toBeGreaterThan(1);
+    const out = await runProcessPromptsHooks(hooks, baseCtx);
+    expect(out.prompts).toEqual([{ id: 'p1', text: 'base' }]);
+    expect(registerModelTool).toHaveBeenCalledWith({
+      name: 't1',
+      description: 'Search',
+      inputSchema: expect.objectContaining({ type: 'object', properties: { q: { type: 'string' } }, required: ['q'] }),
+    });
 
-    // skip: wrong tool id / disabled / missing raw config
-    await runProcessPromptsHooks(hooks as any, {
+    // Skip a different tool, a disabled tool, or a missing binding.
+    await runProcessPromptsHooks(hooks, {
       ...baseCtx,
-      toolConfig: { toolId: 'other', id: 'x', 'proc-toolParam': {} },
+      toolConfig: { toolId: 'other' },
     });
-    await runProcessPromptsHooks(hooks as any, {
+    await runProcessPromptsHooks(hooks, {
       ...baseCtx,
-      toolConfig: { toolId: 'proc-tool', id: 'x', enabled: false, 'proc-toolParam': {} },
+      toolPolicy: { disabledTools: ['proc-tool'] },
     });
-    await runProcessPromptsHooks(hooks as any, {
+    await runProcessPromptsHooks(hooks, {
       ...baseCtx,
-      toolConfig: { toolId: 'proc-tool', id: 'x' },
+      toolConfig: undefined,
     });
+    expect(registerModelTool).toHaveBeenCalledOnce();
   });
 
   it('onPostProcess runs and skip branches', async () => {
@@ -325,13 +372,13 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'post-tool', id: 'p1', 'post-toolParam': {} }],
+      options: { 'post-tool': {} },
     });
     const context: any = {
-      toolConfig: { toolId: 'post-tool', id: 'p1', 'post-toolParam': {} },
+      toolConfig: { toolId: 'post-tool' },
       prompts: [],
       messages: [],
-      agentFrameworkContext: {},
+      workflowContext: {},
       llmResponse: 'hello',
     };
     await runPostProcessHooks(hooks, context);
@@ -339,13 +386,14 @@ describe('defineTool deep behavior', () => {
 
     await runPostProcessHooks(hooks, {
       ...context,
-      toolConfig: { toolId: 'other', id: 'x', 'post-toolParam': {} },
+      toolConfig: { toolId: 'other' },
     });
     await runPostProcessHooks(hooks, {
       ...context,
-      toolConfig: { toolId: 'post-tool', id: 'x', enabled: false, 'post-toolParam': {} },
+      toolPolicy: { disabledTools: ['post-tool'] },
     });
-    await runPostProcessHooks(hooks, { ...context, toolConfig: { toolId: 'post-tool', id: 'x' } });
+    await runPostProcessHooks(hooks, { ...context, toolConfig: undefined });
+    expect(spy).toHaveBeenCalledOnce();
   });
 
   it('executeAllMatchingToolCalls handles approval deny/pending and validation error', async () => {
@@ -363,7 +411,7 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'batch-tool', id: 'p1', 'batch-toolParam': {} }],
+      options: { 'batch-tool': {} },
     });
     const content = `<parallel_tool_calls>
 <tool_use name="sum">{"a":1}</tool_use>
@@ -371,17 +419,17 @@ describe('defineTool deep behavior', () => {
 </parallel_tool_calls>`;
 
     const p1 = makePayload(content).payload;
-    p1.agentFrameworkConfig.plugins = [{ toolId: 'batch-tool', id: 'p1', 'batch-toolParam': {} }];
+    p1.toolPolicy.options = { 'batch-tool': {} };
     await runResponseCompleteHooks(hooks, p1 as any);
-    const denied = (p1.agentFrameworkContext as any).agent.messages.find(
+    const denied = (p1.workflowContext as any).agent.messages.find(
       (m: any) => m.role === 'tool',
     );
     expect(denied.content).toContain('denied by approval policy');
 
     const p2 = makePayload(content).payload;
-    p2.agentFrameworkConfig.plugins = [{ toolId: 'batch-tool', id: 'p1', 'batch-toolParam': {} }];
+    p2.toolPolicy.options = { 'batch-tool': {} };
     await runResponseCompleteHooks(hooks, p2 as any);
-    const denied2 = (p2.agentFrameworkContext as any).agent.messages.find(
+    const denied2 = (p2.workflowContext as any).agent.messages.find(
       (m: any) => m.role === 'tool',
     );
     expect(denied2.content).toContain('denied by user');
@@ -401,11 +449,11 @@ describe('defineTool deep behavior', () => {
       },
     });
     const p = makePayload('<tool_use name="echo">{"q":"first"}</tool_use><tool_use name="echo">{"q":"second"}</tool_use>');
-    p.payload.agentFrameworkConfig.plugins = [{ id: 'batch', toolId: 'batch-tool' }];
-    const { hooks } = await createHooksWithPlugins({ plugins: [{ id: 'batch', toolId: 'batch-tool' }] });
+    p.payload.toolPolicy.options = { 'batch-tool': {} };
+    const { hooks } = await createHooksWithPlugins({ options: { 'batch-tool': {} } });
     await runResponseCompleteHooks(hooks, p.payload);
     expect(handle).toHaveBeenCalledOnce();
-    expect(p.payload.agentFrameworkContext.agent.messages.flatMap(message => message.parts).filter(part => part.type === 'tool-result').map(part => part.toolCallId))
+    expect(p.payload.workflowContext.agent.messages.flatMap(message => message.parts).filter(part => part.type === 'tool-result').map(part => part.toolCallId))
       .toEqual(['test-call-0', 'test-call-1']);
   });
 
@@ -424,16 +472,16 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'trunc-tool', id: 'p1', 'trunc-toolParam': {} }],
+      options: { 'trunc-tool': {} },
     });
     const p = makePayload(`<tool_use name="echo">{"q":"x"}</tool_use>`).payload as any;
-    p.agentFrameworkConfig.plugins = [{ toolId: 'trunc-tool', id: 'p1', 'trunc-toolParam': {} }];
-    p.agentFrameworkContext.storage.appendLocalEvent = vi
+    p.toolPolicy.options = { 'trunc-tool': {} };
+    p.workflowContext.storage.appendLocalEvent = vi
       .fn()
       .mockRejectedValue(new Error('persist-fail'));
     await runResponseCompleteHooks(hooks, p);
     await Promise.resolve();
-    const toolMsg = p.agentFrameworkContext.agent.messages.find((m: any) => m.role === 'tool');
+    const toolMsg = p.workflowContext.agent.messages.find((m: any) => m.role === 'tool');
     expect(toolMsg).toBeUndefined();
   });
 
@@ -452,14 +500,12 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'err-tool', id: 'p1', 'err-toolParam': {} }],
+      options: { 'err-tool': {} },
     });
     const p = makePayload(`<tool_use name="ok">{"q":"x"}</tool_use>`);
-    p.payload.agentFrameworkConfig.plugins = [
-      { toolId: 'err-tool', id: 'p1', 'err-toolParam': {} },
-    ];
+    p.payload.toolPolicy.options = { 'err-tool': {} };
     await runResponseCompleteHooks(hooks, p.payload as any);
-    const toolMsgs = (p.payload.agentFrameworkContext as any).agent.messages.filter(
+    const toolMsgs = (p.payload.workflowContext as any).agent.messages.filter(
       (m: any) => m.role === 'tool',
     );
     expect(toolMsgs.some((m: any) => String(m.content).includes('exec-failed'))).toBe(true);
@@ -494,7 +540,7 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'status-tool', id: 'p1', 'status-toolParam': {} }],
+      options: { 'status-tool': {} },
     });
     const content = `<parallel_tool_calls>
 <tool_use name="echo">{"q":"a"}</tool_use>
@@ -502,10 +548,10 @@ describe('defineTool deep behavior', () => {
 <tool_use name="echo">{"q":"c"}</tool_use>
 </parallel_tool_calls>`;
     const p = makePayload(content).payload as any;
-    p.agentFrameworkConfig.plugins = [{ toolId: 'status-tool', id: 'p1', 'status-toolParam': {} }];
+    p.toolPolicy.options = { 'status-tool': {} };
     await runResponseCompleteHooks(hooks, p);
     const text = (
-      p.agentFrameworkContext.agent.messages as Array<{ role: string; content: string }>
+      p.workflowContext.agent.messages as Array<{ role: string; content: string }>
     )
       .filter((message) => message.role === 'tool')
       .map((message) => message.content)
@@ -530,14 +576,12 @@ describe('defineTool deep behavior', () => {
       },
     });
     const { hooks } = await createHooksWithPlugins({
-      plugins: [{ toolId: 'cfg-tool', id: 'p1', enabled: true, 'cfg-toolParam': { n: 'bad' } }],
+      options: { 'cfg-tool': { n: 'bad' } },
     });
     const p = makePayload('no tool call here').payload as any;
-    p.agentFrameworkConfig.plugins = [
-      { toolId: 'cfg-tool', id: 'p1', enabled: true, 'cfg-toolParam': { n: 'bad' } },
-    ];
+    p.toolPolicy.options = { 'cfg-tool': { n: 'bad' } };
     await runResponseCompleteHooks(hooks, p);
-    const toolMessages = (p.agentFrameworkContext.agent.messages as Array<{ role: string }>).filter(
+    const toolMessages = (p.workflowContext.agent.messages as Array<{ role: string }>).filter(
       (message) => message.role === 'tool',
     );
     expect(toolMessages.length).toBe(0);

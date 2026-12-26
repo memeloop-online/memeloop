@@ -4,12 +4,12 @@ import { ProviderRegistry } from '../llm/providerRegistry.js';
 import type { AgentLoopGenerator } from '../loopAPI/types.js';
 import { createMissingApiKeyAgentRunError, MemoryAgentRunStateStore } from '../runState.js';
 import { createMemeLoopRuntime, type MemeLoopRuntime, type MemeLoopRuntimeShutdownError } from '../runtime.js';
-import type { AgentFrameworkContext } from '../types.js';
+import type { WorkflowContext } from '../types.js';
 import { createTestStorage } from './testStorage.js';
 
 function context(
-  runAgentToolLoop: NonNullable<AgentFrameworkContext['runAgentToolLoop']>,
-): AgentFrameworkContext {
+  runAgentToolLoop: NonNullable<WorkflowContext['runAgentToolLoop']>,
+): WorkflowContext {
   return {
     storage: createTestStorage(),
     localNodeId: 'local-test-node',
@@ -442,8 +442,8 @@ describe('MemeLoopRuntime lifecycle serialization', () => {
             id,
             name: 'Exact definition',
             description: 'Exact route test profile',
-            systemPrompt: 'Stay exact.',
-            tools: [],
+            contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Stay exact.' }] },
+            toolPolicy: { allowedTools: [] },
             modelConfig: { providerId: 'exact-provider', modelId: 'logical-model' },
             version: '1',
           }

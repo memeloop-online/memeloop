@@ -23,7 +23,7 @@ const exportKeys = new Set([
   'hooks',
   'agentProfiles',
   'loopDefinitions',
-  'loopProfiles',
+  'personas',
   'loopPlugins',
   'modelProviders',
 ]);
@@ -102,12 +102,12 @@ function validateExports(object: unknown): PluginManifest['exports'] | null {
   const tools = normalizeExportIdentifiers(exportsRecord.tools, 256);
   const agentProfiles = normalizeExportIdentifiers(exportsRecord.agentProfiles, 256);
   const loopDefinitions = normalizeExportIdentifiers(exportsRecord.loopDefinitions, 256);
-  const loopProfiles = normalizeExportIdentifiers(exportsRecord.loopProfiles, 256);
+  const personas = normalizeExportIdentifiers(exportsRecord.personas, 256);
   const loopPlugins = normalizeExportIdentifiers(exportsRecord.loopPlugins, 256);
   const modelProviders = normalizeExportIdentifiers(exportsRecord.modelProviders, 256);
   if (
     tools === null || agentProfiles === null || loopDefinitions === null ||
-    loopProfiles === null || loopPlugins === null || modelProviders === null
+    personas === null || loopPlugins === null || modelProviders === null
   ) return null;
   if (exportsRecord.hooks !== undefined && !Array.isArray(exportsRecord.hooks)) return null;
   const hooks = exportsRecord.hooks as unknown[] | undefined;
@@ -120,7 +120,7 @@ function validateExports(object: unknown): PluginManifest['exports'] | null {
     hooks: normalizedHooks,
     ...(agentProfiles === undefined ? {} : { agentProfiles }),
     ...(loopDefinitions === undefined ? {} : { loopDefinitions }),
-    ...(loopProfiles === undefined ? {} : { loopProfiles }),
+    ...(personas === undefined ? {} : { personas }),
     ...(loopPlugins === undefined ? {} : { loopPlugins }),
     ...(modelProviders === undefined ? {} : { modelProviders }),
   };
@@ -227,7 +227,7 @@ export class PluginLoader {
       ['hooks', registration?.hooks.map(hook => hook.type) ?? [], manifest.exports?.hooks ?? []],
       ['agentProfiles', registration?.agentProfiles ?? [], manifest.exports?.agentProfiles ?? []],
       ['loopDefinitions', registration?.loopDefinitions ?? [], manifest.exports?.loopDefinitions ?? []],
-      ['loopProfiles', registration?.loopProfiles ?? [], manifest.exports?.loopProfiles ?? []],
+      ['personas', registration?.personas ?? [], manifest.exports?.personas ?? []],
       ['loopPlugins', registration?.loopPlugins ?? [], manifest.exports?.loopPlugins ?? []],
       ['modelProviders', registration?.modelProviders ?? [], manifest.exports?.modelProviders ?? []],
     ] as const;
@@ -514,8 +514,8 @@ function loadedPluginInfo(manifest: PluginManifest, source: string): LoadedPlugi
       loopDefinitions: manifest.exports.loopDefinitions
         ? Object.freeze([...manifest.exports.loopDefinitions])
         : undefined,
-      loopProfiles: manifest.exports.loopProfiles
-        ? Object.freeze([...manifest.exports.loopProfiles])
+      personas: manifest.exports.personas
+        ? Object.freeze([...manifest.exports.personas])
         : undefined,
       loopPlugins: manifest.exports.loopPlugins
         ? Object.freeze([...manifest.exports.loopPlugins])

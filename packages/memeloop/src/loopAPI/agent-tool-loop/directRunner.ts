@@ -1,12 +1,12 @@
 import { bindGoalScriptClient } from '../../agent-management/goal.js';
-import type { AgentFrameworkContext } from '../../types.js';
+import type { WorkflowContext } from '../../types.js';
 import { createWorkflowSteps } from '../agent-agent-loop/workflowSteps.js';
 import { bindWorkflowTools, createAgentWorkflowTools, workflowCancelled } from '../agent-agent-loop/workflowTools.js';
 import { messageStep } from '../scriptRuntime.js';
 import type { AgentLoopGenerator, AgentLoopInput } from '../types.js';
 import { workflowRunSettings } from '../workflowCapabilities.js';
 import { createWorkflowHooks, type WorkflowContributionPoints } from '../workflowHooks.js';
-import { toPersona } from '../workflowProfile.js';
+import { toPersona } from '../persona.js';
 import type { AgentToolLoopContext, AgentToolLoopScript, AgentToolLoopScriptContext } from './contracts.js';
 import { bindConversationTools } from './conversationTools.js';
 import { defaultContributionPoints, defaultWorkflowCapabilities, defaultWorkflowScript } from './defaultWorkflow.js';
@@ -22,7 +22,7 @@ import { createAgentToolLoopState, refreshAgentToolLoopDefinition, runAgentToolL
  * script references use `createAgentToolLoopDefinition` from the full entry.
  */
 export function createAgentToolLoopRunner(
-  context: AgentFrameworkContext,
+  context: WorkflowContext,
 ): (input: AgentLoopInput) => AgentLoopGenerator {
   return input =>
     runWorkflow(defaultWorkflowScript, input, {
@@ -102,7 +102,7 @@ export async function* runWorkflow(
     context,
     profile: context.profile,
     get persona() {
-      return context.profile?.scriptReference ? toPersona(context.profile) : undefined;
+      return context.profile ? toPersona(context.profile) : undefined;
     },
     goal: bindGoalScriptClient(context.goals, input),
     createState: () => createAgentToolLoopState(),

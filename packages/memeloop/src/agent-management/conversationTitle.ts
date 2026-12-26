@@ -2,7 +2,7 @@ import { graphemeSegments } from 'unicode-segmenter/grapheme';
 import { collectPortableLlmTextResponse } from '../llm/collectTextResponse.js';
 import { prepareModelRequest, type ResolvedAgentModelRoute } from '../llm/prepareModelRequest.js';
 import { streamLlm } from '../loopAPI/agent-tool-loop/llmStream.js';
-import type { AgentFrameworkContext } from '../types.js';
+import type { WorkflowContext } from '../types.js';
 
 /** The task's first visible line is always a usable title, including offline/error paths. */
 export function initialConversationTitle(value: string, maximum = 48): string {
@@ -74,7 +74,7 @@ export function createConversationTitleGenerator(resolveSmallModelRoute: () => P
 
 /** Run after durable creation, independently of child execution. Manual title events always win. */
 export async function generateTaskConversationTitle(
-  context: Pick<AgentFrameworkContext, 'generateConversationTitle' | 'storage' | 'localNodeId' | 'operationSignal'>,
+  context: Pick<WorkflowContext, 'generateConversationTitle' | 'storage' | 'localNodeId' | 'operationSignal'>,
   conversationId: string,
   task: string,
   expectedTitleEventId = 'metadata:create:' + conversationId,
