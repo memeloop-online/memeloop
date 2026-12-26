@@ -33,9 +33,11 @@ function workspace(): { directory: string; source: string } {
   return { directory, source };
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const directory of temporaryDirectories.splice(0)) {
-    fs.rmSync(directory, { recursive: true, force: true });
+    // Windows can hold the server's cwd briefly after its stdio closes.
+    // Retry transient sharing violations, but still fail on a persistent lock.
+    await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

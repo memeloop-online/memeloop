@@ -990,17 +990,36 @@ program
     }),
   );
 
-// ─── Default — Interactive chat TUI ──────────────────────────────────
+// ─── Default — Interactive chat TUI or one-shot chat ─────────────────
 
-// When no subcommand is given, launch the chat TUI.
+program
+  .command('chat')
+  .description('Open interactive chat, or print a single reply')
+  .allowExcessArguments(false)
+  .option('--print', 'Print one reply and exit (read piped stdin if --prompt is omitted)')
+  .option('--prompt <text>', 'Prompt for --print')
+  .action(async ({ print, prompt }: { print?: boolean; prompt?: string }) => {
+    if (prompt !== undefined && !print) throw new Error('--prompt requires chat --print');
+    if (prompt !== undefined && !prompt.trim()) throw new Error('--prompt must not be empty');
+    const { launchChat } = await import('./chat/index.js');
+    if (!print) return launchChat();
+
+    const config = loadConfig();
+    if (!config.providers?.length) {
+      const { UNCONFIGURED_PROVIDER_ERROR } = await import('./providers/unconfiguredProvider.js');
+      throw new Error(UNCONFIGURED_PROVIDER_ERROR);
+    }
+    await launchChat({ print, prompt, config });
+  });
+
 const arguments_ = process.argv.slice(2);
 if (arguments_.length === 0 || arguments_[0] === 'chat') {
-  // Remove "chat" from args so commander doesn't try to parse it as a subcommand
-  if (arguments_[0] === 'chat') process.argv.splice(2, 1);
-  void (async () => {
-    const { launchChat } = await import('./chat/index.js');
-    await launchChat();
-  })();
+  try {
+    await program.parseAsync(arguments_.length ? arguments_ : ['chat'], { from: 'user' });
+  } catch (error) {
+    process.stderr.write(`Error: ${getErrorMessage(error) || 'Chat failed'}\n`);
+    process.exitCode = 1;
+  }
 } else {
   program.parse();
 }

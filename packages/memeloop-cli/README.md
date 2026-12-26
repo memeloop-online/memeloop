@@ -29,7 +29,18 @@ memeloop start
 
 # Open the interactive provider/node configuration UI
 memeloop config
+
+# Interactive chat (also the default when running just `memeloop`)
+memeloop chat
+
+# Print one reply from an argument or piped stdin
+memeloop chat --print --prompt "Explain this project in two sentences."
+printf '%s\n' 'What is a compute node?' | memeloop chat --print
 ```
+
+`--print` and `--prompt` belong to `chat`, not the top-level command.
+Print mode waits for foreground commands and does not accept background work.
+If no provider is configured, it writes an error to stderr and exits nonzero.
 
 ### Bootstrap an SSH compute node
 
