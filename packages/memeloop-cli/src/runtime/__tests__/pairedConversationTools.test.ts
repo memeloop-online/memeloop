@@ -64,6 +64,7 @@ function fixture() {
 describe('ordinary paired conversation tools', () => {
   it.each(['trusted', 'restricted', 'quarantine'] as const)('binds the SQLite run owner only on ordinary nodes: %s', async trustClass => {
     const f = fixture();
+    const wikiHost = { resolveConversationTools: vi.fn(async () => []), resolveWorkflowHookHandlers: vi.fn(async () => []) };
     const storage = new SQLiteAgentStorage({ filename: ':memory:' });
     const chat = vi.fn<ILLMProvider['chat']>(async function*(request) {
       if (request.messages.at(-1)?.role === 'user') {
@@ -98,6 +99,7 @@ describe('ordinary paired conversation tools', () => {
         }],
       },
       pairedConversationTools: { getTrustedDevice: f.getTrustedDevice, sendRpc: f.sendRpc },
+      wikiHost,
     });
     try {
       for (const name of ['terminal.execute', 'bash', 'read_file', 'write_file', 'edit_file']) {
@@ -109,6 +111,7 @@ describe('ordinary paired conversation tools', () => {
         expect(runtime.toolRegistry.canCallFromScript?.(name)).toBe(trustClass === 'trusted');
       }
       if (trustClass === 'trusted') {
+        expect(runtime.context.resolveConversationTools?.executionRoute).toBeUndefined();
         expect(runtime.context.resolveWorkflowHookHandlers).toBeTypeOf('function');
         await runtime.runtime.createAgent({ conversationId: 'chat', definitionId: 'agent' });
         const { runId } = await runtime.runtime.sendMessage({ conversationId: 'chat', requestPeerId: owner, message: 'Read Demo' });
@@ -129,6 +132,8 @@ describe('ordinary paired conversation tools', () => {
         expect(runtime.context.resolveWorkflowHookHandlers).toBeUndefined();
         expect(f.sendRpc).not.toHaveBeenCalled();
       }
+      expect(wikiHost.resolveConversationTools).not.toHaveBeenCalled();
+      expect(wikiHost.resolveWorkflowHookHandlers).not.toHaveBeenCalled();
     } finally {
       await runtime.stop();
       storage.close();

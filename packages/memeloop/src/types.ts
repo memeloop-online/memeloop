@@ -285,8 +285,10 @@ export interface WorkflowContext {
    * may have no run ID. Return [] when no tools are available.
    */
   resolveConversationTools?: ((conversationId: string, runId?: string) => Promise<readonly ConversationTool[]>) & {
-    /** Host-only: mark a dedicated authenticated paired resolver, never a mixed catalog. */
-    readonly executionRoute?: 'paired-rpc';
+    /** Only a dedicated, authorized host resolver can dispatch its own scoped tools in automatic mode. */
+    readonly executionRoute?: 'paired-rpc' | 'local-host';
+    /** Select one host for this run before discovery. No selection means no catalog, never a fallback. */
+    readonly selectForRun?: (conversationId: string, runId: string) => Promise<WorkflowContext['resolveConversationTools']>;
   };
   syncAdapters?: IChatSyncAdapter[];
   network?: INetworkService;

@@ -11,6 +11,7 @@ const shared: Options = {
   external: [
     '@modelcontextprotocol/sdk',
     '@memeloop/libp2p',
+    '@memeloop/tiddlywiki',
     '@napi-rs/keyring',
     'better-sqlite3',
     'etcd3',

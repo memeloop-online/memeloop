@@ -370,6 +370,28 @@ describe('conversation-scoped tools', () => {
     expect(test.messages.find(message => message.role === 'tool')?.content).toContain('local host execution route');
   });
 
+  it.each(['local-host', 'paired-rpc'] as const)('binds the selected %s resolver once and never falls back to the mixed catalog', async route => {
+    const read = extension();
+    const selected = Object.assign(vi.fn(async () => [read]), { executionRoute: route });
+    const selectForRun = vi.fn(async (_conversationId: string, runId: string) => runId === 'unavailable' ? undefined : selected);
+    const mixed = Object.assign(vi.fn(async () => [extension('unrelated')]), { selectForRun });
+    const test = fixture(mixed);
+    const apply = vi.fn();
+    test.context.orchestration = { getCapabilities: vi.fn(), apply, get: vi.fn(), list: vi.fn(), watch: vi.fn(), delete: vi.fn() };
+    await test.send('wiki', 'one');
+    expect(selectForRun.mock.calls).toEqual([['wiki', 'one']]);
+    expect(read.execute).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+    const denied = await bindConversationTools(test.context, 'wiki', 'unavailable');
+    expect(scopedTools(denied, 'wiki')?.size).toBe(0);
+    expect(selected).toHaveBeenCalledOnce();
+    expect(mixed).not.toHaveBeenCalled();
+    test.context.agentToolLoop!.toolExecutionRoute = 'orchestration-required';
+    await test.send('wiki', 'two');
+    expect(read.execute).toHaveBeenCalledOnce();
+    expect(test.messages.filter(message => message.role === 'tool').at(-1)?.content).toContain('local host execution route');
+  });
+
   it('does not treat a descriptor or inherited marker as authority to skip orchestration', async () => {
     const read = { ...extension(), executionRoute: 'paired-rpc' };
     const resolve = async () => [read];

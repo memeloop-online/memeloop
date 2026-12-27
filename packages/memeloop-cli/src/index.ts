@@ -21,7 +21,7 @@ export type {
   PairingInviteEvidence,
   PairingInviteNetwork,
 } from './deviceNetwork/index.js';
-export type { IWikiManager, TiddlerFields } from './knowledge/index.js';
+export type { IWikiManager, TiddlerFields, WikiHost } from './knowledge/index.js';
 export { EtcdControlStore } from './orchestration/etcdControlStore.js';
 export type { EtcdControlStoreMember, EtcdControlStoreOptions } from './orchestration/etcdControlStore.js';
 export {

@@ -122,7 +122,8 @@ export class ToolRegistry implements IToolRegistry {
     return this.permission ? [...this.tools.keys()].filter(id => !this.permits(id)) : [];
   }
 
-  private permits(id: string): boolean {
+  /** Apply the same host allowlist/blocklist before advertising per-conversation tools. */
+  permits(id: string): boolean {
     const { allowlist, blocklist } = this.permission ?? {};
     return !blocklist?.includes(id) && (!allowlist?.length || allowlist.includes(id));
   }

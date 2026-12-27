@@ -2,3 +2,4 @@ node_modules/
 .docusaurus/
 build/
 static/api/
+static/wiki-api/

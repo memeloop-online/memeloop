@@ -139,6 +139,13 @@ export type { CreatePromptPreviewAuditSessionInput, PromptPreviewAuditSessionSto
 export { AgentSessionController } from './AgentSessionController.js';
 export type { AgentSessionControllerOptions, AgentSessionListener, AgentSessionSeekCallOptions, AgentSessionSnapshot, AgentSessionTarget } from './AgentSessionController.js';
 
+export { SESSION_BRIDGE_LIMITS } from './sessionBridge.js';
+export type { SessionBridgeNoticeReason, SessionBridgeOperation, SessionBridgeRun, SessionBridgeStatus, SessionBridgeUpdate } from './sessionBridge.js';
+export { createSessionBridgeClient, SessionBridgeError } from './sessionBridgeClient.js';
+export type { SessionBridgeClient, SessionBridgeClientOptions } from './sessionBridgeClient.js';
+export { createSessionBridgeHandler } from './sessionBridgeHandler.js';
+export type { SessionBridgeHandlerOptions, SessionBridgeSession } from './sessionBridgeHandler.js';
+
 export { AgentDefinitionEditorController } from './AgentDefinitionEditorController.js';
 export type {
   AgentDefinitionEditorControllerOptions,

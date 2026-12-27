@@ -7,6 +7,8 @@ If an assistant gives a final answer after a tool failed, you can ask it to doub
 
 **Current implementation:** Core provides the invocation protocol. Each MJS workflow can declare its own versioned contribution points. Desktop discovers matching handlers in the running Wiki. The built-in workflow `builtin:agent-tool-loop/default` declares `agent.beforeTurnEnd@1`. A CLI with paired hook support can run the workflow while the handler stays on the originating Desktop. The last section covers proposed workspace and replica policies.
 
+**Embedded hosts** can connect a live TW instance to `WorkflowContext` with [`createWikiHost` from `@memeloop/tiddlywiki`](./embed.md#wiki-host). With `access: 'trusted'`, `resolveWorkflowHookHandlers` supplies handlers for the points declared for this run. `read` supplies none. The hook below still uses `ai-entry` to point to an `ai-hook` module. Only [JavaScript tools](./wiki.md#wiki-directory) put their tool declaration directly on the `ai-tool` module.
+
 ## Add a reminder to the default workflow
 
 Save two tiddlers in a writable primary Wiki you use for testing. The first declares the handler. Leave its body empty. `ai-entry` is the exact title of the second tiddler, not a file path, package name or script.
@@ -60,7 +62,7 @@ The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('
 
 **Prompts.** A reminder is distinct from the [Persona prompt tree](./workflows.md) and [plugin guides](./wiki.md). It goes into history. Preview does not run the end-of-turn hook. Do not repeat the reminder in every system prompt.
 
-With [script discovery](./workflows.md) active in the default workflow, the request preview lists only `runToolScript` under `tools`. Even if the MJS `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Scripts read guides on demand with `await tools.describe(name)` so catalog changes do not rewrite the request prefix.
+With [script discovery](./workflows.md) active in the default workflow, the request preview lists only `runToolScript` under `tools`. Even if the MJS `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Scripts find tools with `await tools.search('wiki')` or `await tools.list()`, then get the full description and `parameters` with `await tools.describe(name)`. If `wiki_plugin_guide` is available, call it like any other tool with `tools.call` to browse, search or read entries. Catalog changes do not rewrite the request prefix.
 
 In native mode, `['persona', 'toolGuides']` places authorized guides after the persona template and examples, before conversation history. Use `['toolGuides', 'persona']` to put the guides before examples, or `['persona']` to omit guides while retaining tool permissions. Include `persona` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position.
 
@@ -83,6 +85,19 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
   return prepared;
 }
 ```
+
+## Use a local Wiki on a CLI server
+
+Use `memeloop-cli@0.6.2` or a compatible version. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
+
+```yaml
+wikiPath: /srv/wikis
+wikiAccess: read
+```
+
+This example reads `/srv/wikis/default/tiddlywiki.info`. An unconfigured CLI does not create a background Wiki. In a local session, `read` enables directory discovery and the ordinary `knowledge.wikiSearch` and `knowledge.getTiddler` tools. A skill is an ordinary note: mention its title in a plugin introduction or user request. `trusted` also enables the Wiki's actions, queries, JavaScript tools and workflow hooks. Only load Wikis from trusted sources: `read` does not sandbox TW startup code.
+
+When executing for a paired client, the CLI resolves tools and hooks for the requester of that run. It does not substitute the server's own Wiki if the remote owner is unavailable. A web application can use the [Node adapter and session bridge](./embed.md#session-bridge) without the CLI.
 
 ## Core dispatch rules
 

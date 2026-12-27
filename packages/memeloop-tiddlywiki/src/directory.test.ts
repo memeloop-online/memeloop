@@ -1,0 +1,162 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createWikiDirectory, createWikiHost, wikiPromptTags as tag } from './index.js';
+import { bootWiki } from './node.js';
+
+const source = '$:/plugins/example/calendar';
+const intro = { title: 'Introduction', tags: [tag.Describe], language: 'en', text: 'Plan {{Topic}}.' };
+const action = {
+  title: 'Calendar/Add',
+  tags: [tag.Actions],
+  language: 'zh-Hans',
+  caption: '新建日程',
+  description: '传入 caption 和 startDate（ISO 8601）',
+  text: '跨日 {{Topic}}\n\n<$action-setfield $tiddler="Scheduled" caption=<<caption>> startDate=<<startDate>>/>',
+};
+const query = {
+  title: 'Calendar/Find',
+  tags: [tag.DataSource],
+  type: 'text/plain',
+  language: 'en',
+  caption: 'Find events',
+  description: 'Includes overnight events',
+  filter: '[tag[Event]sort[title]]',
+  text: 'Keep {{Topic}} as is.',
+};
+const js = {
+  title: `${source}/find.js`,
+  tags: [tag.Tool],
+  type: 'application/javascript',
+  'module-type': 'ai-tool',
+  language: 'xx_INVALID',
+  name: 'calendar_total',
+  description: 'Total',
+  parameters: '{"type":"object"}',
+  text: 'exports.execute = () => "private module body";',
+};
+async function setup() {
+  const instance = await bootWiki({
+    tiddlers: [
+      { title: 'Topic', text: 'meetings' },
+      { title: 'B', tags: ['Event'] },
+      { title: 'A', tags: ['Event'] },
+      { title: 'Draft', tags: [tag.Describe], 'draft.of': 'Introduction', 'draft.title': 'Introduction', text: 'draft' },
+      { title: `${source}/Unowned`, tags: [tag.DataSource], caption: 'Loose', filter: '[tag[Event]]' },
+      {
+        title: source,
+        'plugin-type': 'plugin',
+        type: 'application/json',
+        text: JSON.stringify({ tiddlers: Object.fromEntries([intro, query, action, js].map(item => [item.title, item])) }),
+      },
+    ],
+  });
+  const options = { instance, workspaceId: 'calendar', access: 'trusted' as const };
+  const directory = createWikiDirectory(options);
+  const snapshot = directory.snapshot();
+  const guide = (input: Record<string, unknown>) => directory.execute('wiki_plugin_guide', input, snapshot.revision);
+  return { instance, wiki: instance.wiki, options, snapshot, directory, guide };
+}
+
+describe('live Wiki catalog', { timeout: 30_000 }, () => {
+  it('revalidates the current conversation, worker, visible titles and action revision before dispatch', async () => {
+    const { wiki, instance } = await setup();
+    const current = { active: true, allowed: true, show: true };
+    const host = createWikiHost({
+      instance,
+      workspaceId: 'notes',
+      access: 'trusted',
+      isActive: () => current.active,
+      allowConversation: id => current.allowed && id === 'one',
+      visible: title => title !== js.title || current.show,
+    });
+    const scope = { conversationId: 'one', runId: 'test' };
+    const catalog = () => host.resolveConversationTools(scope.conversationId, scope.runId);
+    expect(await host.resolveConversationTools('another')).toEqual([]);
+    const original = await catalog();
+    const call = original.find(tool => tool.name === 'wiki_run_action')!;
+    const find = original.find(tool => tool.name === 'wiki_plugin_guide')!;
+    const module = original.find(tool => tool.name === js.name)!;
+    await expect(call.execute({ title: action.title }, { ...scope, runId: 'another' })).rejects.toThrow();
+    current.show = false;
+    await expect(module.execute({}, scope)).rejects.toThrow();
+    await expect(find.execute({ operation: 'browse' }, scope)).rejects.toThrow('changed');
+    current.show = true;
+    wiki.addTiddler({ ...action, description: 'Changed description' });
+    await expect(call.execute({ title: action.title }, scope)).rejects.toThrow('changed');
+    const fresh = (await catalog()).find(tool => tool.name === 'wiki_plugin_guide')!;
+    await expect(fresh.execute({ operation: 'search', query: 'Changed description' }, scope)).resolves.toMatchObject({
+      total: 1,
+      items: [{ origin: 'override', source, title: action.title }],
+    });
+    current.allowed = false;
+    await expect(fresh.execute({ operation: 'browse' }, scope)).rejects.toThrow();
+    current.allowed = true;
+    current.active = false;
+    expect(await catalog()).toEqual([]);
+    expect(wiki.getTiddler('Scheduled')).toBeUndefined();
+  });
+
+  it('only offers directory reading by default, and does not interpret untrusted WikiText', async () => {
+    const { instance } = await setup();
+    const host = createWikiHost({ instance, workspaceId: 'read' });
+    const tools = await host.resolveConversationTools('one');
+    expect(tools.map(tool => tool.name)).toEqual(['wiki_plugin_guide']);
+    expect(tools[0].guide).toContain('{{Topic}}');
+    await expect(tools[0].execute({ operation: 'read', title: js.title }, { conversationId: 'one' }))
+      .resolves.toMatchObject({ parameters: { type: 'object' } });
+    expect(await host.resolveWorkflowHookHandlers({ conversationId: 'one', points: ['agent.beforeTurnEnd@1'] })).toEqual([]);
+  });
+  it('uses the actual shadow source, keeps local orphans, excludes drafts and exposes a single branch level', async () => {
+    const { snapshot, guide } = await setup();
+    expect(snapshot.summary).toBe(`${source} (en) Introduction: Plan meetings.`);
+    expect(guide({ operation: 'browse' })).toMatchObject({ total: 2 });
+    expect(guide({ operation: 'browse', source: 'local' })).toMatchObject({
+      items: [{ source: 'local', origin: 'local', caption: 'Loose', role: 'DataSource' }],
+    });
+    expect(guide({ operation: 'browse', source })).toMatchObject({ total: 4 });
+    expect(guide({ operation: 'search', query: '新建' })).toMatchObject({
+      items: [{ title: action.title, language: 'zh-Hans', description: action.description, source, role: 'Actions' }],
+    });
+  });
+
+  it('counts unique misses by language before pagination and never searches JavaScript', async () => {
+    const { guide } = await setup();
+    expect(guide({ operation: 'search', query: 'calendar/', source, limit: 1 })).toMatchObject({
+      total: 3,
+      nextOffset: 1,
+      missed: 1,
+      missedByLanguage: { en: 1 },
+    });
+    expect(guide({ operation: 'search', query: 'meetings', source, limit: 1 })).toMatchObject({ total: 4, missed: 0, missedByLanguage: {} });
+    expect(guide({ operation: 'search', query: '跨日', source, fullText: true })).toMatchObject({ total: 1, missedByLanguage: { en: 2, und: 1 } });
+    expect(guide({ operation: 'search', query: 'private module body', fullText: true })).toMatchObject({ total: 0 });
+    expect(guide({ operation: 'search', query: 'calendar_total' })).toMatchObject({ items: [{ name: 'calendar_total' }] });
+    const definition = guide({ operation: 'read', title: js.title });
+    expect(definition).toMatchObject({ parameters: { type: 'object' }, language: 'und' });
+    expect(definition).not.toHaveProperty('text');
+  });
+
+  it('does not associate unrelated local notes with a standalone introduction', async () => {
+    const { wiki, directory } = await setup();
+    wiki.addTiddler({ title: 'Standalone', tags: [tag.Describe], text: 'Unicorns' });
+    const { revision } = directory.snapshot();
+    expect(directory.execute('wiki_plugin_guide', { operation: 'search', query: 'unicorns' }, revision))
+      .toMatchObject({ total: 1, items: [{ title: 'Standalone' }] });
+  });
+
+  it('reads without invoking a query or action, and runs by title with original variables', async () => {
+    const { wiki, guide, directory, snapshot } = await setup();
+    const invoke = vi.spyOn(wiki, 'invokeActionString');
+    const filter = vi.spyOn(wiki, 'filterTiddlers');
+    expect(guide({ operation: 'read', title: query.title })).toMatchObject({ filter: query.filter, text: query.text });
+    expect(guide({ operation: 'read', title: action.title })).toMatchObject({ text: expect.stringContaining('跨日 meetings') });
+    expect(filter.mock.calls.some(([value]) => value === query.filter)).toBe(false);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(wiki.getTiddler('Scheduled')).toBeUndefined();
+    expect(directory.execute('wiki_run_query', { title: query.title, limit: 1 }, snapshot.revision)).toEqual({ items: ['A'], total: 2, nextOffset: 1 });
+    const variables = { caption: 'Breakfast <$action-log/>', startDate: '2026-05-07T08:00:00+08:00' };
+    expect(directory.execute('wiki_run_action', { title: action.title, variables }, snapshot.revision)).toEqual({ invoked: true, title: action.title });
+    expect(wiki.getTiddler('Scheduled')?.fields).toMatchObject(variables);
+    expect(() => directory.execute('wiki_run_action', { title: query.title }, snapshot.revision)).toThrow();
+    expect(() => directory.execute('wiki_run_action', { title: action.title, variables: { amount: 2 } }, snapshot.revision)).toThrow();
+  });
+});

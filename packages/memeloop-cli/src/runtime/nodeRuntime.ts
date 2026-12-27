@@ -112,7 +112,7 @@ import {
 } from 'memeloop';
 import { getApiKey } from '../auth/authStore.js';
 import type { NodeConfig } from '../config.js';
-import { type IWikiManager, TiddlyWikiWikiManager } from '../knowledge/wikiManager.js';
+import { type IWikiManager, TiddlyWikiWikiManager, type WikiHost } from '../knowledge/wikiManager.js';
 import {
   createAdmittedExternalDriverRegistry,
   type DiscoveredExternalDriver,
@@ -139,6 +139,7 @@ import { registerNodeEnvironmentTools } from '../tools/registerNodeEnvironmentTo
 import { assertArtifactReadAllowed } from './artifactReadPermission.js';
 import { conversationDefinition } from './conversationDefinition.js';
 import { createDriverRequestBuilder, sha256DriverValue } from './envelopeBuilders.js';
+import { createLocalWikiHost, routeWikiHosts } from './localWikiHost.js';
 import { createPeerModelGateway } from './peerModelGateway.js';
 import { createProviderPreflight, providerCredentialMetadata } from './providerPreflight.js';
 import { createRuntimeLifecycle } from './runtimeLifecycle.js';
@@ -323,10 +324,12 @@ export interface NodeRuntimeOptions {
    * definition resolver must supply their project context explicitly.
    */
   projectMemory?: string;
-  /** Wiki base path; creates `FileWikiManager`. Ignored if `wikiManager` is set. */
+  /** Parent of the default Wiki; ignored when an embed supplies its own manager or host. */
   wikiBasePath?: string;
-  /** Embed: use an existing wiki manager instead of `FileWikiManager` (e.g. TidGi TiddlyWiki in worker). */
+  /** Embed: reuse an existing manager instead of starting another Wiki. */
   wikiManager?: IWikiManager;
+  /** Already authorized by the embedding host. Overrides manager-provided contributions. */
+  wikiHost?: WikiHost;
   /** 覆盖 config.remoteAgentStreamTimeoutMs */
   remoteAgentStreamTimeoutMs?: number;
   /** 从 Wiki 加载带 MemeLoop AgentDefinition 标签的 tiddler（默认仅 default wiki） */
@@ -1214,6 +1217,31 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     ? createPairedConversationToolsResolver(runStateStore, syncNodeId, options.pairedConversationTools)
     : undefined;
   if (pairedResolver) Object.defineProperty(pairedResolver, 'executionRoute', { value: 'paired-rpc' });
+  const wikiBasePath = options.wikiBasePath ?? config.wikiPath;
+  const wikiManager = workerTrustClass === 'trusted'
+    ? options.wikiManager ?? (wikiBasePath && !options.wikiHost ? new TiddlyWikiWikiManager(wikiBasePath, { logger }) : undefined)
+    : undefined;
+  const wikiAccess = config.wikiAccess === 'trusted' ? 'trusted' : 'read';
+  // Standalone knowledge.* calls keep their existing ToolOperation path. A daemon
+  // cannot advertise them globally: its local runs get the same handlers per turn.
+  const registerLocalKnowledge = !!wikiManager?.getWikiHost && !pairedResolver && !options.wikiHost;
+  const localWiki = workerTrustClass === 'trusted' && (options.wikiHost || wikiManager?.getWikiHost)
+    ? createLocalWikiHost(
+      () => options.wikiHost ?? wikiManager?.getWikiHost?.('default', wikiAccess),
+      runStateStore,
+      syncNodeId,
+      !pairedResolver,
+      name => !(registerLocalKnowledge && name.startsWith('knowledge.')) &&
+        (!(toolRegistry instanceof ToolRegistry) || toolRegistry.permits(name)),
+    )
+    : undefined;
+  if (localWiki) Object.defineProperty(localWiki.resolveConversationTools, 'executionRoute', { value: 'local-host' });
+  const pairedWiki = pairedResolver
+    ? { resolveConversationTools: pairedResolver, resolveWorkflowHookHandlers: pairedResolver.resolveHooks }
+    : undefined;
+  const wikiBindings = localWiki && pairedWiki
+    ? routeWikiHosts(runStateStore, syncNodeId, localWiki, pairedWiki)
+    : localWiki ?? pairedWiki;
   const fileBaseResolved = path.resolve(options.fileBaseDir ?? config.fileBaseDir ?? process.cwd());
   let registeredFileRead: unknown;
   const invokeEnvironmentTool = async <T>(
@@ -1298,8 +1326,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     preflightAgentRun: createProviderPreflight(providerRegistry),
     localNodeId: syncNodeId,
     tools: toolRegistry,
-    resolveConversationTools: pairedResolver,
-    resolveWorkflowHookHandlers: pairedResolver?.resolveHooks,
+    resolveConversationTools: wikiBindings?.resolveConversationTools,
+    resolveWorkflowHookHandlers: wikiBindings?.resolveWorkflowHookHandlers,
     onModelRequest: workerTrustClass === 'trusted' ? options.onModelRequest : undefined,
     syncAdapters: [],
     network,
@@ -1395,24 +1423,14 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     [...promptPlugins].filter(([key]) => !promptPluginsBeforeBuiltinRegistration.has(key)),
   );
 
-  let wikiManager: IWikiManager | undefined;
   let refreshWikiAgentDefinitions: (() => Promise<void>) | undefined;
-
-  if (options.wikiManager) {
-    wikiManager = options.wikiManager;
-  } else if (options.wikiBasePath) {
-    wikiManager = new TiddlyWikiWikiManager(options.wikiBasePath);
-  }
 
   if (wikiManager) {
     const currentWikiManager = wikiManager;
     const wikiIds = options.wikiAgentDefinitionWikiIds?.length && options.wikiAgentDefinitionWikiIds.length > 0
       ? options.wikiAgentDefinitionWikiIds
       : ['default'];
-    refreshWikiAgentDefinitions = async () => {
-      for (const wid of wikiIds) {
-        currentWikiManager.clearWikiCache(wid);
-      }
+    const loadWikiAgentDefinitions = async () => {
       for (const wid of wikiIds) {
         const defs = await currentWikiManager.listAgentDefinitionsFromWiki(wid);
         for (const d of defs) {
@@ -1424,7 +1442,13 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
         storage.seedAgentDefinitions(agentDefinitions);
       }
     };
-    void refreshWikiAgentDefinitions().catch((error: unknown) => {
+    refreshWikiAgentDefinitions = () => {
+      for (const wid of wikiIds) currentWikiManager.clearWikiCache(wid);
+      if (localWiki && !wikiIds.includes('default')) currentWikiManager.clearWikiCache('default');
+      return loadWikiAgentDefinitions();
+    };
+    // A live host may already have unpublished changes. Only an explicit refresh invalidates it.
+    void (localWiki ? loadWikiAgentDefinitions() : refreshWikiAgentDefinitions()).catch((error: unknown) => {
       context.logger?.warn?.('wiki agent definitions load failed', error);
     });
   }
@@ -1437,7 +1461,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       invoke: invokeEnvironmentTool,
       terminalManager: options.terminalManager,
       fileBaseDir: fileBaseResolved,
-      wikiManager,
+      wikiManager: !localWiki || registerLocalKnowledge ? wikiManager : undefined,
+      wikiAccess: registerLocalKnowledge ? wikiAccess : undefined,
       wikiDefaultId: 'default',
       includeVscodeCli: options.includeVscodeCli !== false,
       storage,
@@ -2636,6 +2661,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       () => modelEndpointRegistrar?.stop(),
     ],
     disposeComponents: [
+      () => {
+        if (!options.wikiManager) wikiManager?.clearWikiCache();
+      },
       () => {
         disposeNodeEnvironmentTools();
       },

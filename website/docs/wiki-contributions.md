@@ -7,6 +7,8 @@ sidebar_label: 插件与工作流 Hook
 
 **当前实现**：Core 提供调用协议。每个 MJS 可以声明自己的版本化贡献点，Desktop 从已加载的 Wiki 收集对应的处理函数。内置工作流 `builtin:agent-tool-loop/default` 声明了 `agent.beforeTurnEnd@1`。支持配对 Hook 的 CLI 也能运行该工作流，处理函数仍在来源 Desktop 上执行。其他工作区和副本策略见文末规划。
 
+**嵌入式宿主**可用 [`@memeloop/tiddlywiki` 的 `createWikiHost`](./embed.md#wiki-host) 将真实 TW 实例接入 `WorkflowContext`。`access: 'trusted'` 时，`resolveWorkflowHookHandlers` 为本轮声明的贡献点提供处理函数；`read` 不提供。下面的 Hook 仍用 `ai-entry` 指向 `ai-hook` 模块。只有 [JavaScript 工具](./wiki.md#wiki-directory)把工具声明直接放在 `ai-tool` 模块上。
+
 ## 给默认工作流加一个提醒
 
 在测试用的可写主 Wiki 中保存以下两条。第一条是声明，正文留空。`ai-entry` 必须是第二条的完整标题，不是文件路径、包名或一段脚本。
@@ -60,7 +62,7 @@ exports.execute = function ({ tools }) {
 
 **提示词。** [身份提示词树](./workflows.md)和[插件指南](./wiki.md)与回合提醒是不同的输入。提醒写入历史，预览不会执行结束 Hook。不要把提醒再复制到每次请求的系统提示中。
 
-默认工作流启用[脚本发现](./workflows.md)时，预览请求的 `tools` 里只有 `runToolScript`。即使 MJS 的 `capabilities.promptTemplate` 包含 `toolGuides`，该片段也为空。脚本用 `await tools.describe(name)` 按需读取指南，目录变动不会改写请求前缀。
+默认工作流启用[脚本发现](./workflows.md)时，预览请求的 `tools` 里只有 `runToolScript`。即使 MJS 的 `capabilities.promptTemplate` 包含 `toolGuides`，该片段也为空。脚本用 `await tools.search('wiki')` 或 `await tools.list()` 查找工具，再用 `await tools.describe(name)` 获取完整说明和 `parameters`。若发现 `wiki_plugin_guide`，像其他工具一样用 `tools.call` 浏览、搜索或读取条目。目录变动不会改写请求前缀。
 
 原生模式下，`['persona', 'toolGuides']` 把获准的指南放在身份模板和示例之后、历史之前。用 `['toolGuides', 'persona']` 可把指南放在示例之前，`['persona']` 则省略指南，工具权限保持原样。`persona` 必须出现一次，每个片段最多一次。系统消息和压缩记忆始终在前，指南是带来源的 `user` 引用，无法借排序提升权限。
 
@@ -83,6 +85,19 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
   return prepared;
 }
 ```
+
+## 在服务器 CLI 上使用本地 Wiki
+
+使用 `memeloop-cli@0.6.2` 或兼容版本。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
+
+```yaml
+wikiPath: /srv/wikis
+wikiAccess: read
+```
+
+此例读取 `/srv/wikis/default/tiddlywiki.info`。没有配置时不会另建一个后台 Wiki。`read` 允许在本地会话中发现插件目录、使用 `knowledge.wikiSearch` 和 `knowledge.getTiddler` 搜索和读取普通条目。技能说明也是普通条目，让插件简介或用户指令指向它即可。`trusted` 还允许执行该 Wiki 的动作、查询、JS 工具和工作流 Hook。只加载可信来源的 Wiki，`read` 不会隔离 TW 自身的启动代码。
+
+CLI 代表配对客户端执行时，按本轮请求方解析工具和 Hook；远端来源不可用时不改用服务器的 Wiki。要给自己的 Web 应用提供后端 Wiki，可以不用 CLI，直接使用 [Node 适配器与会话桥](./embed.md#session-bridge)。
 
 ## Core 的调用约定
 

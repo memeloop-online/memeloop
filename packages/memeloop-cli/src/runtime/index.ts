@@ -1,4 +1,4 @@
-export type { IWikiManager, TiddlerFields } from '../knowledge/wikiManager.js';
+export type { IWikiManager, TiddlerFields, WikiHost } from '../knowledge/wikiManager.js';
 export { createRemoteOrchestrationHttpHandler } from '../orchestration/remoteOrchestrationHttpHandler.js';
 export type {
   OpenWorkerArtifact,

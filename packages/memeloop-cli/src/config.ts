@@ -88,6 +88,8 @@ export interface NodeConfig {
   tools?: ToolPermissionConfig;
   /** Wiki storage path (local knowledge base). */
   wikiPath?: string;
+  /** Only opt in for a trusted default Wiki: actions, queries, JavaScript and hooks can execute local code. */
+  wikiAccess?: 'read' | 'trusted';
   /** Base directory exposed to file.* tools. */
   fileBaseDir?: string;
   /** 从哪些 wiki 子目录加载带 MemeLoop AgentDefinition 标签的 tiddler（默认 ["default"]，与 wiki.* 工具 wikiId 一致） */
@@ -141,6 +143,9 @@ export function loadRawConfig(configPath?: string): NodeConfig {
       const data = yaml.load(raw);
       if (data && typeof data === 'object' && !Array.isArray(data)) {
         const config = { ...(data as Record<string, unknown>) };
+        if (Object.hasOwn(config, 'wikiAccess') && config.wikiAccess !== 'read' && config.wikiAccess !== 'trusted') {
+          throw new TypeError("wikiAccess must be 'read' or 'trusted'");
+        }
         if (Object.hasOwn(config, 'agents')) validateAgents(config.agents);
         if (Object.hasOwn(config, 'providers')) {
           if (!Array.isArray(config.providers)) {

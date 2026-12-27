@@ -3,7 +3,7 @@ title: Build a programmable Wiki chat client
 sidebar_label: Programmable Wiki client
 ---
 
-This walkthrough uses a test Wiki and the current implementation. To add a single end-of-turn reminder to the default workflow, see [Wiki contributions and workflow hooks](./wiki-contributions.md). Use builds of Desktop, Core and CLI that support the relevant interfaces; older releases may differ.
+This walkthrough uses a test Wiki to demonstrate chat and plugins in TidGi Desktop. To connect a running TiddlyWiki (TW) to your own app, start with the [embedded SDK example](./embed.md#wiki-host). To add an end-of-turn reminder to the default workflow, see [Wiki contributions and workflow hooks](./wiki-contributions.md). Use builds of Desktop, Core and CLI that support these interfaces.
 
 Start with three fictional picnic tasks. Ask the assistant to list them, complete one, then compare the old and new results. Keep two scopes in mind:
 
@@ -154,27 +154,76 @@ The host uses the approved source as this conversation's `workflow`. The MJS mod
 
 After applying conversation overrides, the CLI appends project memory to the main tree if it has active system text and no `cli:project-memory` node. It reads `memeloop.md` in the launch directory by default. Set `projectMemory: ''` to opt out. Hosts supplying `getAgentDefinition` must provide memory explicitly. The node is not saved back to the Persona, but it does go to the model. Keep secrets out of it.
 
-Following [TW5 #9378](https://github.com/TiddlyWiki/TiddlyWiki5/issues/9378), all three entries under `prompts/` set `plugin: $:/plugins/linonetwo/board`. Use the full ID when calling the guide. Desktop checks ownership using TW's `getShadowSource()`. The `plugin` field is optional, but a conflicting value excludes the entire entry.
+### Publish instructions as ordinary tiddlers {#wiki-directory}
 
-A local override of a shadow still belongs to the original plugin. Creating or removing an override changes the guide revision even if the text is identical. An old revision cannot read the new guide. An unrelated local tiddler cannot add instructions to an installed plugin by copying its `plugin` field or title prefix. Without a corresponding plugin, local guides group by the `$:/plugins/author/name/…` prefix or, if absent, the full tiddler title.
+The [TW5 #9378 proposal](https://github.com/TiddlyWiki/TiddlyWiki5/issues/9378) uses ordinary tiddlers. Publish just an introduction, or add tags and fields to existing queries and actions. Set `language` to the language of the instructions, such as `en` or `zh-Hans`. No separate skill system or skill tag is needed.
 
-| Tag | When and what to read |
+| Tag | What to publish |
 | --- | --- |
-| `$:/tags/AI/Prompt/Describe` | A one-sentence summary paired with the full plugin ID in the `guide` field of `wiki_plugin_guide` |
-| `$:/tags/AI/Prompt/DataSource` | Field meanings in the body and a reusable filter in the `filter` field |
-| `$:/tags/AI/Prompt/Actions` | Tool names, arguments, write limits and verification steps in the body |
+| `$:/tags/AI/Prompt/Describe` | A short introduction in the body |
+| `$:/tags/AI/Prompt/DataSource` | Name the query in `caption`, explain results and default scope in `description`, put the TW filter in `filter`. The body can document fields and examples |
+| `$:/tags/AI/Prompt/Actions` | Name the action in `caption`, describe changes, variable names and formats in `description`. Put the actual WikiText action widgets and optional notes in the body |
+| `$:/tags/AI/Tool` | Declare the tool on its JavaScript module. The directory searches `name` and returns metadata and `parameters` on read, never the module source |
 
-When the catalog offers `wiki_plugin_guide`, the default script mode keeps the guide out of the request prefix. Inside `runToolScript`, use `await tools.describe('wiki_plugin_guide')` to read the summary in the description and `await tools.call('wiki_plugin_guide', { pluginTitle: '$:/plugins/linonetwo/board' })` to read `dataSources` and `actions`. In native mode, templates that include `toolGuides` quote the summary in a `user`-role node without creating a new user turn.
+TW's `shadowsource[]` (`getShadowSource()` in JS) identifies the plugin. A title prefix or a `plugin` field cannot establish ownership. Drafts are excluded and a local override counts once in place of its shadow. Entries without a `Describe` remain browsable and searchable. Refresh discovery when the Wiki, tiddlers, plugins or access change. Caching is a host policy; recheck the current source, revision and permissions even on a cache hit.
 
-The guide does not run filters or actions. Paste this expression into TW's advanced filter search. It should return three titles before and after the edit:
+### Find the Wiki directory in the tool catalog
+
+The proposal recommends including all visible introductions with their sources and languages up front. MemeLoop's **default script mode** uses progressive disclosure: the model initially sees `runToolScript` and the `toolGuides` segment is empty. Inside a script, `await tools.search('wiki')` or `await tools.list()` returns names and short descriptions. `await tools.describe(name)` returns the full description and host-supplied `parameters`. `wiki_plugin_guide` is an ordinary tool exposed by the host when authorized. Knowing its name does not grant access. In native mode, `toolGuides` can quote authorized introductions in a `user`-role node without creating a new user turn.
+
+Inspect the available tools and parameters inside `runToolScript`:
+
+```js
+export default async ({ tools }) => {
+  const matches = await tools.search('wiki');
+  const guide = matches.find(tool => tool.name === 'wiki_plugin_guide');
+  if (!guide) return matches;
+  const { description, parameters } = await tools.describe(guide.name);
+  const root = await tools.call(guide.name, { operation: 'browse' });
+  return { description, parameters, root };
+};
+```
+
+Once you find the tool, pass these arguments to `tools.call`. Take `source` from the root listing and use the full tiddler `title`. Neither is a file path.
+
+| Goal | Example arguments to `wiki_plugin_guide` |
+| --- | --- |
+| Expand a source to see roles, titles, descriptions and languages | `{ operation: 'browse', source: '$:/plugins/linonetwo/board' }` |
+| Search titles, names, captions, descriptions and introductions. Optionally restrict `source` or include readable bodies with `fullText: true` | `{ operation: 'search', query: 'picnic', fullText: true, offset: 0, limit: 10 }` |
+| Read one entry, with the query's `filter` separate | `{ operation: 'read', title: '$:/plugins/linonetwo/board/DataSource' }` |
+
+Use `nextOffset` to page. `missed` and `missedByLanguage` count nonmatching entries before pagination, excluding groups. Missing or invalid language codes count as `und`. If an English term misses Chinese entries, try a Chinese term. `text/plain` passes through unchanged; trusted WikiText can render to plain text. A widget-only action may have no readable text.
+
+Browsing, searching and reading do not execute the published queries or actions. When the description is sufficient and the tool is authorized, skip `read` and run the native TW filter with `await tools.call('wiki_run_query', { title: '$:/plugins/linonetwo/board/DataSource', offset: 0, limit: 10 })`. It returns titles, not the card objects from `board_list`. Paste the board filter into TW's advanced filter search. It should return three titles before and after a status change:
 
 ```text
 [all[tiddlers+shadows]prefix[$:/plugins/linonetwo/board/Card/]tag[$:/plugins/linonetwo/board/Card]sort[title]]
 ```
 
+For an entry containing action widgets, `wiki_run_action` invokes the original WikiText by full title. Every value in `variables` must be a string. Prose about a tool does not invoke that tool. See the [in-memory Wiki example with a verified write](./embed.md#wiki-host). The board's `board_set_status` is a Desktop tool with its own parameters, templates and approval, as shown below.
+
 ## Tool: where code runs and what it can change
 
-Each `$:/tags/AI/Tool` declaration needs `name` (1–64 ASCII letters, digits, underscores or hyphens), a non-empty `description`, `parameters` (a JSON Schema string with root `type: "object"`) and `kind`. Avoid collisions with other conversation and built-in tools. `location` is optional but must agree with the table below. Here is the example from `tools/SetStatus.tid`:
+### JavaScript: the module is the tool
+
+The board's `tools/list.js` and `tools/list.js.meta` form **one tiddler**. Put these fields in `list.js.meta`. Do not create a second `Tools/List` tiddler or point a `module` field at the script:
+
+```text
+title: $:/plugins/linonetwo/board/list.js
+type: application/javascript
+module-type: ai-tool
+tags: $:/tags/AI/Tool
+name: board_list
+description: Read the three picnic cards from this Wiki. Returns {cards:[{id,caption,assignee,status}]}.
+language: en
+parameters: {"type":"object","properties":{},"additionalProperties":false}
+```
+
+`list.js` exports `exports.execute = (args, { $tw, workspaceId, signal }) => …`. It checks for cancellation, reads three cards with `$tw.wiki.getTiddler()` and returns `{result:{cards}}`. Core projects the inner `{cards}` for the result template. TW registers modules at boot, so restart after edits. Use a unique name of 1–64 ASCII letters, digits, underscores or hyphens. `parameters` is a JSON Schema string with root `type: "object"`.
+
+### Desktop: fixed actions and MJS scripts
+
+Desktop also supports `kind: action` and `kind: mjs`. These keep their own declarations and execution locations; they are not `ai-tool` modules. The example in `tools/SetStatus.tid` only allows a status change on a specified card:
 
 ```text
 title: $:/plugins/linonetwo/board/Tools/SetStatus
@@ -192,7 +241,6 @@ result: $:/plugins/linonetwo/board/StatusResult
 | --- | --- |
 | `action` / `wiki` | The Wiki process runs fixed WikiText named by `action`. Read `<<arg-id>>`, `<<arg-status>>`, full JSON `<<args>>` and `<<workspaceId>>`; `currentTiddler` is the declaration title. The optional `result` template renders to plain text after the action, otherwise the return is `null`. No browser DOM |
 | `action` / `client` | The primary Wiki view of the conversation's bound workspace runs the fixed action and renders the optional result template in that same view. Variables and return values are as above. An `action` without `location` defaults to `wiki` |
-| `module` / `wiki` | `module` must exactly name a boot-registered `type: application/javascript`, `module-type: tidgi-ai-tool` tiddler. Export `exports.execute = async (args, { $tw, workspaceId, signal }) => …`. Restart after edits. `board_list` returns `{result:{cards}}`; Core projects the inner object for display |
 | `mjs` / `client` | The declaration body is a self-contained `export default async ({ input, tools }) => …`. The receiving Desktop host uses `runScript` in a dedicated Worker, not the browser view. There is no direct `$tw`. Use `await tools.list()` for child tool summaries. `await tools.call(name, args)` can only invoke authorized children |
 
 `tools/Highlight.tid` declares `kind: action`, `location: client` and accepts only `map`, `signs` or `water` as `id`. `HighlightAction.tid` sets `$:/temp/linonetwo/board/highlight` from `<<arg-id>>`. `HighlightResult.tid` reads it back. Desktop sends the request through `wikiOperationInBrowser` only after consent, revision checks and argument validation. Before writing, the view checks its workspace, the declaration and the origin and content of both templates. A missing or out-of-sync view fails the call. There is no fallback to the active tab or server. Changing the execution location changes the revision and requires fresh approval.

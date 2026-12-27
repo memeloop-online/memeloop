@@ -2,7 +2,7 @@
  * Wiki tools for Agent: knowledge.wikiSearch, knowledge.editTiddler, knowledge.listTiddlers, knowledge.getTiddler.
  */
 
-import type { ToolOperationEffect } from 'memeloop';
+import type { ConversationTool, ToolOperationEffect } from 'memeloop';
 import type { IWikiManager } from '../knowledge/wikiManager.js';
 import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedToolRegistry.js';
 
@@ -137,19 +137,51 @@ const wikiToolEffects: Record<keyof typeof wikiToolSchemas, ToolOperationEffect>
   [WIKI_WORKSPACES_ID]: 'read',
 };
 
+/** Reuse the ordinary Wiki handlers without publishing a machine-wide registry entry to peers. */
+export function wikiConversationTools(
+  manager: IWikiManager,
+  wikiId: string,
+  access: 'read' | 'trusted',
+  isActive: () => boolean,
+): ConversationTool[] {
+  const tools: ConversationTool[] = [];
+  registerWikiTools({
+    registerOwnedTool(name, implementation, parameters) {
+      tools.push({
+        name,
+        description: `Local Wiki ${name.slice('knowledge.'.length)} (workspace: ${wikiId})`,
+        parameters: parameters as Record<string, unknown>,
+        async execute(input, invocation) {
+          invocation.signal?.throwIfAborted();
+          if (!isActive()) throw new Error('Wiki unavailable');
+          return implementation(input, invocation);
+        },
+      });
+      return () => true;
+    },
+  }, manager, wikiId, access);
+  return tools;
+}
+
 export function registerWikiTools(
   registry: OwnedToolRegistry,
   wikiManager: IWikiManager,
   defaultWikiId: string = 'default',
+  access?: 'read' | 'trusted',
 ): () => void {
   const cleanups: Array<() => boolean> = [];
   const register = (
     id: keyof typeof wikiToolSchemas,
     implementation: (arguments_: Record<string, unknown>) => Promise<unknown>,
   ) => {
+    // Explicit CLI access is scoped to one Wiki. Manager-only embedders retain their own policy.
+    if (access !== undefined && access !== 'trusted' && wikiToolEffects[id] !== 'read') return;
     cleanups.push(registry.registerOwnedTool(
       id,
-      implementation,
+      access === undefined ? implementation : async input => {
+        if (input.wikiId !== undefined && input.wikiId !== defaultWikiId) throw new Error('Wiki unavailable');
+        return implementation({ ...input, wikiId: defaultWikiId });
+      },
       wikiToolSchemas[id],
       wikiToolEffects[id],
     ));

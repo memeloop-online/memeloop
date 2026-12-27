@@ -12,7 +12,7 @@ interface BoundTool {
   definition: PortableLlmToolDefinition;
   guide?: string;
   execute: ConversationTool['execute'];
-  readonly pairedRunId: string | undefined;
+  readonly hostRoute?: { runId?: string };
   /** Lazily compiled against this exact turn's schema, not a tool name across turns. */
   validate?: ValidateFunction;
 }
@@ -76,15 +76,20 @@ export async function bindConversationTools<T extends ScopedContext>(
   runId?: string,
   signal?: AbortSignal,
 ): Promise<T> {
-  const resolve = context.resolveConversationTools;
-  if (!resolve) return context;
+  const resolver = context.resolveConversationTools;
+  if (!resolver) return context;
   signal?.throwIfAborted();
+  const resolve = runId && Object.hasOwn(resolver, 'selectForRun') && resolver.selectForRun
+    ? await waitForAbortable(resolver.selectForRun(conversationId, runId), signal)
+    : resolver;
+  signal?.throwIfAborted();
+  if (!resolve) return { ...context, [scope]: { conversationId, tools: new Map<string, BoundTool>() } };
   // Only the host's exact resolver can opt in, not a remote descriptor, a
   // requested name, or a property inherited from a different resolver.
-  const paired = Object.hasOwn(resolve, 'executionRoute') && resolve.executionRoute === 'paired-rpc';
+  const route = Object.hasOwn(resolve, 'executionRoute') ? resolve.executionRoute : undefined;
   const resolved = await waitForAbortable(resolve.call(context, conversationId, runId), signal);
   signal?.throwIfAborted();
-  if (paired && resolved.length && !runId) throw new Error('Paired conversation tools require an active run');
+  if (route === 'paired-rpc' && resolved.length && !runId) throw new Error('Paired conversation tools require an active run');
   const tools = new Map<string, BoundTool>();
   const policy = (context.tools as ConversationToolPolicy)[conversationToolPolicy];
   const local = new Set([RUN_TOOL_SCRIPT_ID]);
@@ -123,7 +128,7 @@ export async function bindConversationTools<T extends ScopedContext>(
     tools.set(name, {
       definition: { name, description, inputSchema: structuredClone(parameters) as PortableLlmToolDefinition['inputSchema'] },
       ...(tool.guide === undefined ? {} : { guide: tool.guide }),
-      pairedRunId: paired ? runId : undefined,
+      ...(route === 'paired-rpc' || route === 'local-host' ? { hostRoute: { runId } } : {}),
       async execute(input, invocation) {
         // A provider may reuse an ID in a later model round. It is not a
         // transport retry: never replay a previous receipt or repeat a write.

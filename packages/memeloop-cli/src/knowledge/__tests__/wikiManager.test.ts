@@ -5,23 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TiddlyWikiWikiManager } from '../wikiManager.js';
 
-// wikiManager uses `require("tiddlywiki")` lazily inside bootWiki().
-// We provide a stable mock entry point and override the instance per test via globalThis.
-
-const twState = vi.hoisted(() => ({ instance: null as any }));
-vi.mock('tiddlywiki', () => ({
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-return
-  default: { TiddlyWiki: () => twState.instance },
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-return
-  TiddlyWiki: () => twState.instance,
-}));
+const bootWiki = vi.hoisted(() => vi.fn());
+vi.mock('@memeloop/tiddlywiki/node', () => ({ bootWiki }));
 
 type Fields = Record<string, unknown> & { title?: string; type?: string; text?: string; tags?: any };
 
 function makeMockTiddlyWiki(args: {
   getTiddlerMap: Record<string, Fields | undefined>;
   filterTiddlersImpl: (filterStr: string) => string[];
-  boot: { bootCb?: (err?: Error) => void };
 }) {
   const { getTiddlerMap, filterTiddlersImpl } = args;
   const wiki = {
@@ -43,17 +34,7 @@ function makeMockTiddlyWiki(args: {
     }
   }
 
-  const instance = {
-    wiki,
-    Tiddler,
-    boot: {
-      argv: [] as string[],
-      boot: (cb?: (err?: Error) => void) => {
-        cb?.();
-        args.boot.bootCb?.();
-      },
-    },
-  };
+  const instance = { wiki, Tiddler };
 
   return { instance, wiki };
 }
@@ -63,6 +44,7 @@ describe('wikiManager', () => {
   let basePath = '';
 
   beforeEach(() => {
+    bootWiki.mockReset();
     basePath = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-wiki-'));
     tmpDirs.push(basePath);
   });
@@ -72,10 +54,19 @@ describe('wikiManager', () => {
     tmpDirs.length = 0;
   });
 
+  it('does not boot an incidental directory without a Wiki', async () => {
+    fs.mkdirSync(path.join(basePath, 'default'));
+    const manager = new TiddlyWikiWikiManager(basePath);
+    expect(await manager.getWikiHost('default')).toBeUndefined();
+    expect(await manager.listAgentDefinitionsFromWiki('default')).toEqual([]);
+    expect(bootWiki).not.toHaveBeenCalled();
+  });
+
   it('boots wiki, caches, and supports get/set/list/search/agentDefinitions', async () => {
     const wikiId = 'default';
     const wikiDir = path.join(basePath, wikiId);
     fs.mkdirSync(wikiDir, { recursive: true });
+    fs.writeFileSync(path.join(wikiDir, 'tiddlywiki.info'), '{}');
 
     const persona = { id: 'agent-x', name: 'X', description: '', contributions: { prompts: [] } };
     const getTiddlerMap: Record<string, Fields | undefined> = {
@@ -85,7 +76,6 @@ describe('wikiManager', () => {
       invalid: { title: 'invalid', type: 'text/plain', tags: ['$:/tags/MemeLoop/AgentDefinition'], text: 'not-json', modified: '2026-03-01' },
     };
 
-    let bootCount = 0;
     const mock = makeMockTiddlyWiki({
       getTiddlerMap,
       filterTiddlersImpl: (filterStr) => {
@@ -94,21 +84,16 @@ describe('wikiManager', () => {
         if (filterStr.includes('search:title,text')) return ['t1'];
         return ['t1', 't2', 'invalid', 'incomplete'];
       },
-      boot: {
-        bootCb: () => {
-          bootCount += 1;
-        },
-      },
     });
 
-    twState.instance = mock.instance as any;
+    bootWiki.mockResolvedValue(mock.instance);
 
     const warn = vi.fn();
     const manager = new TiddlyWikiWikiManager(basePath, { logger: { warn } });
 
     // getTiddler found / not found
     const t1 = await manager.getTiddler(wikiId, 't1');
-    expect(mock.instance.boot.argv).toEqual([wikiDir]);
+    expect(bootWiki).toHaveBeenCalledWith({ path: wikiDir });
     expect(t1?.title).toBe('t1');
 
     const missing = await manager.getTiddler(wikiId, 'missing');
@@ -138,34 +123,22 @@ describe('wikiManager', () => {
     );
 
     // clearWikiCache(wikiId) and cache reload
-    expect(bootCount).toBeGreaterThan(0);
-    const before = bootCount;
+    expect(bootWiki).toHaveBeenCalledOnce();
     manager.clearWikiCache(wikiId);
     await manager.getTiddler(wikiId, 't1');
-    expect(bootCount).toBeGreaterThan(before);
+    expect(bootWiki).toHaveBeenCalledTimes(2);
 
     // clearWikiCache() clears all
     manager.clearWikiCache();
     await manager.getTiddler(wikiId, 't1');
+    expect(bootWiki).toHaveBeenCalledTimes(3);
   });
 
   it('rejects wikiId path escaping base directory', async () => {
     fs.mkdirSync(path.join(basePath, 'safe'), { recursive: true });
 
-    twState.instance = {
-      wiki: { getTiddler: () => undefined, addTiddler: () => {}, filterTiddlers: () => [] },
-      Tiddler: class {
-        mock = true;
-      },
-      boot: {
-        argv: [],
-        boot: (cb?: () => void) => {
-          cb?.();
-        },
-      },
-    };
-
     const manager = new TiddlyWikiWikiManager(basePath);
     await expect(manager.getTiddler('../evil', 'x')).rejects.toThrow('wikiId escapes base path');
+    expect(bootWiki).not.toHaveBeenCalled();
   });
 });

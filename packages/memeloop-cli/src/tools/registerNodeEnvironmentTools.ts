@@ -34,6 +34,8 @@ export interface RegisterNodeEnvironmentToolsOptions {
   wikiManager?: IWikiManager;
   /** First argument to `registerWikiTools` (e.g. `"default"`). */
   wikiDefaultId?: string;
+  /** Only allow this access to the host-selected default; omitted for legacy manager-only embeds. */
+  wikiAccess?: 'read' | 'trusted';
   /**
    * CLI node enables VS Code CLI tools; Electron worker usually sets `false` (no `code` in PATH semantics).
    * @default true
@@ -92,7 +94,7 @@ export function registerNodeEnvironmentTools(
     const fileBase = options.fileBaseDir ?? process.cwd();
     additionalCleanup.push(registerFileTools(ownedRegistry, fileBase, { nodeId: options.nodeId }));
     if (options.wikiManager) {
-      additionalCleanup.push(registerWikiTools(ownedRegistry, options.wikiManager, options.wikiDefaultId ?? 'default'));
+      additionalCleanup.push(registerWikiTools(ownedRegistry, options.wikiManager, options.wikiDefaultId ?? 'default', options.wikiAccess));
     }
     if (options.includeVscodeCli !== false) {
       additionalCleanup.push(registerVscodeTools(ownedRegistry));

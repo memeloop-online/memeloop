@@ -43,6 +43,9 @@ jobs:
         env:
           NODE_OPTIONS: "--max-old-space-size=4096"
         run: pnpm run build
+      - name: Exercise the web session bridge and live Wiki against the built packages
+        working-directory: packages/memeloop-tiddlywiki
+        run: node --input-type=module < ../../website/examples/wiki.mjs
       - name: Unit tests
         run: pnpm run test:unit
       - name: Check network protocol and paged reads
