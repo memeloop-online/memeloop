@@ -37,6 +37,24 @@ describe('chat hooks', () => {
     expect(chatRuntimeOptions(context).wikiBasePath).toBeUndefined();
   });
 
+  it('makes only visible assistant text available to interactive chat hooks', async () => {
+    const hooks = createChatHooks();
+    registerAgentRunnerHandler(hooks);
+    const context = chatContext();
+    for (const data of [
+      'Hello',
+      { type: 'text-delta', id: 'greeting', text: ' Wiki' },
+      { type: 'reasoning-delta', text: 'private' },
+      { role: 'assistant', content: '!' },
+      { role: 'user', content: 'prompt' },
+      { toolCallId: 'abc', content: 'raw result' },
+    ]) {
+      context.currentStep = { type: 'message', data };
+      await hooks.onAgentStep.promise(context);
+    }
+    expect(context.responseContent).toBe('Hello Wiki!');
+  });
+
   it('propagates a permission failure forwarded by the default agent step callback', async () => {
     const hooks = createChatHooks();
     registerAgentRunnerHandler(hooks);

@@ -69,6 +69,24 @@ it('passes the prompt verbatim to one-shot chat and drains the reply', async () 
   expect(process.exitCode).toBeUndefined();
 });
 
+it('prints only visible reply deltas after a Wiki script, preserving whitespace and order', async () => {
+  host.run.mockImplementation(async function*() {
+    yield { type: 'message', data: { type: 'reasoning-delta', text: 'private' } };
+    yield { type: 'message', data: { type: 'tool-input-delta', text: 'script' } };
+    yield { type: 'tool', data: { toolId: 'runToolScript', result: 'internal result' } };
+    yield { type: 'message', data: { hidden: true, content: 'hidden' } };
+    yield { type: 'message', data: { role: 'tool', content: 'receipt' } };
+    yield { type: 'message', data: { type: 'text-start', id: 'reply' } };
+    yield { type: 'message', data: { type: 'text-delta', id: 'reply', text: '已添加' } };
+    yield { type: 'message', data: { type: 'text-delta', id: 'reply', text: ' Breakfast' } };
+    yield { type: 'message', data: { type: 'text-end', id: 'reply' } };
+    yield { type: 'message', data: { type: 'finish', content: 'duplicate' } };
+  });
+  await cli('chat', '--print', '--prompt', 'schedule breakfast');
+  expect(vi.mocked(process.stdout.write).mock.calls.map(([text]) => text)).toEqual(['已添加', ' Breakfast', '\n']);
+  expect(host.stop).toHaveBeenCalledOnce();
+});
+
 it.each(['from stdin\n', '   \n'])('reads piped input when --prompt is omitted: %j', async input => {
   vi.spyOn(process, 'stdin', 'get').mockReturnValue(Readable.from([input]) as typeof process.stdin);
   await cli('chat', '--print');
