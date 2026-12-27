@@ -1,5 +1,6 @@
 import { mkdirSync } from 'node:fs';
 import { createNodeRuntime } from '../../runtime/nodeRuntime.js';
+import { assistantText } from '../assistantText.js';
 import type { ChatHooks } from '../hooks.js';
 import { createCliAgentRunner } from '../types.js';
 import type { ChatHookContext } from '../types.js';
@@ -39,25 +40,14 @@ async function runPrintMode(context: ChatHookContext): Promise<void> {
     const gen = runAgent({ conversationId, message: prompt });
 
     for await (const step of gen) {
-      if (step.type === 'message') {
-        const data = typeof step.data === 'string'
-          ? step.data
-          : isContentRecord(step.data)
-          ? step.data.content
-          : '';
-        process.stdout.write(data);
-      }
+      const text = assistantText(step);
+      if (text) process.stdout.write(text);
     }
 
     process.stdout.write('\n');
   } finally {
     await runtime.stop();
   }
-}
-
-function isContentRecord(value: unknown): value is { content: string } {
-  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-    typeof (value as { content?: unknown }).content === 'string';
 }
 
 function readStdin(): Promise<string> {

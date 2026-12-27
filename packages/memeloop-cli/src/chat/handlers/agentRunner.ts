@@ -1,5 +1,6 @@
 import { type AgentLoopStep, readConversationMessagePage } from 'memeloop';
 import { conversationMessageProjectionToTUIMessage } from '../../tui/messageAdapter.js';
+import { assistantText } from '../assistantText.js';
 import type { PermissionRequest } from '../../tui/types.js';
 import type { ChatHooks } from '../hooks.js';
 import type { ChatHookContext } from '../types.js';
@@ -47,12 +48,8 @@ async function handleAgentStep(context: ChatHookContext): Promise<void> {
   if (!step) return;
 
   if (step.type === 'message') {
-    const data = typeof step.data === 'string'
-      ? step.data
-      : isContentRecord(step.data)
-      ? step.data.content
-      : '';
-    context.responseContent = (context.responseContent ?? '') + data;
+    const text = assistantText(step);
+    if (text) context.responseContent = (context.responseContent ?? '') + text;
   } else if (step.type === 'tool') {
     if (isToolRecord(step.data) && typeof step.data.toolName === 'string') {
       context.tui.setStatus(`Running tool: ${step.data.toolName}`);
@@ -70,10 +67,6 @@ async function handleAgentStep(context: ChatHookContext): Promise<void> {
     const approved = await context.tui.waitForPermission(permRequest);
     context.tui.setStatus(approved ? 'Permission approved' : 'Permission denied');
   }
-}
-
-function isContentRecord(value: unknown): value is { content: string } {
-  return isRecord(value) && typeof value.content === 'string';
 }
 
 function isToolRecord(value: unknown): value is { toolName: string } {

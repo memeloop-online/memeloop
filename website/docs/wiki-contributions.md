@@ -88,7 +88,7 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
 
 ## 在服务器 CLI 上使用本地 Wiki
 
-使用 `memeloop-cli@0.6.2` 或兼容版本。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
+使用 `memeloop-cli@0.6.3` 或兼容版本。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
 
 ```yaml
 wikiPath: /srv/wikis
@@ -96,6 +96,12 @@ wikiAccess: read
 ```
 
 此例读取 `/srv/wikis/default/tiddlywiki.info`。没有配置时不会另建一个后台 Wiki。`read` 允许在本地会话中发现插件目录、使用 `knowledge.wikiSearch` 和 `knowledge.getTiddler` 搜索和读取普通条目。技能说明也是普通条目，让插件简介或用户指令指向它即可。`trusted` 还允许执行该 Wiki 的动作、查询、JS 工具和工作流 Hook。只加载可信来源的 Wiki，`read` 不会隔离 TW 自身的启动代码。
+
+配置模型后，可将下面的标题换成已有条目，验证一次性问答。`--print` 将智能体的可见回答写入标准输出，不会把工具参数或工具回执当成回复。
+
+```sh
+memeloop chat --print --prompt "读取普通条目 Skills/Notes，总结其中的操作步骤。"
+```
 
 CLI 代表配对客户端执行时，按本轮请求方解析工具和 Hook；远端来源不可用时不改用服务器的 Wiki。要给自己的 Web 应用提供后端 Wiki，可以不用 CLI，直接使用 [Node 适配器与会话桥](./embed.md#session-bridge)。
 

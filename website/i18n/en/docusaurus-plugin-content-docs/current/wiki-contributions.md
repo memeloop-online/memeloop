@@ -88,7 +88,7 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
 
 ## Use a local Wiki on a CLI server
 
-Use `memeloop-cli@0.6.2` or a compatible version. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
+Use `memeloop-cli@0.6.3` or a compatible version. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
 
 ```yaml
 wikiPath: /srv/wikis
@@ -96,6 +96,12 @@ wikiAccess: read
 ```
 
 This example reads `/srv/wikis/default/tiddlywiki.info`. An unconfigured CLI does not create a background Wiki. In a local session, `read` enables directory discovery and the ordinary `knowledge.wikiSearch` and `knowledge.getTiddler` tools. A skill is an ordinary note: mention its title in a plugin introduction or user request. `trusted` also enables the Wiki's actions, queries, JavaScript tools and workflow hooks. Only load Wikis from trusted sources: `read` does not sandbox TW startup code.
+
+After configuring a model, substitute the title of an existing tiddler to try a one-shot request. `--print` writes the agent's visible answer to stdout without treating tool arguments or receipts as replies.
+
+```sh
+memeloop chat --print --prompt "Read the ordinary tiddler Skills/Notes and summarize its instructions."
+```
 
 When executing for a paired client, the CLI resolves tools and hooks for the requester of that run. It does not substitute the server's own Wiki if the remote owner is unavailable. A web application can use the [Node adapter and session bridge](./embed.md#session-bridge) without the CLI.
 
