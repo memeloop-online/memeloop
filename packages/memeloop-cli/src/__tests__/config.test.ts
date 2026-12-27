@@ -33,6 +33,7 @@ describe('config', () => {
     const p = path.join(dir, 'memeloop-cli.yaml');
     const data: NodeConfig = {
       name: 'node-a',
+      wikiAccess: 'trusted',
       cloudUrl: 'https://cloud.example.com',
       agents: [
         { id: 'minimal', name: 'Minimal', description: '' },
@@ -68,11 +69,22 @@ describe('config', () => {
     saveConfig(data, p);
     const loaded = loadConfig(p);
     expect(loaded.name).toBe('node-a');
+    expect(loaded.wikiAccess).toBe('trusted');
     expect(loaded.cloudUrl).toBe('https://cloud.example.com');
     expect(loaded.agents).toStrictEqual(data.agents);
     if (process.platform !== 'win32') {
       expect(fs.statSync(p).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it('requires an explicit Wiki access mode, never a truthy switch', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-wiki-config-'));
+    tmpDirs.push(dir);
+    const file = getDefaultConfigPath(dir);
+    fs.writeFileSync(file, 'wikiAccess: true');
+    expect(() => loadConfig(file)).toThrow(/wikiAccess/);
+    fs.writeFileSync(file, 'wikiAccess: read');
+    expect(loadConfig(file).wikiAccess).toBe('read');
   });
 
   it.each([

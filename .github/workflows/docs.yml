@@ -5,12 +5,14 @@ on:
     paths:
       - 'website/**'
       - 'packages/memeloop/**'
+      - 'packages/memeloop-tiddlywiki/**'
       - '.github/workflows/docs.yml'
   push:
     branches: [master]
     paths:
       - 'website/**'
       - 'packages/memeloop/**'
+      - 'packages/memeloop-tiddlywiki/**'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -28,7 +30,10 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: website/package-lock.json
-      - run: pnpm install --filter memeloop-monorepo --filter memeloop... --frozen-lockfile --ignore-scripts
+      - run: pnpm install --filter memeloop-monorepo --filter @memeloop/tiddlywiki... --frozen-lockfile --ignore-scripts
+      - run: pnpm --filter memeloop run build
+        env:
+          NODE_OPTIONS: "--max-old-space-size=4096"
       - run: npm ci --prefix website --ignore-scripts
       - run: npm run build --prefix website
       - uses: actions/upload-pages-artifact@v3

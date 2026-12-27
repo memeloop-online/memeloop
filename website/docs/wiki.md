@@ -3,7 +3,7 @@ title: 实战：把 Wiki 变成可编程的聊天客户端
 sidebar_label: Wiki 可编程客户端
 ---
 
-本页用一个测试 Wiki 演示当前实现。要给默认工作流添加一次回合结束提醒，见 [Wiki 插件贡献与工作流 Hook](./wiki-contributions.md)。请使用支持对应接口的 Desktop、Core 和 CLI；下文不假设旧版本已支持。
+本页用一个测试 Wiki 演示 TidGi Desktop 的聊天界面和插件。要在自己的应用里接入正在运行的 TiddlyWiki（TW），先看 [SDK 嵌入示例](./embed.md#wiki-host)。要给默认工作流添加一次回合结束提醒，见 [Wiki 插件贡献与工作流 Hook](./wiki-contributions.md)。请使用支持对应接口的 Desktop、Core 和 CLI。
 
 从三张虚构的野餐任务卡开始。让助手列出任务，把一张卡改为已完成，再核对前后两次结果。过程中会用到两种不同的作用域：
 
@@ -154,27 +154,76 @@ export default async function* run(ctx) {
 
 CLI 先合并会话覆盖。若主树中有生效的系统文本且没有 `cli:project-memory` 节点，CLI 会把项目记忆追加到主树。默认读取启动目录的 `memeloop.md`；`projectMemory: ''` 关闭读取，自带 `getAgentDefinition` 的宿主需要显式提供记忆。这个节点不写回身份，但会随请求发给模型，不要放入密钥。
 
-按 [TW5 #9378](https://github.com/TiddlyWiki/TiddlyWiki5/issues/9378) 的约定，`prompts/` 下三条都设置 `plugin: $:/plugins/linonetwo/board`。调用时使用完整 ID。Desktop 以 TW 的 `getShadowSource()` 确认插件归属；`plugin` 可以省略，但填写后若与来源不符，整条说明会被忽略。
+### 用普通条目发布插件说明 {#wiki-directory}
 
-可以在本地覆盖原影子条目，归属仍是原插件。即使正文相同，创建或移除覆盖也会改变指南修订，旧修订不能读取新指南。普通本地条目不能靠 `plugin` 字段或标题前缀给已安装插件追加说明。没有对应插件时，纯本地指南按 `$:/plugins/作者/插件名/…` 的插件前缀分组，否则使用条目完整标题。
+[TW5 #9378 提案](https://github.com/TiddlyWiki/TiddlyWiki5/issues/9378) 用普通条目描述插件。可以只写一条简介，也可以直接给已有的查询或动作添加标签和字段。用 `language` 标注说明的语言（如 `zh-Hans`、`en`）。无需另装技能系统或增加技能标签。
 
-| 标签 | 读取时机与内容 |
+| 标签 | 作者填写的内容 |
 | --- | --- |
-| `$:/tags/AI/Prompt/Describe` | 一句用途，与完整插件 ID 一起进入 `wiki_plugin_guide` 的 `guide` 摘要 |
-| `$:/tags/AI/Prompt/DataSource` | 正文说明字段语义，`filter` 字段给出可复用的过滤器 |
-| `$:/tags/AI/Prompt/Actions` | 正文说明工具、参数、写入范围和验证方式 |
+| `$:/tags/AI/Prompt/Describe` | 正文简述插件用途 |
+| `$:/tags/AI/Prompt/DataSource` | `caption` 命名查询，`description` 说明结果和默认范围，`filter` 存 TW 过滤器。正文可补充字段和例子 |
+| `$:/tags/AI/Prompt/Actions` | `caption` 命名动作，`description` 说明改动和变量名、格式。正文放实际的 WikiText 动作 Widget，可附说明 |
+| `$:/tags/AI/Tool` | 在 JavaScript 模块上声明工具。目录按 `name` 搜索，读取只返回元数据和 `parameters`，不返回源码 |
 
-当目录提供 `wiki_plugin_guide` 时，默认脚本模式不把指南写入请求前缀。在 `runToolScript` 中用 `await tools.describe('wiki_plugin_guide')` 读取说明中的摘要，用 `await tools.call('wiki_plugin_guide', { pluginTitle: '$:/plugins/linonetwo/board' })` 读取 `dataSources` 和 `actions`。原生模式下，包含 `toolGuides` 的模板会将摘要作为引用数据放入 `user` 角色的节点，不新增用户回合。
+TW 的 `shadowsource[]`（JS 中的 `getShadowSource()`）决定插件来源，标题前缀或自填的 `plugin` 字段不能证明归属。草稿不参与发现，本地覆盖替代影子条目，只计一次。没有 `Describe` 仍可浏览、搜索。切换 Wiki、编辑条目、变更插件或权限后要重新获取目录。是否缓存是宿主策略；缓存不能替代对当前来源、修订和权限的复核。
 
-说明不会执行动作，也不会自动运行过滤器。可在 TW 高级搜索的过滤器页验证下面的表达式：初始和修改后都应返回三条。
+### 从工具目录找到 Wiki 目录
+
+提案建议一开始就给出所有可见语言的简介及来源。MemeLoop 的**默认脚本模式**保留渐进披露：模型先看到 `runToolScript`，`toolGuides` 为空。脚本中 `await tools.search('wiki')` 或 `await tools.list()` 只给名称和简短说明；`await tools.describe(name)` 才给完整说明和宿主提供的 `parameters`。`wiki_plugin_guide` 是宿主按权限提供的普通工具，没有它就不能靠写死名字访问 Wiki。原生模式下，模板中的 `toolGuides` 可把获准的简介作为 `user` 引用放入请求，不新建用户回合。
+
+在 `runToolScript` 中先检查当前目录和参数：
+
+```js
+export default async ({ tools }) => {
+  const matches = await tools.search('wiki');
+  const guide = matches.find(tool => tool.name === 'wiki_plugin_guide');
+  if (!guide) return matches;
+  const { description, parameters } = await tools.describe(guide.name);
+  const root = await tools.call(guide.name, { operation: 'browse' });
+  return { description, parameters, root };
+};
+```
+
+找到该工具后，用 `tools.call` 传入下表中的参数。`source` 从根目录取，`title` 用条目完整标题，两者都不是文件路径。
+
+| 目的 | `wiki_plugin_guide` 的参数示例 |
+| --- | --- |
+| 展开一个来源，查看各条目的角色、标题、说明和语言 | `{ operation: 'browse', source: '$:/plugins/linonetwo/board' }` |
+| 搜索标题、名称、说明和插件简介；可限定 `source`，加 `fullText: true` 搜索可读正文 | `{ operation: 'search', query: 'picnic', fullText: true, offset: 0, limit: 10 }` |
+| 读取条目，查询的 `filter` 单独返回 | `{ operation: 'read', title: '$:/plugins/linonetwo/board/DataSource' }` |
+
+按 `nextOffset` 翻页。`missed` 和 `missedByLanguage` 在分页前统计未命中的条目，不含分组；语言缺失或无效记作 `und`。例如英文搜索未命中中文说明时，可换中文再搜。`text/plain` 原样读取，可信 WikiText 可转成纯文本；纯动作条目可能没有可读正文。
+
+浏览、搜索、读取都不会运行已发布的查询或动作。只要说明足够且工具获准，就可以跳过 `read`，直接用 `await tools.call('wiki_run_query', { title: '$:/plugins/linonetwo/board/DataSource', offset: 0, limit: 10 })` 调用 TW 原生过滤器。结果是标题，不是 `board_list` 的卡片对象。可在 TW 高级搜索中验证看板的过滤器，修改状态前后都应返回三条：
 
 ```text
 [all[tiddlers+shadows]prefix[$:/plugins/linonetwo/board/Card/]tag[$:/plugins/linonetwo/board/Card]sort[title]]
 ```
 
+对发布了动作 Widget 的条目，`wiki_run_action` 按完整标题调用原始 WikiText，`variables` 的值都必须是字符串。仅写一段如何使用工具的文字不会执行该工具。见[可验证写入的内存 Wiki 示例](./embed.md#wiki-host)。看板的 `board_set_status` 则是下面介绍的 Desktop 工具，有自己的参数、模板和授权。
+
 ## Tool：谁运行代码，谁能写入
 
-`$:/tags/AI/Tool` 的必需字段是 `name`（1–64 个 ASCII 字母、数字、下划线或连字符）、非空 `description`、`parameters`（根为 `type: "object"` 的 JSON Schema 字符串）及 `kind`。名称不要与其他会话工具或内置工具冲突。`location` 可省略，但填写时必须匹配下表。例子来自 `tools/SetStatus.tid`：
+### JavaScript：模块本身就是工具
+
+看板的 `tools/list.js` 和 `tools/list.js.meta` 合起来是**同一个条目**。将以下字段放在 `list.js.meta`，不要再创建 `Tools/List` 条目或用 `module` 字段指向脚本：
+
+```text
+title: $:/plugins/linonetwo/board/list.js
+type: application/javascript
+module-type: ai-tool
+tags: $:/tags/AI/Tool
+name: board_list
+description: Read the three picnic cards from this Wiki. Returns {cards:[{id,caption,assignee,status}]}.
+language: en
+parameters: {"type":"object","properties":{},"additionalProperties":false}
+```
+
+`list.js` 导出 `exports.execute = (args, { $tw, workspaceId, signal }) => …`。它检查取消信号，从 `$tw.wiki.getTiddler()` 读取三张卡，返回 `{result:{cards}}`。Core 取内层 `{cards}` 供结果模板显示。TW 在启动时注册模块，改动后请重启。工具名用 1–64 个 ASCII 字母、数字、下划线或连字符，避免重名；`parameters` 是根为 `type: "object"` 的 JSON Schema 字符串。
+
+### Desktop：固定动作与 MJS 脚本
+
+Desktop 还支持 `kind: action` 和 `kind: mjs`。它们保留自己的声明和执行位置，不是 `ai-tool` 模块。下面的 `tools/SetStatus.tid` 只允许修改指定卡片的状态：
 
 ```text
 title: $:/plugins/linonetwo/board/Tools/SetStatus
@@ -192,7 +241,6 @@ result: $:/plugins/linonetwo/board/StatusResult
 | --- | --- |
 | `action` / `wiki` | Wiki 进程执行 `action` 指定的固定 WikiText。读取 `<<arg-id>>`、`<<arg-status>>`、完整 JSON `<<args>>`、`<<workspaceId>>`；`currentTiddler` 为声明标题。执行后把 `result` 指定模板渲染成纯文本，未指定返回 `null`。不是浏览器 DOM 操作 |
 | `action` / `client` | 在会话绑定工作区的主 Wiki 视图执行固定动作，并在同一视图渲染可选结果模板。变量和返回规则同上。`action` 省略 `location` 时默认在 `wiki` 执行 |
-| `module` / `wiki` | `module` 必须精确指向启动时注册的 `type: application/javascript`、`module-type: tidgi-ai-tool` 条目。导出 `exports.execute = async (args, { $tw, workspaceId, signal }) => …`。更新模块需重启。`board_list` 返回 `{result:{cards}}`，Core 取内层对象作为展示投影 |
 | `mjs` / `client` | 声明正文是自包含 `export default async ({ input, tools }) => …`。接收调用的 Desktop 宿主通过 `runScript` 在独立 Worker 执行，不是网页，也不直接提供 `$tw`。用 `await tools.list()` 查看子工具摘要，`await tools.call(name, args)` 仅能调用获授权的子工具 |
 
 `tools/Highlight.tid` 声明 `kind: action`、`location: client`，只接受 `map`、`signs`、`water` 三种 `id`。`HighlightAction.tid` 用 `<<arg-id>>` 设置 `$:/temp/linonetwo/board/highlight`，`HighlightResult.tid` 读回该值。Desktop 完成授权、版本和参数检查后才通过 `wikiOperationInBrowser` 发送。视图会在写入前复核工作区、声明及两个模板的来源和内容。视图缺失或不同步时调用失败，不会改发到当前标签页或服务端。切换执行位置会改变修订，需要重新授权。

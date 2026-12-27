@@ -148,11 +148,11 @@ async function executeToolOperation(
   signal?.throwIfAborted();
   const route = context.agentToolLoop?.toolExecutionRoute;
   const bound = scopedTools(context, conversationId)?.get(call.toolId);
-  if (bound?.pairedRunId !== undefined) {
-    if (bound.pairedRunId !== invocation.runId || conversationId !== invocation.conversationId) {
-      return { text: 'Paired conversation tool run mismatch.', isError: true };
+  if (bound?.hostRoute) {
+    if (bound.hostRoute.runId !== invocation.runId || conversationId !== invocation.conversationId) {
+      return { text: 'Conversation tool run mismatch.', isError: true };
     }
-    // The bound executor authenticates the paired owner again at dispatch.
+    // The bound executor rechecks its local or paired owner at dispatch.
     // Each sibling must independently qualify; registry tools never do.
     if (route === undefined) return null;
   }

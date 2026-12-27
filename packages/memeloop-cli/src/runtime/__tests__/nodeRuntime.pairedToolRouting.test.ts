@@ -102,6 +102,7 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
   }));
   const dataDir = mkdtempSync(join(tmpdir(), 'memeloop-paired-route-'));
   const messages = new SQLiteAgentStorage({ filename: ':memory:' });
+  const wikiHost = { resolveConversationTools: vi.fn(async () => []), resolveWorkflowHookHandlers: vi.fn(async () => []) };
   let node: NodeRuntimeResult | undefined;
   try {
     node = await createNodeRuntime({
@@ -129,6 +130,7 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
         }],
       },
       pairedConversationTools: route === 'owner-callback' ? paired : executor,
+      wikiHost,
       agentToolLoop: {
         ...(route === 'orchestration-required' ? { toolExecutionRoute: route } : {}),
         toolPermissions: { rules: [{ pattern: 'wiki_denied', action: 'deny' }] },
@@ -166,6 +168,8 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
     }, { timeout: 12_000 });
     expect(status.state, JSON.stringify(status.error)).toBe('completed');
     expect(list).toHaveBeenCalledOnce();
+    expect(wikiHost.resolveConversationTools).not.toHaveBeenCalled();
+    expect(wikiHost.resolveWorkflowHookHandlers).not.toHaveBeenCalled();
     expect(chat).toHaveBeenCalledTimes(2);
     const page = await storage.getFullContentMessagePage(conversationId, { limit: 32, maxBytes: 128 * 1024 });
     if (page.reset) throw new Error('Unexpected message reset');

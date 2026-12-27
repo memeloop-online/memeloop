@@ -80,7 +80,9 @@ Programmatic hosts should create one `PluginLoader` and `PluginRegistryManager` 
 
 `WorkflowContext.tools` belongs to the host. Core neither clones nor disposes it. Give each runtime its own mutable registry or narrow facade. You can share immutable implementations, but sharing a registration map would let unloading one plugin affect another runtime.
 
-For TiddlyWiki/Electron integrations, keep wiki IPC, storage, permission, and lifecycle ownership in the host and expose only narrow tool implementations through this API.
+For TiddlyWiki, spread `createWikiHost({ instance: $tw, workspaceId, access: 'read' })` from `@memeloop/tiddlywiki` into `WorkflowContext` to supply `resolveConversationTools` and `resolveWorkflowHookHandlers`. Use a booted TW instance. In Node, `bootWiki` from `@memeloop/tiddlywiki/node` accepts `{ tiddlers }` or a Wiki folder `{ path }`. The [embedding example](../website/i18n/en/docusaurus-plugin-content-docs/current/embed.md) verifies a native filter and action using `access: 'trusted'`. Read access only exposes directory inspection. The host owns IPC, storage, lifecycle, permissions and any caching.
+
+Publish [Wiki contributions](../website/i18n/en/docusaurus-plugin-content-docs/current/wiki.md) as tiddlers, not runtime plugin manifests. Put the `$:/tags/AI/Tool` tag and `name`, `description`, `language` and `parameters` on the `application/javascript` module itself in `.js.meta` with `module-type: ai-tool`. No second declaration points at the JS. Workflow hooks still use `ai-entry`; Desktop's `kind: action` and `kind: mjs` still use their Desktop declarations.
 
 ## Prompt plugins
 
@@ -158,7 +160,7 @@ export const capabilities = {
 };
 ```
 
-Here `persona:rules` selects `contributions.promptTrees.rules`. System messages still come first. Omitting `toolGuides` leaves out guide text without removing registered schemas. In script mode, workspace guides are read on demand with `await tools.describe(name)`.
+Here `persona:rules` selects `contributions.promptTrees.rules`. System messages still come first. Omitting `toolGuides` leaves out guide text without removing registered schemas. In script mode that segment is empty. `await tools.search('wiki')` or `await tools.list()` returns summaries; `await tools.describe(name)` returns the full description and available `parameters`. If the host offers `wiki_plugin_guide`, call it as an ordinary tool with `{ operation: 'browse' }`, `{ operation: 'search', query }` or `{ operation: 'read', title }`. Discovery does not execute `wiki_run_query` or `wiki_run_action`, or grant permission to call them.
 
 `onResponseComplete` can handle approved tool calls. Completion and post-processing hooks can influence who acts next, for example by yielding for user input. The [turn implementation](../packages/memeloop/src/loopAPI/agent-tool-loop/turnPrimitives.ts) has already saved the assistant message at this point. Do not rely on post-processing to rewrite history or remove secrets. Filter sensitive data before persisting it or sending it to a provider.
 

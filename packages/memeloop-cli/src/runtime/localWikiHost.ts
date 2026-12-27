@@ -1,0 +1,102 @@
+import type { AgentRunStateStore } from 'memeloop';
+import type { WikiHost } from '../knowledge/wikiManager.js';
+
+type Runs = Pick<AgentRunStateStore, 'get'>;
+
+async function activeRequester(runs: Runs, conversationId: string, runId: string) {
+  if (!runId) return undefined;
+  const run = await runs.get(runId);
+  if (
+    run?.runId !== runId || run.conversationId !== conversationId || !run.requestPeerId ||
+    run.state !== 'running' || run.cancelRequestedAt !== undefined || run.finishedAt !== undefined
+  ) return undefined;
+  return run.requestPeerId;
+}
+
+/** Select one owner before the loop binds tools. A mixed resolver cannot claim the paired execution route. */
+export function routeWikiHosts(
+  runs: Runs,
+  localNodeId: string,
+  local: WikiHost,
+  paired: WikiHost,
+): WikiHost {
+  async function select(conversationId: string, runId?: string) {
+    if (!runId) return undefined;
+    const requester = await activeRequester(runs, conversationId, runId);
+    if (!requester) return undefined;
+    return requester === localNodeId ? local : paired;
+  }
+
+  // Direct inspection has no special route. At admission Core gets the original
+  // owner-specific resolver, never a merged catalog or a descriptor-supplied route.
+  const routed: WikiHost = {
+    async resolveConversationTools(conversationId, runId) {
+      const owner = await select(conversationId, runId);
+      return owner ? owner.resolveConversationTools(conversationId, runId) : [];
+    },
+    async resolveWorkflowHookHandlers(scope) {
+      const owner = await select(scope.conversationId, scope.runId);
+      return owner ? owner.resolveWorkflowHookHandlers(scope) : [];
+    },
+  };
+  Object.defineProperty(routed.resolveConversationTools, 'selectForRun', {
+    value: async (conversationId: string, runId: string) => (await select(conversationId, runId))?.resolveConversationTools,
+  });
+  return routed;
+}
+
+/** A local Wiki is never a fallback for a missing, unpaired or revoked remote owner. */
+export function createLocalWikiHost(
+  getHost: () => WikiHost | undefined | Promise<WikiHost | undefined>,
+  runs: Runs,
+  localNodeId: string,
+  allowStandalone: boolean,
+  permits: (name: string) => boolean = () => true,
+): WikiHost {
+  async function authorized(conversationId: string, runId?: string) {
+    // Standalone chat/print and local previews do not create a durable run.
+    if (runId === undefined) return allowStandalone;
+    return await activeRequester(runs, conversationId, runId) === localNodeId;
+  }
+
+  return {
+    async resolveConversationTools(conversationId, runId) {
+      if (!await authorized(conversationId, runId)) return [];
+      const host = await getHost();
+      if (!host) return [];
+      const tools = await host.resolveConversationTools(conversationId, runId);
+      if (!tools.length || !await authorized(conversationId, runId)) return [];
+      return tools.filter(tool => permits(tool.name)).map(tool => ({
+        ...tool,
+        async execute(input, invocation) {
+          if (
+            invocation.conversationId !== conversationId || invocation.runId !== runId ||
+            !await authorized(conversationId, runId)
+          ) throw new Error('Local Wiki requires the original active local run');
+          invocation.signal?.throwIfAborted();
+          // Trusting Wiki code does not grant it a bridge to file, terminal or other host tools.
+          const { tools: _tools, ...scope } = invocation;
+          return tool.execute(input, scope);
+        },
+      }));
+    },
+    async resolveWorkflowHookHandlers(scope) {
+      const { conversationId, runId, points, signal } = scope;
+      if (!points.length || !await authorized(conversationId, runId)) return [];
+      signal?.throwIfAborted();
+      const host = await getHost();
+      if (!host) return [];
+      const handlers = await host.resolveWorkflowHookHandlers(scope);
+      if (!handlers.length || !await authorized(conversationId, runId)) return [];
+      return handlers.map(handler => ({
+        ...handler,
+        async invoke(input, invocationSignal) {
+          if (!await authorized(conversationId, runId)) throw new Error('Local Wiki requires the original active local run');
+          signal?.throwIfAborted();
+          invocationSignal.throwIfAborted();
+          return handler.invoke(input, invocationSignal);
+        },
+      }));
+    },
+  };
+}

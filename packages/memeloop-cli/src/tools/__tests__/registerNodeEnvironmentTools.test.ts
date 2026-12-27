@@ -72,7 +72,7 @@ describe('registerNodeEnvironmentTools', () => {
       '/tmp/x',
       expect.objectContaining({ nodeId: 'node-a' }),
     );
-    expect(mocks.registerWikiTools).toHaveBeenCalledWith(expect.anything(), wikiManager, 'wk');
+    expect(mocks.registerWikiTools).toHaveBeenCalledWith(expect.anything(), wikiManager, 'wk', undefined);
     expect(mocks.registerVscodeTools).not.toHaveBeenCalled();
   });
 

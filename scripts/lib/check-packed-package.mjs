@@ -33,3 +33,35 @@ export function assertPackedTargets(manifest, packedFiles) {
   }
   return localTargets;
 }
+
+// Checking only declared files would let a deleted subpath (or its types)
+// silently pass. Both entry points must also be importable by ESM consumers.
+export function assertWikiEntries(manifest) {
+  if (manifest.name !== '@memeloop/tiddlywiki' || manifest.private || manifest.publishConfig?.access !== 'public') {
+    throw new Error('Expected a public @memeloop/tiddlywiki package');
+  }
+  for (const subpath of ['.', './node']) {
+    const entry = manifest.exports?.[subpath];
+    if (!/^\.\/dist\/.+\.m?js$/.test(entry?.import) || !/^\.\/dist\/.+\.d\.m?ts$/.test(entry?.types)) {
+      throw new Error(`${manifest.name}: ${subpath} needs local ESM and declaration targets`);
+    }
+    if (entry.require !== entry.import) {
+      throw new Error(`${manifest.name}: ${subpath} require must point to the same ESM file as import`);
+    }
+  }
+  for (const condition of ['import', 'types']) {
+    if (manifest.exports['.'][condition] === manifest.exports['./node'][condition]) {
+      throw new Error(`${manifest.name}: root and ./node must have distinct ${condition} targets`);
+    }
+  }
+}
+
+export function assertPackedCliDependencies(manifests) {
+  const cli = manifests.get('memeloop-cli');
+  for (const name of ['memeloop', '@memeloop/libp2p', '@memeloop/tiddlywiki']) {
+    const dependency = manifests.get(name);
+    if (!dependency?.version || cli?.dependencies?.[name] !== `^${dependency.version}`) {
+      throw new Error(`memeloop-cli: expected a runtime dependency on the packed ${name} using workspace:^`);
+    }
+  }
+}

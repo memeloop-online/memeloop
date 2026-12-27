@@ -4,13 +4,15 @@ title: 在应用中嵌入智能体
 
 给商品页加一个能查库存的助手。用户问「A1 还剩几件？」，模型请求调用 `lookupStock`，宿主查到 7 件，模型再根据工具结果流式回答。接着在同一个会话里追问，收到第一个文本片段就模拟点击「停止」。
 
+如果应用已经在运行 TiddlyWiki，或想用 Node 创建一个真实的内存 Wiki，可以直接看[嵌入 Wiki](#wiki-host)。
+
 ## 1. 先在本地跑通
 
-使用 Node.js 24 或更高版本。示例和 SDK 应取自同一次检出，不能假设 npm 上的版本已支持本页的身份格式。按[仓库说明](https://github.com/memeloop-online/memeloop#repository)构建工作区，再把 [`website/examples/embed.mjs`](https://github.com/memeloop-online/memeloop/blob/master/website/examples/embed.mjs) 复制到空目录。在这个目录中运行，替换为已构建的包路径：
+使用 Node.js 24 或更高版本。将 [`website/examples/embed.mjs`](https://github.com/memeloop-online/memeloop/blob/master/website/examples/embed.mjs) 复制到空目录。在这个目录中运行：
 
 ```sh
 npm init -y
-npm install /path/to/memeloop/packages/memeloop
+npm install memeloop@^0.7.1
 node embed.mjs
 ```
 
@@ -118,3 +120,103 @@ try {
 ```
 
 这只是单次调用的接线示范，仍然使用短对话存储。开放给用户前请换成持久化实现，并限制模型请求预算和工具权限。更多参数见 [提供方工厂](pathname:///api/functions/llm-providers.createLLMProviderFromAccount.html) 和 [运行时接口](pathname:///api/interfaces/index.MemeLoopRuntime.html)。
+
+## 6. 嵌入 TiddlyWiki {#wiki-host}
+
+### 用 Node 验证一次查询和一次写入
+
+这个独立测试不需要模型、Desktop 或库存示例。在第 1 步的空目录里安装两个包和 TW。接口详见 [Wiki 适配器 TypeScript API](pathname:///wiki-api/index.html)。
+
+```sh
+npm install memeloop@^0.7.1 @memeloop/tiddlywiki@^0.1.0 tiddlywiki
+```
+
+将以下代码保存为 `wiki-check.mjs`，运行 `node wiki-check.mjs`。`bootWiki` 在启动前载入普通条目。这里的查询和写入都由 TW 执行，没有模拟过滤器或动作。
+
+```js
+import assert from 'node:assert/strict';
+import { createWikiHost } from '@memeloop/tiddlywiki';
+import { bootWiki } from '@memeloop/tiddlywiki/node';
+
+const instance = await bootWiki({ tiddlers: [
+  { title: 'Picnic/Map', tags: ['Picnic'], status: 'todo', text: 'Draw the map' },
+  {
+    title: 'Picnic/Done', tags: ['$:/tags/AI/Prompt/DataSource'], language: 'en',
+    caption: 'Completed tasks', description: 'List completed picnic task titles.',
+    filter: '[tag[Picnic]status[done]]', text: '',
+  },
+  {
+    title: 'Picnic/FinishMap', tags: ['$:/tags/AI/Prompt/Actions'], language: 'en',
+    caption: 'Finish the map', description: 'Mark the map done. Set reviewer to a name.',
+    text: '<$action-setfield $tiddler="Picnic/Map" status="done" reviewer=<<reviewer>>/>',
+  },
+] });
+const host = createWikiHost({ instance, workspaceId: 'picnic', access: 'trusted' });
+const scope = { conversationId: 'demo', runId: 'check' };
+const catalog = await host.resolveConversationTools(scope.conversationId, scope.runId);
+const call = (name, args) => {
+  const tool = catalog.find(t => t.name === name);
+  assert.ok(tool, `Unavailable: ${name}`);
+  return tool.execute(args, scope);
+};
+
+const listing = await call('wiki_plugin_guide', { operation: 'browse' });
+assert.ok(listing.items.some(branch => branch.source === 'local'));
+const query = { title: 'Picnic/Done', offset: 0, limit: 10 };
+assert.equal((await call('wiki_run_query', query)).items.length, 0);
+await call('wiki_run_action', { title: 'Picnic/FinishMap', variables: { reviewer: 'Pip' } });
+const done = await call('wiki_run_query', query);
+assert.equal(done.items.length, 1);
+assert.equal(done.items[0], 'Picnic/Map');
+assert.equal(instance.wiki.getTiddler('Picnic/Map').getFieldString('reviewer'), 'Pip');
+console.log(done.items);
+```
+
+预期输出 `[ 'Picnic/Map' ]`。动作收到的是具名字符串变量 `<<reviewer>>`。动作被调用不代表写入成功，所以上例重新运行查询并读取实际字段。这个 Wiki 只存在于内存里。要加载可信的文件夹 Wiki，改用 `const instance = await bootWiki({ path: '/path/to/wiki' })`，指向含 `tiddlywiki.info` 的目录；存储和同步由宿主管理。
+
+### 将已有的 `$tw` 接入会话
+
+应用已有启动完成的 `$tw` 时，只导入主入口，不需要 `bootWiki` 或 Node 入口。下面的 `context` 是宿主已经配置好模型、存储和工具的 `WorkflowContext`。在创建运行时之前展开 `createWikiHost` 的返回值：
+
+```js
+import { createMemeLoopRuntime } from 'memeloop';
+import { createWikiHost } from '@memeloop/tiddlywiki';
+
+export function startWikiRuntime(context, options, $tw, workspaceId) {
+  const wiki = createWikiHost({ instance: $tw, workspaceId, access: 'read' });
+  return createMemeLoopRuntime({ ...context, ...wiki }, options);
+}
+```
+
+`resolveConversationTools` 提供会话工具，`resolveWorkflowHookHandlers` 提供[工作流处理函数](./wiki-contributions.md)。已有同名 resolver 时，请在宿主中按会话组合或选择，直接展开会覆盖原实现。上面的单工作区示例假设所有会话都已获准访问该 Wiki。多用户宿主应先核对会话和工作区绑定，切换或关闭 Wiki 时停止使用旧实例；不要让模型选择文件系统路径。
+
+- `read`：可浏览、搜索和读取可见的目录条目，不开放已发布的过滤器、动作、JS 工具执行或 Hook。它限制的是适配器提供的能力，不能隔离 TW 启动时加载的代码。
+- `trusted`：仅用于信任其代码的 Wiki。根据现有条目提供原生查询、动作、已注册的 `ai-tool` 和匹配的 `ai-hook`。工作流仍须声明并调用对应贡献点。Desktop 的视图、`kind: action` 和 `kind: mjs` 需要 Desktop 宿主。
+
+上面的直接 `execute` 仅用于测试自己创建的条目。接入模型时让运行时负责调用，沿用宿主的会话授权、工具策略和写入确认。第 2 步库存示例只放行 `lookupStock`，不能直接用它的白名单和固定响应测试 Wiki。默认脚本模式下，先[发现目录工具](./wiki.md#wiki-directory)，再按需读取条目，不必把所有插件正文放进系统提示。
+
+## 7. 网页连接后端 Wiki 智能体 {#session-bridge}
+
+下载 [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs)，在第 6 步的目录运行 `node wiki.mjs`。它用真实的 `Request` 和 `Response` 在进程内模拟同源路由，离线完成预约和追问。两轮之间会修改插件说明，并断言模型收到的消息前缀与工具定义不变、脚本却能读到新说明。
+
+后端持有 `runtime`，将下面的 `handle` 挂到同源 `/api/session`。`authorize` 是应用自己的函数，每次按登录身份和操作校验权限，返回服务端选定的 `{ conversationId, requestPeerId }` 或 `null`。不要从问题正文接受这些 ID。
+
+```js
+import { createSessionBridgeHandler } from 'memeloop';
+const handle = createSessionBridgeHandler({ runtime, authorize });
+```
+
+网页只需要会话客户端：
+
+```js
+import { createSessionBridgeClient } from 'memeloop';
+const client = createSessionBridgeClient({ endpoint: '/api/session' });
+const run = await client.send({ requestId: crypto.randomUUID(), message: '今天有哪些日程？' });
+for await (const event of client.watch(run)) {
+  if (event.type === 'text') output.textContent += event.text;
+  else if (event.type === 'notice') showIncompleteReply(event.reason);
+  else showState(event.state);
+}
+```
+
+`output`、`showIncompleteReply` 和 `showState` 由应用提供。重试同一次发送时复用 `requestId` 和原文；停止用 `client.stop(run)`，断线后用 `client.status(run)` 核对。每次 `watch` 从头回放，先清空临时气泡。回放受限、文本被拦截或宿主重启时会收到 `notice`；继续接收状态，最终内容从宿主已授权的消息存储读取。桥接不开放文件系统、通用工具调用或完整历史。

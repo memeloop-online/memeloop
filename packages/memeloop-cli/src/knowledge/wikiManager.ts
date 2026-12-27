@@ -4,9 +4,12 @@
  * force consumers to install TiddlyWiki's incomplete ambient type bundle.
  * Wiki folder must exist and contain tiddlywiki.info (e.g. created with `npx tiddlywiki <path> --init`).
  */
+import type { WikiContributions, WikiInstance } from '@memeloop/tiddlywiki';
 import { type AgentDefinition, type MemeLoopLogger, validateAgentDefinition } from 'memeloop';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { NodeConfig } from '../config.js';
+import { wikiConversationTools } from '../tools/wikiTools.js';
 
 /** Minimal stable TiddlyWiki field surface exposed by the CLI runtime API. */
 export interface TiddlerFields {
@@ -20,7 +23,12 @@ export interface TiddlerFields {
 /** Wiki tiddlers tagged with this are parsed as JSON {@link AgentDefinition}. */
 export const MEMELOOP_AGENT_DEFINITION_TAG = '$:/tags/MemeLoop/AgentDefinition';
 
+export type WikiHost = WikiContributions;
+type WikiAccess = NonNullable<NodeConfig['wikiAccess']>;
+
 export interface IWikiManager {
+  /** Optional for embedders that provide only storage or supply their own runtime host. */
+  getWikiHost?(wikiId: string, access: WikiAccess): Promise<WikiHost | undefined>;
   getTiddler(wikiId: string, title: string): Promise<TiddlerFields | null>;
   setTiddler(wikiId: string, tiddler: TiddlerFields): Promise<void>;
   listTiddlers(wikiId: string, filter?: { tag?: string; type?: string }): Promise<TiddlerFields[]>;
@@ -35,40 +43,12 @@ export interface WikiManagerOptions {
   logger?: Pick<MemeLoopLogger, 'warn'>;
 }
 
-type TiddlyWikiInstance = {
-  wiki: {
-    getTiddler(title: string): { fields: TiddlerFields } | undefined;
-    addTiddler(tiddler: unknown): void;
-    filterTiddlers(filter: string): string[];
-  };
+type TiddlyWikiInstance = WikiInstance & {
   Tiddler: new(fields: TiddlerFields) => unknown;
-  boot: { argv: string[]; boot: (callback?: (error?: Error) => void) => void };
 };
 
-async function loadTiddlyWikiBoot(): Promise<{ TiddlyWiki: () => TiddlyWikiInstance }> {
-  // Use dynamic import so vitest can mock `tiddlywiki` in unit tests.
-  const mod = (await import('tiddlywiki')) as { default?: { TiddlyWiki: () => TiddlyWikiInstance } } | { TiddlyWiki: () => TiddlyWikiInstance };
-  const resolved = 'default' in mod && mod.default ? mod.default : mod;
-  return resolved as { TiddlyWiki: () => TiddlyWikiInstance };
-}
-
-async function bootWiki(wikiPath: string): Promise<TiddlyWikiInstance> {
-  const absolutePath = path.resolve(wikiPath);
-  if (!fs.existsSync(absolutePath)) {
-    return Promise.reject(new Error(`Wiki path does not exist: ${absolutePath}`));
-  }
-  const boot = await loadTiddlyWikiBoot();
-  const $tw = boot.TiddlyWiki();
-  $tw.boot.argv = [absolutePath];
-  return new Promise((resolve, reject) => {
-    $tw.boot.boot((error?: Error) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve($tw);
-    });
-  });
+function isWikiFolder(directory: string): boolean {
+  return fs.statSync(path.join(directory, 'tiddlywiki.info'), { throwIfNoEntry: false })?.isFile() === true;
 }
 
 function tiddlerToFields(tiddler: { fields: TiddlerFields }, title: string): TiddlerFields {
@@ -78,8 +58,13 @@ function tiddlerToFields(tiddler: { fields: TiddlerFields }, title: string): Tid
   return f;
 }
 
+interface CachedWiki {
+  instance: Promise<TiddlyWikiInstance>;
+  hosts: Partial<Record<WikiAccess, Promise<WikiHost | undefined>>>;
+}
+
 export class TiddlyWikiWikiManager implements IWikiManager {
-  private cache = new Map<string, Promise<TiddlyWikiInstance>>();
+  private readonly cache = new Map<string, CachedWiki>();
   private readonly logger?: Pick<MemeLoopLogger, 'warn'>;
 
   constructor(private basePath: string, options?: WikiManagerOptions) {
@@ -89,20 +74,42 @@ export class TiddlyWikiWikiManager implements IWikiManager {
   private wikiPath(wikiId: string): string {
     const resolved = path.resolve(this.basePath, wikiId);
     const base = path.resolve(this.basePath);
-    if (!resolved.startsWith(base) && resolved !== base) {
+    const relative = path.relative(base, resolved);
+    if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
       throw new Error('wikiId escapes base path');
     }
     return resolved;
   }
 
-  private getWiki(wikiId: string): Promise<TiddlyWikiInstance> {
-    let p = this.cache.get(wikiId);
-    if (!p) {
-      const wp = this.wikiPath(wikiId);
-      p = bootWiki(wp);
-      this.cache.set(wikiId, p);
+  private getWiki(wikiId: string): CachedWiki {
+    let entry = this.cache.get(wikiId);
+    if (!entry) {
+      const wikiPath = this.wikiPath(wikiId);
+      const instance = import('@memeloop/tiddlywiki/node').then(({ bootWiki }) => bootWiki({ path: wikiPath }) as Promise<TiddlyWikiInstance>);
+      entry = { instance, hosts: {} };
+      this.cache.set(wikiId, entry);
     }
-    return p;
+    return entry;
+  }
+
+  async getWikiHost(wikiId: string, access: WikiAccess = 'read'): Promise<WikiHost | undefined> {
+    if (!this.cache.has(wikiId) && !isWikiFolder(this.wikiPath(wikiId))) return undefined;
+    const entry = this.getWiki(wikiId);
+    const mode = access === 'trusted' ? 'trusted' : 'read';
+    return entry.hosts[mode] ??= entry.instance.then(async instance => {
+      const { createWikiHost } = await import('@memeloop/tiddlywiki');
+      const isActive = () => this.cache.get(wikiId) === entry;
+      if (!isActive()) return undefined;
+      const host = createWikiHost({ instance, workspaceId: wikiId, access: mode, isActive });
+      const knowledge = wikiConversationTools(this, wikiId, mode, isActive);
+      return {
+        async resolveConversationTools(conversationId, runId) {
+          const contributions = await host.resolveConversationTools(conversationId, runId);
+          return isActive() ? [...knowledge, ...contributions] : [];
+        },
+        resolveWorkflowHookHandlers: host.resolveWorkflowHookHandlers,
+      } satisfies WikiHost;
+    });
   }
 
   clearWikiCache(wikiId?: string): void {
@@ -114,14 +121,14 @@ export class TiddlyWikiWikiManager implements IWikiManager {
   }
 
   async getTiddler(wikiId: string, title: string): Promise<TiddlerFields | null> {
-    const $tw = await this.getWiki(wikiId);
+    const $tw = await this.getWiki(wikiId).instance;
     const tiddler = $tw.wiki.getTiddler(title);
     if (!tiddler) return null;
     return tiddlerToFields(tiddler, title);
   }
 
   async setTiddler(wikiId: string, tiddler: TiddlerFields): Promise<void> {
-    const $tw = await this.getWiki(wikiId);
+    const $tw = await this.getWiki(wikiId).instance;
     const fields = { ...tiddler };
     if (!fields.title) fields.title = '';
     $tw.wiki.addTiddler(new $tw.Tiddler(fields));
@@ -131,7 +138,7 @@ export class TiddlyWikiWikiManager implements IWikiManager {
     wikiId: string,
     filter?: { tag?: string; type?: string },
   ): Promise<TiddlerFields[]> {
-    const $tw = await this.getWiki(wikiId);
+    const $tw = await this.getWiki(wikiId).instance;
     let filterString = '[all[tiddlers]!is[system]sort[title]]';
     if (filter?.tag) {
       filterString = `[all[tiddlers]!is[system]tag[${filter.tag}]sort[title]]`;
@@ -148,7 +155,7 @@ export class TiddlyWikiWikiManager implements IWikiManager {
   }
 
   async search(wikiId: string, query: string): Promise<TiddlerFields[]> {
-    const $tw = await this.getWiki(wikiId);
+    const $tw = await this.getWiki(wikiId).instance;
     const escaped = query.replace(/\\/g, '\\\\').replace(/\]/g, '\\]');
     const filterString = `[all[tiddlers]!is[system]search:title,text,tags[${escaped}]]`;
     const titles = $tw.wiki.filterTiddlers(filterString);
@@ -161,6 +168,7 @@ export class TiddlyWikiWikiManager implements IWikiManager {
   }
 
   async listAgentDefinitionsFromWiki(wikiId: string): Promise<AgentDefinition[]> {
+    if (!this.cache.has(wikiId) && !isWikiFolder(this.wikiPath(wikiId))) return [];
     const all = await this.listTiddlers(wikiId);
     const out: AgentDefinition[] = [];
     for (const t of all) {
