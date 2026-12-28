@@ -335,7 +335,7 @@ export type MemeLoopProtocol =
 
 同步端口由 [Core 的 `ChatSyncPeer`](../packages/memeloop/src/sync/chatSyncEngine.ts) 定义。[配对设备的请求处理器](../packages/memeloop-libp2p/src/network/syncRequestHandler.ts)按会话授权检查事件范围和附件分块请求。不要仅凭 `peerId` 和哈希提供整文件下载。
 
-网络层用 `peerId` 定位设备，不使用 URL。当前工具通过 `runChildAgent` 的 `nodeId` 选择远端执行节点；下文历史记录中的 `remoteAgent` 是旧工具名。新建远端子任务不等于[迁移现有任务的执行权](HOST_INTEGRATION.md#moving-work-between-executors)。
+网络层用 `peerId` 定位设备，不使用 URL。当前工具通过 `agent-delegate` 的 `nodeId` 选择远端执行节点；下文历史记录中的 `remoteAgent` 是旧工具名。新建远端子任务不等于[迁移现有任务的执行权](HOST_INTEGRATION.md#moving-work-between-executors)。
 
 ### 工作流执行位置
 

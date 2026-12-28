@@ -57,6 +57,95 @@ async function setup() {
 }
 
 describe('live Wiki catalog', { timeout: 30_000 }, () => {
+  it('keeps malformed contributions readable without publishing a query or action', async () => {
+    const instance = await bootWiki({
+      tiddlers: [
+        { title: 'Guide only', tags: [tag.DataSource], text: 'Reference for meetings' },
+        { title: 'Blank filter', tags: [tag.DataSource], filter: ' \n ' },
+        { title: 'Broken syntax', tags: [tag.DataSource], filter: '[tag[Event]', text: 'Calendar notes' },
+        { title: 'No action', tags: [tag.Actions], description: 'Still being written' },
+        { title: 'Blank action', tags: [tag.Actions], text: '\n\t' },
+      ],
+    });
+    const scope = { conversationId: 'one' };
+    const host = createWikiHost({ instance, workspaceId: 'demo', access: 'trusted' });
+    const tools = await host.resolveConversationTools(scope.conversationId);
+    expect(tools.map(tool => tool.name)).toEqual(['wiki-catalog']);
+    const catalog = tools[0];
+    expect(catalog.guide).toBeUndefined();
+    await expect(catalog.execute({ root: 'local' }, scope)).resolves.toMatchObject({
+      total: 5,
+      items: Array.from({ length: 5 }, () => ({ role: 'Documentation' })),
+    });
+    await expect(catalog.execute({ operation: 'read', title: 'Guide only' }, scope)).resolves.toMatchObject({
+      role: 'Documentation',
+      declaredRole: 'DataSource',
+      text: 'Reference for meetings',
+    });
+    await expect(catalog.execute({ operation: 'search', query: 'still being' }, scope)).resolves.toMatchObject({
+      items: [{ title: 'No action', role: 'Documentation', declaredRole: 'Actions' }],
+    });
+    await expect(catalog.execute({ operation: 'read', title: 'Broken syntax' }, scope)).resolves.not.toHaveProperty('filter');
+    const read = createWikiHost({ instance, workspaceId: 'demo', visible: (_, role) => role === 'DataSource' });
+    const [filtered] = await read.resolveConversationTools(scope.conversationId);
+    await expect(filtered.execute({}, scope)).resolves.toMatchObject({ items: [{ count: 3 }] });
+    await expect(filtered.execute({ operation: 'read', title: 'No action' }, scope)).rejects.toThrow('unavailable');
+  });
+
+  it('rejects incomplete entries even when valid peers enable the operation, and rechecks edits', async () => {
+    const { wiki, directory, snapshot } = await setup();
+    wiki.addTiddler({ ...query, filter: ' ' });
+    wiki.addTiddler({ ...action, text: '' });
+    wiki.addTiddler({ ...action, title: 'Valid action' });
+    const invoke = vi.spyOn(wiki, 'invokeActionString');
+    const filter = vi.spyOn(wiki, 'filterTiddlers');
+    const changed = directory.snapshot();
+    expect(changed.operations).toEqual(['wiki-catalog', 'wiki-run-query', 'wiki-run-action']);
+    expect(() => directory.execute('wiki-run-action', { title: action.title }, snapshot.revision)).toThrow('changed');
+    expect(() => directory.execute('wiki-run-action', { title: action.title }, changed.revision)).toThrow('wrong role');
+    expect(() => directory.execute('wiki-run-query', { title: query.title }, changed.revision)).toThrow('wrong role');
+    expect(invoke).not.toHaveBeenCalled();
+    expect(filter.mock.calls.some(([value]) => value === ' ')).toBe(false);
+    wiki.addTiddler(query);
+    const repaired = directory.snapshot();
+    expect(() => directory.execute('wiki-run-query', { title: query.title }, changed.revision)).toThrow('changed');
+    expect(directory.execute('wiki-run-query', { title: query.title }, repaired.revision)).toMatchObject({ items: ['A', 'B'] });
+  });
+
+  it('isolates local notes, literal escape prefixes and ordinary plugin roots on every catalog path', async () => {
+    const plugins = [source, 'local', 'plugin:local', 'plugin:plugin:local', 'plugin:', 'Unusual name/%'];
+    const instance = await bootWiki({
+      tiddlers: [
+        { title: 'Home', tags: [tag.Describe], text: 'Personal' },
+        ...plugins.map((title, index) => {
+          const guide = { title: `Guide ${index}`, tags: [tag.Describe], text: `Marker ${index}` };
+          const data = { ...query, title: `Data ${index}` };
+          return { title, 'plugin-type': 'plugin', type: 'application/json', text: JSON.stringify({ tiddlers: { [guide.title]: guide, [data.title]: data } }) };
+        }),
+      ],
+    });
+    const directory = createWikiDirectory({ instance, workspaceId: 'demo' });
+    const { revision } = directory.snapshot();
+    const catalog = (input: Record<string, unknown>) => directory.execute('wiki-catalog', input, revision);
+    const page = catalog({});
+    if (!('items' in page)) throw new Error('Expected a group page');
+    const groups = page.items as Array<{ kind: string; root: string; next: { root: string }; introductions: Array<{ title: string }> }>;
+    expect(new Set(groups.map(group => group.root)).size).toBe(plugins.length + 1);
+    expect(catalog({ root: 'local' })).toMatchObject({ total: 1, items: [{ title: 'Home' }] });
+    for (const [index, plugin] of plugins.entries()) {
+      const title = `Guide ${index}`;
+      expect(instance.wiki.getShadowSource(title)).toBe(plugin);
+      const group = groups.find(item => item.introductions.some(entry => entry.title === title))!;
+      const { root } = group;
+      if (plugin === source) expect(root).toBe(source);
+      expect(group).toMatchObject({ kind: 'plugin', count: 2, next: { operation: 'browse', root } });
+      expect(catalog(group.next)).toMatchObject({ items: [{ title: `Data ${index}`, root }, { title, root }] });
+      expect(catalog({ operation: 'search', query: `Marker ${index}` })).toMatchObject({ total: 2 });
+      expect(catalog({ operation: 'read', title, root })).toMatchObject({ title, root });
+      expect(() => catalog({ operation: 'read', title, root: 'local' })).toThrow('unavailable');
+    }
+  });
+
   it('revalidates the current conversation, worker, visible titles and action revision before dispatch', async () => {
     const { wiki, instance } = await setup();
     const current = { active: true, allowed: true, show: true };
