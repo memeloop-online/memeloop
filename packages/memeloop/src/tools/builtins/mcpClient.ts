@@ -1,7 +1,7 @@
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import type { BuiltinToolImpl } from './types.js';
 
-const TOOL_ID = 'mcpClient';
+const TOOL_ID = 'mcp-call';
 
 export const mcpClientConfigSchema = {
   type: 'object',
@@ -23,7 +23,7 @@ export const mcpClientImpl: BuiltinToolImpl = async (arguments_, context) => {
 
   if (!nodeId || !serverName || !toolName) {
     return {
-      error: 'mcpClient requires nodeId, serverName, and toolName',
+      error: 'mcp-call requires nodeId, serverName, and toolName',
     };
   }
 

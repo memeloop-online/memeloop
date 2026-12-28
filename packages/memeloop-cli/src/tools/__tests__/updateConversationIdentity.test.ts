@@ -4,7 +4,7 @@ import { ToolRegistry } from '../../runtime/toolRegistry.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
 import { registerNodeEnvironmentTools } from '../registerNodeEnvironmentTools.js';
 
-const id = 'updateConversationIdentity';
+const id = 'conversation-set-identity';
 const conversationId = 'current';
 const invocation = { conversationId };
 
@@ -30,6 +30,7 @@ async function setup() {
 
 it('updates only defaults and tool writes, preserving independent manual names in synced metadata', async () => {
   const { storage, registry, call, dispose } = await setup();
+  expect(registry.hasTool('updateConversationIdentity')).toBe(false);
   expect(registry.canCallFromScript(id)).toBe(true);
   expect(registry.getToolEffect(id)).toBe('update');
   expect(call({ title: 'x'.repeat(60), shortName: 'y'.repeat(15) }, invocation)).toEqual({

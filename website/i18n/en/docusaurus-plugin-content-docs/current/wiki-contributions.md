@@ -62,7 +62,7 @@ The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('
 
 **Prompts.** A reminder is distinct from the [Persona prompt tree](./workflows.md) and [plugin guides](./wiki.md). It goes into history. Preview does not run the end-of-turn hook. Do not repeat the reminder in every system prompt.
 
-With [script discovery](./workflows.md) active in the default workflow, the request preview lists only `runToolScript` under `tools`. Even if the MJS `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Scripts find tools with `await tools.search('wiki')` or `await tools.list()`, then get the full description and `parameters` with `await tools.describe(name)`. If `wiki_plugin_guide` is available, call it like any other tool with `tools.call` to browse, search or read entries. Catalog changes do not rewrite the request prefix.
+With [script discovery](./workflows.md#wiki-script) active in the default workflow, the request preview lists only `run-tool-script` under `tools`. Even if `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Use `await tools.search('wiki')` to find tools, `await tools.describe('wiki-catalog')` for its parameters and any attached introductions, and `await tools.call('wiki-catalog', {})` to list groups. Pass a group's `next` to the same tool to expand it. Catalog changes do not rewrite the request prefix. Here `tools` is the script API. The hook's `tools` array above contains counts and cannot make calls.
 
 In native mode, `['persona', 'toolGuides']` places authorized guides after the persona template and examples, before conversation history. Use `['toolGuides', 'persona']` to put the guides before examples, or `['persona']` to omit guides while retaining tool permissions. Include `persona` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position.
 
@@ -95,7 +95,10 @@ wikiPath: /srv/wikis
 wikiAccess: read
 ```
 
-This example reads `/srv/wikis/default/tiddlywiki.info`. An unconfigured CLI does not create a background Wiki. In a local session, `read` enables directory discovery and the ordinary `knowledge.wikiSearch` and `knowledge.getTiddler` tools. A skill is an ordinary note: mention its title in a plugin introduction or user request. `trusted` also enables the Wiki's actions, queries, JavaScript tools and workflow hooks. Only load Wikis from trusted sources: `read` does not sandbox TW startup code.
+This example reads `/srv/wikis/default/tiddlywiki.info`. An unconfigured CLI does not create a background Wiki. Only load Wikis from trusted sources: `read` does not sandbox TW startup code.
+
+- `read`: `wiki-catalog` appears when there are visible contributions. For local sessions the CLI also supplies ordinary tools such as `wiki-search` (keyword), `wiki-read`, `wiki-list`, `wiki-backlinks`, `wiki-recent` and `wiki-list-workspaces`. A skill is an ordinary note: `await tools.call('wiki-read', { title: 'Skills/Notes' })`.
+- `trusted`: published entries can also supply `wiki-run-query`, `wiki-run-action`, JS tools and workflow hooks. The CLI supports `wiki-put`, plus `wiki-patch` and `wiki-list-plugins` when implemented. Check discovery and permissions for the current turn. [Other embedded hosts](./embed.md#wiki-tools) supply their own ordinary note tools.
 
 After configuring a model, substitute the title of an existing tiddler to try a one-shot request. `--print` writes the agent's visible answer to stdout without treating tool arguments or receipts as replies.
 

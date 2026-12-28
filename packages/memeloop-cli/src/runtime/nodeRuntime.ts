@@ -107,6 +107,7 @@ import {
   WORKER_SESSION_KIND,
   type WorkerProtocolMethod,
   type WorkerSessionResource,
+  upgradeToolExclusions,
   type WorkflowContext,
   type WorkloadExecutionControllerHandle,
 } from 'memeloop';
@@ -307,7 +308,7 @@ export interface NodeRuntimeOptions {
     allowedPluginPaths?: readonly string[];
   };
   /**
-   * Register app-specific tools before builtins and env tools (e.g. TidGi `zx-script`).
+   * Register app-specific tools before builtins and env tools (e.g. TidGi `host-run-zx`).
    */
   configureTools?: (registry: IToolRegistry) => void;
   /** Merged into peer fields when `peerConnectionManager` is absent */
@@ -1222,7 +1223,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     ? options.wikiManager ?? (wikiBasePath && !options.wikiHost ? new TiddlyWikiWikiManager(wikiBasePath, { logger }) : undefined)
     : undefined;
   const wikiAccess = config.wikiAccess === 'trusted' ? 'trusted' : 'read';
-  // Standalone knowledge.* calls keep their existing ToolOperation path. A daemon
+  // Standalone Wiki calls keep their existing ToolOperation path. A daemon
   // cannot advertise them globally: its local runs get the same handlers per turn.
   const registerLocalKnowledge = !!wikiManager?.getWikiHost && !pairedResolver && !options.wikiHost;
   const localWiki = workerTrustClass === 'trusted' && (options.wikiHost || wikiManager?.getWikiHost)
@@ -1231,7 +1232,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       runStateStore,
       syncNodeId,
       !pairedResolver,
-      name => !(registerLocalKnowledge && name.startsWith('knowledge.')) &&
+      // Deduplicate actual registrations, not a prefix: wiki-catalog and ordinary
+      // Wiki tools share a namespace but only the latter are installed globally.
+      name => !(registerLocalKnowledge && (toolRegistry.hasTool?.(name) ?? toolRegistry.getTool(name) !== undefined)) &&
         (!(toolRegistry instanceof ToolRegistry) || toolRegistry.permits(name)),
     )
     : undefined;
@@ -1309,9 +1312,9 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       deliver: event => runtime.deliverBackgroundEvent(event),
       readReceipt: createTerminalReceiptReader(storage),
       restart: async task => {
-        if (!terminalManager || !task.restart || options.toolExecution?.admission || !toolRegistry.canCallFromScript?.('terminal.start')) return;
+        if (!terminalManager || !task.restart || options.toolExecution?.admission || !toolRegistry.canCallFromScript?.('terminal-start')) return;
         const meta = await storage.getConversationMeta(task.conversationId);
-        if (!meta || meta.disabledTools?.includes('terminal.start') || (meta.lifecycle && meta.lifecycle.state !== 'active')) return;
+        if (!meta || upgradeToolExclusions(meta.disabledTools).includes('terminal-start') || (meta.lifecycle && meta.lifecycle.state !== 'active')) return;
         return createTerminalRestartWork(terminalManager, { storage, nodeId: syncNodeId }, task);
       },
       onError: error => logger.warn?.('Background task error', { error }),
@@ -1468,7 +1471,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       storage,
       nodeId: syncNodeId,
     });
-    registeredFileRead = toolRegistry.getTool('file.read');
+    registeredFileRead = toolRegistry.getTool('file-read');
   } catch (error) {
     try {
       loopRegistry.reset();

@@ -1,5 +1,3 @@
-import { z } from 'zod';
-
 import { linkAbortSignals } from '../../agent-management/abortSignals.js';
 import { parseBackground } from '../../agent-management/backgroundTasks.js';
 import type { DetailReference } from '../../conversation/index.js';
@@ -7,8 +5,10 @@ import { createAgentClient } from '../../orchestration/agentClient.js';
 import { agentClientTools } from '../../orchestration/agentClientTools.js';
 import { safeErrorFromUnknown } from '../../safeError.js';
 import { runScript, type ScriptContext, type ScriptTools } from '../../scripts.js';
+import { supportsAgentWorkload } from '../../tools/builtins/agentLoopOutput.js';
 import { canRunChildAgent, childAgentParameters, delegateChildAgent, RUN_CHILD_AGENT_DESCRIPTION, RUN_CHILD_AGENT_ID, workflowChildSchema } from '../../tools/builtins/task.js';
 import type { BuiltinToolContext } from '../../tools/builtins/types.js';
+import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
 import { truncateToolSummary } from '../../tools/structuredToolResult.js';
 import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
 import { createToolPermissionCheck, gateToolCallsWithPreToolUse, normalizePendingToolCall } from '../agent-tool-loop/toolUseGate.js';
@@ -81,7 +81,7 @@ function childTool({ input, context, emit }: AgentWorkflowToolOptions) {
             activeToolRunId: parentRunId,
             activeToolCallId: parentCallId === undefined ? undefined : `${parentCallId}:child:${index}`,
           },
-          { profileId, prompt, nodeId: options.nodeId, conversationId, runId, background },
+          { profileId, prompt, context: options.context, nodeId: options.nodeId, conversationId, runId, background },
           {
             checkCancelled,
             started(id) {
@@ -183,7 +183,10 @@ export function createAgentWorkflowTools(options: AgentWorkflowToolOptions) {
       signal.throwIfAborted();
       const tool = lookup(name);
       if (!tool) return undefined;
-      const parameters = name === RUN_CHILD_AGENT_ID ? childAgentParameters(workflowChildSchema) : z.toJSONSchema(tool.schema);
+      if (name !== RUN_CHILD_AGENT_ID) return { name, description: tool.description, parameters: toolSchemaToJsonSchema(tool.schema) };
+      const orchestration = runtime?.orchestration ?? context.orchestration;
+      const workload = !context.sendRpcToNode && !!orchestration && await supportsAgentWorkload(orchestration, signal);
+      const parameters = childAgentParameters(workflowChildSchema, { ...context, orchestration }, workload);
       return { name, description: tool.description, parameters };
     },
     async call(name, arguments_, signal?: AbortSignal) {

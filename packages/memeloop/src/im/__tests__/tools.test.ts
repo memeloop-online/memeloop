@@ -5,7 +5,7 @@ import { imSwitchConversation, imToolDefinitions } from '../tools.js';
 describe('im tools', () => {
   it('imToolDefinitions exposes basic tool metadata', () => {
     expect(imToolDefinitions.length).toBeGreaterThan(0);
-    expect(imToolDefinitions.map((d) => d.name)).toContain('im.switchConversation');
+    expect(imToolDefinitions.map((d) => d.name)).toContain('im-switch-conversation');
   });
 
   it('imSwitchConversation delegates to manager.switchConversation', async () => {

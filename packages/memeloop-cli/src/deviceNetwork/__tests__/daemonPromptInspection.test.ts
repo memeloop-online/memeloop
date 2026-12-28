@@ -109,8 +109,8 @@ it('previews only the default script entry point even with optional host tools i
   expect(chat).not.toHaveBeenCalled();
   await send(inputText);
   const { signal: _signal, ...sent } = chat.mock.calls[0][0];
-  expect(node.toolRegistry.canCallFromScript?.('updateAvatar')).toBe(true);
-  expect(sent.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+  expect(node.toolRegistry.canCallFromScript?.('conversation-set-avatar')).toBe(true);
+  expect(sent.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
   expect(decodePromptPreviewAuditRequest(chunk.canonicalUtf8)).toEqual(sent);
 });
 

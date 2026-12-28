@@ -271,7 +271,7 @@ describe('pre-defined agents', () => {
     expect(planAgent.permissions.rules.length).toBeGreaterThan(0);
     // All allowed tools are read/search
     for (const rule of planAgent.permissions.rules) {
-      expect(['file.read', 'file.search', 'file.list', 'grep.search', 'glob.*']).toContain(
+      expect(['file-read', 'file-search', 'file-list', 'file-find']).toContain(
         rule.pattern,
       );
       expect(rule.action).toBe('allow');
@@ -282,15 +282,15 @@ describe('pre-defined agents', () => {
   it('exploreAgent has read + search + LSP permissions', () => {
     expect(exploreAgent.permissions.default).toBe('deny');
     const patterns = exploreAgent.permissions.rules.map((r) => r.pattern);
-    expect(patterns).toContain('lsp.*');
-    expect(patterns).toContain('file.read');
+    expect(patterns).toContain('code-lookup');
+    expect(patterns).toContain('file-read');
     expect(exploreAgent.type).toBe('explore');
   });
 
   it('oracleAgent is read-only for architecture consultation', () => {
     expect(oracleAgent.permissions.default).toBe('deny');
     const patterns = oracleAgent.permissions.rules.map((r) => r.pattern);
-    expect(patterns).toContain('lsp.*');
+    expect(patterns).toContain('code-lookup');
     expect(patterns).not.toContain('terminal.*');
     expect(oracleAgent.type).toBe('oracle');
   });
@@ -298,9 +298,9 @@ describe('pre-defined agents', () => {
   it('librarianAgent has read + web search permissions', () => {
     expect(librarianAgent.permissions.default).toBe('deny');
     const patterns = librarianAgent.permissions.rules.map((r) => r.pattern);
-    expect(patterns).toContain('web.*');
+    expect(patterns).toEqual(expect.arrayContaining(['web-search', 'web-fetch']));
     expect(patterns).not.toContain('terminal.*');
-    expect(patterns).not.toContain('lsp.*');
+    expect(patterns).not.toContain('code-lookup');
     expect(librarianAgent.type).toBe('librarian');
   });
 

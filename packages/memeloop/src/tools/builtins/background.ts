@@ -1,28 +1,24 @@
+import { z } from 'zod';
+
 import type { BackgroundTaskService } from '../../agent-management/backgroundTasks.js';
+import { toolSchemaToJsonSchema } from '../schemaRegistry.js';
 import type { BuiltinToolContext } from './types.js';
 
-const key = { type: 'string', minLength: 1, maxLength: 512 };
-const taskId = key;
-const revision = { type: 'integer', minimum: 1 };
-const resume = { type: 'string', minLength: 1, maxLength: 4096 };
-const schema = (properties: Record<string, unknown>, required: string[] = []) => ({
-  type: 'object',
-  properties,
-  required,
-  additionalProperties: false,
-});
+const taskId = z.string().trim().min(1).max(512).regex(/\S/u);
+const revision = z.int().positive().describe('Current revision from the task receipt, list or get.');
+const resume = z.string().min(1).max(4096).regex(/\S/u).describe('Prompt for a single continuation in this conversation.');
 
-function define(
+function define<T>(
   toolId: string,
   description: string,
-  input: unknown,
+  input: z.ZodType<T>,
   effect: 'read' | 'update',
-  invoke: (service: BackgroundTaskService, conversationId: string, arguments_: Record<string, unknown>, context: BuiltinToolContext) => Promise<unknown>,
+  invoke: (service: BackgroundTaskService, conversationId: string, parameters: T, context: BuiltinToolContext) => Promise<unknown>,
 ) {
   return {
     id: `builtin:background:${toolId}`,
     toolId,
-    schema: input,
+    schema: toolSchemaToJsonSchema(input),
     metadata: { displayName: toolId, description },
     effect,
     scriptCallable: true,
@@ -32,7 +28,7 @@ function define(
     implementation: async (arguments_: Record<string, unknown>, context: BuiltinToolContext) => {
       context.operationSignal?.throwIfAborted();
       if (!context.backgroundTasks || !context.activeToolConversationId) throw new Error('Background work requires a bound conversation');
-      return { result: await invoke(context.backgroundTasks, context.activeToolConversationId, arguments_, context) };
+      return { result: await invoke(context.backgroundTasks, context.activeToolConversationId, input.parse(arguments_), context) };
     },
   };
 }
@@ -40,51 +36,53 @@ function define(
 /** All management actions derive their scope from the host, never from script arguments. */
 export const backgroundTools = [
   define(
-    'listBackgroundTasks',
+    'background-task-list',
     'List this conversation’s background jobs, newest first. Use nextCursor for another page.',
-    schema({ cursor: key, limit: { type: 'integer', minimum: 1, maximum: 100 } }),
+    z.strictObject({ cursor: taskId.optional(), limit: z.int().min(1).max(100).optional() }),
     'read',
-    (service, id, arguments_) => service.list(id, { cursor: arguments_.cursor as string | undefined, limit: arguments_.limit as number | undefined }),
+    (service, id, options) => service.list(id, options),
   ),
   define(
-    'getBackgroundTask',
+    'background-task-get',
     'Read one job’s status, bounded result and resource reference without waiting.',
-    schema({ taskId }, ['taskId']),
+    z.strictObject({ taskId }),
     'read',
-    (service, id, arguments_) => service.get(id, arguments_.taskId as string),
+    (service, id, input) => service.get(id, input.taskId),
   ),
   define(
-    'updateBackgroundTask',
+    'background-task-update',
     'Rename a task or change its completion prompt. A null prompt removes the wake-up.',
-    schema({ taskId, revision, label: { ...key, maxLength: 240 }, resume: { anyOf: [resume, { type: 'null' }] } }, ['taskId', 'revision']),
+    z.strictObject({ taskId, revision, label: z.string().min(1).max(240).regex(/\S/u).optional(), resume: resume.nullish() })
+      .refine(input => input.label !== undefined || input.resume !== undefined, 'Provide label or resume.')
+      .meta({ minProperties: 3 }),
     'update',
-    (service, id, arguments_) =>
-      service.update(id, arguments_.taskId as string, arguments_.revision as number, {
-        label: arguments_.label as string | undefined,
-        resume: arguments_.resume as string | null | undefined,
-      }),
+    (service, id, { taskId, revision, ...patch }) => service.update(id, taskId, revision, patch),
   ),
   define(
-    'cancelBackgroundTask',
+    'background-task-cancel',
     'Stop an owned job. Cancelling a join only cancels the wake-up, never its members.',
-    schema({ taskId, revision }, ['taskId', 'revision']),
+    z.strictObject({ taskId, revision }),
     'update',
-    (service, id, arguments_) => service.cancel(id, arguments_.taskId as string, arguments_.revision as number),
+    (service, id, input) => service.cancel(id, input.taskId, input.revision),
   ),
   define(
-    'schedule-task',
-    'Optionally resume once when specific existing jobs settle. By default child agents run independently. Do not start them again.',
-    schema({ afterTasks: { type: 'array', minItems: 1, maxItems: 128, items: key }, resume, yield: { type: 'boolean' } }, ['afterTasks', 'resume']),
+    'background-task-on-finish',
+    'Resume once after all selected background tasks settle, including failures and cancellations. Use existing task IDs from this conversation; do not launch them again.',
+    z.strictObject({
+      afterTasks: z.array(taskId).min(1).max(128).describe('Existing job IDs in result order. Do not include joins or jobs with their own resume prompt.'),
+      resume,
+      yield: z.boolean().optional().describe('End this turn after successful registration. Otherwise continue without waiting.'),
+    }),
     'update',
-    (service, id, arguments_, context) =>
+    (service, id, input, context) =>
       service.schedule({
         conversationId: id,
         runId: context.activeToolRunId,
         toolCallId: context.activeToolCallId,
         signal: context.operationSignal,
-        afterTasks: arguments_.afterTasks as string[],
-        resume: arguments_.resume as string,
-        yield: arguments_.yield as boolean | undefined,
+        afterTasks: input.afterTasks,
+        resume: input.resume,
+        yield: input.yield,
       }),
   ),
 ];

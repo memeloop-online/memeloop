@@ -17,7 +17,7 @@ describe('runtime script capabilities', () => {
       network: { start: vi.fn(), stop: vi.fn() },
       imageTools: { generateImage: vi.fn(), updateAvatar: vi.fn() },
     };
-    for (const [pluginId, toolId] of [['builtin:generate-image', 'generateImage'], ['builtin:update-avatar', 'updateAvatar']]) {
+    for (const [pluginId, toolId] of [['builtin:generate-image', 'image-generate'], ['builtin:update-avatar', 'conversation-set-avatar']]) {
       const plugin = getBuiltinToolPlugins().find(item => item.id === pluginId)!;
       const dispose = plugin.install!(context);
       expect(registry.getToolParameterSchema(toolId)).toBeDefined();

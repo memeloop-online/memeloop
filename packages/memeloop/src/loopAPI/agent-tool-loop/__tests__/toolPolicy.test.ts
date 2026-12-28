@@ -25,7 +25,7 @@ describe('tool selection at the request and dispatch boundaries', () => {
       description: '',
       contributions: { prompts: [{ id: 'base', text: 'Use available tools.' }] },
       toolPolicy: {
-        allowedTools: ['notes', 'writeNote', 'write-note', 'readNote', 'runToolScript'],
+        allowedTools: ['notes', 'writeNote', 'write-note', 'readNote', 'run-tool-script'],
         disabledTools: ['notes'],
         options: { notes: { approval: { mode: 'auto' } } },
       },
@@ -43,7 +43,7 @@ describe('tool selection at the request and dispatch boundaries', () => {
       tools: {
         registerTool: vi.fn(),
         getTool: () => execute,
-        listTools: () => ['writeNote', 'write-note', 'readNote', 'runToolScript'],
+        listTools: () => ['writeNote', 'write-note', 'readNote', 'run-tool-script'],
         hasTool: () => true,
         getToolCallNames: id => id === 'notes' ? ['writeNote'] : [],
         canCallFromScript: () => true,
@@ -63,7 +63,7 @@ describe('tool selection at the request and dispatch boundaries', () => {
               return 'excluded';
             }`;
             if (toolDisclosure === 'script') {
-              yield { type: 'tool-call', toolCallId: 'script', toolName: 'runToolScript', input: { source } };
+              yield { type: 'tool-call', toolCallId: 'script', toolName: 'run-tool-script', input: { source } };
             }
             yield { type: 'tool-call', toolCallId: 'native', toolName: 'write-note', input: {} };
             yield { type: 'finish', finishReason: 'tool-calls' };
@@ -81,7 +81,7 @@ describe('tool selection at the request and dispatch boundaries', () => {
       stream: true,
       signal: new AbortController().signal,
     });
-    expect(prepared.executionTools.map(tool => tool.name)).toEqual(['readNote', 'runToolScript']);
+    expect(prepared.executionTools.map(tool => tool.name)).toEqual(['readNote', 'run-tool-script']);
     for (const id of ['notes', 'writeNote', 'write-note']) expect(prepared.acceptsCall(id)).toBe(false);
     const registry = new LoopRegistryImpl();
     registry.registerLoop({
@@ -91,7 +91,7 @@ describe('tool selection at the request and dispatch boundaries', () => {
       createRunner(raw) {
         const scopedContext = raw as unknown as AgentToolLoopContext;
         expect(scopedContext.tools.getToolCallNames?.('notes')).toEqual([]);
-        expect(scopedContext.tools.listTools()).toEqual(['readNote', 'runToolScript']);
+        expect(scopedContext.tools.listTools()).toEqual(['readNote', 'run-tool-script']);
         for (const name of ['writeNote', 'write-note']) {
           expect(scopedContext.tools.getTool(name)).toBeUndefined();
           expect(scopedContext.tools.canCallFromScript?.(name)).toBe(false);

@@ -7,7 +7,8 @@ vi.stubGlobal('crypto', {
 });
 
 const waitForQuestionAnswer = vi.fn<(...parameters: unknown[]) => Promise<string>>();
-import { askQuestionImpl } from '../askQuestion.js';
+import { toolSchemaToJsonSchema } from '../../schemaRegistry.js';
+import { ASK_QUESTION_TOOL_ID, askQuestionConfigSchema, askQuestionImpl, durableAskQuestionSchema } from '../askQuestion.js';
 import { QuestionWaitBroker } from '../questionWaitRegistry.js';
 import type { BuiltinToolContext } from '../types.js';
 
@@ -21,6 +22,38 @@ function waits() {
 }
 
 describe('askQuestionImpl', () => {
+  it('uses the same text defaults and advertises a timeout only for a waiting broker', () => {
+    expect(ASK_QUESTION_TOOL_ID).toBe('ask-question');
+    for (const schema of [askQuestionConfigSchema, durableAskQuestionSchema]) {
+      expect(schema.parse({ question: '  Q  ' })).toEqual({ question: 'Q', inputType: 'text', allowFreeform: true });
+      expect(toolSchemaToJsonSchema(schema)).toMatchObject({
+        required: ['question'], additionalProperties: false, properties: { inputType: { default: 'text' }, options: { minItems: 1, maxItems: 64 } },
+      });
+    }
+    expect(toolSchemaToJsonSchema(askQuestionConfigSchema)).toHaveProperty('properties.timeoutMs');
+    expect(toolSchemaToJsonSchema(durableAskQuestionSchema)).not.toHaveProperty('properties.timeoutMs');
+    expect(durableAskQuestionSchema.safeParse({ question: 'Q', timeoutMs: 100 }).success).toBe(false);
+    for (const timeoutMs of [0, -1, 1.5, 3_600_001]) expect(askQuestionConfigSchema.safeParse({ question: 'Q', timeoutMs }).success).toBe(false);
+  });
+
+  it.each(['single-select', 'multi-select'])('requires nonempty, unambiguous options for %s before waiting', async inputType => {
+    const notifyAskQuestion = vi.fn();
+    const wait = vi.fn();
+    const context = { activeToolConversationId: 'c', notifyAskQuestion, questionWaits: { waitForQuestionAnswer: wait } } as unknown as BuiltinToolContext;
+    for (const options of [undefined, [], [{ label: ' ' }], [{ label: ' a' }, { label: 'a ' }], [{ label: 'a', id: 'x' }],
+      Array.from({ length: 65 }, (_, i) => ({ label: String(i) }))]) {
+      const args = { question: 'Q', inputType, options };
+      expect(durableAskQuestionSchema.safeParse(args).success).toBe(false);
+      expect(await askQuestionImpl(args, context)).toEqual({ error: 'invalid_askQuestion_args' });
+    }
+    expect(wait).not.toHaveBeenCalled();
+    expect(notifyAskQuestion).not.toHaveBeenCalled();
+    const valid = { question: 'Q', inputType, options: [{ label: ' A ', description: 'Details' }], allowFreeform: false };
+    const expected = { ...valid, options: [{ label: 'A', description: 'Details' }] };
+    expect(durableAskQuestionSchema.parse(valid)).toEqual(expected);
+    expect(askQuestionConfigSchema.parse(valid)).toEqual(expected);
+  });
+
   it('returns invalid args error', async () => {
     const r = await askQuestionImpl({}, {} as any);
     expect(r).toEqual({ error: 'invalid_askQuestion_args' });

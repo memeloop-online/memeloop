@@ -428,7 +428,7 @@ describe('durable goal execution', () => {
           yield {
             type: 'tool-call',
             toolCallId: 'complete-goal',
-            toolName: 'runToolScript',
+            toolName: 'run-tool-script',
             input: { source: `export default async ({tools}) => tools.call('goal',{action:'complete',evidence:'Saved note read back exactly.'})` },
           };
         } else {
@@ -459,7 +459,7 @@ describe('durable goal execution', () => {
         expect((await coordinator.get(conversationId))?.status).toBe('completed');
         expect(storage.state.messages.some(message => message.content === 'Verified and saved.')).toBe(true);
       }, { timeout: 5000 });
-      expect(requests[0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+      expect(requests[0].tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
       expect(requests[0].messages).not.toContainEqual({ role: 'system', content: GOAL_SYSTEM_PROMPT });
       expect(requests[0].messages.at(-1)).toEqual({
         role: 'user',
@@ -472,7 +472,7 @@ describe('durable goal execution', () => {
       expect(storage.state.messages.flatMap(message => message.parts).filter(part => part.type === 'tool-result'))
         .toEqual([
           expect.objectContaining({ toolName: 'goal', isError: false, parentCallId: 'complete-goal' }),
-          expect.objectContaining({ toolName: 'runToolScript', isError: false }),
+          expect.objectContaining({ toolName: 'run-tool-script', isError: false }),
         ]);
       expect(definition.toolPolicy.allowedTools).toEqual([]);
       expect(storage.state.messages.filter(message => message.role === 'user')).toHaveLength(1);

@@ -169,38 +169,48 @@ TW's `shadowsource[]` (`getShadowSource()` in JS) identifies the plugin. A title
 
 ### Find the Wiki directory in the tool catalog
 
-The proposal recommends including all visible introductions with their sources and languages up front. MemeLoop's **default script mode** uses progressive disclosure: the model initially sees `runToolScript` and the `toolGuides` segment is empty. Inside a script, `await tools.search('wiki')` or `await tools.list()` returns names and short descriptions. `await tools.describe(name)` returns the full description and host-supplied `parameters`. `wiki_plugin_guide` is an ordinary tool exposed by the host when authorized. Knowing its name does not grant access. In native mode, `toolGuides` can quote authorized introductions in a `user`-role node without creating a new user turn.
+The proposal recommends including all visible introductions with their sources and languages up front. MemeLoop's **default script mode** uses progressive disclosure: the model initially sees `run-tool-script` and the `toolGuides` segment is empty. Inside a script, `await tools.search('wiki')` or `await tools.list()` returns names and short descriptions. `await tools.describe(name)` returns the full description and host-supplied `parameters`. `wiki-catalog` is an ordinary tool exposed by the host when authorized. Knowing its name does not grant access. In native mode, `toolGuides` can quote authorized introductions in a `user`-role node without creating a new user turn.
 
-Inspect the available tools and parameters inside `runToolScript`:
+`tools.search('wiki')` searches **callable tools**, not tiddlers. Inside `run-tool-script`, find `wiki-catalog` and pass an empty object to list groups. This example expands the picnic board if present, otherwise it returns the current page of groups.
 
 ```js
 export default async ({ tools }) => {
   const matches = await tools.search('wiki');
-  const guide = matches.find(tool => tool.name === 'wiki_plugin_guide');
-  if (!guide) return matches;
-  const { description, parameters } = await tools.describe(guide.name);
-  const root = await tools.call(guide.name, { operation: 'browse' });
-  return { description, parameters, root };
+  const catalog = matches.find(tool => tool.name === 'wiki-catalog');
+  if (!catalog) return matches;
+  const { parameters } = await tools.describe(catalog.name);
+  if (!parameters?.properties?.root) return parameters;
+  const browse = async args => {
+    const page = await tools.call(catalog.name, args);
+    return typeof page === 'string' ? JSON.parse(page) : page;
+  };
+  const groups = await browse({});
+  const board = groups.items.find(group => group.root === '$:/plugins/linonetwo/board');
+  return board ? await browse(board.next) : groups;
 };
 ```
 
-Once you find the tool, pass these arguments to `tools.call`. Take `source` from the root listing and use the full tiddler `title`. Neither is a file path.
+**`root` selects a group, `title` identifies an entry, and `name` calls a JS tool.** Each group has a `kind` (`plugin` or `local`), `root`, `count`, `introductions` and ready-to-use `next` arguments. For example, the local group's `next` is `{ operation: 'browse', root: 'local' }`. Only groups with visible entries appear. Don't infer a plugin from a title prefix.
 
-| Goal | Example arguments to `wiki_plugin_guide` |
+| Goal | Example arguments to `wiki-catalog` |
 | --- | --- |
-| Expand a source to see roles, titles, descriptions and languages | `{ operation: 'browse', source: '$:/plugins/linonetwo/board' }` |
-| Search titles, names, captions, descriptions and introductions. Optionally restrict `source` or include readable bodies with `fullText: true` | `{ operation: 'search', query: 'picnic', fullText: true, offset: 0, limit: 10 }` |
-| Read one entry, with the query's `filter` separate | `{ operation: 'read', title: '$:/plugins/linonetwo/board/DataSource' }` |
+| List plugin and local groups. The operation defaults to `browse` | `{}` |
+| Expand a group to see roles, titles, descriptions and languages | `{ root: 'local' }` or `{ root: '$:/plugins/linonetwo/board' }` |
+| Search titles, names, captions, descriptions and introductions across groups | `{ operation: 'search', query: 'picnic' }` |
+| Search one group, including readable bodies | `{ operation: 'search', root: 'local', query: 'picnic', fullText: true, limit: 10 }` |
+| Read one entry, with the query's `filter` separate | `{ operation: 'read', root: '$:/plugins/linonetwo/board', title: '$:/plugins/linonetwo/board/DataSource' }` |
 
-Use `nextOffset` to page. `missed` and `missedByLanguage` count nonmatching entries before pagination, excluding groups. Missing or invalid language codes count as `und`. If an English term misses Chinese entries, try a Chinese term. `text/plain` passes through unchanged; trusted WikiText can render to plain text. A widget-only action may have no readable text.
+`search` requires a nonblank `query` and is the only operation that accepts `fullText`. `read` requires an exact `title` and rejects pagination. Both accept an optional `root` to restrict the lookup to that group. `browse`, `search` and `wiki-run-query` default to 25 items per page (`limit`: 1–100). Keep the other arguments and pass `nextOffset` as `offset` until no `nextOffset` remains.
 
-Browsing, searching and reading do not execute the published queries or actions. When the description is sufficient and the tool is authorized, skip `read` and run the native TW filter with `await tools.call('wiki_run_query', { title: '$:/plugins/linonetwo/board/DataSource', offset: 0, limit: 10 })`. It returns titles, not the card objects from `board_list`. Paste the board filter into TW's advanced filter search. It should return three titles before and after a status change:
+`missed` and `missedByLanguage` count nonmatching entries before pagination, excluding groups. Missing or invalid language codes count as `und`. If an English term misses Chinese entries, try a Chinese term. `text/plain` passes through unchanged; trusted WikiText can render to plain text. A widget-only action may have no readable text.
+
+Browsing, searching and reading do not execute the published queries or actions. When the description is sufficient and the tool is authorized, skip `read` and run the native TW filter with `await tools.call('wiki-run-query', { title: '$:/plugins/linonetwo/board/DataSource', offset: 0, limit: 10 })`. It returns titles, not the card objects from `board_list`. Paste the board filter into TW's advanced filter search. It should return three titles before and after a status change:
 
 ```text
 [all[tiddlers+shadows]prefix[$:/plugins/linonetwo/board/Card/]tag[$:/plugins/linonetwo/board/Card]sort[title]]
 ```
 
-For an entry containing action widgets, `wiki_run_action` invokes the original WikiText by full title. Every value in `variables` must be a string. Prose about a tool does not invoke that tool. See the [in-memory Wiki example with a verified write](./embed.md#wiki-host). The board's `board_set_status` is a Desktop tool with its own parameters, templates and approval, as shown below.
+For an entry containing action widgets, `wiki-run-action` invokes the original WikiText by full title. Every value in `variables` must be a string. Prose about a tool does not invoke that tool. See the [in-memory Wiki example with a verified write](./embed.md#wiki-host). The board's `board_set_status` is a Desktop tool with its own parameters, templates and approval, as shown below.
 
 ## Tool: where code runs and what it can change
 
@@ -245,7 +255,7 @@ result: $:/plugins/linonetwo/board/StatusResult
 
 `tools/Highlight.tid` declares `kind: action`, `location: client` and accepts only `map`, `signs` or `water` as `id`. `HighlightAction.tid` sets `$:/temp/linonetwo/board/highlight` from `<<arg-id>>`. `HighlightResult.tid` reads it back. Desktop sends the request through `wikiOperationInBrowser` only after consent, revision checks and argument validation. Before writing, the view checks its workspace, the declaration and the origin and content of both templates. A missing or out-of-sync view fails the call. There is no fallback to the active tab or server. Changing the execution location changes the revision and requires fresh approval.
 
-`board_summary` also uses `client`. Its `kind: mjs` runs in a dedicated Worker on the Wiki host. It can compute from `{cards}` alone, or accept `{}` to read the cards when `board_list` is in its child catalog. This is a fixed script supplied by the plugin author. In contrast, [the model calls `runToolScript`](./workflows.md) to orchestrate the current turn's tools on the executor.
+`board_summary` also uses `client`. Its `kind: mjs` runs in a dedicated Worker on the Wiki host. It can compute from `{cards}` alone, or accept `{}` to read the cards when `board_list` is in its child catalog. This is a fixed script supplied by the plugin author. In contrast, [the model calls `run-tool-script`](./workflows.md) to orchestrate the current turn's tools on the executor.
 
 The host snapshots the conversation tool catalog. Desktop checks the binding before and after consent, scoped to conversation, workspace, requesting peer and revision. Before running, it rechecks the declaration, origin and referenced templates or module, then validates the arguments. Stale descriptors cannot execute. Pass action data as variables, not generated code. Stop can terminate an MJS Worker; server JS must cooperate with `signal`. Cancellation cannot undo a write. Only install trusted plugins: a separate thread is not a permission sandbox.
 

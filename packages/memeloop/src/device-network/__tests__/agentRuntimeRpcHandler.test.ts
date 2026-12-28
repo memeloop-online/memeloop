@@ -330,7 +330,7 @@ describe('conversation tool group inspection', () => {
 
   it('reads live group IDs through agent.read, retaining disabled choices without returning settings or stale IDs', async () => {
     const authorize = vi.fn().mockResolvedValue(true);
-    const getConversationToolGroups = vi.fn().mockResolvedValue(['updateConversationIdentity', 'wiki-read']);
+    const getConversationToolGroups = vi.fn().mockResolvedValue(['conversation-set-identity', 'wiki-read']);
     const store = storage({ getConversationMeta: vi.fn().mockResolvedValue({ ...metadata(), disabledTools: ['wiki-read', 'removed'] }) });
     const handler = createAgentRuntimeDeviceRpcHandler({
       runtime: runtime({ getConversationToolGroups }),
@@ -347,7 +347,7 @@ describe('conversation tool group inspection', () => {
       presentedGrant,
       sendRpc: async (_peer, method, parameters, options) => handler({ remotePeerId: REMOTE_PEER_ID, method, parameters, ...options }),
     });
-    await expect(client.getConversationToolGroups(parameters)).resolves.toStrictEqual({ groups: ['updateConversationIdentity', 'wiki-read'] });
+    await expect(client.getConversationToolGroups(parameters)).resolves.toStrictEqual({ groups: ['conversation-set-identity', 'wiki-read'] });
     expect(authorize).toHaveBeenLastCalledWith({
       remotePeerId: REMOTE_PEER_ID,
       method: 'memeloop.chat.getConversationToolGroups',
@@ -1058,7 +1058,7 @@ describe('agent runtime RPC handler', () => {
         description: 'Allowed',
         workflow: { kind: 'source' as const, source: 'export default () => "private workflow"' },
         contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Private prompt' }] },
-        toolPolicy: { allowedTools: ['file.read'], options: { 'file.read': { root: 'private workspace' } } },
+        toolPolicy: { allowedTools: ['file-read'], options: { 'file-read': { root: 'private workspace' } } },
         workflowInputs: { note: 'private input' },
         permissions: { default: 'deny' as const },
         modelConfig: { providerId: 'private', modelId: 'local' },

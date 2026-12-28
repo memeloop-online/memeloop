@@ -103,7 +103,7 @@ export function normalizeTerminalCommandRequest(
 
 function validateOptions(input: Record<string, unknown>): string | undefined {
   for (const key of Object.keys(input)) {
-    if (!Object.hasOwn(terminalStartSchema.properties, key)) return `Unsupported terminal.start option: ${key}`;
+    if (!Object.hasOwn(terminalStartSchema.properties, key)) return `Unsupported terminal-start option: ${key}`;
   }
   if (input.mode !== undefined && input.mode !== 'interactive' && input.mode !== 'service') return 'Use background to control waiting; mode is interactive or service';
   if (input.cwd !== undefined && (typeof input.cwd !== 'string' || !input.cwd || input.cwd.includes('\0'))) return 'Invalid cwd';
@@ -367,33 +367,33 @@ export function registerTerminalTools(
   try {
     cleanups.push(
       registry.registerOwnedTool(
-        'terminal.start',
+        'terminal-start',
         (input, invocation) => runTerminalStart(input, manager, options, invocation?.signal, invocation),
         options.backgroundTasks ? terminalStartSchema : foregroundTerminalStartSchema,
         'execute',
       ),
     );
     cleanups.push(registry.registerOwnedTool(
-      'terminal.list',
+      'terminal-list',
       async (_input, invocation) => ({
         sessions: (await manager.list()).filter(info => info.parentConversationId === invocation?.conversationId),
       }),
       terminalListSchema,
       'read',
     ));
-    registerSession('terminal.respond', terminalRespondSchema, 'execute', async (id, { input }) => {
+    registerSession('terminal-respond', terminalRespondSchema, 'execute', async (id, { input }) => {
       if (typeof input !== 'string') return { error: 'Missing input' };
       await manager.respond(id, input);
       return { ok: true };
     });
-    registerSession('terminal.follow', terminalFollowSchema, 'read', (id, input, invocation) =>
+    registerSession('terminal-follow', terminalFollowSchema, 'read', (id, input, invocation) =>
       manager.follow(id, {
         fromSeq: typeof input.fromSeq === 'number' ? input.fromSeq : 1,
         maxWaitMs: typeof input.maxWaitMs === 'number' ? input.maxWaitMs : 30_000,
         untilExit: input.untilExit === true,
         signal: invocation?.signal,
       }));
-    registerSession('terminal.cancel', terminalCancelSchema, 'execute', async (id, _input, invocation) => {
+    registerSession('terminal-cancel', terminalCancelSchema, 'execute', async (id, _input, invocation) => {
       const taskId = manager.get(id)?.backgroundTaskId;
       if (taskId) {
         if (!options.backgroundTasks || !invocation) throw new Error('Task cancellation requires the owning background service');
@@ -404,8 +404,8 @@ export function registerTerminalTools(
       const status = manager.get(id)?.status;
       return { ok: status === 'killed' || status === 'exited' || status === 'failed', sessionId: id, finalStatus: status };
     });
-    registerSession('terminal.signal', terminalSignalSchema, 'execute', (_id, input) => runTerminalSignal(input, manager));
-    registerSession('terminal.getOutput', terminalGetOutputSchema, 'read', (_id, input) => runTerminalGetOutput(input, manager));
+    registerSession('terminal-signal', terminalSignalSchema, 'execute', (_id, input) => runTerminalSignal(input, manager));
+    registerSession('terminal-get-output', terminalGetOutputSchema, 'read', (_id, input) => runTerminalGetOutput(input, manager));
   } catch (error) {
     disposeOwnedToolRegistrations(cleanups);
     throw error;

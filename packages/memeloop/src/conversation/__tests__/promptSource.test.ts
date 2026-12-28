@@ -40,6 +40,17 @@ describe('conversation Persona overrides', () => {
     expect(definition.contributions.prompts).toHaveLength(1);
   });
 
+  it('upgrades persisted exclusions without creating legacy grants or losing plugin IDs', () => {
+    const input = ['file.read', 'file-read', 'wiki-operation', 'my_plugin.foo', 'schedule-task', 'git'];
+    const policy = effectiveToolPolicy({ allowedTools: ['file-read', 'other'] }, undefined, input);
+    expect(policy).toEqual({
+      allowedTools: ['other'],
+      disabledTools: ['file-read', 'wiki-put', 'wiki-delete', 'wiki-run-action', 'my_plugin.foo', 'schedule-create', 'background-task-on-finish', 'git', 'git-run'],
+    });
+    expect(effectiveToolPolicy(policy)).toEqual(policy);
+    expect(effectiveToolPolicy({ allowedTools: ['file.read'] }, { allowedTools: ['file-read'] })).toEqual({ allowedTools: [] });
+  });
+
   it('distinguishes unset from empty, without adding host or identity fields', () => {
     expect(resolvePromptSource({})).toEqual({});
     expect(resolvePromptSource(definition)).not.toHaveProperty('id');

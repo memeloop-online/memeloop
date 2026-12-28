@@ -9,8 +9,8 @@ function resourceName(value) {
 export default async function run(ctx) {
   const metadata = ctx.profile?.metadata ?? {};
   const available = new Set((await ctx.tools.list()).map(tool => tool.name));
-  const required = ["createAgentWorkload", "createAgentRun"];
-  if (metadata.waitForCompletion === true) required.push("waitForAgentRunCondition");
+  const required = ["agent-workload-create", "agent-run-create"];
+  if (metadata.waitForCompletion === true) required.push("agent-run-wait");
   if (!required.every(name => available.has(name))) {
     throw new Error("declarative-agent-run requires the orchestration resource facade");
   }
@@ -27,7 +27,7 @@ export default async function run(ctx) {
   const baseName = resourceName(`child-${ctx.input.conversationId}`);
   const workloadName = `${baseName}-workload`;
   const runName = `${baseName}-run`;
-  const workload = await ctx.tools.call("createAgentWorkload", {
+  const workload = await ctx.tools.call("agent-workload-create", {
     name: workloadName,
     profileId: childProfileId,
     promptReference: `conversation:${ctx.input.conversationId}:input`,
@@ -54,7 +54,7 @@ export default async function run(ctx) {
     completionPolicy: "complete",
     idempotencyKey: `${ctx.input.conversationId}:workload`,
   });
-  const agentRun = await ctx.tools.call("createAgentRun", {
+  const agentRun = await ctx.tools.call("agent-run-create", {
     name: runName,
     workloadName: workload.metadata.name,
     workloadNamespace: workload.metadata.namespace,
@@ -64,7 +64,7 @@ export default async function run(ctx) {
   });
 
   if (metadata.waitForCompletion === true) {
-    await ctx.tools.call("waitForAgentRunCondition", {
+    await ctx.tools.call("agent-run-wait", {
       name: agentRun.metadata.name,
       condition: { type: "Completed", status: "True" },
       timeout: 5_000,

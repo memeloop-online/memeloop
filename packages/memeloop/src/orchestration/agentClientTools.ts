@@ -77,19 +77,19 @@ const wait = z.strictObject({
 export function agentClientTools(client: AgentClient, isCancelled: () => boolean) {
   return [
     {
-      name: 'createAgentWorkload',
+      name: 'agent-workload-create',
       description: 'Declare a child workload with name or generateName and a profileId or scriptReference. Returns the scoped AgentWorkload.',
       schema: workload,
       execute: (arguments_: unknown, signal?: AbortSignal) => client.createWorkload({ ...workload.parse(arguments_), signal }),
     },
     {
-      name: 'createAgentRun',
+      name: 'agent-run-create',
       description: 'Schedule a run for a workload with name or generateName. Returns the scoped AgentRun.',
       schema: run,
       execute: (arguments_: unknown, signal?: AbortSignal) => client.createRun({ ...run.parse(arguments_), signal }),
     },
     {
-      name: 'waitForAgentRunCondition',
+      name: 'agent-run-wait',
       description: 'Wait for an AgentRun condition. Timeout and polling interval are in milliseconds.',
       schema: wait,
       execute: (arguments_: unknown, signal?: AbortSignal) => {

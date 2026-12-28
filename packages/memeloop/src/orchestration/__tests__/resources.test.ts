@@ -159,7 +159,7 @@ describe('orchestration resource helpers', () => {
 
   it('creates a ToolOperation manifest with effect, idempotency, and fencing', () => {
     const manifest = createToolOperationManifest('write-file', {
-      toolRef: { kind: 'BuiltinTool', name: 'file.write' },
+      toolRef: { kind: 'BuiltinTool', name: 'file-write' },
       effect: 'create',
       arguments: { path: '/tmp/report.md', content: 'hello' },
       idempotencyKey: 'op-1',
@@ -172,7 +172,7 @@ describe('orchestration resource helpers', () => {
       kind: TOOL_OPERATION_KIND,
       metadata: { name: 'write-file' },
       spec: {
-        toolRef: { kind: 'BuiltinTool', name: 'file.write' },
+        toolRef: { kind: 'BuiltinTool', name: 'file-write' },
         effect: 'create',
         arguments: { path: '/tmp/report.md', content: 'hello' },
         idempotencyKey: 'op-1',
@@ -195,7 +195,7 @@ describe('orchestration resource helpers', () => {
   });
 
   it('creates ToolClass and ToolExecutor manifests with schema digests and health', () => {
-    const toolClass = createToolClassManifest('file.write', {
+    const toolClass = createToolClassManifest('file-write', {
       description: 'Write a file',
       version: '1.0.0',
       schema: {
@@ -214,7 +214,7 @@ describe('orchestration resource helpers', () => {
       selectors: { trust: 'trusted' },
       capabilities: [
         {
-          toolClassRef: { apiVersion: TOOL_CLASS_API_VERSION, kind: TOOL_CLASS_KIND, name: 'file.write' },
+          toolClassRef: { apiVersion: TOOL_CLASS_API_VERSION, kind: TOOL_CLASS_KIND, name: 'file-write' },
           schemaDigest: 'sha256:abc123',
           endpoint: 'http://node-a:8080/tools/file.write',
           capacity: { maxConcurrent: 4, queueDepth: 10 },
@@ -227,7 +227,7 @@ describe('orchestration resource helpers', () => {
     expect(toolClass).toEqual({
       apiVersion: TOOL_CLASS_API_VERSION,
       kind: TOOL_CLASS_KIND,
-      metadata: { name: 'file.write' },
+      metadata: { name: 'file-write' },
       spec: {
         description: 'Write a file',
         version: '1.0.0',
@@ -252,7 +252,7 @@ describe('orchestration resource helpers', () => {
         selectors: { trust: 'trusted' },
         capabilities: [
           {
-            toolClassRef: { apiVersion: TOOL_CLASS_API_VERSION, kind: TOOL_CLASS_KIND, name: 'file.write' },
+            toolClassRef: { apiVersion: TOOL_CLASS_API_VERSION, kind: TOOL_CLASS_KIND, name: 'file-write' },
             schemaDigest: 'sha256:abc123',
             endpoint: 'http://node-a:8080/tools/file.write',
             capacity: { maxConcurrent: 4, queueDepth: 10 },

@@ -95,7 +95,7 @@ describe('orchestration .mjs examples', () => {
         id: 'restricted',
         workflow: { kind: 'builtin', id: BUILTIN_AGENT_AGENT_LOOP_DECLARATIVE_AGENT_RUN_SCRIPT_ID },
         metadata: { agents: ['worker'], waitForCompletion: true },
-        toolPolicy: { disabledTools: ['waitForAgentRunCondition'] },
+        toolPolicy: { disabledTools: ['agent-run-wait'] },
       },
       runtime: { orchestration: { apply } },
     });

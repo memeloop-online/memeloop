@@ -319,8 +319,8 @@ describe('AgentAgent_Loop', () => {
     } as unknown as AgentOrchestrationClient;
     const runner = definition.createRunner({
       script: async (ctx: AgentAgentScriptContext) => {
-        expect((await ctx.tools.list()).map(tool => tool.name)).toEqual(['createAgentWorkload', 'createAgentRun', 'waitForAgentRunCondition']);
-        const workload = await ctx.tools.call('createAgentWorkload', { name: 'child', profileId: 'worker' });
+        expect((await ctx.tools.list()).map(tool => tool.name)).toEqual(['agent-workload-create', 'agent-run-create', 'agent-run-wait']);
+        const workload = await ctx.tools.call('agent-workload-create', { name: 'child', profileId: 'worker' });
         expect(workload).toMatchObject({ kind: 'AgentWorkload', metadata: { name: 'child' } });
         ctx.finish('scheduled');
       },
@@ -376,8 +376,8 @@ describe('AgentAgent_Loop', () => {
     const source = `
       export default async function run(ctx) {
         const results = await Promise.all([
-          ctx.tools.call('runChildAgent', { profileId: 'worker:a', prompt: ctx.input.message, conversationId: 'child-a', background: false }),
-          ctx.tools.call('runChildAgent', { profileId: 'worker:b', prompt: ctx.input.message, conversationId: 'child-b', background: false }),
+          ctx.tools.call('agent-delegate', { profileId: 'worker:a', prompt: ctx.input.message, conversationId: 'child-a', background: false }),
+          ctx.tools.call('agent-delegate', { profileId: 'worker:b', prompt: ctx.input.message, conversationId: 'child-b', background: false }),
         ]);
         ctx.finish(results.map(result => result.text).join('|'));
       }
@@ -418,7 +418,7 @@ describe('AgentAgent_Loop', () => {
       script: async (ctx: AgentAgentScriptContext) => {
         let prompt = ctx.input.message;
         for (const profileId of ['writer', 'reviewer']) {
-          const child = await ctx.tools.call('runChildAgent', { profileId, prompt, runId: `run:${profileId}` }) as ChildAgentResult;
+          const child = await ctx.tools.call('agent-delegate', { profileId, prompt, runId: `run:${profileId}` }) as ChildAgentResult;
           prompt = child.text;
         }
         ctx.finish(prompt);
@@ -484,7 +484,7 @@ describe('AgentAgent_Loop', () => {
     const runner = definition.createRunner({
       script: async (ctx: AgentAgentScriptContext) => {
         const ids = ['profile:ok', 'profile:fail'];
-        const outcomes = await Promise.allSettled(ids.map(profileId => ctx.tools.call('runChildAgent', { profileId })));
+        const outcomes = await Promise.allSettled(ids.map(profileId => ctx.tools.call('agent-delegate', { profileId })));
         const report = outcomes.map((outcome, index) => {
           if (outcome.status === 'fulfilled') return (outcome.value as ChildAgentResult).text;
           const error = outcome.reason instanceof Error ? outcome.reason.message : 'unknown failure';
@@ -517,7 +517,7 @@ describe('AgentAgent_Loop', () => {
     const runner = definition.createRunner({
       script: async (ctx: AgentAgentScriptContext) => {
         expect(ctx.isCancelled()).toBe(true);
-        await expect(ctx.tools.call('runChildAgent', { profileId: 'profile:a' })).rejects.toThrow('cancelled');
+        await expect(ctx.tools.call('agent-delegate', { profileId: 'profile:a' })).rejects.toThrow('cancelled');
         ctx.emit({ type: 'thinking', data: { status: 'cancelled', conversationId: ctx.input.conversationId } });
       },
       runtime: {

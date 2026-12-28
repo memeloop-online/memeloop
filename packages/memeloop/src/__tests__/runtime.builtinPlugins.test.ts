@@ -12,8 +12,8 @@ import type { BuiltinToolContext } from '../tools/builtins/types.js';
 import type { ILLMProvider, IToolRegistry } from '../types.js';
 import { createTestStorage, type TestStorage } from './testStorage.js';
 
-const GENERAL_SCRIPT_TOOLS = ['mcpClient', 'mcpForward', 'runChildAgent', 'ask-question'];
-const listForwardedTools = `export default ({tools}) => tools.call('mcpForward', {action: 'list'})`;
+const GENERAL_SCRIPT_TOOLS = ['mcp-call', 'mcp-discover', 'agent-delegate', 'ask-question'];
+const listForwardedTools = `export default ({tools}) => tools.call('mcp-discover', {action: 'list'})`;
 
 function emptyHostTools(): IToolRegistry & { registerTool: ReturnType<typeof vi.fn> } {
   return {
@@ -86,8 +86,8 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       await runtime.createAgent({ definitionId: 'memeloop:general-assistant', conversationId });
       const { prepared } = await runtime.preparePromptPreview({ conversationId, signal: new AbortController().signal });
       const names = prepared.executionTools.map(tool => tool.name);
-      expect(names.includes('mcpClient')).toBe(proxy);
-      expect(names.includes('mcpForward')).toBe(peers && rpc);
+      expect(names.includes('mcp-call')).toBe(proxy);
+      expect(names.includes('mcp-discover')).toBe(peers && rpc);
     } finally {
       await runtime.dispose();
     }
@@ -105,7 +105,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
           yield {
             type: 'tool-call',
             toolCallId: 'standalone-tool',
-            toolName: 'runToolScript',
+            toolName: 'run-tool-script',
             input: { source: listForwardedTools },
           } as const;
         } else {
@@ -144,8 +144,8 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       // Drain the bounded standalone runner scope.
     }
 
-    expect(requests[0]?.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
-    expect(storage.state.messages.some(message => message.role === 'tool' && message.parts?.some(part => part.type === 'tool-result' && part.toolName === 'mcpForward'))).toBe(
+    expect(requests[0]?.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
+    expect(storage.state.messages.some(message => message.role === 'tool' && message.parts?.some(part => part.type === 'tool-result' && part.toolName === 'mcp-discover'))).toBe(
       true,
     );
     expect(hostTools.registerTool).not.toHaveBeenCalled();
@@ -156,11 +156,11 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
     const source = `export default async ({tools}) => {
       const names = (await tools.list()).map(tool => tool.name);
       await Promise.allSettled([
-        tools.call('mcpClient', {nodeId: 'n', serverName: 's', toolName: 't'}),
-        tools.call('mcpForward', {action: 'list'}),
+        tools.call('mcp-call', {nodeId: 'n', serverName: 's', toolName: 't'}),
+        tools.call('mcp-discover', {action: 'list'}),
         tools.call('ask-question', {})
       ]);
-      const report = await tools.call('runChildAgent', {profileId: 'memeloop:general-assistant', prompt: 'Check', background: false});
+      const report = await tools.call('agent-delegate', {profileId: 'memeloop:general-assistant', prompt: 'Check', background: false});
       return {names, summary: report.summary};
     }`;
     const requests: PortableLlmRequest[] = [];
@@ -172,7 +172,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
           yield {
             type: 'tool-call',
             toolCallId: 'script',
-            toolName: 'runToolScript',
+            toolName: 'run-tool-script',
             input: { source },
           } as const;
         } else {
@@ -209,15 +209,15 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
     expect(hostTools.listTools()).toEqual([]);
     expect(requests).toHaveLength(2);
     for (const request of requests) {
-      expect(request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+      expect(request.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
     }
     const results = storage.state.messages
       .filter(message => message.role === 'tool')
       .flatMap(message => message.parts ?? [])
       .filter(part => part.type === 'tool-result');
-    expect(results.filter(part => !part.parentCallId).map(part => part.toolName)).toEqual(['runToolScript']);
+    expect(results.filter(part => !part.parentCallId).map(part => part.toolName)).toEqual(['run-tool-script']);
     expect(results.filter(part => part.parentCallId === 'script').map(part => part.toolName).sort()).toEqual([...GENERAL_SCRIPT_TOOLS].sort());
-    expect(results.at(-1)?.payload).toEqual({ names: expect.arrayContaining([...GENERAL_SCRIPT_TOOLS, 'runToolScript']), summary: 'Child: Check' });
+    expect(results.at(-1)?.payload).toEqual({ names: expect.arrayContaining([...GENERAL_SCRIPT_TOOLS, 'run-tool-script']), summary: 'Child: Check' });
 
     await runtime.dispose();
   });
@@ -232,7 +232,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
           yield {
             type: 'tool-call',
             toolCallId: 'mobile-first-tool',
-            toolName: 'runToolScript',
+            toolName: 'run-tool-script',
             input: { source: listForwardedTools },
           } as const;
         } else {
@@ -284,7 +284,7 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
       expect(storage.state.messages).toContainEqual(expect.objectContaining({
         role: 'tool',
         parts: expect.arrayContaining([
-          expect.objectContaining({ type: 'tool-result', toolName: 'mcpForward' }),
+          expect.objectContaining({ type: 'tool-result', toolName: 'mcp-discover' }),
         ]),
       }));
     } finally {

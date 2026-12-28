@@ -68,8 +68,15 @@ function hostFixture() {
 it('requires the same live local run for discovery and dispatch; never delegates host tools', async () => {
   const { host, execute, invoke } = hostFixture();
   const record: AgentRunRecord = {
-    ...scope, requestPeerId: 'local', state: 'running', turnId: 'turn', definitionId: 'agent',
-    requestId: 'request', payloadDigest: 'hash', acceptedAt: 1, updatedAt: 1,
+    ...scope,
+    requestPeerId: 'local',
+    state: 'running',
+    turnId: 'turn',
+    definitionId: 'agent',
+    requestId: 'request',
+    payloadDigest: 'hash',
+    acceptedAt: 1,
+    updatedAt: 1,
   };
   const load = vi.fn(() => host);
   const get = vi.fn(async (id: string) => id === 'missing' ? undefined : record);
@@ -105,7 +112,7 @@ it.each(['restricted', 'quarantine'] as const)('does not bind or boot a Wiki on 
   expect(node.context.resolveWorkflowHookHandlers).toBeUndefined();
   expect(node.wikiManager).toBeUndefined();
   expect(node.refreshWikiAgentDefinitions).toBeUndefined();
-  expect(node.toolRegistry.getTool('knowledge.editTiddler')).toBeUndefined();
+  expect(node.toolRegistry.getTool('wiki-put')).toBeUndefined();
 });
 
 it('uses the embedded host and its conversation policy without opening a second Wiki or inheriting paired-rpc', async () => {
@@ -116,7 +123,7 @@ it('uses the embedded host and its conversation policy without opening a second 
   const resolve = node.context.resolveConversationTools!;
   expect(resolve.executionRoute).toBe('local-host');
   expect(await resolve('other')).toEqual([]);
-  expect(await resolve('chat')).toMatchObject([{ name: 'wiki_plugin_guide', guide: expect.stringContaining('From the host') }]);
+  expect(await resolve('chat')).toMatchObject([{ name: 'wiki-catalog', guide: expect.stringContaining('From the host') }]);
 });
 
 it('keeps the paired resolver dedicated and never falls back to the local host for an unknown owner', async () => {
@@ -138,8 +145,15 @@ it('routes active local SQLite runs to the local Wiki even with pairing, never r
   const node = await setup({ wikiHost: host, pairedConversationTools: { getTrustedDevice, sendRpc } });
   const storage = node.storage as SQLiteAgentStorage;
   const local: AgentRunRecord = {
-    ...scope, requestPeerId: 'local', state: 'running', turnId: 'turn', definitionId: 'agent',
-    requestId: 'request', payloadDigest: 'hash', acceptedAt: 1, updatedAt: 1,
+    ...scope,
+    requestPeerId: 'local',
+    state: 'running',
+    turnId: 'turn',
+    definitionId: 'agent',
+    requestId: 'request',
+    payloadDigest: 'hash',
+    acceptedAt: 1,
+    updatedAt: 1,
   };
   await storage.createOrGet(local);
   await storage.createOrGet({ ...local, requestPeerId: 'peer', runId: 'remote' });
@@ -162,9 +176,14 @@ it('routes active local SQLite runs to the local Wiki even with pairing, never r
   expect(getTrustedDevice).toHaveBeenCalledWith('peer');
   expect(sendRpc).not.toHaveBeenCalled();
   const executionLease = await storage.claimExecution('run', 'executor', Date.now(), 60_000);
-  expect(await storage.transition(
-    'run', ['running'], { ...local, state: 'completed', finishedAt: 2, updatedAt: 2 }, { executionLease },
-  )).toBe(true);
+  expect(
+    await storage.transition(
+      'run',
+      ['running'],
+      { ...local, state: 'completed', finishedAt: 2, updatedAt: 2 },
+      { executionLease },
+    ),
+  ).toBe(true);
   expect(await select('chat', 'run')).toBeUndefined();
   expect(await localResolver!('chat', 'run')).toEqual([]);
   expect(await tools!('chat', 'run')).toEqual([]);
@@ -188,13 +207,15 @@ it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a 
   const chat = vi.fn<ILLMProvider['chat']>(async function*(request) {
     if (request.messages.at(-1)?.role === 'user') {
       yield {
-        type: 'tool-call', toolCallId: 'discover', toolName: 'runToolScript',
+        type: 'tool-call',
+        toolCallId: 'discover',
+        toolName: 'run-tool-script',
         input: {
           source: `export default async ({ tools }) => {
             const names = (await tools.list()).map(tool => tool.name);
-            const page = await tools.call('wiki_plugin_guide', { operation: 'read', title: 'Guide' });
-            const search = JSON.parse(await tools.call('knowledge.wikiSearch', { query: 'Unpublished' }));
-            const note = JSON.parse(await tools.call('knowledge.getTiddler', { title: search.tiddlers[0].title }));
+            const page = await tools.call('wiki-catalog', { operation: 'read', title: 'Guide' });
+            const search = JSON.parse(await tools.call('wiki-search', { query: 'Unpublished' }));
+            const note = JSON.parse(await tools.call('wiki-read', { title: search.tiddlers[0].title }));
             return { names, page, note: note.tiddler };
           }`,
         },
@@ -212,18 +233,20 @@ it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a 
   });
   const paired = { getTrustedDevice: vi.fn(), sendRpc: vi.fn() };
   const node = await setup({
-    dataDir: root, llmProvider: provider, providerRegistry,
+    dataDir: root,
+    llmProvider: provider,
+    providerRegistry,
     agentToolLoop: mode === 'local' ? { toolExecutionRoute: 'local' } : undefined,
     pairedConversationTools: mode === 'paired-node' ? paired : undefined,
-    config: { wikiPath, tools: { blocklist: ['knowledge.recent'] }, defaultModelConfig: { providerId: provider.name, modelId: 'demo' } },
+    config: { wikiPath, tools: { blocklist: ['wiki-recent'] }, defaultModelConfig: { providerId: provider.name, modelId: 'demo' } },
   });
   const resolve = node.context.resolveConversationTools!;
-  expect(node.toolRegistry.getTool('wiki_plugin_guide')).toBeUndefined();
-  expect(node.toolRegistry.getTool('knowledge.editTiddler')).toBeUndefined();
+  expect(node.toolRegistry.getTool('wiki-catalog')).toBeUndefined();
+  expect(node.toolRegistry.getTool('wiki-put')).toBeUndefined();
   if (mode === 'paired-node') {
     expect(resolve.executionRoute).toBeUndefined();
     expect(await resolve('chat')).toEqual([]);
-    expect(node.toolRegistry.getTool('knowledge.getTiddler')).toBeUndefined();
+    expect(node.toolRegistry.getTool('wiki-read')).toBeUndefined();
     await node.runtime.createAgent({ conversationId: 'chat', definitionId: 'memeloop:general-assistant' });
     const { runId } = await node.runtime.sendMessage({ conversationId: 'chat', message: 'Read the guide' });
     await vi.waitFor(async () => {
@@ -238,13 +261,14 @@ it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a 
   }
   expect(chat).toHaveBeenCalledTimes(2);
   const results = JSON.stringify(chat.mock.calls[1][0].messages.filter(message => message.role === 'tool'));
-  expect(results).toContain('wiki_plugin_guide');
-  expect(results).toContain('knowledge.getTiddler');
-  expect(results).toContain('knowledge.wikiSearch');
+  expect(results).toContain('wiki-catalog');
+  expect(results).toContain('wiki-read');
+  expect(results).toContain('wiki-search');
   expect(results).toContain('Test instructions');
   expect(results).toContain('Ordinary note');
   expect(results).toContain('Unpublished notes');
-  expect(results).not.toContain('knowledge.recent');
-  expect(results).not.toContain('knowledge.editTiddler');
-  expect(results).not.toContain('wiki_run_action');
+  expect(results).not.toContain('knowledge.');
+  expect(results).not.toContain('wiki-recent');
+  expect(results).not.toContain('wiki-put');
+  expect(results).not.toContain('wiki-run-action');
 });

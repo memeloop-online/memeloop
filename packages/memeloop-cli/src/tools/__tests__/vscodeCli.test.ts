@@ -1,114 +1,75 @@
-import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import type { ToolInvocationContext } from 'memeloop';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-class FakeRegistry {
-  tools = new Map<string, (args: Record<string, unknown>) => unknown>();
-  registerTool(id: string, impl: (args: Record<string, unknown>) => unknown): void {
-    this.tools.set(id, impl);
-  }
-  registerOwnedTool(id: string, impl: (args: Record<string, unknown>) => unknown): () => boolean {
-    this.registerTool(id, impl);
-    const registered = this.tools.get(id);
-    return () => {
-      if (this.tools.get(id) !== registered) return false;
-      this.tools.delete(id);
-      return true;
-    };
-  }
-}
+import { registerVscodeTools, vscodeToolSchemas } from '../vscodeCli.js';
 
-vi.mock('node:child_process', () => ({
-  spawn: (..._args: any[]) => {
-    const makeProc = (opts: {
-      stdout?: string;
-      stderr?: string;
-      code?: number | null;
-      emitError?: boolean;
-    }) => {
-      const proc = new EventEmitter() as EventEmitter & {
-        stdout: EventEmitter;
-        stderr: EventEmitter;
-        kill: ReturnType<typeof vi.fn>;
-      };
-      const stdout = new EventEmitter();
-      const stderr = new EventEmitter();
-      proc.stdout = stdout;
-      proc.stderr = stderr;
-      proc.kill = vi.fn();
+const execute = vi.hoisted(() =>
+  vi.fn((_file: string, args: string[], _options: unknown, done: (error: Error | null, stdout: string, stderr: string) => void) => {
+    done(null, args.includes('--list-extensions') ? 'ext.one\r\next.two\n' : 'OK', '');
+    return { stdin: { end: vi.fn() } };
+  })
+);
+vi.mock('node:child_process', () => ({ execFile: execute }));
 
-      queueMicrotask(() => {
-        if (opts.stdout) stdout.emit('data', opts.stdout);
-        if (opts.stderr) stderr.emit('data', opts.stderr);
-        if (opts.emitError) {
-          proc.emit('error', new Error('spawn failed'));
-          return;
-        }
-        proc.emit('close', opts.code ?? 0);
-      });
-
-      return proc;
-    };
-
-    const args = _args?.[1] as string[] | undefined;
-    const listExt = args?.includes('--list-extensions');
-    return makeProc(
-      listExt
-        ? { stdout: 'ext.one\next.two\n', stderr: '', code: 0 }
-        : { stdout: 'OK', stderr: '', code: 0 },
-    );
-  },
-}));
-
-import { registerVscodeTools } from '../vscodeCli.js';
-
-describe('vscodeCli', () => {
-  it('returns errors on missing required args', async () => {
-    const registry = new FakeRegistry();
-    registerVscodeTools(registry as any);
-
-    const open = registry.tools.get('vscode.open')!;
-    const res1 = await open({} as any);
-    expect(res1).toMatchObject({ error: expect.stringContaining("Missing 'path'") });
-
-    const runCli = registry.tools.get('vscode.runCli')!;
-    const res2 = await runCli({ command: '' } as any);
-    expect(res2).toMatchObject({ error: expect.stringContaining("Missing 'command'") });
+describe('VS Code CLI tools', () => {
+  const tools = new Map<string, (args: Record<string, unknown>, context?: ToolInvocationContext) => unknown>();
+  beforeEach(() => {
+    vi.stubEnv('PATH', '');
+    execute.mockClear();
+    return registerVscodeTools({
+      registerOwnedTool(id, run) {
+        tools.set(id, run);
+        return () => tools.delete(id);
+      },
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
-  it('covers open/openFolder argument validation and happy paths', async () => {
-    const registry = new FakeRegistry();
-    registerVscodeTools(registry as any);
-
-    const open = registry.tools.get('vscode.open')!;
-    const openFolder = registry.tools.get('vscode.openFolder')!;
-
-    const errFolder = await openFolder({} as any);
-    expect(errFolder).toMatchObject({ error: expect.stringContaining('projects/myapp') });
-
-    const okOpen = (await open({ path: '/tmp/a.ts' } as any)) as any;
-    expect(okOpen).toMatchObject({ path: '/tmp/a.ts', stdout: 'OK', code: 0 });
-
-    const okFolder = (await openFolder({ path: '/tmp/proj' } as any)) as any;
-    expect(okFolder).toMatchObject({ path: '/tmp/proj', stdout: 'OK', code: 0 });
+  it('only exposes three real code CLI operations', () => {
+    expect([...tools.keys()].sort()).toEqual(['vscode-list-extensions', 'vscode-open', 'vscode-run-cli']);
+    expect(Object.keys(vscodeToolSchemas).sort()).toEqual([...tools.keys()].sort());
   });
 
-  it('covers vscode.runCli default args handling', async () => {
-    const registry = new FakeRegistry();
-    registerVscodeTools(registry as any);
-
-    const runCli = registry.tools.get('vscode.runCli')!;
-    const res = (await runCli({ command: 'workbench.action.problems.focus' } as any)) as any;
-    expect(res).toMatchObject({ command: 'workbench.action.problems.focus', stdout: 'OK', code: 0 });
+  it.each(['src/a & b.ts', 'my project', '--status'])('opens a file or directory as one literal path: %s', async target => {
+    const open = tools.get('vscode-open')!;
+    expect(await open({})).toMatchObject({ error: expect.stringContaining("Missing 'path'") });
+    expect(await open({ path: target })).toMatchObject({ path: target, stdout: 'OK', code: 0 });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(execute).toHaveBeenCalledWith('code', ['--reuse-window', path.resolve(target)], expect.objectContaining({ shell: false }), expect.any(Function));
   });
 
-  it('parses stdout for listExtensions', async () => {
-    const registry = new FakeRegistry();
-    registerVscodeTools(registry as any);
+  it('passes code arguments verbatim without --cli', async () => {
+    const run = tools.get('vscode-run-cli')!;
+    for (const args of [['--status'], ['--diff', 'a & b.ts', 'c.ts'], ['--version']]) {
+      expect(await run({ args })).toMatchObject({ args, stdout: 'OK', code: 0 });
+      expect(execute).toHaveBeenLastCalledWith('code', args, expect.objectContaining({ shell: false }), expect.any(Function));
+    }
+  });
 
-    const listExt = registry.tools.get('vscode.listExtensions')!;
-    const res = (await listExt({} as any)) as any;
-    expect(res.extensions).toEqual(['ext.one', 'ext.two']);
-    expect(res.ok).toBeUndefined(); // runCode doesn't set ok field
-    expect(res.code).toBe(0);
+  it('rejects editor command IDs and malformed arrays', async () => {
+    const run = tools.get('vscode-run-cli')!;
+    const invalid = [
+      {},
+      { command: 'workbench.action.problems.focus' },
+      { args: [] },
+      { args: ['--cli', 'x'] },
+      { args: ['workbench.action.problems.focus'] },
+      { args: ['--diff', 42] },
+      { args: ['--status\0'] },
+      { args: Array<string>(101).fill('--status') },
+    ];
+    for (const input of invalid) expect(await run(input)).toHaveProperty('error');
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('parses installed extensions and respects cancellation', async () => {
+    const list = tools.get('vscode-list-extensions')!;
+    await expect(list({}, { conversationId: 'test', signal: AbortSignal.abort(new Error('cancelled')) })).rejects.toThrow('cancelled');
+    expect(execute).not.toHaveBeenCalled();
+    expect(await list({})).toMatchObject({ extensions: ['ext.one', 'ext.two'], code: 0 });
+    expect(execute).toHaveBeenCalledWith('code', ['--list-extensions'], expect.any(Object), expect.any(Function));
   });
 });

@@ -31,11 +31,11 @@ describe('agent workflow tools', () => {
     const { context, runChildAgent, emit } = fixture();
     const host = createAgentWorkflowTools({ input, context, emit });
     for (const background of [true, { resume: 'review' }]) {
-      await expect(host.call('runChildAgent', { profileId: 'worker', background })).rejects.toThrow('backgroundTasks');
+      await expect(host.call('agent-delegate', { profileId: 'worker', background })).rejects.toThrow('backgroundTasks');
     }
     expect(runChildAgent).not.toHaveBeenCalled();
-    await expect(host.call('runChildAgent', { profileId: 'worker' })).resolves.toMatchObject({ text: 'original task complete' });
-    await expect(host.call('runChildAgent', { profileId: 'worker', background: false })).resolves.toMatchObject({ summary: 'original task complete' });
+    await expect(host.call('agent-delegate', { profileId: 'worker' })).resolves.toMatchObject({ text: 'original task complete' });
+    await expect(host.call('agent-delegate', { profileId: 'worker', background: false })).resolves.toMatchObject({ summary: 'original task complete' });
   });
 
   it.each([
@@ -60,16 +60,16 @@ describe('agent workflow tools', () => {
     }, 'hold-first');
     const createHost = () => createAgentWorkflowTools({ input, emit, context: { ...context, backgroundTasks, invocationId, activeToolCallId } });
     const host = createHost();
-    const first = host.call('runChildAgent', { profileId: 'first' });
-    const second = await host.call('runChildAgent', { profileId: 'second' }) as { taskId: string };
+    const first = host.call('agent-delegate', { profileId: 'first' });
+    const second = await host.call('agent-delegate', { profileId: 'second' }) as { taskId: string };
     release();
     const original = await first as { taskId: string };
     expect(original.taskId).not.toBe(second.taskId);
     expect(start.mock.calls.map(([request]) => request.toolCallId)).toEqual([`${prefix}:child:1`, `${prefix}:child:0`]);
 
     const replay = createHost();
-    await expect(replay.call('runChildAgent', { profileId: 'first' })).resolves.toMatchObject({ taskId: original.taskId });
-    await expect(replay.call('runChildAgent', { profileId: 'second' })).resolves.toMatchObject({ taskId: second.taskId });
+    await expect(replay.call('agent-delegate', { profileId: 'first' })).resolves.toMatchObject({ taskId: original.taskId });
+    await expect(replay.call('agent-delegate', { profileId: 'second' })).resolves.toMatchObject({ taskId: second.taskId });
     expect(runChildAgent).toHaveBeenCalledTimes(2);
     await backgroundTasks.shutdown();
   });
@@ -100,7 +100,7 @@ describe('agent workflow tools', () => {
       },
     });
     const options = { profileId: 'worker', background: { resume: 'report', yield: true } };
-    const receipt = await host.call('runChildAgent', options) as { taskId: string };
+    const receipt = await host.call('agent-delegate', options) as { taskId: string };
     expect(receipt).toMatchObject({ revision: 1, state: 'active', resourceRef: 'parent:child:worker:child-run' });
     expect(backgroundTasks.consumeYield('parent', 'host-run')).toBe(true);
     expect(deliver).not.toHaveBeenCalled();
@@ -148,10 +148,10 @@ describe('agent workflow tools', () => {
     const steps: AgentLoopStep[] = [];
     const workflow = runWorkflow(
       async function*({ tools }) {
-        expect(await tools.list()).toEqual([{ name: 'runChildAgent', description: expect.any(String) }]);
+        expect(await tools.list()).toEqual([{ name: 'agent-delegate', description: expect.any(String) }]);
         expect(await tools.search('child')).toEqual(await tools.list());
-        expect(await tools.describe('runChildAgent')).toMatchObject({ parameters: { required: ['profileId'] } });
-        const result = await tools.call('runChildAgent', { profileId: 'reviewer', prompt: 'review', conversationId: 'review:1' });
+        expect(await tools.describe('agent-delegate')).toMatchObject({ parameters: { required: ['profileId'] } });
+        const result = await tools.call('agent-delegate', { profileId: 'reviewer', prompt: 'review', conversationId: 'review:1' });
         expect(result).toMatchObject({ conversationId: 'review:1', text: 'review complete' });
         yield { type: 'message', data: 'reviewed' };
       },
@@ -170,8 +170,8 @@ describe('agent workflow tools', () => {
     const workflow = runWorkflow(
       async ({ tools }) => {
         expect(await tools.list()).toEqual([]);
-        await expect(tools.describe('runChildAgent')).rejects.toThrow('Unknown script tool');
-        await expect(tools.call('runChildAgent', { profileId: 'worker' })).rejects.toThrow('Unknown script tool');
+        await expect(tools.describe('agent-delegate')).rejects.toThrow('Unknown script tool');
+        await expect(tools.call('agent-delegate', { profileId: 'worker' })).rejects.toThrow('Unknown script tool');
         return 'done';
       },
       input,
@@ -186,10 +186,10 @@ describe('agent workflow tools', () => {
     context.hooks.registerOwnedHook('PreToolUse', async () => ({ allowed: false }), 'deny');
     const workflow = runWorkflow(
       async ({ tools, isCancelled }) => {
-        await expect(tools.call('runChildAgent', { profileId: 'worker' })).rejects.toThrow('denied');
+        await expect(tools.call('agent-delegate', { profileId: 'worker' })).rejects.toThrow('denied');
         runCancellation.add(input.runId);
         expect(isCancelled()).toBe(true);
-        await expect(tools.call('runChildAgent', { profileId: 'worker' })).rejects.toThrow('cancelled');
+        await expect(tools.call('agent-delegate', { profileId: 'worker' })).rejects.toThrow('cancelled');
         return 'done';
       },
       input,
@@ -211,7 +211,7 @@ describe('agent workflow tools', () => {
     });
     const workflow = runWorkflow(
       async function*({ tools }) {
-        await tools.call('runChildAgent', { profileId: 'worker' });
+        await tools.call('agent-delegate', { profileId: 'worker' });
         yield { type: 'message', data: 'finished' };
       },
       input,
@@ -220,7 +220,7 @@ describe('agent workflow tools', () => {
     const iterator = workflow[Symbol.asyncIterator]();
     expect(await iterator.next()).toEqual({
       done: false,
-      value: { type: 'permission_request', data: { tool: 'runChildAgent', args: { profileId: 'worker' } } },
+      value: { type: 'permission_request', data: { tool: 'agent-delegate', args: { profileId: 'worker' } } },
     });
     expect(runChildAgent).not.toHaveBeenCalled();
     const approve = await decision;
@@ -237,16 +237,16 @@ describe('agent workflow tools', () => {
       ...context,
       script: async ({ tools }: AgentAgentScriptContext) => {
         const list = await tools.list();
-        expect(list).toEqual([{ name: 'runChildAgent', description: expect.any(String) }]);
+        expect(list).toEqual([{ name: 'agent-delegate', description: expect.any(String) }]);
         expect(await tools.search('CHILD PROFILE')).toEqual(list);
         expect(await tools.search('parallel')).toEqual([]);
-        expect(await tools.describe('runChildAgent')).toMatchObject({
-          name: 'runChildAgent',
+        expect(await tools.describe('agent-delegate')).toMatchObject({
+          name: 'agent-delegate',
           parameters: { type: 'object', required: ['profileId'], additionalProperties: false },
         });
-        await expect(tools.call('runChildAgent', { profileId: 'worker', signal: {} })).rejects.toThrow();
+        await expect(tools.call('agent-delegate', { profileId: 'worker', signal: {} })).rejects.toThrow();
         await expect(tools.call('unknownOperation')).rejects.toThrow('Unknown script tool');
-        const result = await tools.call('runChildAgent', { profileId: 'worker' });
+        const result = await tools.call('agent-delegate', { profileId: 'worker' });
         expect(result).toEqual({
           profileId: 'worker',
           conversationId: 'parent:child:worker:child-run',
@@ -295,8 +295,8 @@ describe('agent workflow tools', () => {
       emit,
     });
     const caller = new AbortController();
-    await expect(host.call('runChildAgent', { profileId: 'worker' }, caller.signal)).rejects.toThrow('parent cancelled');
-    await expect(host.call('runChildAgent', { profileId: 'next' }, caller.signal)).rejects.toThrow('parent cancelled');
+    await expect(host.call('agent-delegate', { profileId: 'worker' }, caller.signal)).rejects.toThrow('parent cancelled');
+    await expect(host.call('agent-delegate', { profileId: 'next' }, caller.signal)).rejects.toThrow('parent cancelled');
     expect(runChildAgent).toHaveBeenCalledTimes(1);
     expect(emit.mock.calls.map(([step]) => (step.data as { status: string }).status)).toEqual(['child-agent-started', 'child-agent-failed']);
   });
@@ -310,12 +310,12 @@ describe('agent workflow tools', () => {
         ...context,
         profile: { ...profile, id: 'memeloop:plan' },
         agentProfiles: new AgentProfileRegistry(),
-        agentToolLoop: { toolPermissions: { rules: [{ pattern: 'runChildAgent', action: 'allow' }] } },
+        agentToolLoop: { toolPermissions: { rules: [{ pattern: 'agent-delegate', action: 'allow' }] } },
       },
     });
     expect(host.list()).toEqual([]);
-    expect(host.get('runChildAgent')).toBeUndefined();
-    await expect(host.call('runChildAgent', { profileId: 'memeloop:build' })).rejects.toThrow('Unknown script tool');
+    expect(host.get('agent-delegate')).toBeUndefined();
+    await expect(host.call('agent-delegate', { profileId: 'memeloop:build' })).rejects.toThrow('Unknown script tool');
     expect(runChildAgent).not.toHaveBeenCalled();
   });
 
@@ -325,17 +325,17 @@ describe('agent workflow tools', () => {
     const scoped = { ...context, profile: { ...profile, toolPolicy: { disabledTools } } };
     const host = createAgentWorkflowTools({ input, context: scoped, emit });
     expect(host.list()).toHaveLength(1);
-    disabledTools.push('runChildAgent');
+    disabledTools.push('agent-delegate');
     expect(host.list()).toEqual([]);
-    expect(host.get('runChildAgent')).toBeUndefined();
-    await expect(host.call('runChildAgent', { profileId: 'worker' }, new AbortController().signal)).rejects.toThrow('Unknown script tool');
+    expect(host.get('agent-delegate')).toBeUndefined();
+    await expect(host.call('agent-delegate', { profileId: 'worker' }, new AbortController().signal)).rejects.toThrow('Unknown script tool');
     const runner = createAgentAgentLoopDefinition().createRunner({
       ...context,
       agentToolLoop: { toolPermissions: { perAgent: { orchestrator: { default: 'deny' } } } },
       script: async (ctx: AgentAgentScriptContext) => {
         expect(await ctx.tools.list()).toEqual([]);
-        await expect(ctx.tools.describe('runChildAgent')).rejects.toThrow('Unknown script tool');
-        await expect(ctx.tools.call('runChildAgent', { profileId: 'worker' })).rejects.toThrow('Unknown script tool');
+        await expect(ctx.tools.describe('agent-delegate')).rejects.toThrow('Unknown script tool');
+        await expect(ctx.tools.call('agent-delegate', { profileId: 'worker' })).rejects.toThrow('Unknown script tool');
       },
     });
     for await (const _step of runner(input)) { /* drain */ }
@@ -357,12 +357,12 @@ describe('agent workflow tools', () => {
       emit,
       context: { ...context, runtimeId: 'host', toolApprovals, agentToolLoop: { toolPermissions: { default: 'ask' } } },
     });
-    await expect(host.call('runChildAgent', { profileId: 'original' })).rejects.toThrow('denied');
-    expect(emit).toHaveBeenCalledWith({ type: 'permission_request', data: { tool: 'runChildAgent', args: { profileId: 'edited' } } });
+    await expect(host.call('agent-delegate', { profileId: 'original' })).rejects.toThrow('denied');
+    expect(emit).toHaveBeenCalledWith({ type: 'permission_request', data: { tool: 'agent-delegate', args: { profileId: 'edited' } } });
     expect(approval).toHaveBeenCalledWith(expect.objectContaining({
       runId: 'run',
       conversationId: 'parent',
-      toolName: 'runChildAgent',
+      toolName: 'agent-delegate',
       parameters: { profileId: 'edited' },
     }));
     expect(runChildAgent).not.toHaveBeenCalled();

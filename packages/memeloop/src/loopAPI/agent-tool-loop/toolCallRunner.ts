@@ -8,7 +8,6 @@ import { TOOL_PARAMETER_PARSE_ERROR_KEY } from '../../promptUtilities/responsePa
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { SUBMIT_ARTIFACT } from '../../tools/builtins/submitArtifact.js';
 import { canonicalizeToolResult, truncateToolSummary } from '../../tools/structuredToolResult.js';
-import { registryFallbackName } from '../../tools/toolPolicy.js';
 import type { ToolInvocationContext, WorkflowContext } from '../../types.js';
 import type { AgentLoopStep } from '../types.js';
 import { scopedTools } from './conversationTools.js';
@@ -261,10 +260,8 @@ async function executeRegistryTool(
   invocation: ToolInvocationContext,
 ): Promise<ToolRunRow> {
   invocation.signal?.throwIfAborted();
-  const normalizedId = registryFallbackName(toolId);
   const bound = scopedTools(context, invocation.conversationId)?.get(toolId);
-  const impl = (bound?.execute ?? context.tools.getTool(toolId) ??
-    (normalizedId !== toolId && !context.tools.hasTool?.(toolId) ? context.tools.getTool(normalizedId) : undefined)) as
+  const impl = (bound?.execute ?? context.tools.getTool(toolId)) as
       | ((arguments_: Record<string, unknown>, invocation?: ToolInvocationContext) => unknown)
       | undefined;
 

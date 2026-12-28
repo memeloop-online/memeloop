@@ -37,7 +37,7 @@
                   {
                     "id": "general-tool-script",
                     "caption": "Script entry point",
-                    "text": " When runToolScript is available it is the gateway, not the whole tool list. Use export default async ({ tools }) => { ... }."
+                    "text": " When run-tool-script is available it is the gateway, not the whole tool list. Use export default async ({ tools }) => { ... }."
                   },
                   {
                     "id": "general-tool-discovery",
@@ -57,7 +57,7 @@
               {
                 "id": "general-conversation",
                 "caption": "Conversation identity",
-                "text": "\n- When the task becomes clear, use updateConversationIdentity if available alongside other work for a concise title and short name.",
+                "text": "\n- When the task becomes clear, use conversation-set-identity if available alongside other work for a concise title and short name.",
                 "children": [
                   { "id": "general-manual-choices", "caption": "Manual choices", "text": " Respect manual choices." },
                   {

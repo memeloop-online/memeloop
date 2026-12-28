@@ -15,13 +15,13 @@ export function conversationToolDisplayText(parts: readonly ChatMessagePart[]): 
     if (part.isError || !value || typeof value !== 'object' || !('conversationRef' in value)) return;
     if ('summary' in value && typeof value.summary === 'string') {
       outputs.push(value.summary);
-    } else if (part.toolName === 'conversation_send' && 'delivery' in value && value.delivery && typeof value.delivery === 'object') {
+    } else if (part.toolName === 'conversation-send' && 'delivery' in value && value.delivery && typeof value.delivery === 'object') {
       const delivery = value.delivery;
       if ('summary' in delivery && typeof delivery.summary === 'string') outputs.push(delivery.summary);
       else if ('messages' in delivery && Array.isArray(delivery.messages)) {
         outputs.push(quotedText(delivery.messages, 'preview'));
       }
-    } else if (part.toolName === 'conversation_readMessages' && 'items' in value && Array.isArray(value.items)) {
+    } else if (part.toolName === 'conversation-read-messages' && 'items' in value && Array.isArray(value.items)) {
       outputs.push(quotedText(value.items, 'content'));
     } else return;
   }

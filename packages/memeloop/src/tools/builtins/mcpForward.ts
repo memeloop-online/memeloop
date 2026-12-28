@@ -1,6 +1,6 @@
 import type { BuiltinToolImpl } from './types.js';
 
-const TOOL_ID = 'mcpForward';
+const TOOL_ID = 'mcp-discover';
 
 export const mcpForwardConfigSchema = {
   type: 'object',

@@ -25,7 +25,7 @@ connection-grant, and relay-token helpers.
 ## Remote work and ownership
 
 Pairing supplies a route, not a grant to execute or migrate work. Core's
-`runChildAgent` takes an optional `nodeId` for a new remote child. It does not
+`agent-delegate` takes an optional `nodeId` for a new remote child. It does not
 move the parent or its existing jobs. A host implementing background task RPC
 must authorize the conversation and transfer endpoints, confirm the source
 has released ownership and recheck execution policy at the destination.

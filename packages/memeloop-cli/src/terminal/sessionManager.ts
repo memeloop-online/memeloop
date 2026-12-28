@@ -59,7 +59,7 @@ export interface ITerminalSessionManager {
   respond(sessionId: string, input: string): Promise<void>;
   cancel(sessionId: string): Promise<void>;
   signal(sessionId: string, signal: NodeJS.Signals): Promise<void>;
-  /** Tail of rolling output buffer (plan §16.4 `terminal.getOutput`). */
+  /** Tail of rolling output buffer (plan §16.4 `terminal-get-output`). */
   getOutputText(sessionId: string, options?: { tailLines?: number; tailChars?: number }): string;
   follow(
     sessionId: string,

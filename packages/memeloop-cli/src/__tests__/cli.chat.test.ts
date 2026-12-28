@@ -73,7 +73,7 @@ it('prints only visible reply deltas after a Wiki script, preserving whitespace 
   host.run.mockImplementation(async function*() {
     yield { type: 'message', data: { type: 'reasoning-delta', text: 'private' } };
     yield { type: 'message', data: { type: 'tool-input-delta', text: 'script' } };
-    yield { type: 'tool', data: { toolId: 'runToolScript', result: 'internal result' } };
+    yield { type: 'tool', data: { toolId: 'run-tool-script', result: 'internal result' } };
     yield { type: 'message', data: { hidden: true, content: 'hidden' } };
     yield { type: 'message', data: { role: 'tool', content: 'receipt' } };
     yield { type: 'message', data: { type: 'text-start', id: 'reply' } };

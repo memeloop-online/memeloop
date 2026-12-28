@@ -29,11 +29,11 @@ function systemText(prompts: PromptNode[]): string {
 
 // SHA-256 of the original single system message's UTF-8 text, before splitting it into nodes.
 const originalPromptHashes = {
-  'memeloop:general-assistant': '2165f55d93758a0c6ed6f40e830bfa2b09369d4581c9b022219bed85ededc50f',
-  'memeloop:code-assistant': '17b0da00e7043ba35d248536add06824ed834e8e20d0959317e184c1897c1c48',
+  'memeloop:general-assistant': '0d61f8bc00940c35dc43f24f1feb434627c28a726e867e69c4eda7ac7882fd92',
+  'memeloop:code-assistant': '574939109828526e95c55f3f2de3175ec61595b30dbcb1b1a880d77e544c32de',
   'memeloop:frontend-ui-ux': 'f6c34a37f0889f7da7f993146bfa9e7db4b28c83a83a1b597283d37fb35fcfe5',
   'memeloop:git-master': 'ecb787a8b0bd94cc9d255c0920a2f6fd4a21295cd378de0b501c43694f09bd03',
-  'memeloop:playwright': '3a9ac7234d390d83c60f900c1bb165e47ae8ac82144770fbe24e269411ead499',
+  'memeloop:playwright': '72c553e8cdfbb8e41c032c9561bc6fd7f9e8c2fe16871b18f8a81e751660d268',
 };
 
 describe('getBuiltinPersonas', () => {

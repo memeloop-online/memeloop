@@ -33,7 +33,7 @@ Pass `tools: { list, call }` to expose host operations. `list()` describes the a
 
 Start with `getBuiltinPersona('memeloop:general-assistant')`. A [Persona](docs/WORKFLOWS.md) selects one MJS module with `workflow` and supplies prompt trees and settings in `contributions`. Edit the tree to change what the assistant says, or the module to change what it does next. The host can add `toolPolicy` and conversation-specific `workflowInputs` to the same definition without sharing them with the preset.
 
-In a conversation, the default workflow can expose `runToolScript` to the model. Its script calls authorized tools such as `runChildAgent` to delegate independent work or `submitArtifact` to deliver a file. On a background-capable host, pass selected task IDs to `schedule-task` to resume once they finish. See [Workflows, subagents and artifacts](website/i18n/en/docusaurus-plugin-content-docs/current/workflows.md) · [工作流、子代理与制品](website/docs/workflows.md) for examples, host requirements and sync behavior.
+In a conversation, the default workflow can expose `run-tool-script` to the model. Its script calls authorized tools such as `agent-delegate` to delegate independent work or `artifact-submit` to deliver a file. On a background-capable host, pass selected task IDs to `background-task-on-finish` to resume once they finish. See [Workflows, subagents and artifacts](website/i18n/en/docusaurus-plugin-content-docs/current/workflows.md) · [工作流、子代理与制品](website/docs/workflows.md) for examples, host requirements and sync behavior.
 
 ## Repository
 

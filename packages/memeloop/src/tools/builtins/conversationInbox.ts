@@ -1,7 +1,7 @@
 import type { BuiltinToolImpl } from './types.js';
 
-export const CONVERSATION_SEND_TOOL_ID = 'conversation_send';
-export const CONVERSATION_READ_TOOL_ID = 'conversation_readMessages';
+export const CONVERSATION_SEND_TOOL_ID = 'conversation-send';
+export const CONVERSATION_READ_TOOL_ID = 'conversation-read-messages';
 export const conversationSendSchema = {
   type: 'object',
   additionalProperties: false,

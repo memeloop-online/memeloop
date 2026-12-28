@@ -32,7 +32,7 @@ In `team-review/memeloop-plugin.json`, declare each Persona ID in `manifest.expo
 }
 ```
 
-In `team-review/index.mjs`, call `api.registerPersona` with the same ID. The plugin supplies instructions; the host must supply the selected `file.read` tool.
+In `team-review/index.mjs`, call `api.registerPersona` with the same ID. The plugin supplies instructions; the host must supply the selected `file-read` tool.
 
 ```javascript
 export default {
@@ -46,13 +46,13 @@ export default {
       contributions: {
         prompts: [{ id: "system", role: "system", text: "Flag unsupported claims." }],
       },
-      toolPolicy: { allowedTools: ["file.read"] },
+      toolPolicy: { allowedTools: ["file-read"] },
     });
   },
 };
 ```
 
-`registerPersona` accepts an `AgentDefinition`. Its `toolPolicy` stays with the host, outside the [portable Persona](WORKFLOWS.md#what-belongs-in-a-persona). The loader removes the registration on unload; it does not create or delete a user's stored definition. For a role with its own permission rules, [register a delegation profile](AGENTS.md) and pass its ID as `profileId` to `runChildAgent`.
+`registerPersona` accepts an `AgentDefinition`. Its `toolPolicy` stays with the host, outside the [portable Persona](WORKFLOWS.md#what-belongs-in-a-persona). The loader removes the registration on unload; it does not create or delete a user's stored definition. For a role with its own permission rules, [register a delegation profile](AGENTS.md) and pass its ID as `profileId` to `agent-delegate`.
 
 ### Check required tools
 
@@ -160,7 +160,7 @@ export const capabilities = {
 };
 ```
 
-Here `persona:rules` selects `contributions.promptTrees.rules`. System messages still come first. Omitting `toolGuides` leaves out guide text without removing registered schemas. In script mode that segment is empty. `await tools.search('wiki')` or `await tools.list()` returns summaries; `await tools.describe(name)` returns the full description and available `parameters`. If the host offers `wiki_plugin_guide`, call it as an ordinary tool with `{ operation: 'browse' }`, `{ operation: 'search', query }` or `{ operation: 'read', title }`. Discovery does not execute `wiki_run_query` or `wiki_run_action`, or grant permission to call them.
+Here `persona:rules` selects `contributions.promptTrees.rules`. System messages still come first. Omitting `toolGuides` leaves out guide text without removing registered schemas. In script mode that segment is empty. `await tools.search('wiki')` or `await tools.list()` returns summaries; `await tools.describe(name)` returns the full description and available `parameters`. If the host offers `wiki-catalog`, call it as an ordinary tool with `{ operation: 'browse' }`, `{ operation: 'search', query }` or `{ operation: 'read', title }`. Discovery does not execute `wiki-run-query` or `wiki-run-action`, or grant permission to call them.
 
 `onResponseComplete` can handle approved tool calls. Completion and post-processing hooks can influence who acts next, for example by yielding for user input. The [turn implementation](../packages/memeloop/src/loopAPI/agent-tool-loop/turnPrimitives.ts) has already saved the assistant message at this point. Do not rely on post-processing to rewrite history or remove secrets. Filter sensitive data before persisting it or sending it to a provider.
 

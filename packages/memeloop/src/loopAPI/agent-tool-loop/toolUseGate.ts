@@ -3,11 +3,9 @@ import type { MergedPermissions, PermissionAction, PermissionSet } from '../../p
 import { checkPermission, mergePermissionSets } from '../../permission/index.js';
 import type { ToolCallingMatch } from '../../promptUtilities/responsePatternUtility.js';
 import { canonicalizePreToolUseHookResult, canonicalizeToolCallIdentity, ToolArgumentNormalizationError } from '../../tools/structuredToolArguments.js';
-import { registryFallbackName } from '../../tools/toolPolicy.js';
 import type { WorkflowContext } from '../../types.js';
 import type { HookHandler, HookResult, PreToolUseData } from '../hooks/types.js';
 import type { AgentLoopStep } from '../types.js';
-import { scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
 
 export const TOOL_ARGUMENT_NORMALIZATION_ERROR_KEY = '__memeloopToolArgumentError';
@@ -163,17 +161,9 @@ export function createToolPermissionCheck(
 }
 
 function createPermissionPreToolUseHook(permission: (name: string) => PermissionAction): HookHandler {
-  return async (context, data) => {
+  return async (_context, data) => {
     const toolId = typeof data.toolId === 'string' ? data.toolId : '';
-    let action = permission(toolId);
-    const fallback = registryFallbackName(toolId);
-    if (
-      action !== 'deny' && fallback !== toolId && typeof data.conversationId === 'string' &&
-      !scopedTools(context, data.conversationId)?.has(toolId) && !context.tools.hasTool?.(toolId)
-    ) {
-      const target = permission(fallback);
-      if (target !== 'allow' && context.tools.getTool(toolId) === undefined) action = target;
-    }
+    const action = permission(toolId);
     if (action === 'allow') {
       return { allowed: true, permissionAction: 'allow' };
     }

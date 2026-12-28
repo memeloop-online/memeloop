@@ -74,11 +74,10 @@ export const planAgent: AgentProfile = makeBuiltinDefinition(
   {
     default: 'deny',
     rules: [
-      { pattern: 'file.read', action: 'allow' },
-      { pattern: 'file.search', action: 'allow' },
-      { pattern: 'file.list', action: 'allow' },
-      { pattern: 'grep.search', action: 'allow' },
-      { pattern: 'glob.*', action: 'allow' },
+      { pattern: 'file-read', action: 'allow' },
+      { pattern: 'file-search', action: 'allow' },
+      { pattern: 'file-list', action: 'allow' },
+      { pattern: 'file-find', action: 'allow' },
     ],
   },
 );
@@ -96,12 +95,11 @@ export const exploreAgent: AgentProfile = makeBuiltinDefinition(
   {
     default: 'deny',
     rules: [
-      { pattern: 'file.read', action: 'allow' },
-      { pattern: 'file.search', action: 'allow' },
-      { pattern: 'file.list', action: 'allow' },
-      { pattern: 'grep.search', action: 'allow' },
-      { pattern: 'glob.*', action: 'allow' },
-      { pattern: 'lsp.*', action: 'allow' },
+      { pattern: 'file-read', action: 'allow' },
+      { pattern: 'file-search', action: 'allow' },
+      { pattern: 'file-list', action: 'allow' },
+      { pattern: 'file-find', action: 'allow' },
+      { pattern: 'code-lookup', action: 'allow' },
     ],
   },
 );
@@ -118,12 +116,11 @@ export const oracleAgent: AgentProfile = makeBuiltinDefinition(
   {
     default: 'deny',
     rules: [
-      { pattern: 'file.read', action: 'allow' },
-      { pattern: 'file.search', action: 'allow' },
-      { pattern: 'file.list', action: 'allow' },
-      { pattern: 'grep.search', action: 'allow' },
-      { pattern: 'glob.*', action: 'allow' },
-      { pattern: 'lsp.*', action: 'allow' },
+      { pattern: 'file-read', action: 'allow' },
+      { pattern: 'file-search', action: 'allow' },
+      { pattern: 'file-list', action: 'allow' },
+      { pattern: 'file-find', action: 'allow' },
+      { pattern: 'code-lookup', action: 'allow' },
     ],
   },
 );
@@ -141,12 +138,12 @@ export const librarianAgent: AgentProfile = makeBuiltinDefinition(
   {
     default: 'deny',
     rules: [
-      { pattern: 'file.read', action: 'allow' },
-      { pattern: 'file.search', action: 'allow' },
-      { pattern: 'file.list', action: 'allow' },
-      { pattern: 'web.*', action: 'allow' },
-      { pattern: 'grep.search', action: 'allow' },
-      { pattern: 'glob.*', action: 'allow' },
+      { pattern: 'file-read', action: 'allow' },
+      { pattern: 'file-search', action: 'allow' },
+      { pattern: 'file-list', action: 'allow' },
+      { pattern: 'web-search', action: 'allow' },
+      { pattern: 'web-fetch', action: 'allow' },
+      { pattern: 'file-find', action: 'allow' },
     ],
   },
 );

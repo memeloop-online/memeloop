@@ -1,5 +1,6 @@
 import { assertToolPolicy } from '../loopAPI/persona.js';
 import type { PromptSource, ToolPolicy } from '../promptUtilities/types.js';
+import { upgradeToolExclusions } from './storedToolExclusions.js';
 
 /** A conversation may narrow host policy. A synced selection never grants tools or changes approval rules. */
 export function effectiveToolPolicy(
@@ -10,7 +11,7 @@ export function effectiveToolPolicy(
 ): ToolPolicy | undefined {
   if (selection !== undefined) assertToolPolicy({ disabledTools: selection });
   if (!base && !local && !selection && !unavailable.length) return;
-  const disabled = new Set([...base?.disabledTools ?? [], ...local?.disabledTools ?? [], ...selection ?? [], ...unavailable]);
+  const disabled = new Set([...upgradeToolExclusions([...base?.disabledTools ?? [], ...local?.disabledTools ?? [], ...selection ?? []]), ...unavailable]);
   const selected = local?.allowedTools ?? base?.allowedTools;
   const granted = base?.allowedTools && new Set(base.allowedTools);
   const options = Object.fromEntries(Object.entries(local?.options ?? {}).map(([id, settings]) => {

@@ -28,7 +28,7 @@ describe('paired script schema lookup', () => {
             throw new Error('unexpected schema access');
           },
         },
-        { name: 'runToolScript' },
+        { name: 'run-tool-script' },
         { name: 'run-tool-script' },
       ],
       call,

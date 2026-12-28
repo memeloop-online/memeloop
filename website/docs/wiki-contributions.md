@@ -62,7 +62,7 @@ exports.execute = function ({ tools }) {
 
 **提示词。** [身份提示词树](./workflows.md)和[插件指南](./wiki.md)与回合提醒是不同的输入。提醒写入历史，预览不会执行结束 Hook。不要把提醒再复制到每次请求的系统提示中。
 
-默认工作流启用[脚本发现](./workflows.md)时，预览请求的 `tools` 里只有 `runToolScript`。即使 MJS 的 `capabilities.promptTemplate` 包含 `toolGuides`，该片段也为空。脚本用 `await tools.search('wiki')` 或 `await tools.list()` 查找工具，再用 `await tools.describe(name)` 获取完整说明和 `parameters`。若发现 `wiki_plugin_guide`，像其他工具一样用 `tools.call` 浏览、搜索或读取条目。目录变动不会改写请求前缀。
+默认工作流启用[脚本发现](./workflows.md#wiki-script)时，预览请求的 `tools` 里只有 `run-tool-script`。即使 MJS 的 `capabilities.promptTemplate` 包含 `toolGuides`，该片段也为空。脚本调用 `await tools.search('wiki')` 找工具，`await tools.describe('wiki-catalog')` 取参数和附带的简介，`await tools.call('wiki-catalog', {})` 列分组。把某组的 `next` 传给同一工具即可展开。目录变动不会改写请求前缀。这里的 `tools` 是脚本 API；上面 Hook 的 `tools` 是计数数组，不能执行这些调用。
 
 原生模式下，`['persona', 'toolGuides']` 把获准的指南放在身份模板和示例之后、历史之前。用 `['toolGuides', 'persona']` 可把指南放在示例之前，`['persona']` 则省略指南，工具权限保持原样。`persona` 必须出现一次，每个片段最多一次。系统消息和压缩记忆始终在前，指南是带来源的 `user` 引用，无法借排序提升权限。
 
@@ -95,7 +95,10 @@ wikiPath: /srv/wikis
 wikiAccess: read
 ```
 
-此例读取 `/srv/wikis/default/tiddlywiki.info`。没有配置时不会另建一个后台 Wiki。`read` 允许在本地会话中发现插件目录、使用 `knowledge.wikiSearch` 和 `knowledge.getTiddler` 搜索和读取普通条目。技能说明也是普通条目，让插件简介或用户指令指向它即可。`trusted` 还允许执行该 Wiki 的动作、查询、JS 工具和工作流 Hook。只加载可信来源的 Wiki，`read` 不会隔离 TW 自身的启动代码。
+此例读取 `/srv/wikis/default/tiddlywiki.info`。没有配置时不会另建一个后台 Wiki。只加载可信来源的 Wiki，`read` 不会隔离 TW 自身的启动代码。
+
+- `read`：有可见贡献时提供 `wiki-catalog`。CLI 还为本地会话提供普通笔记工具，如 `wiki-search`（关键词）、`wiki-read`、`wiki-list`、`wiki-backlinks`、`wiki-recent` 和 `wiki-list-workspaces`。技能说明也是普通条目，例如 `await tools.call('wiki-read', { title: 'Skills/Notes' })`。
+- `trusted`：还可提供已发布的 `wiki-run-query`、`wiki-run-action`、JS 工具和工作流 Hook。CLI 支持 `wiki-put`，并按宿主实现提供 `wiki-patch`、`wiki-list-plugins`。以本轮实际发现及授权为准；[嵌入其他宿主](./embed.md#wiki-tools)时需自行提供普通笔记工具。
 
 配置模型后，可将下面的标题换成已有条目，验证一次性问答。`--print` 将智能体的可见回答写入标准输出，不会把工具参数或工具回执当成回复。
 

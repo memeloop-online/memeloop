@@ -24,7 +24,7 @@ function setup(options: RegisterTerminalToolsOptions = {}) {
   const manager = new TerminalSessionManager();
   const dispose = registerTerminalTools(registry, manager, options);
   const call = (name: string, args: Record<string, unknown>, invocation: ToolInvocationContext = context) => {
-    const tool = registry.getTool(`terminal.${name}`) as (input: Record<string, unknown>, ctx: ToolInvocationContext) => Promise<unknown>;
+    const tool = registry.getTool(`terminal-${name}`) as (input: Record<string, unknown>, ctx: ToolInvocationContext) => Promise<unknown>;
     return tool(args, invocation);
   };
   cleanups.push(async () => {
@@ -49,27 +49,27 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
 });
 
-describe('terminal.start', () => {
+describe('terminal-start', () => {
   it('exposes one command schema with no model-supplied parent, and preserves replacement registrations', () => {
     const backgroundTasks = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local' });
     const { registry, dispose } = setup({ backgroundTasks, nodeId: 'local', storage: storageFixture() });
     expect(registry.listTools().sort()).toEqual([
-      'terminal.cancel',
-      'terminal.follow',
-      'terminal.getOutput',
-      'terminal.list',
-      'terminal.respond',
-      'terminal.signal',
-      'terminal.start',
+      'terminal-cancel',
+      'terminal-follow',
+      'terminal-get-output',
+      'terminal-list',
+      'terminal-respond',
+      'terminal-signal',
+      'terminal-start',
     ]);
-    expect(registry.getToolParameterSchema('terminal.start')).toEqual(terminalStartSchema);
+    expect(registry.getToolParameterSchema('terminal-start')).toEqual(terminalStartSchema);
     expect(terminalStartSchema.properties.background.anyOf).toMatchObject([{ type: 'boolean' }, { type: 'object', required: ['resume'] }]);
     expect(terminalStartSchema.properties).not.toHaveProperty('parentConversationId');
     const replacement = vi.fn();
-    registry.replaceTool('terminal.start', replacement);
+    registry.replaceTool('terminal-start', replacement);
     dispose();
-    expect(registry.listTools()).toEqual(['terminal.start']);
-    expect(registry.getTool('terminal.start')).toBe(replacement);
+    expect(registry.listTools()).toEqual(['terminal-start']);
+    expect(registry.getTool('terminal-start')).toBe(replacement);
   });
 
   it.each([
@@ -91,7 +91,7 @@ describe('terminal.start', () => {
   it.each([true, { resume: 'wake up', yield: true }])('rejects explicit background %j without a service before launch', async background => {
     const { registry, manager, call } = setup();
     const start = vi.spyOn(manager, 'start');
-    expect(registry.getToolParameterSchema('terminal.start')).toMatchObject({
+    expect(registry.getToolParameterSchema('terminal-start')).toMatchObject({
       properties: { background: { enum: [false], default: false } },
     });
     await expect(call('start', { ...node(''), background })).resolves.toMatchObject({ error: expect.stringContaining('background task service') });
@@ -206,7 +206,7 @@ describe('terminal.start', () => {
     const { sessionId } = (await manager.list())[0];
     const other = { conversationId: 'other' };
     expect(await call('list', {}, other)).toEqual({ sessions: [] });
-    for (const name of ['follow', 'getOutput', 'respond', 'signal', 'cancel']) {
+    for (const name of ['follow', 'get-output', 'respond', 'signal', 'cancel']) {
       expect(await call(name, { sessionId, input: 'stop' }, other)).toEqual({ error: 'Session not found' });
     }
     const observer = new AbortController();

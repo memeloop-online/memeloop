@@ -64,17 +64,17 @@ it('approves the real ordinary file tools without granting shell or replacement 
     expect(registry.hasTool(id)).toBe(false);
     expect(registry.canCallFromScript(id)).toBe(false);
   }
-  for (const id of ['grep', 'glob', ...Object.keys(fileToolSchemas)]) {
+  for (const id of ['file-search', 'file-find', ...Object.keys(fileToolSchemas)]) {
     expect(registry.getToolParameterSchema(id)).toBeDefined();
     expect(registry.canCallFromScript(id)).toBe(true);
   }
-  expect(registry.getToolEffect('file.edit')).toBe('update');
+  expect(registry.getToolEffect('file-edit')).toBe('update');
   expect(registry.hasTool('bash')).toBe(false);
-  expect(registry.canCallFromScript('lsp')).toBe(false);
-  registry.replaceTool('file.edit', () => 'replacement');
-  expect(registry.canCallFromScript('file.edit')).toBe(false);
+  expect(registry.canCallFromScript('code-lookup')).toBe(false);
+  registry.replaceTool('file-edit', () => 'replacement');
+  expect(registry.canCallFromScript('file-edit')).toBe(false);
   disposeFiles();
-  expect(registry.canCallFromScript('file.read')).toBe(false);
-  expect(registry.hasTool('file.edit')).toBe(true);
+  expect(registry.canCallFromScript('file-read')).toBe(false);
+  expect(registry.hasTool('file-edit')).toBe(true);
   disposeCore();
 });

@@ -72,7 +72,7 @@ it.each([['default MJS', run], ['custom primitive workflow', customScript]] as c
     expect(inboxMessages()[0].content).toBe('early inbox payload');
     expect(inboxMessages()[0].parts).toEqual([{ type: 'text', text: 'early inbox payload' }]);
     expect(inboxMessages()[0].metadata?.conversationInbox).toMatchObject({ references: [{ sourceConversationId: 'source', messages: [{ messageId: 'early' }] }] });
-    expect(JSON.stringify(requests[0].messages.at(-1))).toContain('conversation_readMessages');
+    expect(JSON.stringify(requests[0].messages.at(-1))).toContain('conversation-read-messages');
     expect(JSON.stringify(requests[0].messages.at(-1))).toContain('sourceConversationId');
     context.conversationInbox = createConversationInbox(host);
     await freezeConversationInbox(context, input, { iteration: 0 });

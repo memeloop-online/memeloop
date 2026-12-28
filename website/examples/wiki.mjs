@@ -1,4 +1,5 @@
 // Node 24+, with memeloop, @memeloop/tiddlywiki and tiddlywiki installed: node wiki.mjs
+// In a built checkout, from packages/memeloop-tiddlywiki: node --input-type=module < ../../website/examples/wiki.mjs
 // No network, API key, Wiki folder or HTTP listener. Only the model is scripted.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -37,6 +38,8 @@ const list = {
 const instance = await bootWiki({ tiddlers: [intro, add, list] });
 
 // One node, one conversation, two short turns. Production hosts supply durable storage.
+// Keep both turns, including nested tool calls and their receipts, in one audit page.
+const auditLimit = 32;
 function createStorage() {
   const events = new Map();
   const messages = [];
@@ -47,7 +50,7 @@ function createStorage() {
     async getRetainedCompactionControls() { return { items: [], hasMore: false, invalidated: false }; },
     async getCompactionCandidatePage(id, { afterCoveredVersion }) {
       assert.equal(id, conversationId);
-      assert.ok(messages.length <= 20);
+      assert.ok(messages.length <= auditLimit);
       return {
         messages: [], nextCoveredVersion: afterCoveredVersion, hasMore: false,
         newlyCoveredMessageCountByOrigin: {}, newlyCoveredUserTurnCountByOrigin: {},
@@ -98,19 +101,29 @@ function createStorage() {
 function calendarScript(write) {
   return `export default async ({ tools }) => {
     const hits = await tools.search('wiki');
-    const { name } = hits.find(hit => hit.name === 'wiki_plugin_guide');
-    const { parameters, description } = await tools.describe(name);
-    if (!parameters.properties.operation.enum.includes('search')) throw Error('Missing search schema');
-    const edition = description.match(/edition ([0-9]+)/)[1];
-    const read = value => typeof value === 'string' ? JSON.parse(value) : value;
-    const { items } = read(await tools.call('wiki_plugin_guide', { operation: 'search', query: 'Calendar/' }));
+    const catalog = hits.find(hit => hit.name === 'wiki-catalog');
+    if (!catalog) throw Error('No authorized Wiki catalog');
+    const { parameters } = await tools.describe(catalog.name);
+    if (!parameters.properties.root) throw Error('Missing root schema');
+    const call = async (name, args) => {
+      const value = await tools.call(name, args);
+      return typeof value === 'string' ? JSON.parse(value) : value;
+    };
+    const groups = await call(catalog.name, {});
+    const local = groups.items.find(group => group.root === 'local');
+    if (!local) throw Error('No local entries');
+    const branch = await call(catalog.name, local.next);
+    const intro = branch.items.find(entry => entry.role === 'Describe');
+    const details = await call(catalog.name, { operation: 'read', root: local.root, title: intro.title });
+    const edition = details.text.match(/edition ([0-9]+)/)[1];
+    const { items } = await call(catalog.name, { operation: 'search', root: local.root, query: 'calendar' });
     if (${write}) {
       const action = items.find(item => item.role === 'Actions');
-      const receipt = read(await tools.call('wiki_run_action', { title: action.title, variables: { caption: 'Breakfast' } }));
+      const receipt = await call('wiki-run-action', { title: action.title, variables: { caption: 'Breakfast' } });
       if (!receipt.invoked) throw Error('Action was not invoked');
     }
     const query = items.find(item => item.role === 'DataSource');
-    const page = read(await tools.call('wiki_run_query', { title: query.title }));
+    const page = await call('wiki-run-query', { title: query.title });
     return { edition, events: page.items };
   }`;
 }
@@ -128,11 +141,11 @@ const provider = {
     requests.push(structuredClone({ messages, tools, toolChoice }));
     try {
       assert.ok(index < 4, 'Unexpected extra model request');
-      assert.deepEqual(tools.map(tool => tool.name), ['runToolScript']);
+      assert.deepEqual(tools.map(tool => tool.name), ['run-tool-script']);
       const last = messages.at(-1);
       if (index % 2 === 0) {
         assert.equal(last.role, 'user');
-        yield { type: 'tool-call', toolCallId, toolName: 'runToolScript', input: { source: calendarScript(turn === 0) } };
+        yield { type: 'tool-call', toolCallId, toolName: 'run-tool-script', input: { source: calendarScript(turn === 0) } };
         yield { type: 'finish', finishReason: 'tool-calls' };
         return;
       }
@@ -140,7 +153,7 @@ const provider = {
       assert.equal(last.content.length, 1);
       const [result] = last.content;
       assert.equal(result.toolCallId, toolCallId);
-      assert.equal(result.toolName, 'runToolScript');
+      assert.equal(result.toolName, 'run-tool-script');
       assert.equal(result.output.type, 'json');
       const report = result.output.value;
       assert.deepEqual(report, { edition: String(turn + 1), events: ['Event/0800'] });
@@ -234,19 +247,24 @@ try {
     for (const message of request.messages) {
       if (!Array.isArray(message.content)) continue;
       for (const part of message.content) {
-        if (part.type === 'tool-call' || part.type === 'tool-result') assert.equal(part.toolName, 'runToolScript');
+        if (part.type === 'tool-call' || part.type === 'tool-result') assert.equal(part.toolName, 'run-tool-script');
       }
     }
   }
 
   // The backend, in contrast, keeps every nested call and receipt for auditing.
-  const page = await storage.getFullContentMessagePage(conversationId, { limit: 32, maxBytes: 128 * 1024 });
+  const page = await storage.getFullContentMessagePage(conversationId, { limit: auditLimit, maxBytes: 128 * 1024 });
+  assert.equal(page.reset, false);
+  assert.equal(page.hasMoreBefore, false);
+  assert.equal(page.hasMoreAfter, false);
   const results = page.items.flatMap(message => message.parts).filter(part => part.type === 'tool-result');
   assert.ok(results.every(part => !part.isError));
-  assert.deepEqual(results.map(part => [part.toolName, part.parentCallId]), [
-    ['wiki_plugin_guide', 'calendar-0'], ['wiki_run_action', 'calendar-0'], ['wiki_run_query', 'calendar-0'], ['runToolScript', undefined],
-    ['wiki_plugin_guide', 'calendar-1'], ['wiki_run_query', 'calendar-1'], ['runToolScript', undefined],
+  const discovery = ['wiki-catalog', 'wiki-catalog', 'wiki-catalog', 'wiki-catalog'];
+  const expected = prompts.flatMap((_, turn) => [
+    ...[...discovery, ...(turn === 0 ? ['wiki-run-action'] : []), 'wiki-run-query'].map(name => [name, `calendar-${turn}`]),
+    ['run-tool-script', undefined],
   ]);
+  assert.deepEqual(results.map(part => [part.toolName, part.parentCallId]), expected);
   console.log(`OK: ${requests.length} model requests, ${results.length} successful tool results, stable prompt prefix`);
 } finally {
   await runtime.dispose();

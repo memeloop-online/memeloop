@@ -23,7 +23,7 @@ const hooks = new HookRegistry();
 const dispose = hooks.registerOwnedHook(
   "PreToolUse",
   async (_context: HookContext, data): Promise<HookResult> => {
-    if (data.toolId === "terminal.start") {
+    if (data.toolId === "terminal-start") {
       return { allowed: true, permissionAction: "ask" };
     }
     return { allowed: true };
@@ -33,7 +33,7 @@ const dispose = hooks.registerOwnedHook(
 
 export async function checkCommand(context: HookContext) {
   return hooks.executeHooks("PreToolUse", context, {
-    toolId: "terminal.start",
+    toolId: "terminal-start",
     parameters: { command: "node", args: ["--version"], background: false },
     conversationId: "c1",
   });

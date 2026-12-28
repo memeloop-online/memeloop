@@ -45,7 +45,7 @@ it('uses current conversation model and Persona overrides for preview and execut
         workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
         contributions: { prompts: [], settings: { keep: true }, promptTrees: { note: [{ id: 'note', text: 'Saved' }] } },
         workflowInputs: { origin: 'local' },
-        toolPolicy: { disabledTools: ['file.write'], options: { review: { limit: 1 } } },
+        toolPolicy: { disabledTools: ['file-write'], options: { review: { limit: 1 } } },
       }, {
         id: 'other-definition',
         name: 'Other',
@@ -59,7 +59,7 @@ it('uses current conversation model and Persona overrides for preview and execut
     runtime.context.promptPlugins!.set('review', review);
     expect(runtime.context.goals).toBe(goals);
     expect(runtime.context.conversationInbox).toBe(conversationInbox);
-    const send = runtime.toolRegistry.getTool('conversation_send');
+    const send = runtime.toolRegistry.getTool('conversation-send');
     if (typeof send !== 'function') throw new Error('conversation send tool missing');
     await send({ conversationId: 'recipient', deliveryId: 'delivery', messageIds: ['source-message'] }, { conversationId: 'conversation' });
     expect(conversationInbox.send).toHaveBeenCalledWith(
@@ -89,7 +89,7 @@ it('uses current conversation model and Persona overrides for preview and execut
             promptTrees: { note: [] },
           },
           workflowInputs: { task: 'draft' },
-          toolPolicy: { allowedTools: ['file.write'], disabledTools: ['terminal.start'] },
+          toolPolicy: { allowedTools: ['file-write'], disabledTools: ['terminal-start'] },
         },
       },
     });
@@ -103,7 +103,7 @@ it('uses current conversation model and Persona overrides for preview and execut
     });
     expect(preview.definition.workflowInputs).toEqual({ origin: 'local', task: 'draft' });
     expect(preview.definition.toolPolicy).toMatchObject({
-      disabledTools: expect.arrayContaining(['file.write', 'terminal.start']),
+      disabledTools: expect.arrayContaining(['file-write', 'terminal-start']),
       options: { review: { limit: 1 } },
     });
     expect(review).toHaveBeenCalled();
@@ -133,8 +133,8 @@ it('uses current conversation model and Persona overrides for preview and execut
     expect(edited.prepared.request.reasoningEffort).toBe('low');
     expect(edited.definition.contributions).toEqual({ prompts: [], settings: { keep: true }, promptTrees: { note: [{ id: 'note', text: 'Saved' }] } });
     expect(edited.definition.workflowInputs).toEqual({ origin: 'local' });
-    expect(edited.definition.toolPolicy?.disabledTools).toContain('file.write');
-    expect(edited.definition.toolPolicy?.disabledTools).not.toContain('terminal.start');
+    expect(edited.definition.toolPolicy?.disabledTools).toContain('file-write');
+    expect(edited.definition.toolPolicy?.disabledTools).not.toContain('terminal-start');
     const runnerSnapshot = { ...runtime.context };
     await runtime.storage.appendLocalEvent({
       eventId: 'inherit',

@@ -12,34 +12,44 @@ export interface AskQuestionConfig {
   allowFreeform: boolean;
 }
 
-const askQuestionConfigSchemaImpl = z.strictObject({
-  question: z.string().trim().min(1),
-  timeoutMs: z.number().int().positive().max(3_600_000).optional(),
-  inputType: z.enum(['single-select', 'multi-select', 'text']).default('text'),
-  options: z
-    .array(
-      z.object({
-        label: z.string().trim().min(1),
-        description: z.string().optional(),
-      }),
-    )
-    .optional(),
-  allowFreeform: z.boolean().optional().default(true),
+/** Must match the public call name and the durable presentation discriminator. */
+export const ASK_QUESTION_TOOL_ID = 'ask-question';
+
+const questionArguments = z.strictObject({
+  question: z.string().trim().min(1).meta({ title: 'Question', description: 'The question to ask the user.' }),
+  inputType: z.enum(['single-select', 'multi-select', 'text']).default('text').meta({
+    title: 'Input type',
+    description: 'Defaults to text. For single-select or multi-select, supply non-empty options with distinct labels.',
+  }),
+  options: z.array(z.strictObject({
+    label: z.string().trim().min(1).meta({ title: 'Label', description: 'Display text for this option' }),
+    description: z.string().optional().meta({ title: 'Description', description: 'Optional longer description' }),
+  })).min(1).max(64).refine(options => new Set(options.map(option => option.label)).size === options.length, {
+    message: 'Option labels must be unique',
+  }).optional().meta({ title: 'Options', description: 'Required for single-select and multi-select; ignored for text.' }),
+  allowFreeform: z.boolean().default(true).meta({ title: 'Allow free-form input', description: 'Allow a custom response in addition to the choices.' }),
+}).refine(input => input.inputType === 'text' || input.options !== undefined, {
+  path: ['options'],
+  message: 'A selection requires at least one option',
 });
 
-/** Publicly expose the parser through a structural contract, not Zod's class type. */
-export const askQuestionConfigSchema: ToolSchemaWithSafeParse<AskQuestionConfig> = askQuestionConfigSchemaImpl;
+/** Turn-ending hosts never register a timer or accept a caller-supplied question identity. */
+export const durableAskQuestionSchema: ToolSchemaWithSafeParse<Omit<AskQuestionConfig, 'timeoutMs'>> = questionArguments.meta({
+  title: ASK_QUESTION_TOOL_ID,
+  description: "Pause to ask a clarifying question. The user's answer arrives in the next turn.",
+  examples: [{ question: 'Which wiki workspace?', inputType: 'single-select', options: [{ label: 'My Wiki' }, { label: 'Work Wiki' }] }],
+});
 
-/**
- * Must match `tool_use name="ask-question"` extracted by responsePatternUtility.
- */
-export const ASK_QUESTION_TOOL_ID = 'ask-question';
+/** Only the runtime-scoped broker can honour an explicit waiting deadline. */
+export const askQuestionConfigSchema: ToolSchemaWithSafeParse<AskQuestionConfig> = questionArguments.safeExtend({
+  timeoutMs: z.number().int().positive().max(3_600_000).optional().meta({ description: 'Optional wait limit in milliseconds (at most one hour).' }),
+});
 
 export async function askQuestionImpl(
   arguments_: Record<string, unknown>,
   context: BuiltinToolContext,
 ): Promise<{ result: string } | { error: string }> {
-  const parsed = askQuestionConfigSchemaImpl.safeParse(arguments_);
+  const parsed = askQuestionConfigSchema.safeParse(arguments_);
   if (!parsed.success) {
     return { error: 'invalid_askQuestion_args' };
   }

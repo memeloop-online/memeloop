@@ -6,21 +6,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { ToolInvocationContext } from 'memeloop';
+import { findFiles } from './fileFind.js';
 import { FileHashStore } from './fileHashStore.js';
 import { fileReadImpl } from './fileRead.js';
 import { searchFiles, searchLimits } from './fileSearch.js';
 import { workspacePath } from './fileToolPath.js';
 import { fileWriteImpl } from './fileWrite.js';
-import { GLOB_TOOL_ID, globConfigSchema, globImpl } from './glob.js';
-import { GREP_TOOL_ID, grepConfigSchema, grepImpl } from './grep.js';
 import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedToolRegistry.js';
 
-const FILE_READ_ID = 'file.read';
-const FILE_WRITE_ID = 'file.write';
-const FILE_EDIT_ID = 'file.edit';
-const FILE_LIST_ID = 'file.list';
-const FILE_SEARCH_ID = 'file.search';
-const FILE_TAIL_ID = 'file.tail';
+const FILE_READ_ID = 'file-read';
+const FILE_WRITE_ID = 'file-write';
+const FILE_EDIT_ID = 'file-edit';
+const FILE_LIST_ID = 'file-list';
+const FILE_SEARCH_ID = 'file-search';
+const FILE_FIND_ID = 'file-find';
+const FILE_TAIL_ID = 'file-tail';
 
 /**
  * File tools are model-facing APIs. Keep every result and intermediate buffer
@@ -45,7 +45,7 @@ const pathProperty = {
 const expectedVersion = {
   type: 'string',
   minLength: 1,
-  description: 'Copy version from file.read in content mode. Read again after a change.',
+  description: 'Copy version from file-read in content mode. Read again after a change.',
 } as const;
 
 export const fileToolSchemas = {
@@ -84,7 +84,7 @@ export const fileToolSchemas = {
     properties: {
       path: pathProperty,
       expectedVersion,
-      oldString: { type: 'string', minLength: 1, description: 'Exact text from file.read, including whitespace.' },
+      oldString: { type: 'string', minLength: 1, description: 'Exact text from file-read, including whitespace.' },
       newString: { type: 'string' },
       replaceAll: { type: 'boolean', description: 'Replace every occurrence. Otherwise oldString must be unique.' },
     },
@@ -101,12 +101,30 @@ export const fileToolSchemas = {
   },
   [FILE_SEARCH_ID]: {
     type: 'object',
+    description: 'Search file contents by regular expression. Matches include line numbers. Prefer small previews in scripts.',
     properties: {
-      pattern: { type: 'string', minLength: 1 },
+      pattern: { type: 'string', minLength: 1, description: 'Ripgrep regular expression, e.g. ^export\\s+' },
+      include: { type: 'string', minLength: 1, description: 'Restrict the search to a file glob, e.g. *.ts or src/**/*.ts' },
+      format: {
+        type: 'string',
+        enum: ['display', 'json'],
+        description: 'Default: readable matching lines. In scripts choose json for an object with pattern, path, matches and count.',
+      },
       path: { ...pathProperty, description: 'Directory, regular file, or a single .zst file below the configured file root' },
       onlyMatching: { type: 'boolean', description: 'Return only the matching text with line numbers' },
       maxColumns: { type: 'integer', minimum: 1, maximum: searchLimits.bytes, description: 'Preview long lines instead of returning their entire contents' },
-      maxMatches: { type: 'integer', minimum: 1, maximum: searchLimits.matches, description: 'Stop after this many output rows across all files' },
+      maxMatches: { type: 'integer', minimum: 1, maximum: searchLimits.matches, description: 'Stop after this many output rows across all files (default 50)' },
+      maxResults: { type: 'integer', minimum: 1, maximum: 200, description: 'Alternative row limit for filtered searches. Do not combine with maxMatches.' },
+    },
+    required: ['pattern'],
+    additionalProperties: false,
+  },
+  [FILE_FIND_ID]: {
+    type: 'object',
+    description: 'Find up to 200 files by path glob, relative to the selected directory. Does not search contents.',
+    properties: {
+      path: { ...pathProperty, description: 'Workspace-relative directory (default: workspace root)' },
+      pattern: { type: 'string', minLength: 1, description: 'Relative glob, e.g. src/**/*.ts, docs/*.md or package.json' },
     },
     required: ['pattern'],
     additionalProperties: false,
@@ -171,7 +189,7 @@ export function registerFileTools(
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_SEARCH_ID,
-      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => searchImpl(arguments_, root, invocation?.signal),
+      (parameters, invocation) => searchTool(parameters, root, invocation?.signal),
       fileToolSchemas[FILE_SEARCH_ID],
       'read',
     ));
@@ -182,18 +200,12 @@ export function registerFileTools(
       'read',
     ));
     cleanups.push(registry.registerOwnedTool(
-      GREP_TOOL_ID,
-      (parameters, invocation) => workspaceQuery(parameters, root, GREP_TOOL_ID, invocation?.signal),
-      grepConfigSchema.extend({ path: grepConfigSchema.shape.path.describe('Workspace-relative search path (default: workspace root)') }),
+      FILE_FIND_ID,
+      (parameters, invocation) => findFiles(parameters, root, invocation?.signal),
+      fileToolSchemas[FILE_FIND_ID],
       'read',
     ));
-    cleanups.push(registry.registerOwnedTool(
-      GLOB_TOOL_ID,
-      (parameters, invocation) => workspaceQuery(parameters, root, GLOB_TOOL_ID, invocation?.signal),
-      globConfigSchema.extend({ path: globConfigSchema.shape.path.describe('Workspace-relative directory (default: workspace root)') }),
-      'read',
-    ));
-    for (const id of [...Object.keys(fileToolSchemas), GREP_TOOL_ID, GLOB_TOOL_ID]) {
+    for (const id of Object.keys(fileToolSchemas)) {
       registry.setToolScriptAccess?.(id, true);
     }
   } catch (error) {
@@ -203,31 +215,6 @@ export function registerFileTools(
   return () => {
     disposeOwnedToolRegistrations(cleanups);
   };
-}
-
-async function workspaceQuery(
-  parameters: Record<string, unknown>,
-  root: string,
-  query: typeof GREP_TOOL_ID | typeof GLOB_TOOL_ID,
-  signal?: AbortSignal,
-): Promise<unknown> {
-  signal?.throwIfAborted();
-  try {
-    const { full } = workspacePath(parameters.path ?? '.', root);
-    if (query === GLOB_TOOL_ID) return await globImpl({ ...parameters, path: full });
-    const { pattern, include, maxResults } = grepConfigSchema.parse(parameters);
-    try {
-      const lines = await searchFiles(root, full, pattern, { maxMatches: maxResults }, signal, include);
-      return { result: lines.length ? `Found ${lines.length} matches for "${pattern}"\n${lines.join('\n')}` : `No matches found for "${pattern}"` };
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      // The legacy fallback passes a positional regex without `--`.
-      return await grepImpl({ ...parameters, pattern: pattern.replace(/^-/, '[-]'), path: full }, signal);
-    }
-  } catch (error) {
-    signal?.throwIfAborted();
-    return { error: String(error) };
-  }
 }
 
 async function listImpl(
@@ -279,11 +266,33 @@ async function collectDirectoryEntries(
   }
 }
 
+async function searchTool(parameters: Record<string, unknown>, root: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const { format = 'display', maxResults, maxMatches } = parameters;
+  if (format !== 'display' && format !== 'json') return { error: 'format must be display or json.' };
+  if (maxResults !== undefined) {
+    if (maxMatches !== undefined) return { error: 'Choose maxMatches or maxResults, not both.' };
+    if (typeof maxResults !== 'number' || !Number.isInteger(maxResults) || maxResults < 1 || maxResults > 200) {
+      return { error: 'maxResults must be an integer between 1 and 200.' };
+    }
+  }
+  const limit = maxResults !== undefined ? maxResults : maxMatches === undefined ? 50 : maxMatches;
+  const page = await searchImpl({ ...parameters, maxMatches: limit }, root, signal);
+  if ('error' in page) return page;
+  // Core projects object-valued `result` to the script payload, as for file-read.
+  const result = format === 'json'
+    ? page
+    : page.count
+    ? `Found ${page.count} matches for "${page.pattern}"\n${page.matches.join('\n')}`
+    : `No matches found for "${page.pattern}"`;
+  return { ...page, result };
+}
+
 async function searchImpl(
   arguments_: Record<string, unknown>,
   root: string,
   signal?: AbortSignal,
-): Promise<unknown> {
+) {
   signal?.throwIfAborted();
   const pattern = arguments_.pattern as string | undefined;
   if (!pattern || typeof pattern !== 'string') {

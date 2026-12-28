@@ -6,7 +6,7 @@ import { buildMemeloopFileUri, MAX_TOOL_RESULT_SUMMARY_CODE_UNITS, MEMELOOP_STRU
 import { type FileContext, MAX_WRITE_BYTES, readKey, snapshot } from './fileHashStore.js';
 import { workspacePath } from './fileToolPath.js';
 
-const changed = 'File changed during file.read. Read again.';
+const changed = 'File changed during file-read. Read again.';
 
 function integer(value: unknown, minimum: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) {
@@ -85,7 +85,7 @@ export async function fileReadImpl(parameters: Record<string, unknown>, context:
     const fileUri = buildMemeloopFileUri(nodeId, name);
     if (Buffer.byteLength(fileUri) > 2_048) throw new Error('File URI exceeds the detail reference limit.');
     const detailReference = { type: 'file' as const, fileUri, nodeId };
-    const header = `file.read ${name} (${byteLength} bytes)`;
+    const header = `file-read ${name} (${byteLength} bytes)`;
     const metadata = { path: name, mode, encoding, byteLength, fileUri };
     // The SDK projects a structured link as text, or an object-valued result
     // as a script payload. Choose the projection only after building the page.

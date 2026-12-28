@@ -39,7 +39,14 @@ import { getMcpClientToolId, mcpClientConfigSchema, mcpClientImpl } from '../../
 import { getMcpForwardToolId, mcpForwardConfigSchema, mcpForwardImpl } from '../../tools/builtins/mcpForward.js';
 import { ORCHESTRATION_TOOL_ID, orchestrationConfigSchema, orchestrationImpl } from '../../tools/builtins/orchestration.js';
 import { SUBMIT_ARTIFACT, submitArtifactImpl, submitArtifactSchema } from '../../tools/builtins/submitArtifact.js';
-import { canRunChildAgent, RUN_CHILD_AGENT_DESCRIPTION, RUN_CHILD_AGENT_ID, runChildAgentConfigSchema, runChildAgentImpl } from '../../tools/builtins/task.js';
+import {
+  canRunChildAgent,
+  RUN_CHILD_AGENT_DESCRIPTION,
+  RUN_CHILD_AGENT_ID,
+  runChildAgentConfigSchema,
+  runChildAgentImpl,
+  runChildAgentParametersFor,
+} from '../../tools/builtins/task.js';
 import type { BuiltinToolContext, BuiltinToolImpl } from '../../tools/builtins/types.js';
 import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 
@@ -78,6 +85,7 @@ interface BuiltinToolPluginOptions {
   id: string;
   toolId: string;
   schema: unknown;
+  schemaForContext?: (context: BuiltinToolContext) => unknown;
   metadata: { displayName: string; description: string };
   implementation: BuiltinToolImpl;
   effect?: ToolOperationEffect;
@@ -164,6 +172,7 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
 
       const builtinContext: BuiltinToolContext = context;
       if (options.available && !options.available(builtinContext)) return undefined;
+      const schema = options.schemaForContext?.(builtinContext) ?? options.schema;
       const implementation = (
         arguments_: Record<string, unknown>,
         invocation?: ToolInvocationContext,
@@ -180,11 +189,11 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
         ? registry.registerOwnedTool(
           options.toolId,
           implementation,
-          options.schema,
+          schema,
           options.effect,
         )
         : (() => {
-          registry.registerTool(options.toolId, implementation, options.schema, options.effect);
+          registry.registerTool(options.toolId, implementation, schema, options.effect);
           return () =>
             registry.getTool(options.toolId) === implementation &&
             registry.unregisterTool?.(options.toolId) === true;
@@ -195,7 +204,7 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
         if (builtinContext.toolSchemas?.getToolParameterSchema(options.toolId) === undefined) {
           unregisterSchema = builtinContext.toolSchemas?.registerOwnedToolParameterSchema(
             options.toolId,
-            options.schema,
+            schema,
             options.metadata,
           );
         }
@@ -209,6 +218,12 @@ function createBuiltinToolPlugin(options: BuiltinToolPluginOptions): LoopPlugin 
       };
     },
   };
+}
+
+// A prompt hook can own a call without exposing a JS handler. Do not bypass
+// its approval, persistence or durable yield by installing a script handler.
+function ownedByPromptHook({ tools }: BuiltinToolContext, name: string): boolean {
+  return tools.hasTool?.(name) === true && tools.getTool(name) === undefined;
 }
 
 const builtinToolPlugins: LoopPlugin[] = [
@@ -302,14 +317,11 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_RUN_CHILD_AGENT,
-    // A prompt hook can own the call without exposing a direct JS handler.
-    // Do not shadow its host-specific persistence and permission checks.
-    available: context =>
-      canRunChildAgent(context) &&
-      !(context.tools.hasTool?.(RUN_CHILD_AGENT_ID) && context.tools.getTool(RUN_CHILD_AGENT_ID) === undefined),
+    available: context => canRunChildAgent(context) && !ownedByPromptHook(context, RUN_CHILD_AGENT_ID),
     scriptCallable: true,
     toolId: RUN_CHILD_AGENT_ID,
     schema: runChildAgentConfigSchema,
+    schemaForContext: runChildAgentParametersFor,
     metadata: {
       displayName: 'Run child agent',
       description: RUN_CHILD_AGENT_DESCRIPTION,
@@ -318,7 +330,9 @@ const builtinToolPlugins: LoopPlugin[] = [
   }),
   createBuiltinToolPlugin({
     id: PLUGIN_ASK_QUESTION,
-    available: context => typeof context.questionWaits?.waitForQuestionAnswer === 'function' && typeof context.notifyAskQuestion === 'function',
+    available: context =>
+      typeof context.questionWaits?.waitForQuestionAnswer === 'function' && typeof context.notifyAskQuestion === 'function' &&
+      !ownedByPromptHook(context, ASK_QUESTION_TOOL_ID),
     scriptCallable: true,
     toolId: ASK_QUESTION_TOOL_ID,
     schema: askQuestionConfigSchema,
@@ -333,7 +347,7 @@ const builtinToolPlugins: LoopPlugin[] = [
     toolId: RUN_TOOL_SCRIPT_ID,
     schema: runToolScriptSchema,
     metadata: { displayName: 'Run tool script', description: RUN_TOOL_SCRIPT_DESCRIPTION },
-    implementation: async () => ({ error: 'runToolScript requires an active agent tool-loop turn' }),
+    implementation: async () => ({ error: 'run-tool-script requires an active agent tool-loop turn' }),
     effect: 'execute',
   }),
   createBuiltinToolPlugin({

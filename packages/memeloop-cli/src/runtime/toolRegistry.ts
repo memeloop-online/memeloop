@@ -117,7 +117,7 @@ export class ToolRegistry implements IToolRegistry {
     return [...this.tools.keys()].filter(id => this.permits(id));
   }
 
-  /** Include special loop executors (e.g. runToolScript) that can dispatch without getTool(). */
+  /** Include special loop executors (e.g. run-tool-script) that can dispatch without getTool(). */
   deniedToolIds(): string[] {
     return this.permission ? [...this.tools.keys()].filter(id => !this.permits(id)) : [];
   }

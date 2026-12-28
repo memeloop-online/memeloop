@@ -6,7 +6,7 @@ import { editContent } from './fileEdit.js';
 import { contentVersion, type FileContext, MAX_WRITE_BYTES, readKey, snapshot } from './fileHashStore.js';
 import { workspacePath } from './fileToolPath.js';
 
-const changed = 'File changed since file.read. Re-read its content before updating.';
+const changed = 'File changed since file-read. Re-read its content before updating.';
 
 /** Stage next to the target so an interrupted write cannot truncate the original.
  * No await between the final check and rename: two CLI updates cannot both
@@ -90,7 +90,7 @@ export async function fileWriteImpl(parameters: Record<string, unknown>, context
   } catch (error) {
     signal?.throwIfAborted();
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-      return { error: 'File already exists. Use file.read, then file.edit or file.write with overwrite: true and expectedVersion.' };
+      return { error: 'File already exists. Use file-read, then file-edit or file-write with overwrite: true and expectedVersion.' };
     }
     return { error: String(error) };
   }

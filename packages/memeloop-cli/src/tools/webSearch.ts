@@ -14,13 +14,9 @@ const SEARCH_TIMEOUT_MS = 30_000;
 export const webSearchConfigSchema = z.object({
   query: z.string().min(1).describe('Search query string'),
   numResults: z.number().int().positive().max(50).optional().default(10),
-  category: z
-    .enum(['general', 'news', 'images', 'videos'])
-    .optional()
-    .default('general'),
-});
+}).strict();
 
-export const WEB_SEARCH_TOOL_ID = 'webSearch';
+export const WEB_SEARCH_TOOL_ID = 'web-search';
 
 function getSearchEndpoint(): string | undefined {
   try {
@@ -143,7 +139,7 @@ export async function webSearchImpl(
   signal?.throwIfAborted();
   const parsed = webSearchConfigSchema.safeParse(arguments_);
   if (!parsed.success) {
-    return { error: `invalid_webSearch_args: ${parsed.error.message}` };
+    return { error: `Invalid web-search arguments: ${parsed.error.message}` };
   }
 
   const { query, numResults } = parsed.data;

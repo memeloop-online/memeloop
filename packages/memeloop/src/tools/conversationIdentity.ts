@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { initialConversationTitle } from '../agent-management/conversationTitle.js';
 
-const toolId = 'updateConversationIdentity';
+const toolId = 'conversation-set-identity';
 const description = 'Set the current conversation title, short agent name, or both. User-selected names are protected. No image is needed.';
 const nameField = (maximum: number) => z.string().overwrite(value => initialConversationTitle(value, maximum).trim()).min(1);
 

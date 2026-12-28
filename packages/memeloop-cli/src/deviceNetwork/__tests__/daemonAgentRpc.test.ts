@@ -47,7 +47,7 @@ describe('CLI daemon workflow inspection RPC', () => {
             ...(personaMode && { settings: { defaultSendMode: personaMode } }),
           },
           workflowInputs: { note: 'host only' },
-          toolPolicy: { disabledTools: ['file.read'] },
+          toolPolicy: { disabledTools: ['file-read'] },
           workflow: { kind: 'source', source },
         }],
       },

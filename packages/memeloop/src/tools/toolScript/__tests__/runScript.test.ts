@@ -117,18 +117,18 @@ describe('progressive tool discovery', () => {
     expect(call).toHaveBeenCalledOnce();
   });
 
-  it('allows a recursive runToolScript call under the child invocation’s own grant', async () => {
+  it('allows a recursive run-tool-script call under the child invocation’s own grant', async () => {
     const child = `export default async ({tools}) => [await tools.list(), await tools.call('read')]`;
     const tools: ScriptTools = {
-      list: () => [{ name: 'runToolScript' }],
+      list: () => [{ name: 'run-tool-script' }],
       call: async (name, args, signal) => {
-        expect(name).toBe('runToolScript');
+        expect(name).toBe('run-tool-script');
         return runScript({ script: String(args.source), signal, tools: { list: () => [{ name: 'read' }], call: async () => 'page' } });
       },
     };
     const result = await runScript({
       input: child,
-      script: `export default ({tools, input}) => tools.call('runToolScript', {source: input})`,
+      script: `export default ({tools, input}) => tools.call('run-tool-script', {source: input})`,
       tools,
     });
     expect(result).toEqual([[{ name: 'read' }], 'page']);
@@ -137,7 +137,7 @@ describe('progressive tool discovery', () => {
   it('documents direct calls, discovery and recursion in the native source schema', () => {
     const schema = toolSchemaToJsonSchema(runToolScriptSchema);
     expect(schema).toMatchObject({ type: 'object', required: ['source'], additionalProperties: false });
-    for (const usage of ['tools.call(name, args)', 'tools.list()', 'tools.search(query)', 'tools.describe(name)', 'parameters', 'runToolScript']) {
+    for (const usage of ['tools.call(name, args)', 'tools.list()', 'tools.search(query)', 'tools.describe(name)', 'parameters', 'run-tool-script']) {
       expect(schema).toMatchObject({ properties: { source: { description: expect.stringContaining(usage) } } });
     }
   });

@@ -123,7 +123,7 @@ describe('createNodeRuntime ToolOperation control path', () => {
       expect(capabilities).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            toolClassRef: expect.objectContaining({ name: 'file.list' }),
+            toolClassRef: expect.objectContaining({ name: 'file-list' }),
             schemaDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
           }),
         ]),
@@ -131,7 +131,7 @@ describe('createNodeRuntime ToolOperation control path', () => {
 
       await runtime.context.orchestration!.apply(
         createToolOperationManifest('default-file-list', {
-          toolRef: { kind: 'BuiltinTool', name: 'file.list' },
+          toolRef: { kind: 'BuiltinTool', name: 'file-list' },
           arguments: { path: '.' },
           effect: 'read',
         }),
@@ -148,7 +148,7 @@ describe('createNodeRuntime ToolOperation control path', () => {
 
       await runtime.context.orchestration!.apply(
         createToolOperationManifest('invalid-default-file-list', {
-          toolRef: { kind: 'BuiltinTool', name: 'file.list' },
+          toolRef: { kind: 'BuiltinTool', name: 'file-list' },
           arguments: { path: '.', recursive: 'yes', hidden: true },
           effect: 'read',
         }),

@@ -43,7 +43,7 @@ const runtime = createMemeLoopRuntime({
 
 助手没有指定模型，因此使用 `defaultModelConfig`。`providerId` 选中已注册的提供方，`modelId` 是应用内的名称，`wireModelId` 是上游实际接受的模型名，`apiMode` 指定请求协议。只改一个显示名称不会切换模型。
 
-示例在 `toolPolicy.disabledTools` 中禁用 `runToolScript`，让[默认工作流](./workflows.md)走原生调用。开启脚本发现时模型只看到 `runToolScript`，不能沿用本例模拟提供方直接请求 `lookupStock` 的写法。若宿主授权，脚本内可用 `await tools.call('lookupStock', { sku: 'A1' })`。
+示例在 `toolPolicy.disabledTools` 中禁用 `run-tool-script`，让[默认工作流](./workflows.md)走原生调用。开启脚本发现时模型只看到 `run-tool-script`，不能沿用本例模拟提供方直接请求 `lookupStock` 的写法。若宿主授权，脚本内可用 `await tools.call('lookupStock', { sku: 'A1' })`。
 
 原生示例中有三处要对齐：`definition.toolPolicy.allowedTools` 选择 `lookupStock`，`tools.getToolParameterSchema` 提供参数结构，`tools.getTool` 返回宿主执行的函数。观察一次调用：
 
@@ -135,7 +135,7 @@ npm install memeloop@^0.7.1 @memeloop/tiddlywiki@^0.1.0 tiddlywiki
 
 ```js
 import assert from 'node:assert/strict';
-import { createWikiHost } from '@memeloop/tiddlywiki';
+import { createWikiHost, createWikiTools } from '@memeloop/tiddlywiki';
 import { bootWiki } from '@memeloop/tiddlywiki/node';
 
 const instance = await bootWiki({ tiddlers: [
@@ -153,26 +153,49 @@ const instance = await bootWiki({ tiddlers: [
 ] });
 const host = createWikiHost({ instance, workspaceId: 'picnic', access: 'trusted' });
 const scope = { conversationId: 'demo', runId: 'check' };
-const catalog = await host.resolveConversationTools(scope.conversationId, scope.runId);
+const notes = createWikiTools({
+  handlers: {
+    'wiki-read': ({ title, workspaceId = 'picnic' }, invocation) => {
+      if (invocation?.conversationId !== 'demo' || workspaceId !== 'picnic' || title !== 'Picnic/Map') {
+        throw new Error('Not allowed');
+      }
+      const note = instance.wiki.getTiddler(title);
+      return { title, reviewer: note.getFieldString('reviewer', '') };
+    },
+  },
+});
+const catalog = [...await host.resolveConversationTools(scope.conversationId, scope.runId), ...notes];
 const call = (name, args) => {
   const tool = catalog.find(t => t.name === name);
   assert.ok(tool, `Unavailable: ${name}`);
   return tool.execute(args, scope);
 };
 
-const listing = await call('wiki_plugin_guide', { operation: 'browse' });
-assert.ok(listing.items.some(branch => branch.source === 'local'));
-const query = { title: 'Picnic/Done', offset: 0, limit: 10 };
-assert.equal((await call('wiki_run_query', query)).items.length, 0);
-await call('wiki_run_action', { title: 'Picnic/FinishMap', variables: { reviewer: 'Pip' } });
-const done = await call('wiki_run_query', query);
+const groups = await call('wiki-catalog', {});
+const local = groups.items.find(group => group.root === 'local');
+assert.ok(local);
+const branch = await call('wiki-catalog', local.next);
+const data = branch.items.find(entry => entry.role === 'DataSource');
+const action = branch.items.find(entry => entry.role === 'Actions');
+const details = await call('wiki-catalog', { operation: 'read', root: local.root, title: action.title });
+assert.match(details.description, /reviewer/);
+const query = { title: data.title, offset: 0, limit: 10 };
+assert.equal((await call('wiki-run-query', query)).items.length, 0);
+await call('wiki-run-action', { title: action.title, variables: { reviewer: 'Pip' } });
+const done = await call('wiki-run-query', query);
 assert.equal(done.items.length, 1);
 assert.equal(done.items[0], 'Picnic/Map');
-assert.equal(instance.wiki.getTiddler('Picnic/Map').getFieldString('reviewer'), 'Pip');
+assert.equal((await call('wiki-read', { title: done.items[0] })).reviewer, 'Pip');
 console.log(done.items);
 ```
 
 预期输出 `[ 'Picnic/Map' ]`。动作收到的是具名字符串变量 `<<reviewer>>`。动作被调用不代表写入成功，所以上例重新运行查询并读取实际字段。这个 Wiki 只存在于内存里。要加载可信的文件夹 Wiki，改用 `const instance = await bootWiki({ path: '/path/to/wiki' })`，指向含 `tiddlywiki.info` 的目录；存储和同步由宿主管理。
+
+### 发布目录与普通笔记工具 {#wiki-tools}
+
+`createWikiHost` 发现带协议标签的条目；`wiki-catalog` 用 `{}` 列分组，用 `local.next`（本例为 `{ operation: 'browse', root: 'local' }`）展开，再按 `title` 读说明。执行查询或动作只传条目 ID 和对应参数，不传 `root`、过滤器或动作源码。目录为空时不提供目录工具。
+
+`Picnic/Map` 是普通笔记，不是目录条目。示例用 `createWikiTools({ handlers })` 只提供 `wiki-read`，并只允许读取这一张卡。这个工厂校验参数、调用宿主实现，不负责授权或存储。`createWikiToolSchemas()` 只返回参数定义。宿主还可实现 `wiki-search`（默认关键词）、`wiki-list`、`wiki-put`、`wiki-patch` 等；只声明已支持的 `searchModes` 和 `listOptions`，不要给不可信 Wiki 开放任意过滤器。用 `tools.describe` 核对本轮实际参数。
 
 ### 将已有的 `$tw` 接入会话
 

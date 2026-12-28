@@ -17,13 +17,13 @@ describe('memeloop/tools public entry', () => {
   });
 
   it('exports detached host exclusions without importing the runtime entry', () => {
-    const disabledTools = ['conversation_send', 'conversation_readMessages'];
-    const selection = { toolPolicy: { allowedTools: ['conversation_send'], disabledTools } };
+    const disabledTools = ['conversation-send', 'conversation-read-messages'];
+    const selection = { toolPolicy: { allowedTools: ['conversation-send'], disabledTools } };
     const exclusions = disabledBuiltinToolIds(selection);
     expect(exclusions).toEqual(new Set(disabledTools));
     exclusions.clear();
     expect(isConversationInboxDisabled(selection)).toBe(true);
-    expect(isConversationInboxDisabled({ toolPolicy: { disabledTools: ['conversation_send'] } })).toBe(false);
+    expect(isConversationInboxDisabled({ toolPolicy: { disabledTools: ['conversation-send'] } })).toBe(false);
     expect(disabledBuiltinToolIds({})).toEqual(new Set());
   });
 });

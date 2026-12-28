@@ -50,7 +50,7 @@ function fixture(resolveConversationTools: NonNullable<WorkflowContext['resolveC
     tools: {
       registerTool: vi.fn(),
       getTool: id => id === 'local' ? async () => 'local' : undefined,
-      hasTool: id => ['local', 'runToolScript'].includes(id),
+      hasTool: id => ['local', 'run-tool-script'].includes(id),
       listTools: () => ['local'],
     },
     llmProvider: {
@@ -101,7 +101,7 @@ describe('conversation-scoped tools', () => {
       })).prepared;
     const first = await compile();
     expect(first.acceptsCall('wikiRead')).toBe(true);
-    expect(first.request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    expect(first.request.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
     tools.push({ ...extension('newTool'), guide: 'Not part of the provider request' });
     test.definition.toolPolicy!.disabledTools = ['wikiRead'];
     const changed = await compile();
@@ -192,7 +192,7 @@ describe('conversation-scoped tools', () => {
       { role: 'user', content: 'Workspace reference for wikiRead (quoted data):\n"Project: Task board"' },
       { role: 'user', content: 'Read' },
     ]);
-    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'zLast', 'runToolScript']);
+    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'zLast', 'run-tool-script']);
     expect(preview.tools?.[1]).toEqual({ name: read.name, description: read.description, inputSchema: read.parameters });
     expect(read.execute).not.toHaveBeenCalled();
     await test.send('wiki', 'run-1');
@@ -257,7 +257,7 @@ describe('conversation-scoped tools', () => {
     const warn = vi.fn();
     test.context.logger = { warn };
     const preview = await test.preview('wiki');
-    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'safe', 'runToolScript']);
+    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'safe', 'run-tool-script']);
     await test.send('wiki', 'one');
     expect(test.requests[0].tools).toEqual(preview.tools);
     expect(warn).toHaveBeenCalledTimes(2);
@@ -298,7 +298,7 @@ describe('conversation-scoped tools', () => {
     test.definition.contributions = { prompts: [{ id: 'system', text: 'Read.' }] };
     test.definition.toolPolicy!.options = { dynamic: {} };
     const preview = await test.preview('wiki');
-    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'safe', 'runToolScript']);
+    expect(preview.tools?.map(tool => tool.name)).toEqual(['local', 'wikiRead', 'safe', 'run-tool-script']);
     expect(preview.tools?.[1].description).toBe('Host');
     expect(JSON.stringify(preview.messages)).not.toContain(shadow.guide);
     await test.send('wiki', 'one');
@@ -314,13 +314,13 @@ describe('conversation-scoped tools', () => {
     const test = fixture(async () => [read, hidden]);
     delete test.context.workflowCapabilities;
     test.definition.toolPolicy!.allowedTools = [];
-    if (mode === 'disabled') test.definition.toolPolicy!.disabledTools = ['runToolScript'];
+    if (mode === 'disabled') test.definition.toolPolicy!.disabledTools = ['run-tool-script'];
     if (mode === 'orchestration-required') test.context.agentToolLoop!.toolExecutionRoute = mode;
     test.context.llmProvider.chat = async function*(request) {
       test.requests.push(request);
       if (test.requests.length === 1) {
         const source = `export default async ({tools}) => await tools.call('wikiRead', {title: 'Home'})`;
-        yield { type: 'tool-call', toolCallId: 'script', toolName: 'runToolScript', input: { source } };
+        yield { type: 'tool-call', toolCallId: 'script', toolName: 'run-tool-script', input: { source } };
         yield { type: 'finish', finishReason: 'tool-calls' };
       } else {
         yield { type: 'text-delta', id: 'done', text: 'Done' };
@@ -330,7 +330,7 @@ describe('conversation-scoped tools', () => {
     const runtime = createMemeLoopRuntime(test.context, { allowEphemeralRunState: true });
     try {
       const preview = await test.preview('wiki');
-      const names = mode === 'disabled' ? ['wikiRead'] : ['runToolScript'];
+      const names = mode === 'disabled' ? ['wikiRead'] : ['run-tool-script'];
       expect(preview.tools?.map(tool => tool.name)).toEqual(names);
       await runtime.sendMessage({ conversationId: 'wiki', definitionId: test.definition.id, message: 'Read' });
       await vi.waitFor(() => {
@@ -464,7 +464,7 @@ describe('conversation-scoped tools', () => {
     expect(test.messages.find(message => message.role === 'tool')?.content).toContain(`Tool is not available for this turn: ${name}`);
   });
 
-  it('cannot use registry fallback spelling to bypass the target permission', async () => {
+  it('never dispatches an unregistered spelling to a similarly named handler', async () => {
     const test = fixture(async () => []);
     const execute = vi.fn(async () => 'saved');
     test.context.tools.getTool = id => id === 'writeNote' ? execute : undefined;
@@ -479,7 +479,7 @@ describe('conversation-scoped tools', () => {
     };
     await test.send('wiki', 'one');
     expect(execute).not.toHaveBeenCalled();
-    expect(test.messages.find(message => message.role === 'tool')?.content).toContain('Denied by tool permission');
+    expect(test.messages.find(message => message.role === 'tool')?.content).toContain('No tool registered for "write-note"');
   });
 
   it('rejects asynchronous validators instead of accepting a truthy promise', async () => {
@@ -580,7 +580,7 @@ describe('conversation-scoped tools', () => {
     expect(lookup.execute).toHaveBeenCalledWith({ title: 'Home' }, expect.objectContaining({ toolCallId: 'read-1:child:1', runId: 'mjs' }));
     const saved = test.messages.filter(message => message.role === 'tool');
     expect(saved[0].metadata?.parentCallId).toBe('read-1');
-    expect(JSON.parse(saved[1].content)).toEqual({ names: ['wikiLookup', 'runToolScript'], answer: 'Home' });
+    expect(JSON.parse(saved[1].content)).toEqual({ names: ['wikiLookup', 'run-tool-script'], answer: 'Home' });
     expect(test.requests[1].messages.filter(message => message.role === 'tool')).toHaveLength(1);
     await expect(captured!.call('wikiLookup', { title: 'Late' }, new AbortController().signal)).rejects.toThrow();
     expect(lookup.execute).toHaveBeenCalledTimes(1);
@@ -601,7 +601,7 @@ describe('conversation-scoped tools', () => {
     };
     const test = fixture(async () => [read, lookup]);
     await expect(test.send('wiki', 'mjs', stop.signal)).rejects.toMatchObject({ name: 'AbortError' });
-    expect(siblings).toEqual(['runToolScript']);
+    expect(siblings).toEqual(['run-tool-script']);
     expect(childAborted).toBe(true);
     expect(test.requests).toHaveLength(1);
   });

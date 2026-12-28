@@ -32,26 +32,26 @@ export const gitSchema = z.object({
   subcommand: z.enum(gitSubcommands).optional(),
   args: z.array(z.string()).optional(),
   cwd: z.string().optional(),
-  timeout: z.number().positive().optional(),
+  timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
 }).strict();
 
 export const webFetchSchema = z.object({
   url: z.url(),
   format: z.enum(['text', 'markdown', 'html']).optional(),
-  timeout: z.number().int().min(100).max(120_000).optional(),
+  timeoutMs: z.number().int().min(100).max(120_000).optional(),
 }).strict();
 
 export function registerGenericNodeTools(registry: OwnedToolRegistry): () => void {
   const cleanups: Array<() => boolean> = [];
   try {
     cleanups.push(registry.registerOwnedTool(
-      'git',
+      'git-run',
       (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => gitImpl(arguments_, invocation?.signal),
       gitSchema,
       'execute',
     ));
     cleanups.push(registry.registerOwnedTool(
-      'webFetch',
+      'web-fetch',
       (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => webFetchImpl(arguments_, invocation?.signal),
       webFetchSchema,
       'read',
@@ -93,14 +93,11 @@ function truncateOutput(text: string, max: number): string {
 
 async function gitImpl(arguments_: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   signal?.throwIfAborted();
-  const subcommand = ((arguments_.subcommand as string) ?? 'status').trim();
-  const extraArguments = Array.isArray(arguments_.args) ? arguments_.args.filter((a): a is string => typeof a === 'string') : [];
-  const cwd = typeof arguments_.cwd === 'string' ? arguments_.cwd : process.cwd();
-  const timeout = typeof arguments_.timeout === 'number' && arguments_.timeout > 0 ? arguments_.timeout : DEFAULT_TIMEOUT;
-
-  if (!gitSubcommands.some(command => command === subcommand)) {
-    return { error: `Unsupported subcommand: ${subcommand}` };
+  const parsed = gitSchema.safeParse(arguments_);
+  if (!parsed.success) {
+    return { error: parsed.error.issues.some(issue => issue.path[0] === 'subcommand') ? 'Unsupported subcommand' : `Invalid git-run arguments: ${parsed.error.message}` };
   }
+  const { subcommand = 'status', args: extraArguments = [], cwd = process.cwd(), timeoutMs = DEFAULT_TIMEOUT } = parsed.data;
 
   const safety = checkGitSafety(subcommand, extraArguments);
   if (safety) {
@@ -111,7 +108,7 @@ async function gitImpl(arguments_: Record<string, unknown>, signal?: AbortSignal
     const { stdout, stderr } = await execFileAsync(
       'git',
       [subcommand, ...extraArguments],
-      { cwd, timeout, signal, maxBuffer: 10 * 1024 * 1024, env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' } },
+      { cwd, timeout: timeoutMs, signal, maxBuffer: 10 * 1024 * 1024, env: { ...process.env, GIT_PAGER: 'cat', PAGER: 'cat' } },
     );
     const parts: string[] = [];
     if (stdout) parts.push(truncateOutput(stdout.trimEnd(), MAX_OUTPUT_LENGTH));
@@ -177,13 +174,10 @@ function htmlToMarkdown(html: string): string {
 
 async function webFetchImpl(arguments_: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   signal?.throwIfAborted();
-  const url = typeof arguments_.url === 'string' ? arguments_.url.trim() : '';
-  if (!url) return { error: "Missing 'url'" };
-
-  const format = (typeof arguments_.format === 'string' ? arguments_.format : 'text') as 'text' | 'markdown' | 'html';
-  const timeout = typeof arguments_.timeout === 'number' && Number.isSafeInteger(arguments_.timeout)
-    ? Math.min(120_000, Math.max(100, arguments_.timeout))
-    : DEFAULT_TIMEOUT;
+  if (!arguments_.url) return { error: "Missing 'url'" };
+  const parsed = webFetchSchema.safeParse(arguments_);
+  if (!parsed.success) return { error: `Invalid web-fetch arguments: ${parsed.error.message}` };
+  const { url, format = 'text', timeoutMs = DEFAULT_TIMEOUT } = parsed.data;
 
   try {
     const { response, text: html } = await fetchBoundedText(url, {
@@ -192,7 +186,7 @@ async function webFetchImpl(arguments_: Record<string, unknown>, signal?: AbortS
       redirect: 'follow',
     }, {
       maximumBytes: 2 * 1_024 * 1_024,
-      timeoutMs: timeout,
+      timeoutMs,
     });
 
     const contentType = response.headers.get('content-type') ?? '';

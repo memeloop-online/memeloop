@@ -148,8 +148,8 @@ describe('createNodeRuntime branch coverage', () => {
     let runtime = await start();
     try {
       expect(toolRegistry.getTool('host.tool')).toBe(hostTool);
-      expect(toolRegistry.getTool('file.read')).toBeDefined();
-      expect(toolRegistry.getTool('runChildAgent')).toBeTypeOf('function');
+      expect(toolRegistry.getTool('file-read')).toBeDefined();
+      expect(toolRegistry.getTool('agent-delegate')).toBeTypeOf('function');
       expect(toolRegistry.hasTool('task')).toBe(false);
       await runtime.stop();
       expect(toolRegistry.listTools()).toEqual(['host.tool']);
@@ -159,8 +159,8 @@ describe('createNodeRuntime branch coverage', () => {
       expect(runtime.context.agentProfiles?.getAgentProfile('memeloop:build')).toBeDefined();
 
       runtime = await start();
-      expect(toolRegistry.getTool('file.read')).toBeDefined();
-      expect(toolRegistry.getTool('runChildAgent')).toBeTypeOf('function');
+      expect(toolRegistry.getTool('file-read')).toBeDefined();
+      expect(toolRegistry.getTool('agent-delegate')).toBeTypeOf('function');
       expect(toolRegistry.hasTool('task')).toBe(false);
     } finally {
       await runtime.stop();

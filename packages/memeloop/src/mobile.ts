@@ -68,6 +68,7 @@ export { assertPersona, assertPersonaContributions, assertToolPolicy, assertWork
 export { getBuiltinPersona, getBuiltinPersonas } from './personas/loadBuiltins.js';
 export * from './personas/resolveCapabilities.js';
 export { effectiveToolPolicy, resolvePromptSource } from './agent/promptSource.js';
+export { upgradeToolExclusions } from './agent/storedToolExclusions.js';
 export type * from './promptUtilities/types.js';
 export * from './runState.js';
 export { createMemeLoopRuntime, resolveAgentLoopCapabilities } from './runtime.js';

@@ -56,7 +56,7 @@ describe('config', () => {
           workflow: { kind: 'specifier', specifier: './local.mjs' },
           workflowInputs: { project: 'notes' },
           modelConfig: { providerId: 'x', modelId: 'default' },
-          toolPolicy: { allowedTools: ['file.read'], disabledTools: ['file.write'], options: { 'file.read': { limit: 5 } } },
+          toolPolicy: { allowedTools: ['file-read'], disabledTools: ['file-write'], options: { 'file-read': { limit: 5 } } },
         },
       ],
       providers: [{

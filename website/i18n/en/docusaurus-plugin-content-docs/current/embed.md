@@ -43,7 +43,7 @@ const runtime = createMemeLoopRuntime({
 
 The assistant has no model override, so it uses `defaultModelConfig`. `providerId` selects the registered provider. `modelId` is your app’s name for the model, `wireModelId` is the name the upstream service accepts, and `apiMode` selects the protocol. Changing a display name alone won’t switch models.
 
-The demo disables `runToolScript` in `toolPolicy.disabledTools` so the [default workflow](./workflows.md) uses native calls. With script discovery active the model only sees `runToolScript`, so the scripted provider cannot request `lookupStock` directly as it does here. If authorized, the script can use `await tools.call('lookupStock', { sku: 'A1' })`.
+The demo disables `run-tool-script` in `toolPolicy.disabledTools` so the [default workflow](./workflows.md) uses native calls. With script discovery active the model only sees `run-tool-script`, so the scripted provider cannot request `lookupStock` directly as it does here. If authorized, the script can use `await tools.call('lookupStock', { sku: 'A1' })`.
 
 In the native example, three things agree on `lookupStock`: `definition.toolPolicy.allowedTools` selects it, `tools.getToolParameterSchema` describes its input, and `tools.getTool` returns the function your host runs. Follow one round trip:
 
@@ -135,7 +135,7 @@ Save this as `wiki-check.mjs` and run `node wiki-check.mjs`. `bootWiki` preloads
 
 ```js
 import assert from 'node:assert/strict';
-import { createWikiHost } from '@memeloop/tiddlywiki';
+import { createWikiHost, createWikiTools } from '@memeloop/tiddlywiki';
 import { bootWiki } from '@memeloop/tiddlywiki/node';
 
 const instance = await bootWiki({ tiddlers: [
@@ -153,26 +153,49 @@ const instance = await bootWiki({ tiddlers: [
 ] });
 const host = createWikiHost({ instance, workspaceId: 'picnic', access: 'trusted' });
 const scope = { conversationId: 'demo', runId: 'check' };
-const catalog = await host.resolveConversationTools(scope.conversationId, scope.runId);
+const notes = createWikiTools({
+  handlers: {
+    'wiki-read': ({ title, workspaceId = 'picnic' }, invocation) => {
+      if (invocation?.conversationId !== 'demo' || workspaceId !== 'picnic' || title !== 'Picnic/Map') {
+        throw new Error('Not allowed');
+      }
+      const note = instance.wiki.getTiddler(title);
+      return { title, reviewer: note.getFieldString('reviewer', '') };
+    },
+  },
+});
+const catalog = [...await host.resolveConversationTools(scope.conversationId, scope.runId), ...notes];
 const call = (name, args) => {
   const tool = catalog.find(t => t.name === name);
   assert.ok(tool, `Unavailable: ${name}`);
   return tool.execute(args, scope);
 };
 
-const listing = await call('wiki_plugin_guide', { operation: 'browse' });
-assert.ok(listing.items.some(branch => branch.source === 'local'));
-const query = { title: 'Picnic/Done', offset: 0, limit: 10 };
-assert.equal((await call('wiki_run_query', query)).items.length, 0);
-await call('wiki_run_action', { title: 'Picnic/FinishMap', variables: { reviewer: 'Pip' } });
-const done = await call('wiki_run_query', query);
+const groups = await call('wiki-catalog', {});
+const local = groups.items.find(group => group.root === 'local');
+assert.ok(local);
+const branch = await call('wiki-catalog', local.next);
+const data = branch.items.find(entry => entry.role === 'DataSource');
+const action = branch.items.find(entry => entry.role === 'Actions');
+const details = await call('wiki-catalog', { operation: 'read', root: local.root, title: action.title });
+assert.match(details.description, /reviewer/);
+const query = { title: data.title, offset: 0, limit: 10 };
+assert.equal((await call('wiki-run-query', query)).items.length, 0);
+await call('wiki-run-action', { title: action.title, variables: { reviewer: 'Pip' } });
+const done = await call('wiki-run-query', query);
 assert.equal(done.items.length, 1);
 assert.equal(done.items[0], 'Picnic/Map');
-assert.equal(instance.wiki.getTiddler('Picnic/Map').getFieldString('reviewer'), 'Pip');
+assert.equal((await call('wiki-read', { title: done.items[0] })).reviewer, 'Pip');
 console.log(done.items);
 ```
 
 Expect `[ 'Picnic/Map' ]`. The action receives the named string variable `<<reviewer>>`. Dispatch alone does not prove a write, so the test runs the query again and reads the actual field. This Wiki lives only in memory. For a trusted folder Wiki, use `const instance = await bootWiki({ path: '/path/to/wiki' })` with the directory containing `tiddlywiki.info`. The host owns storage and sync.
+
+### Published entries and ordinary notes {#wiki-tools}
+
+`createWikiHost` discovers tagged contributions. Call `wiki-catalog` with `{}` to list groups, pass `local.next` (here `{ operation: 'browse', root: 'local' }`) to expand one, then read instructions by `title`. To run a query or action, pass the entry ID and its arguments, not `root`, filter text or action code. An empty directory exposes no catalog tool.
+
+`Picnic/Map` is an ordinary note, not a catalog entry. The example uses `createWikiTools({ handlers })` to expose only `wiki-read` and permits just that card. The factory validates arguments and calls your handlers. The host owns authorization and storage. `createWikiToolSchemas()` returns schemas only. Hosts can also implement `wiki-search` (keyword by default), `wiki-list`, `wiki-put`, `wiki-patch` and others. Advertise only supported `searchModes` and `listOptions`. Do not enable arbitrary filters on untrusted Wikis. Check `tools.describe` for the current turn's actual parameters.
 
 ### Connect a live `$tw` to conversations
 

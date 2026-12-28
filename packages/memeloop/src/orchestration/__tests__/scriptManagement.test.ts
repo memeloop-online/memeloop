@@ -3,7 +3,7 @@ import { admitScript, defaultRequestedInterfacesForTrustClass, maxScriptBytesFor
 import { digestNormalizedScript, normalizeScript, validateScript } from '../scripts/scriptValidation.js';
 
 const VALID_SCRIPT =
-  'export default async function* myAgent(ctx) { const child = await ctx.tools.call("runChildAgent", { profileId: "test" }); yield { type: "message", data: child.text }; }';
+  'export default async function* myAgent(ctx) { const child = await ctx.tools.call("agent-delegate", { profileId: "test" }); yield { type: "message", data: child.text }; }';
 const VALID_SCRIPT_2 = 'export async function* agentScript({ state, finish }) { await state.set("x", 1); finish("done"); }';
 const INVALID_IMPORT_SCRIPT = 'import { readFileSync } from "node:fs"; export default async function* f() {}';
 const COMMONJS_SCRIPT = 'module.exports = function() {};';
@@ -57,7 +57,7 @@ describe('validateScript', () => {
   });
 
   it('commits the digest to the normalized source (CRLF and LF match)', async () => {
-    const lf = 'export default async function* run(ctx) {\n  await ctx.tools.call("runChildAgent", { profileId: "test" });\n}';
+    const lf = 'export default async function* run(ctx) {\n  await ctx.tools.call("agent-delegate", { profileId: "test" });\n}';
     const crlf = lf.replaceAll('\n', '\r\n');
     const r1 = await validateScript(lf);
     const r2 = await validateScript(crlf);

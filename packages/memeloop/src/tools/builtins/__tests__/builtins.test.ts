@@ -66,20 +66,20 @@ describe('builtin tools', () => {
       });
       registerBuiltinTools(registry, context);
       expect(registry.registerTool).toHaveBeenCalledWith(
-        'mcpClient',
+        'mcp-call',
         expect.any(Function),
         expect.anything(),
         undefined,
       );
       expect(registry.registerTool).toHaveBeenCalledWith(
-        'runChildAgent',
+        'agent-delegate',
         expect.any(Function),
-        expect.objectContaining({ required: ['profileId', 'prompt'], additionalProperties: false }),
+        expect.objectContaining({ required: ['prompt'], additionalProperties: false }),
         undefined,
       );
       const ids = vi.mocked(registry.registerTool).mock.calls.map(([id]) => id);
       for (const old of ['spawnAgent', 'task', 'remoteAgent', 'askUserQuestion']) expect(ids).not.toContain(old);
-      expect(ids.filter(id => id === 'runChildAgent')).toHaveLength(1);
+      expect(ids.filter(id => id === 'agent-delegate')).toHaveLength(1);
       expect(registry.registerTool).toHaveBeenCalledWith(
         ASK_QUESTION_TOOL_ID,
         expect.any(Function),
@@ -98,12 +98,12 @@ describe('builtin tools', () => {
       registerBuiltinTools(registry, context);
       const registerToolMock = vi.mocked(registry.registerTool);
       const allCalls = registerToolMock.mock.calls.map(([toolId]) => toolId);
-      for (const id of ['runChildAgent', ASK_QUESTION_TOOL_ID, ORCHESTRATION_TOOL_ID, 'goal', 'conversation_send', 'conversation_readMessages']) {
+      for (const id of ['agent-delegate', ASK_QUESTION_TOOL_ID, ORCHESTRATION_TOOL_ID, 'goal', 'conversation-send', 'conversation-read-messages']) {
         expect(allCalls).not.toContain(id);
       }
       expect(allCalls).not.toContain('terminal.execute');
-      expect(allCalls).not.toContain('file.read');
-      expect(allCalls).not.toContain('knowledge.wikiSearch');
+      expect(allCalls).not.toContain('file-read');
+      expect(allCalls).not.toContain('wiki-search');
     });
   });
 

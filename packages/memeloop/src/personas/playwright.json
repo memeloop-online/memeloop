@@ -18,7 +18,7 @@
               {
                 "id": "playwright-discovery",
                 "caption": "Find browser tools",
-                "text": " When runToolScript is available, use await tools.search('playwright') or await tools.search('browser') to find browser tools on the current executor."
+                "text": " When run-tool-script is available, use await tools.search('playwright') or await tools.search('browser') to find browser tools on the current executor."
               },
               {
                 "id": "playwright-invocation",

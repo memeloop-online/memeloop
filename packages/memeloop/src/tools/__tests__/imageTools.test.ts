@@ -41,8 +41,8 @@ describe('portable image tools', () => {
     expect(result).toMatchObject({ [MEMELOOP_STRUCTURED_TOOL_KEY]: { attachments: [large] } });
     expect(importArtifact).toHaveBeenCalledWith({ conversationId: 'conversation', path: 'movie.mp4', signal: undefined });
     await expect(submitArtifactImpl({ path: 'movie.mp4' }, { ...context, operationSignal: AbortSignal.abort() })).rejects.toThrow();
-    expect(optionalHostToolIds(context, { defaultTools: ['submitArtifact'] })).toEqual(['submitArtifact']);
-    expect(disabledBuiltinToolIds({ toolPolicy: { disabledTools: ['submitArtifact'] } }).has('submitArtifact')).toBe(true);
+    expect(optionalHostToolIds(context, { defaultTools: ['artifact-submit'] })).toEqual(['artifact-submit']);
+    expect(disabledBuiltinToolIds({ toolPolicy: { disabledTools: ['artifact-submit'] } }).has('artifact-submit')).toBe(true);
   });
 
   it('distinguishes older remote references from required new uploads when switching executors', async () => {
@@ -124,7 +124,7 @@ describe('portable image tools', () => {
     plugin.install(context);
     expect(implementations.size).toBe(0);
     const dispose = plugin.install({ ...context, imageTools });
-    const implementation = registry.getTool('generateImage') as (arguments_: Record<string, unknown>, invocation: { conversationId: string }) => Promise<unknown>;
+    const implementation = registry.getTool('image-generate') as (arguments_: Record<string, unknown>, invocation: { conversationId: string }) => Promise<unknown>;
     await implementation({ prompt: 'draw' }, { conversationId: 'invoked-conversation' });
     expect(imageTools.generateImage).toHaveBeenCalledWith({ conversationId: 'invoked-conversation', prompt: 'draw' }, { signal: undefined });
     if (typeof dispose === 'function') dispose();
@@ -133,7 +133,7 @@ describe('portable image tools', () => {
 
   it('persists generated attachment parts on the canonical tool result in the active turn', async () => {
     const { context, storage, imageTools } = fixture();
-    const call = normalizePendingToolCall({ found: true, toolId: 'generateImage', parameters: { prompt: 'draw a cat' }, toolCallId: 'call-1', originalText: '' });
+    const call = normalizePendingToolCall({ found: true, toolId: 'image-generate', parameters: { prompt: 'draw a cat' }, toolCallId: 'call-1', originalText: '' });
     for await (
       const _step of runRegistryToolCalls({
         context,

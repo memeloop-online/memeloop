@@ -3,12 +3,17 @@ import { describe, expect, it, vi } from 'vitest';
 import { createTestStorage } from '../../../__tests__/testStorage.js';
 import { BackgroundTaskService, MemoryBackgroundTaskStore } from '../../../agent-management/backgroundTasks.js';
 import { AgentProfileRegistry } from '../../../agent/agentProfileRegistry.js';
+import { createAgentWorkflowTools } from '../../../loopAPI/agent-agent-loop/workflowTools.js';
 import { createToolPermissionCheck } from '../../../loopAPI/agent-tool-loop/toolUseGate.js';
 import { LoopRegistryImpl } from '../../../loopAPI/registry.js';
 import type { AgentOrchestrationClient } from '../../../orchestration/index.js';
 import type { ToolInvocationContext } from '../../../types.js';
+import { ToolSchemaRegistry, toolSchemaToJsonSchema } from '../../schemaRegistry.js';
 import { canonicalizeToolResult } from '../../structuredToolResult.js';
+import { agentDelegateToolSchema } from '../agentToolContracts.js';
 import { registerBuiltinTools, RUN_CHILD_AGENT_ID, runChildAgentImpl } from '../index.js';
+import { QuestionWaitBroker } from '../questionWaitRegistry.js';
+import { runChildAgentConfigSchema, workflowChildSchema } from '../task.js';
 import type { BuiltinToolContext } from '../types.js';
 
 function fixture(overrides: Partial<BuiltinToolContext> = {}): BuiltinToolContext {
@@ -250,6 +255,115 @@ describe('background stop receipts', () => {
 });
 
 describe('runChildAgent', () => {
+  it('does not shadow durable prompt-hook ownership with direct script execution', () => {
+    const context = fixture({ runChildAgent: vi.fn(), notifyAskQuestion: vi.fn(), questionWaits: new QuestionWaitBroker() });
+    context.tools.hasTool = name => name === 'agent-delegate' || name === 'ask-question';
+    registerBuiltinTools(context.tools, context);
+    const names = vi.mocked(context.tools.registerTool).mock.calls.map(([name]) => name);
+    expect(names).not.toContain('agent-delegate');
+    expect(names).not.toContain('ask-question');
+  });
+
+  it.each([false, true])('registers one portable agent-delegate schema for this host (RPC=%s)', remote => {
+    const toolSchemas = new ToolSchemaRegistry();
+    const context = fixture({ toolSchemas, runChildAgent: vi.fn(), ...(remote && { sendRpcToNode: vi.fn() }) });
+    registerBuiltinTools(context.tools, context);
+    const calls = vi.mocked(context.tools.registerTool).mock.calls;
+    expect(RUN_CHILD_AGENT_ID).toBe('agent-delegate');
+    expect(calls.some(([name]) => name === 'runChildAgent')).toBe(false);
+    const matching = calls.filter(([name]) => name === 'agent-delegate');
+    expect(matching).toHaveLength(1);
+    const schema = toolSchemas.getToolParameterSchema(RUN_CHILD_AGENT_ID);
+    expect(schema).toBe(matching[0][2]);
+    // Model projection normalizes detached JSON a second time; ~standard must not leak.
+    const parameters = toolSchemaToJsonSchema(schema);
+    expect(parameters).toMatchObject({ additionalProperties: false, required: ['prompt'] });
+    const properties = toolSchemaToJsonSchema(agentDelegateToolSchema).properties as Record<string, unknown>;
+    expect(parameters.properties).toEqual({ ...properties, ...(remote && { nodeId: expect.any(Object) }) });
+    expect(toolSchemaToJsonSchema(runChildAgentConfigSchema).properties).toEqual(properties);
+  });
+
+  it.each([false, true])('describes remote workflow placement only after workload capability discovery (%s)', async supported => {
+    const orchestration = {
+      getCapabilities: vi.fn(async () => ({ operations: ['apply', 'get'], resourceKinds: supported ? ['AgentRun', 'AgentWorkload'] : ['AgentRun'] })),
+      apply: vi.fn(),
+      get: vi.fn(),
+    } as unknown as AgentOrchestrationClient;
+    const tools = createAgentWorkflowTools({
+      input: { conversationId: 'parent', message: 'work' },
+      context: { runtime: { orchestration }, runChildAgent: vi.fn() },
+      emit: vi.fn(),
+    });
+    const description = await tools.describe('agent-delegate', new AbortController().signal);
+    expect(Object.hasOwn(description!.parameters.properties as object, 'nodeId')).toBe(supported);
+    expect(orchestration.apply).not.toHaveBeenCalled();
+  });
+
+  it('binds the requested remote profile and passes the same context to the RPC child', async () => {
+    const rpc = vi.fn(async (peer: string, method: string, args: unknown) => {
+      expect(peer).toBe('peer');
+      const { conversationId, requestId, turnId } = args as Record<string, string>;
+      if (method === 'memeloop.agent.create') return { conversationId: 'remote' };
+      if (method === 'memeloop.agent.send') return { ok: true, conversationId, requestId, turnId, runId: 'remote-run', state: 'accepted' };
+      if (method !== 'memeloop.chat.pullAgentRunLog') throw new Error(`Unexpected method ${method}`);
+      return {
+        messages: [{ messageId: 'answer', role: 'assistant', content: 'done' }],
+        hasMoreAfter: false,
+        runStatus: {
+          conversationId, runId: 'remote-run', state: 'completed', definitionId: request.profileId, turnId: 'turn',
+          requestPeerId: peer, requestId: 'request', payloadDigest: 'digest', acceptedAt: 1, updatedAt: 2,
+        },
+      };
+    });
+    const result = await runChildAgentImpl({ ...foreground, context: 'Notes', nodeId: 'peer' }, fixture({ sendRpcToNode: rpc }));
+    expect(result).toMatchObject({ summary: 'done', conversationRef: { nodeId: 'peer', messageId: 'answer' } });
+    expect(rpc.mock.calls[0][2]).toMatchObject({ definitionId: request.profileId });
+    expect(rpc.mock.calls[1][2]).toMatchObject({ conversationId: 'remote', message: 'plan something\n\n<context>\nNotes\n</context>' });
+  });
+
+  it('inherits only the bound conversation profile and forwards context once without including it in the title', async () => {
+    const context = fixture({
+      async *runChildAgent({ profileId, prompt }) {
+        yield { type: 'message', data: `${profileId}: ${prompt}` };
+      },
+    });
+    const getMeta = vi.spyOn(context.storage, 'getConversationMeta');
+    const args = { prompt: '  Review  ', context: 'Notes', background: false };
+    expect(await runChildAgentImpl(args, context)).toMatchObject({ error: expect.stringContaining('profileId') });
+    getMeta.mockResolvedValueOnce({ definitionId: 'reviewer' } as Awaited<ReturnType<typeof context.storage.getConversationMeta>>);
+    expect(await runChildAgentImpl(args, context)).toMatchObject({
+      summary: 'reviewer: Review\n\n<context>\nNotes\n</context>',
+      conversationRef: { title: 'Review' },
+    });
+    expect(getMeta).toHaveBeenNthCalledWith(2, 'parent');
+    expect(await runChildAgentImpl({ ...args, profileId: 'explicit' }, context)).toMatchObject({ summary: expect.stringMatching(/^explicit:/) });
+  });
+
+  it('keeps input fallback, checkpoint IDs and context scoped to the workflow', async () => {
+    const runChildAgent = vi.fn(async function*() {
+      yield { type: 'message' as const, data: 'done' };
+    });
+    const tools = createAgentWorkflowTools({
+      input: { conversationId: 'parent', message: 'From input' },
+      context: { runChildAgent },
+      emit: vi.fn(),
+    });
+    const signal = new AbortController().signal;
+    const description = await tools.describe('agent-delegate', signal);
+    expect(description?.parameters).toMatchObject({
+      required: ['profileId'],
+      properties: { context: { type: 'string' }, conversationId: { type: 'string' }, runId: { type: 'string' } },
+    });
+    expect(description?.parameters).not.toHaveProperty('properties.nodeId');
+    const args = { profileId: 'worker', conversationId: 'checkpoint', runId: 'stable', context: 'Extra' };
+    expect(workflowChildSchema.safeParse(args).success).toBe(true);
+    expect(agentDelegateToolSchema.safeParse({ ...args, prompt: 'Review' }).success).toBe(false);
+    await tools.call('agent-delegate', args, signal);
+    expect(runChildAgent).toHaveBeenCalledWith(expect.objectContaining({
+      profileId: 'worker', conversationId: 'checkpoint', runId: 'stable', prompt: 'From input\n\n<context>\nExtra\n</context>',
+    }));
+  });
+
   it.each([{}, { ...foreground, prompt: ' ' }, { ...foreground, profileId: '' }, { ...foreground, conversationId: 'other' }, { ...foreground, runId: 'spoofed' }, {
     ...request,
     background: { yield: true },
@@ -333,10 +447,10 @@ describe('runChildAgent', () => {
 
   it('keeps role restrictions separate from host permissions during local execution', async () => {
     const context = fixture({
-      agentToolLoop: { toolPermissions: { perAgent: { [request.profileId]: { rules: [{ pattern: 'file.*', action: 'ask' }] } } } },
+      agentToolLoop: { toolPermissions: { perAgent: { [request.profileId]: { rules: [{ pattern: 'file-read', action: 'ask' }] } } } },
       async *runChildAgent({ profileId }) {
         const check = createToolPermissionCheck(context, profileId);
-        yield { type: 'message', data: [check('file.read'), check('file.write'), check('grep.search')].join(',') };
+        yield { type: 'message', data: [check('file-read'), check('file-write'), check('file-search')].join(',') };
       },
     });
     const original = structuredClone(context.agentToolLoop);
@@ -357,15 +471,16 @@ describe('runChildAgent', () => {
       apply,
       get,
     } as unknown as AgentOrchestrationClient;
-    expect(await runChildAgentImpl({ ...foreground, nodeId: 'peer' }, fixture({ orchestration }))).toMatchObject({ summary: 'done' });
+    expect(await runChildAgentImpl({ ...foreground, context: 'Notes', nodeId: 'peer' }, fixture({ orchestration }))).toMatchObject({ summary: 'done' });
     expect(apply).toHaveBeenCalledOnce();
     expect(apply.mock.calls[0][0]).toMatchObject({
       kind: 'AgentWorkload',
       spec: {
         placement: { requiredNode: 'peer' },
+        promptReference: 'plan something\n\n<context>\nNotes\n</context>',
         profileId: request.profileId,
         completionPolicy: 'complete',
-        toolPolicy: { defaultAction: 'deny', rules: expect.arrayContaining([{ pattern: 'file.read', action: 'allow' }]) },
+        toolPolicy: { defaultAction: 'deny', rules: expect.arrayContaining([{ pattern: 'file-read', action: 'allow' }]) },
       },
     });
   });

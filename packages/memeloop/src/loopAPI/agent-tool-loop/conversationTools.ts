@@ -3,7 +3,7 @@ import type { ValidateFunction } from 'ajv';
 import { assertPortableLlmJsonValue, type PortableLlmToolDefinition } from '../../llm/request.js';
 import type { PromptNode } from '../../promptUtilities/types.js';
 import { type ConversationToolPolicy, conversationToolPolicy } from '../../tools/defaultToolCapabilities.js';
-import { isToolDisabled, registryFallbackName } from '../../tools/toolPolicy.js';
+import { isToolDisabled, toolCollisionKey } from '../../tools/toolPolicy.js';
 import { RUN_TOOL_SCRIPT_ID } from '../../tools/toolScript/schema.js';
 import type { ConversationTool, WorkflowContext } from '../../types.js';
 import { waitForAbortable } from './llmStream.js';
@@ -44,12 +44,12 @@ export function conversationToolPrompts(
 ): PromptNode[] {
   const snapshot = context[scope];
   if (!snapshot?.tools.size || snapshot.conversationId !== conversationId) return [];
-  const reserved = new Set(Array.from(names, registryFallbackName));
+  const reserved = new Set(Array.from(names, toolCollisionKey));
   const conflicts = new Set<string>();
   const prompts: PromptNode[] = [];
   for (const [name, { guide }] of snapshot.tools) {
     if (isToolDisabled(disabled, name)) continue;
-    if (reserved.has(registryFallbackName(name))) {
+    if (reserved.has(toolCollisionKey(name))) {
       conflicts.add(name);
       snapshot.tools.delete(name);
     } else if (includeGuides && guide) {
@@ -92,10 +92,10 @@ export async function bindConversationTools<T extends ScopedContext>(
   if (route === 'paired-rpc' && resolved.length && !runId) throw new Error('Paired conversation tools require an active run');
   const tools = new Map<string, BoundTool>();
   const policy = (context.tools as ConversationToolPolicy)[conversationToolPolicy];
-  const local = new Set([RUN_TOOL_SCRIPT_ID]);
+  const local = new Set([toolCollisionKey(RUN_TOOL_SCRIPT_ID)]);
   if (resolved.length) {
     const reserved = policy?.reservedNames ?? context.tools.listTools().flatMap(id => [id, ...context.tools.getToolCallNames?.(id) ?? []]);
-    for (const id of reserved) local.add(registryFallbackName(id));
+    for (const id of reserved) local.add(toolCollisionKey(id));
   }
   const taken = (id: string) => local.has(id) || context.tools.hasTool?.(id) || context.tools.getTool(id) !== undefined;
   const groups = new Map<string, ConversationTool[]>();
@@ -103,16 +103,16 @@ export async function bindConversationTools<T extends ScopedContext>(
   for (const tool of [...resolved].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
     const { name } = tool;
     if (typeof name !== 'string' || !name || name.trim() !== name) throw new TypeError('Invalid conversation tool');
-    const normalized = registryFallbackName(name);
-    const group = groups.get(normalized);
+    const key = toolCollisionKey(name);
+    const group = groups.get(key);
     if (group) group.push(tool);
-    else groups.set(normalized, [tool]);
+    else groups.set(key, [tool]);
   }
   const conflicts = new Set<string>();
   const dispatched = new Set<string>();
-  for (const [normalized, group] of groups) {
+  for (const [registeredName, group] of groups) {
     const tool = group[0];
-    if (group.length > 1 || taken(normalized) || (normalized !== tool.name && taken(tool.name))) {
+    if (group.length > 1 || taken(registeredName) || (registeredName !== tool.name && taken(tool.name))) {
       for (const member of group) conflicts.add(member.name);
       continue;
     }

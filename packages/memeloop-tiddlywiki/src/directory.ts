@@ -1,5 +1,5 @@
 import { createWikiModules, type WikiModuleTool } from './modules.js';
-import { isWikiOperation, type WikiOperation } from './operations.js';
+import { assertWikiOperationInput, isWikiOperation, type WikiOperation } from './operations.js';
 import { revisionOf } from './revision.js';
 import { asWikiInstance, type WikiInstance, wikiLanguage, type WikiTiddler } from './types.js';
 
@@ -13,7 +13,7 @@ export const wikiPromptTags = {
 type Role = keyof typeof wikiPromptTags;
 export interface WikiEntry {
   title: string;
-  source: string;
+  root: string;
   origin: 'shadow' | 'override' | 'local';
   role: Role;
   language: string;
@@ -52,7 +52,7 @@ function describeEntry(wiki: WikiInstance['wiki'], tiddler: WikiTiddler, role: R
   return {
     title,
     role,
-    source: source ?? 'local',
+    root: source ?? 'local',
     origin: source ? (wiki.tiddlerExists(title) ? 'override' : 'shadow') : 'local',
     language: wikiLanguage(tiddler.getFieldString('language', '')),
     caption: tiddler.getFieldString('caption', ''),
@@ -89,28 +89,9 @@ function stringArgument(value: unknown): string {
   return value;
 }
 
-function page<T>(rows: T[], { limit = 25, offset = 0 }: Input) {
-  if (
-    typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
-    typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
-  ) {
-    throw new TypeError('Invalid Wiki page');
-  }
+function page<T>(rows: T[], { limit = 25, offset = 0 }: { limit?: number; offset?: number }) {
   const next = offset + limit;
   return { items: rows.slice(offset, next), total: rows.length, ...(next < rows.length && { nextOffset: next }) };
-}
-
-function variableMap(value: unknown): Record<string, string> {
-  const variables: Record<string, string> = Object.create(null) as Record<string, string>;
-  if (value === undefined) return variables;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid Wiki variables');
-  for (const [key, argument] of Object.entries(value)) {
-    if (!key || ['__proto__', 'constructor', 'prototype'].includes(key) || typeof argument !== 'string') {
-      throw new TypeError('Expected named string variables');
-    }
-    variables[key] = argument;
-  }
-  return variables;
 }
 
 export interface WikiDirectorySnapshot {
@@ -129,11 +110,11 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
   function collect() {
     const items = entriesFor(options, instance, modules.listTools());
     const introductions = items.filter(({ entry }) => entry.role === 'Describe');
-    const summary = introductions.map(({ entry }) => `${entry.source} (${entry.language}) ${entry.title}: ${entry.introduction ?? ''}`).join('\n');
+    const summary = introductions.map(({ entry }) => `${entry.root} (${entry.language}) ${entry.title}: ${entry.introduction ?? ''}`).join('\n');
     const operations: WikiOperation[] = [];
-    if (items.length) operations.push('wiki_plugin_guide');
-    if (trusted && items.some(({ entry }) => entry.role === 'DataSource')) operations.push('wiki_run_query');
-    if (trusted && items.some(({ entry }) => entry.role === 'Actions')) operations.push('wiki_run_action');
+    if (items.length) operations.push('wiki-catalog');
+    if (trusted && items.some(({ entry }) => entry.role === 'DataSource')) operations.push('wiki-run-query');
+    if (trusted && items.some(({ entry }) => entry.role === 'Actions')) operations.push('wiki-run-action');
     const revision = revisionOf([
       options.workspaceId,
       trusted,
@@ -143,17 +124,17 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
   }
 
   function inspect(items: Item[], input: Input) {
-    const scope = input.source === undefined ? items : items.filter(({ entry }) => entry.source === input.source);
-    if (input.operation === 'browse') {
-      if (input.source !== undefined) return page(scope.map(item => item.entry), input);
-      const groups = new Map<string, { source: string; introductions: WikiEntry[]; count: number }>();
+    const scope = input.root === undefined ? items : items.filter(({ entry }) => entry.root === input.root);
+    if (input.operation === undefined || input.operation === 'browse') {
+      if (input.root !== undefined) return page(scope.map(item => item.entry), input);
+      const groups = new Map<string, { root: string; kind: 'local' | 'plugin'; introductions: WikiEntry[]; count: number }>();
       for (const { entry } of scope) {
-        const group = groups.get(entry.source) ?? { source: entry.source, introductions: [], count: 0 };
+        const group = groups.get(entry.root) ?? { root: entry.root, kind: entry.origin === 'local' ? 'local' : 'plugin', introductions: [], count: 0 };
         if (entry.role === 'Describe') group.introductions.push(entry);
         group.count++;
-        groups.set(entry.source, group);
+        groups.set(entry.root, group);
       }
-      return page([...groups.values()], input);
+      return page(Array.from(groups.values(), group => ({ ...group, next: { operation: 'browse', root: group.root } })), input);
     }
     if (input.operation === 'read') {
       const title = stringArgument(input.title);
@@ -171,11 +152,11 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
     const needle = stringArgument(input.query).toLowerCase();
     const matches: WikiEntry[] = [];
     const missedByLanguage: Record<string, number> = Object.create(null) as Record<string, number>;
-    const matchedSources = new Set(scope.filter(({ entry }) => entry.origin !== 'local' && entry.introduction?.toLowerCase().includes(needle)).map(({ entry }) => entry.source));
+    const matchedRoots = new Set(scope.filter(({ entry }) => entry.origin !== 'local' && entry.introduction?.toLowerCase().includes(needle)).map(({ entry }) => entry.root));
     for (const { entry, tiddler, tool } of scope) {
       const hit = [entry.title, entry.caption, entry.description, entry.name, entry.introduction].some(value => value?.toLowerCase().includes(needle));
       if (
-        hit || matchedSources.has(entry.source) ||
+        hit || matchedRoots.has(entry.root) ||
         (input.fullText === true && !tool && readable(wiki, tiddler, trusted).toLowerCase().includes(needle))
       ) {
         matches.push(entry);
@@ -187,21 +168,23 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
   }
 
   function execute(operation: WikiOperation, input: Input, revision: string) {
+    assertWikiOperationInput(operation, input);
     const { items, snapshot } = collect();
     if (revision !== snapshot.revision || !snapshot.operations.includes(operation)) throw new Error('Wiki directory unavailable or changed');
-    if (operation === 'wiki_plugin_guide') return inspect(items, input);
+    if (operation === 'wiki-catalog') return inspect(items, input);
     const title = stringArgument(input.title);
     const item = items.find(candidate => candidate.entry.title === title);
     if (!item || !trusted) throw new Error('Wiki entry unavailable');
     const { entry, tiddler } = item;
-    if (operation === 'wiki_run_query' && entry.role === 'DataSource') {
+    if (operation === 'wiki-run-query' && entry.role === 'DataSource') {
       const filter = stringArgument(tiddler.fields.filter);
       // Node TW filters allocate arrays in their own realm. Return host arrays
       // to keep Core's strict portable-result checks intact.
       return page(Array.from(wiki.filterTiddlers(filter, instance.rootWidget)), input);
     }
-    if (operation !== 'wiki_run_action' || entry.role !== 'Actions') throw new Error('Wiki entry has the wrong role');
-    wiki.invokeActionString(stringArgument(tiddler.fields.text), null, variableMap(input.variables), { parentWidget: instance.rootWidget });
+    if (operation !== 'wiki-run-action' || entry.role !== 'Actions') throw new Error('Wiki entry has the wrong role');
+    const variables = Object.assign(Object.create(null) as Record<string, string>, input.variables);
+    wiki.invokeActionString(stringArgument(tiddler.fields.text), null, variables, { parentWidget: instance.rootWidget });
     // TW dispatch has no return value. The action may have decided to make no changes.
     return { title, invoked: true };
   }

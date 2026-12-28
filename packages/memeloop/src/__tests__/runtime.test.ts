@@ -185,7 +185,7 @@ describe('createMemeLoopRuntime', () => {
     } as unknown as AgentOrchestrationClient;
     const parentSource = `
       export default async function run(ctx) {
-        const child = await ctx.tools.call('runChildAgent', { profileId: 'profile:child', conversationId: 'child-run' });
+        const child = await ctx.tools.call('agent-delegate', { profileId: 'profile:child', conversationId: 'child-run' });
         ctx.finish(child.text);
       }
     `;

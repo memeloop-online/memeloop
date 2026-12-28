@@ -43,25 +43,25 @@ describe('resolvePersonaCapabilities', () => {
       id: 'required-tools',
       name: 'Required tools',
       description: '',
-      toolPolicy: { allowedTools: ['ask-question', 'conversation_readMessages', 'conversation_send', 'mcpForward', 'disabled'], disabledTools: ['disabled'] },
+      toolPolicy: { allowedTools: ['ask-question', 'conversation-read-messages', 'conversation-send', 'mcp-discover', 'disabled'], disabledTools: ['disabled'] },
     });
 
     expect(() =>
       resolvePersonaCapabilities({
         profileId: 'required-tools',
         loopRegistry,
-        toolRegistry: capabilities(['mcpClient', 'runChildAgent']),
+        toolRegistry: capabilities(['mcp-call', 'agent-delegate']),
       })
     ).toThrowError(expect.objectContaining({
       code: PERSONA_TOOL_CAPABILITY_MISSING,
-      missingToolIds: ['ask-question', 'conversation_readMessages', 'conversation_send', 'mcpForward'],
+      missingToolIds: ['ask-question', 'conversation-read-messages', 'conversation-send', 'mcp-discover'],
     }));
 
     try {
       resolvePersonaCapabilities({
         profileId: 'required-tools',
         loopRegistry,
-        toolRegistry: capabilities(['mcpClient', 'runChildAgent']),
+        toolRegistry: capabilities(['mcp-call', 'agent-delegate']),
       });
     } catch (error) {
       expect(error).toBeInstanceOf(MissingPersonaToolCapabilityError);
@@ -75,12 +75,12 @@ describe('resolvePersonaCapabilities', () => {
       profileId: 'memeloop:general-assistant',
       loopRegistry,
       toolRegistry: capabilities([
-        'mcpClient',
-        'mcpForward',
-        'runChildAgent',
+        'mcp-call',
+        'mcp-discover',
+        'agent-delegate',
         'ask-question',
-        'conversation_send',
-        'conversation_readMessages',
+        'conversation-send',
+        'conversation-read-messages',
       ]),
     });
 

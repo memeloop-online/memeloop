@@ -107,7 +107,7 @@ describe('createInProcessLoopRuntimeDriver', () => {
     const admitScriptLoad = vi.fn(() => ({ allowed: false, reason: 'blocked-by-host' }));
     context.loopScriptPolicy = { allowSource: true, scriptLoadGate: { admitScriptLoad } };
     context.resolveAgentDefinition = async id => ({
-      id, name: 'Private', description: '', workflow: { kind: 'source', source: OK_SCRIPT }, toolPolicy: { disabledTools: ['file.read'] },
+      id, name: 'Private', description: '', workflow: { kind: 'source', source: OK_SCRIPT }, toolPolicy: { disabledTools: ['file-read'] },
     });
     const driver = createInProcessLoopRuntimeDriver(context);
     for (const spec of [{ scriptReference: 'sha256:artifact' }, { profileId: 'worker' }]) {

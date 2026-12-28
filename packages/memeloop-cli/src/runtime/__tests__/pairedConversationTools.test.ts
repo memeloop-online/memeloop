@@ -106,7 +106,7 @@ describe('ordinary paired conversation tools', () => {
         expect(runtime.toolRegistry.getTool(name)).toBeUndefined();
         expect(runtime.toolRegistry.canCallFromScript?.(name)).toBe(false);
       }
-      for (const name of ['terminal.start', 'file.read', 'file.write', 'file.edit']) {
+      for (const name of ['terminal-start', 'file-read', 'file-write', 'file-edit']) {
         expect(runtime.toolRegistry.getTool(name)).toBeTypeOf('function');
         expect(runtime.toolRegistry.canCallFromScript?.(name)).toBe(trustClass === 'trusted');
       }
@@ -123,7 +123,7 @@ describe('ordinary paired conversation tools', () => {
         expect(chat).toHaveBeenCalledTimes(2);
         // Known-name calls still route to the paired owner without advertising
         // its conversation-specific schema as a native provider tool.
-        expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+        expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
         expect(await runtime.context.resolveConversationTools!('chat', runId)).toEqual([]);
         expect(await runtime.context.resolveWorkflowHookHandlers!({ conversationId: 'chat', runId, points: ['test.before@1'] })).toEqual([]);
         expect(runtime.toolRegistry.getTool(descriptor.name)).toBeUndefined();

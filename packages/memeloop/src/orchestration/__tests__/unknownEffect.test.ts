@@ -11,7 +11,7 @@ function operation(options: {
   attempts?: number;
 }): ToolOperationResource {
   const manifest = createToolOperationManifest('op-x', {
-    toolRef: { kind: 'BuiltinTool', name: 'file.write' },
+    toolRef: { kind: 'BuiltinTool', name: 'file-write' },
     effect: options.effect ?? 'execute',
     ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
     ...(options.nonRetryable || options.maxAttempts

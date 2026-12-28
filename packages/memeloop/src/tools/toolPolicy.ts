@@ -2,12 +2,13 @@ import type { ToolPolicy } from '../promptUtilities/types.js';
 import type { WorkflowContext } from '../types.js';
 import type { ToolApprovalConfig } from './types.js';
 
-/** Registry dispatch also accepts kebab-case spellings of camel-case names. */
-export function registryFallbackName(name: string): string {
+type ToolNames = Pick<WorkflowContext['tools'], 'getToolCallNames'>;
+
+/** Reserve lookalike spellings together for conflicts and denials only.
+ * Never use this key for registration, positive authorization or dispatch. */
+export function toolCollisionKey(name: string): string {
   return name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
 }
-
-type ToolNames = Pick<WorkflowContext['tools'], 'getToolCallNames'>;
 
 // A scoped registry must not advertise hidden group members. Retain their
 // names privately for enforcement, including later per-turn exclusions.
@@ -22,11 +23,11 @@ export function disabledToolNames(policy?: ToolPolicy, tools?: ToolNames): Set<s
   const scope = tools && scopes.get(tools);
   const names = scope?.names ?? tools;
   const disabled = new Set(policy?.disabledTools);
-  for (const id of policy?.disabledTools ?? []) disabled.add(registryFallbackName(id));
   for (const id of [...disabled]) {
-    for (const alias of names?.getToolCallNames?.(id) ?? []) {
-      disabled.add(alias);
-      disabled.add(registryFallbackName(alias));
+    disabled.add(toolCollisionKey(id));
+    for (const member of names?.getToolCallNames?.(id) ?? []) {
+      disabled.add(member);
+      disabled.add(toolCollisionKey(member));
     }
   }
   for (const name of scope?.disabled ?? []) disabled.add(name);
@@ -34,7 +35,7 @@ export function disabledToolNames(policy?: ToolPolicy, tools?: ToolNames): Set<s
 }
 
 export function isToolDisabled(disabled: ReadonlySet<string>, name: string): boolean {
-  return disabled.has(name) || disabled.has(registryFallbackName(name));
+  return disabled.has(name) || disabled.has(toolCollisionKey(name));
 }
 
 /** Only this transient hook binding has an ID; the option map is the source of truth. */

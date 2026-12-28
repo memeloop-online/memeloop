@@ -4,7 +4,7 @@ import { createScriptLoadGate, deployGeneratedScript, type ScriptArtifactStore }
 import { validateScript } from '../scripts/scriptValidation.js';
 
 const VALID_SCRIPT =
-  'export default async function* myAgent(ctx) { const child = await ctx.tools.call("runChildAgent", { profileId: "test" }); yield { type: "message", data: child.text }; }';
+  'export default async function* myAgent(ctx) { const child = await ctx.tools.call("agent-delegate", { profileId: "test" }); yield { type: "message", data: child.text }; }';
 const INVALID_SCRIPT = 'import { readFileSync } from "node:fs"; export default async function* f() {}';
 
 function createRecordingStore(): { store: ScriptArtifactStore; puts: Array<{ manifest: ArtifactRecordManifest; content: string }> } {

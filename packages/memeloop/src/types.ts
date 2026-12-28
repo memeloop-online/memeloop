@@ -157,7 +157,7 @@ export interface AgentToolLoopOptions {
   /**
    * Tool permission rules. No matching rule denies by default; hosts may add
    * an explicit wildcard/default action when a tool should be executable.
-   * Supports wildcards such as "terminal.*" and "file.read".
+   * Supports wildcards such as "terminal.*" and "file-read".
    */
   toolPermissions?: {
     default?: 'allow' | 'ask' | 'deny';
@@ -280,7 +280,7 @@ export interface WorkflowContext {
    */
   tools: IToolRegistry;
   /**
-   * Additional tools available directly and through runToolScript. Bind execution
+   * Additional tools available directly and through run-tool-script. Bind execution
    * to the authorized workspace/revision here. Resolved once per turn; previews
    * may have no run ID. Return [] when no tools are available.
    */
