@@ -22,7 +22,7 @@ export const wikiOperations = {
           default: 'browse',
           description: 'Browse groups or entries (default), search by query, or read one entry by title.',
         },
-        root: { ...nonBlank, description: 'Group ID returned by {}: a plugin title (e.g. $:/plugins/example/calendar) or local. Omit for all groups. Not an entry title.' },
+        root: { ...nonBlank, description: 'Copy the exact group ID returned by {}. Use local for local entries. Some plugin IDs are escaped. Omit for all groups.' },
         title,
         query: { ...nonBlank, description: 'Literal, case-insensitive text. Required only for search.' },
         fullText: { type: 'boolean', description: 'Search only: also match readable documentation, never JS source code.' },
@@ -38,7 +38,7 @@ export const wikiOperations = {
         else: { required: ['title'], properties: { query: false, fullText: false, offset: false, limit: false } },
       },
       description:
-        'Use root to scope browse, search or read. Read an entry before using it. When available, call a Tool by name, a DataSource via wiki-run-query or an Actions entry via wiki-run-action.',
+        'Use root to scope browse, search or read. Documentation entries are read-only. When available, call a Tool by name, a DataSource via wiki-run-query or an Actions entry via wiki-run-action.',
       examples: [
         {},
         { root: 'local' },

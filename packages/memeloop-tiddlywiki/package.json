@@ -1,6 +1,6 @@
 {
   "name": "@memeloop/tiddlywiki",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Use live TiddlyWiki plugin guides, filters, actions, JavaScript tools and workflow hooks in MemeLoop.",
   "license": "MIT",
   "repository": {

@@ -15,7 +15,9 @@ export interface WikiEntry {
   title: string;
   root: string;
   origin: 'shadow' | 'override' | 'local';
-  role: Role;
+  role: Role | 'Documentation';
+  /** Original tag of a documentation-only entry with no usable implementation. */
+  declaredRole?: 'DataSource' | 'Actions';
   language: string;
   caption: string;
   description: string;
@@ -40,20 +42,45 @@ interface Item {
 
 function readable(wiki: WikiInstance['wiki'], tiddler: WikiTiddler, trusted: boolean): string {
   const { title, type, text } = tiddler.fields;
-  if (type === 'text/plain') return text ?? '';
+  if (typeof text !== 'string') return '';
+  if (type === 'text/plain') return text;
   if (type && type !== 'text/vnd.tiddlywiki') return '';
-  if (!trusted) return text ?? '';
+  if (!trusted) return text;
   return wiki.renderTiddler('text/plain', title);
+}
+
+// Escape the prefix itself so even a literal "plugin:local" has a distinct,
+// stable ID. Never allocate IDs based on which other groups happen to be visible.
+function pluginRoot(title: string): string {
+  return title === 'local' || title.startsWith('plugin:') || !title.trim() ? `plugin:${title}` : title;
+}
+
+type DirectoryWiki = WikiInstance['wiki'] & { parseFilter?(filter: string): unknown };
+
+function hasImplementation(wiki: DirectoryWiki, tiddler: WikiTiddler, role: 'DataSource' | 'Actions'): boolean {
+  const body = role === 'DataSource' ? tiddler.fields.filter : tiddler.fields.text;
+  if (typeof body !== 'string' || !body.trim()) return false;
+  // TW's compiler converts syntax errors into result titles. Parse without
+  // compiling or executing the filter; lightweight hosts may omit this API.
+  if (role === 'DataSource') {
+    try {
+      wiki.parseFilter?.(body);
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function describeEntry(wiki: WikiInstance['wiki'], tiddler: WikiTiddler, role: Role): WikiEntry {
   const { title } = tiddler.fields;
-  const source = wiki.getShadowSource(title);
+  const source = wiki.getShadowSource(title) ?? undefined;
+  const documentation = (role === 'DataSource' || role === 'Actions') && !hasImplementation(wiki, tiddler, role);
   return {
     title,
-    role,
-    root: source ?? 'local',
-    origin: source ? (wiki.tiddlerExists(title) ? 'override' : 'shadow') : 'local',
+    ...(documentation ? { role: 'Documentation', declaredRole: role } : { role }),
+    root: source === undefined ? 'local' : pluginRoot(source),
+    origin: source === undefined ? 'local' : wiki.tiddlerExists(title) ? 'override' : 'shadow',
     language: wikiLanguage(tiddler.getFieldString('language', '')),
     caption: tiddler.getFieldString('caption', ''),
     description: tiddler.getFieldString('description', ''),
