@@ -88,7 +88,7 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
 
 ## Use a local Wiki on a CLI server
 
-Use `memeloop-cli@0.6.3` or a compatible version. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
+Use `memeloop-cli@0.7.0` or a compatible version. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
 
 ```yaml
 wikiPath: /srv/wikis

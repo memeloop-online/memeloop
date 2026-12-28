@@ -88,7 +88,7 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
 
 ## 在服务器 CLI 上使用本地 Wiki
 
-使用 `memeloop-cli@0.6.3` 或兼容版本。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
+使用 `memeloop-cli@0.7.0` 或兼容版本。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
 
 ```yaml
 wikiPath: /srv/wikis

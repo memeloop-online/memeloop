@@ -12,7 +12,7 @@ title: 在应用中嵌入智能体
 
 ```sh
 npm init -y
-npm install memeloop@^0.7.1
+npm install memeloop@^0.8.0
 node embed.mjs
 ```
 
@@ -128,7 +128,7 @@ try {
 这个独立测试不需要模型、Desktop 或库存示例。在第 1 步的空目录里安装两个包和 TW。接口详见 [Wiki 适配器 TypeScript API](pathname:///wiki-api/index.html)。
 
 ```sh
-npm install memeloop@^0.7.1 @memeloop/tiddlywiki@^0.1.0 tiddlywiki
+npm install memeloop@^0.8.0 @memeloop/tiddlywiki@^0.2.1 tiddlywiki
 ```
 
 将以下代码保存为 `wiki-check.mjs`，运行 `node wiki-check.mjs`。`bootWiki` 在启动前载入普通条目。这里的查询和写入都由 TW 执行，没有模拟过滤器或动作。

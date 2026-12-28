@@ -12,7 +12,7 @@ Use Node.js 24 or later. Copy [`website/examples/embed.mjs`](https://github.com/
 
 ```sh
 npm init -y
-npm install memeloop@^0.7.1
+npm install memeloop@^0.8.0
 node embed.mjs
 ```
 
@@ -128,7 +128,7 @@ This one-shot example still uses the short-session store. Before opening it to u
 This standalone check needs no model, Desktop or inventory demo. Install the two packages and TW in the directory from step 1. See the [Wiki adapter TypeScript API](pathname:///wiki-api/index.html) for the full interface.
 
 ```sh
-npm install memeloop@^0.7.1 @memeloop/tiddlywiki@^0.1.0 tiddlywiki
+npm install memeloop@^0.8.0 @memeloop/tiddlywiki@^0.2.1 tiddlywiki
 ```
 
 Save this as `wiki-check.mjs` and run `node wiki-check.mjs`. `bootWiki` preloads ordinary tiddlers before startup. TW itself runs the filter and the action.

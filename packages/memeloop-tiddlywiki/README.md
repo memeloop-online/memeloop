@@ -3,7 +3,7 @@
 Connect a **running TiddlyWiki** to a MemeLoop workflow. TiddlyWiki loads plugins; this adapter discovers their guides, actions, filters, JavaScript tools and hooks. It does not need a second plugin registry or a public Wiki server.
 
 ```sh
-npm install memeloop@^0.7.1 @memeloop/tiddlywiki@^0.1.0 tiddlywiki
+npm install memeloop@^0.8.0 @memeloop/tiddlywiki@^0.2.1 tiddlywiki
 ```
 
 ## Browse a live Wiki
