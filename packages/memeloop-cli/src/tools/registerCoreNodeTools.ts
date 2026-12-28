@@ -1,7 +1,7 @@
 /**
  * Registers Node-specific tools (moved from memeloop core builtins).
  *
- * Workspace-bound operations (including grep and glob) belong to registerFileTools.
+ * Workspace-bound operations (including file-search and file-find) belong to registerFileTools.
  */
 import { LSP_TOOL_ID, lspConfigSchema, lspImpl } from './lsp.js';
 import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedToolRegistry.js';

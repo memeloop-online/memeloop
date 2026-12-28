@@ -27,6 +27,7 @@ export { assertPersona, assertPersonaContributions, assertToolPolicy, assertWork
 export { getBuiltinPersona, getBuiltinPersonas } from './personas/loadBuiltins.js';
 export * from './personas/resolveCapabilities.js';
 export { effectiveToolPolicy, resolvePromptSource } from './agent/promptSource.js';
+export { upgradeToolExclusions } from './agent/storedToolExclusions.js';
 export type { PersonaContributions } from './promptUtilities/types.js';
 export * from './storage/atomicAgentRetry.js';
 export { assertStorageConformance, runStorageConformance, STORAGE_CONFORMANCE_CHECKS } from './storage/conformance.js';
@@ -187,6 +188,8 @@ export { findPromptById, flattenPrompts, promptConcatStream } from './promptUtil
 export type { PromptConcatPluginPreview, PromptConcatStreamState } from './promptUtilities/promptConcat.js';
 export * from './promptUtilities/responsePatternUtility.js';
 export type { PromptNode, PromptSource, ToolPolicy } from './promptUtilities/types.js';
+export { type AgentDelegateParameters, agentDelegateToolSchema, formatAgentDelegatePrompt } from './tools/builtins/agentToolContracts.js';
+export { type AskQuestionConfig, durableAskQuestionSchema } from './tools/builtins/askQuestion.js';
 export * from './tools/index.js';
 
 export { lightweightToolListProjectionSql } from './storage/toolListProjection.js';

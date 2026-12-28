@@ -38,27 +38,27 @@ class ThrowingPermissionDb implements PermissionSqlDatabase {
 
 describe('matchPattern', () => {
   it('matches exact tool name', () => {
-    expect(matchPattern('file.read', 'file.read')).toBe(true);
-    expect(matchPattern('file.read', 'file.write')).toBe(false);
+    expect(matchPattern('file-read', 'file-read')).toBe(true);
+    expect(matchPattern('file-read', 'file-write')).toBe(false);
   });
 
   it('matches * wildcard (everything)', () => {
     expect(matchPattern('anything', '*')).toBe(true);
-    expect(matchPattern('file.read', '*')).toBe(true);
+    expect(matchPattern('file-read', '*')).toBe(true);
     expect(matchPattern('', '*')).toBe(true);
   });
 
-  it('matches prefix wildcard file.*', () => {
-    expect(matchPattern('file.read', 'file.*')).toBe(true);
-    expect(matchPattern('file.write', 'file.*')).toBe(true);
-    expect(matchPattern('file', 'file.*')).toBe(false);
-    expect(matchPattern('terminal.run', 'file.*')).toBe(false);
+  it('matches prefix wildcard file-*', () => {
+    expect(matchPattern('file-read', 'file-*')).toBe(true);
+    expect(matchPattern('file-write', 'file-*')).toBe(true);
+    expect(matchPattern('file', 'file-*')).toBe(false);
+    expect(matchPattern('terminal.run', 'file-*')).toBe(false);
   });
 
-  it('matches suffix wildcard *.read', () => {
-    expect(matchPattern('file.read', '*.read')).toBe(true);
-    expect(matchPattern('dir.read', '*.read')).toBe(true);
-    expect(matchPattern('read', '*.read')).toBe(false);
+  it('matches suffix wildcard *-read', () => {
+    expect(matchPattern('file-read', '*-read')).toBe(true);
+    expect(matchPattern('dir-read', '*-read')).toBe(true);
+    expect(matchPattern('read', '*-read')).toBe(false);
   });
 
   it('matches wildcard in middle', () => {
@@ -92,12 +92,12 @@ describe('mergePermissionSets', () => {
     const set: PermissionSet = {
       source: 'test',
       rules: [
-        { toolPattern: 'file.*', action: 'allow' },
+        { toolPattern: 'file-*', action: 'allow' },
         { toolPattern: 'shell(*)', action: 'deny' },
       ],
     };
     const result = mergePermissionSets([set]);
-    expect(result.allow).toEqual(['file.*']);
+    expect(result.allow).toEqual(['file-*']);
     expect(result.deny).toEqual(['shell(*)']);
     expect(result.ask).toEqual([]);
   });
@@ -140,8 +140,8 @@ describe('mergePermissionSets', () => {
     const agentSet: PermissionSet = {
       source: 'agent:my-agent',
       rules: [
-        { toolPattern: 'file.*', action: 'allow' },
-        { toolPattern: 'file.delete', action: 'ask' },
+        { toolPattern: 'file-*', action: 'allow' },
+        { toolPattern: 'file-delete', action: 'ask' },
       ],
     };
     const userSet: PermissionSet = {
@@ -153,7 +153,7 @@ describe('mergePermissionSets', () => {
     const sessionSet: PermissionSet = {
       source: 'session',
       rules: [
-        { toolPattern: 'file.delete', action: 'deny' },
+        { toolPattern: 'file-delete', action: 'deny' },
       ],
     };
 
@@ -162,15 +162,15 @@ describe('mergePermissionSets', () => {
     // Default base: allow echo, deny everything else
     expect(result.allow).toContain('echo');
 
-    // Agent: allows file.*; file.delete overridden by session to deny
-    expect(result.allow).toContain('file.*');
+    // Agent: allows file-*; file-delete overridden by session to deny
+    expect(result.allow).toContain('file-*');
 
     // User: allows terminal.*
     expect(result.allow).toContain('terminal.*');
 
-    // Session: overrides file.delete from ask to deny
-    expect(result.deny).toContain('file.delete');
-    expect(result.ask).not.toContain('file.delete');
+    // Session: overrides file-delete from ask to deny
+    expect(result.deny).toContain('file-delete');
+    expect(result.ask).not.toContain('file-delete');
   });
 
   it('removes pattern from other action maps when overridden', () => {
@@ -198,11 +198,11 @@ describe('checkPermission', () => {
 
   it('returns allow for explicitly allowed pattern', () => {
     const merged: MergedPermissions = {
-      allow: ['file.*'],
+      allow: ['file-*'],
       deny: [],
       ask: [],
     };
-    expect(checkPermission('file.read', merged)).toBe('allow');
+    expect(checkPermission('file-read', merged)).toBe('allow');
   });
 
   it('returns deny for explicitly denied pattern', () => {
@@ -216,11 +216,11 @@ describe('checkPermission', () => {
 
   it('deny takes precedence over allow for exact match', () => {
     const merged: MergedPermissions = {
-      allow: ['file.delete'],
-      deny: ['file.delete'],
+      allow: ['file-delete'],
+      deny: ['file-delete'],
       ask: [],
     };
-    expect(checkPermission('file.delete', merged)).toBe('deny');
+    expect(checkPermission('file-delete', merged)).toBe('deny');
   });
 
   it('ask takes precedence over allow', () => {
@@ -283,18 +283,18 @@ describe('permission storage', () => {
   it('rejects malformed persisted rules instead of widening access', () => {
     db.setRulesJson(JSON.stringify({
       source: 'user',
-      rules: [{ toolPattern: 'file.*', action: 'unknown' }],
+      rules: [{ toolPattern: 'file-*', action: 'unknown' }],
     }));
     const loaded = loadUserPermissions(db);
     expect(loaded).toEqual<PermissionSet>({ rules: [], source: 'user' });
-    expect(checkPermission('file.read', mergePermissionSets([loaded]))).toBe('deny');
+    expect(checkPermission('file-read', mergePermissionSets([loaded]))).toBe('deny');
   });
 
   it('saveUserPermissions persists and loadUserPermissions reads back', () => {
     const set: PermissionSet = {
       source: 'user',
       rules: [
-        { toolPattern: 'file.*', action: 'allow' },
+        { toolPattern: 'file-*', action: 'allow' },
         { toolPattern: 'terminal.*', action: 'ask' },
       ],
     };
@@ -303,7 +303,7 @@ describe('permission storage', () => {
     const loaded = loadUserPermissions(db);
     expect(loaded.source).toBe('user');
     expect(loaded.rules).toHaveLength(2);
-    expect(loaded.rules[0]).toEqual({ toolPattern: 'file.*', action: 'allow' });
+    expect(loaded.rules[0]).toEqual({ toolPattern: 'file-*', action: 'allow' });
     expect(loaded.rules[1]).toEqual({ toolPattern: 'terminal.*', action: 'ask' });
   });
 
@@ -340,7 +340,7 @@ describe('layered permission integration', () => {
     };
     const merged = mergePermissionSets([defaultSet, userSet]);
 
-    expect(checkPermission('file.read', merged)).toBe('allow');
+    expect(checkPermission('file-read', merged)).toBe('allow');
     expect(checkPermission('terminal.execute', merged)).toBe('deny');
   });
 
@@ -373,6 +373,6 @@ describe('layered permission integration', () => {
     const merged = mergePermissionSets(sets);
 
     expect(checkPermission('shell(rm)', merged)).toBe('ask');
-    expect(checkPermission('file.read', merged)).toBe('allow');
+    expect(checkPermission('file-read', merged)).toBe('allow');
   });
 });

@@ -53,7 +53,7 @@ it('runs runChildAgent through the real workload scheduler and persists navigabl
   try {
     await runtime.runtime.createAgent({ conversationId: 'parent', definitionId: 'child-definition' });
     for (const retired of ['spawnAgent', 'task', 'remoteAgent']) expect(runtime.toolRegistry.getTool(retired)).toBeUndefined();
-    const tool = runtime.toolRegistry.getTool('runChildAgent');
+    const tool = runtime.toolRegistry.getTool('agent-delegate');
     if (typeof tool !== 'function') throw new Error('registered runChildAgent missing');
     const results: unknown[] = await Promise.all(
       [0, 1].map(async () => {
@@ -104,7 +104,7 @@ it('runs runChildAgent through the real workload scheduler and persists navigabl
           turnId: 'parent-turn',
           role: 'tool',
           content: 'Child result',
-          parts: [{ type: 'tool-result', toolName: 'runChildAgent', result: 'Child result', detailRef: reference }],
+          parts: [{ type: 'tool-result', toolName: 'agent-delegate', result: 'Child result', detailRef: reference }],
         },
       });
     }
@@ -185,7 +185,7 @@ it('creates and executes children before deferred free-model titles complete, pr
   });
   try {
     await runtime.runtime.createAgent({ conversationId: 'parent', definitionId: 'child-definition' });
-    const tool = runtime.toolRegistry.getTool('runChildAgent');
+    const tool = runtime.toolRegistry.getTool('agent-delegate');
     if (typeof tool !== 'function') throw new Error('registered runChildAgent missing');
     const results = await Promise.all([0, 1, 2].map(async () =>
       canonicalizeToolResult(

@@ -1,6 +1,6 @@
 {
   "name": "memeloop",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "MemeLoop runtime for programmable agent workflows, Personas, tools, storage and cross-device sync.",
   "license": "MIT",
   "type": "module",

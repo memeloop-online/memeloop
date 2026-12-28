@@ -50,7 +50,7 @@ Choosing `nodeId` for a new child, syncing conversation events and transferring 
 2. **Destination `accept`:** validate the [manifest](../packages/memeloop/src/agent-management/backgroundHandoff.ts) and stage it without running jobs. It carries task records and pending delivery intent, not live sessions, process handles, workspace files or a replacement for conversation sync.
 3. **Source `release`, then destination `commit`:** persist retirement on the source. The host must authenticate that release before activating the destination. On interruption, reconcile the same transfer ID and phases. A timeout is not evidence that ownership changed.
 
-Atomic ledger commits are local to one store, not a distributed transaction. Calendar schedules require separate host support for freezing, staging and activation. Neither the `schedule-task` join nor a successful transport connection provides it. Recheck dependencies, permissions and any explicit replay authorization on the target.
+Atomic ledger commits are local to one store, not a distributed transaction. Calendar schedules require separate host support for freezing, staging and activation. Neither the `background-task-on-finish` join nor a successful transport connection provides it. Recheck dependencies, permissions and any explicit replay authorization on the target.
 
 ## Questions and approvals
 

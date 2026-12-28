@@ -4,7 +4,6 @@ import type { WorkflowContext } from '../types.js';
 import { CONVERSATION_READ_TOOL_ID, CONVERSATION_SEND_TOOL_ID } from './builtins/conversationInbox.js';
 import { GENERATE_IMAGE_TOOL_ID, UPDATE_AVATAR_TOOL_ID } from './builtins/imageTools.js';
 import { SUBMIT_ARTIFACT } from './builtins/submitArtifact.js';
-import { disabledToolNames } from './toolPolicy.js';
 
 /** Name reservations survive profile filtering without exposing hidden implementations. */
 export const conversationToolPolicy = Symbol('conversationToolPolicy');
@@ -27,7 +26,8 @@ export function isOptionalHostTool(id: string): boolean {
 
 /** Explicit saved choices win over bundled defaults, including choices made in the prompt editor. */
 export function disabledBuiltinToolIds(definition: ToolSelection): Set<string> {
-  return disabledToolNames(definition.toolPolicy);
+  // This public selection contains actual tool IDs, not internal collision keys.
+  return new Set(definition.toolPolicy?.disabledTools);
 }
 
 /** Legacy scripts opted in to both inbox tools by declaring inbox or calling freezeInbox. */

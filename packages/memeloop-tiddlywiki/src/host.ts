@@ -29,7 +29,7 @@ export function createWikiHost(options: WikiHostOptions): WikiContributions {
       const tools: ConversationTool[] = operations.map(name => ({
         name,
         ...wikiOperations[name],
-        ...(name === 'wiki_plugin_guide' && summary && { guide: summary }),
+        ...(name === 'wiki-catalog' && summary && { guide: summary }),
         async execute(input, invocation) {
           requireAccess(id, run, invocation.signal);
           if (id !== invocation.conversationId || run !== invocation.runId) throw new Error('Wrong Wiki session');

@@ -43,7 +43,7 @@ function setup(source: string, denied = false) {
     description: 'Run tool scripts',
     contributions: { prompts: [] },
     version: '1',
-    toolPolicy: { allowedTools: ['runToolScript', 'readNote', 'writeNote'], options: { writeNote: {} } },
+    toolPolicy: { allowedTools: ['run-tool-script', 'readNote', 'writeNote'], options: { writeNote: {} } },
   };
   const tails: unknown[] = [];
   const sent: PortableLlmRequest[] = [];
@@ -66,7 +66,7 @@ function setup(source: string, denied = false) {
         tails.push(request.messages.at(-1));
         requests++;
         if (requests === 1) {
-          yield { type: 'tool-call', toolCallId: 'script-parent', toolName: 'runToolScript', input: { source: `export default async function({tools}) { ${source} }` } };
+          yield { type: 'tool-call', toolCallId: 'script-parent', toolName: 'run-tool-script', input: { source: `export default async function({tools}) { ${source} }` } };
           yield { type: 'finish', finishReason: 'tool-calls' };
           return;
         }
@@ -139,7 +139,7 @@ describe('tool script dispatch', () => {
     }];
     await run(test.context);
     const [first, next] = test.sent;
-    expect(first.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+    expect(first.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
     for (const api of ['tools.list()', 'tools.search(query)', 'tools.describe(name)', 'tools.call(name, args)']) {
       expect(first.tools?.[0]?.description).toContain(api);
     }
@@ -174,7 +174,7 @@ describe('tool script dispatch', () => {
     expect(invoke.mock.calls[0]?.[0]).toMatchObject({
       tools: expect.arrayContaining([
         { name: 'readNote', succeeded: 1, failed: 0 },
-        { name: 'runToolScript', succeeded: 1, failed: 0 },
+        { name: 'run-tool-script', succeeded: 1, failed: 0 },
       ]),
     });
     expect(test.requests()).toBe(3);
@@ -232,7 +232,7 @@ describe('tool script dispatch', () => {
       ).toBe(true);
     }
     const parent = test.messages.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
-    expect(JSON.parse(parent!.content)).toEqual({ names: ['runToolScript', 'readNote', 'writeNote', 'wikiRead'], first: 1, second: 2 });
+    expect(JSON.parse(parent!.content)).toEqual({ names: ['run-tool-script', 'readNote', 'writeNote', 'wikiRead'], first: 1, second: 2 });
   });
 
   it('carries immediate parent IDs from script through a scoped sibling to parallel paired RPC calls', async () => {
@@ -355,7 +355,7 @@ describe('tool script dispatch', () => {
   it('advertises the registered script tool when the turn has an approved application tool', async () => {
     const test = setup("return await tools.call('readNote', {value: 7});");
     test.definition.toolPolicy!.allowedTools = ['readNote', 'writeNote'];
-    test.context.tools.hasTool = name => name === 'runToolScript';
+    test.context.tools.hasTool = name => name === 'run-tool-script';
     await run(test.context);
     expect(test.requests()).toBe(2);
     expect(test.read).toHaveBeenCalledTimes(1);
@@ -363,7 +363,7 @@ describe('tool script dispatch', () => {
 
   it('keeps immediate parent IDs and unique child IDs across nested parallel scripts', async () => {
     const inner = "export default async function({tools}) { return await Promise.all([tools.call('readNote', {value: 1}), tools.call('readNote', {value: 2})]); }";
-    const test = setup(`return await tools.call('runToolScript', {source: ${JSON.stringify(inner)}});`);
+    const test = setup(`return await tools.call('run-tool-script', {source: ${JSON.stringify(inner)}});`);
     await run(test.context);
     expect(test.requests()).toBe(2);
     expect(test.read).toHaveBeenCalledTimes(2);
@@ -386,7 +386,7 @@ describe('tool script dispatch', () => {
           yield {
             type: 'tool-call',
             toolCallId: `root-${value}`,
-            toolName: 'runToolScript',
+            toolName: 'run-tool-script',
             input: { source: `export default ({tools}) => tools.call('readNote', {value: ${value}})` },
           };
         }
@@ -409,9 +409,9 @@ describe('tool script dispatch', () => {
       return 'batch complete';
     }`;
     for (let level = 0; level < 4; level++) {
-      source = `export default ({tools}) => tools.call('runToolScript', {source: ${JSON.stringify(source)}})`;
+      source = `export default ({tools}) => tools.call('run-tool-script', {source: ${JSON.stringify(source)}})`;
     }
-    const test = setup(`/*${'a'.repeat(66_000)}*/ return tools.call('runToolScript', {source: ${JSON.stringify(source)}});`);
+    const test = setup(`/*${'a'.repeat(66_000)}*/ return tools.call('run-tool-script', {source: ${JSON.stringify(source)}});`);
     await run(test.context);
     expect(test.messages.filter(row => row.role === 'tool' && row.metadata?.isError).map(row => row.content.slice(0, 200))).toEqual([]);
     expect(test.read).toHaveBeenCalledTimes(130);
@@ -439,13 +439,13 @@ describe('tool script dispatch', () => {
   it('discovers one delegate, hides unavailable questions and returns independent task receipts to a real script', async () => {
     const test = setup(`
       const names = (await tools.list()).map(tool => tool.name);
-      const child = await tools.describe('runChildAgent');
+      const child = await tools.describe('agent-delegate');
       const absent = await Promise.allSettled([tools.describe('ask-question'), tools.call('ask-question', {question:'Q'})]);
-      const receipts = await Promise.all(['first','second'].map(prompt => tools.call('runChildAgent', {profileId:'test:agent',prompt})));
+      const receipts = await Promise.all(['first','second'].map(prompt => tools.call('agent-delegate', {profileId:'test:agent',prompt})));
       return {names, required: child.parameters.required, absent: absent.map(r=>r.status), ids: receipts.map(r=>r.taskId)};
     `);
     // Explicit profile entries are required capabilities. Exercise optional question discovery without requiring a question host.
-    test.definition.toolPolicy!.allowedTools = ['runChildAgent'];
+    test.definition.toolPolicy!.allowedTools = ['agent-delegate'];
     const deliver = vi.fn();
     const backgroundTasks = new BackgroundTaskService({ nodeId: 'node', store: new MemoryBackgroundTaskStore(), deliver });
     test.context.backgroundTasks = backgroundTasks;
@@ -469,9 +469,9 @@ describe('tool script dispatch', () => {
       const tasks = (await backgroundTasks.list(conversationId)).items;
       expect(tasks).toHaveLength(2);
       const result = JSON.parse(report!.content);
-      expect(result.required).toEqual(['profileId', 'prompt']);
-      expect(result.names.filter((name: string) => ['task', 'spawnAgent', 'remoteAgent', 'runChildAgent', 'ask-question', 'askUserQuestion'].includes(name))).toEqual([
-        'runChildAgent',
+      expect(result.required).toEqual(['prompt']);
+      expect(result.names.filter((name: string) => ['task', 'spawnAgent', 'remoteAgent', 'agent-delegate', 'ask-question', 'askUserQuestion'].includes(name))).toEqual([
+        'agent-delegate',
       ]);
       expect(result.absent).toEqual(['rejected', 'rejected']);
       expect(result.ids).toEqual(tasks.reverse().map(task => task.taskId));
@@ -492,10 +492,10 @@ describe('tool script dispatch', () => {
   it('joins parallel child agents in dispatch order with only their final replies', async () => {
     const test = setup(`
       const reports = await Promise.all(['first', 'second'].map(message =>
-        tools.call('runChildAgent', { profileId: 'test:agent', prompt: message, background: false })));
+        tools.call('agent-delegate', { profileId: 'test:agent', prompt: message, background: false })));
       return reports.map(report => report.summary).join(' / ');
     `);
-    test.definition.toolPolicy!.allowedTools = ['runChildAgent'];
+    test.definition.toolPolicy!.allowedTools = ['agent-delegate'];
     const children = new Set<string>();
     let release!: () => void;
     const bothStarted = new Promise<void>(resolve => {
@@ -527,9 +527,9 @@ describe('tool script dispatch', () => {
   it('cancels every pending child when the user stops a script waiting for its reports', async () => {
     const test = setup(`
       return Promise.all(['a', 'b'].map(message =>
-        tools.call('runChildAgent', { profileId: 'test:agent', prompt: message, background: false })));
+        tools.call('agent-delegate', { profileId: 'test:agent', prompt: message, background: false })));
     `);
-    test.definition.toolPolicy!.allowedTools = ['runChildAgent'];
+    test.definition.toolPolicy!.allowedTools = ['agent-delegate'];
     const stopped: string[] = [];
     const started: string[] = [];
     test.context.runChildAgent = async function*({ prompt, signal }) {

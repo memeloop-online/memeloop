@@ -97,7 +97,7 @@ describe('built-in Personas', () => {
     expect(prompt).not.toContain('<tool_use');
     expect(persona.version).toBe('1.4.0');
     expect(prompt).toContain('await tools.describe(name)');
-    expect(prompt).toContain('updateConversationIdentity');
+    expect(prompt).toContain('conversation-set-identity');
     expect(prompt).toContain('When the executor offers a local TiddlyWiki for memory');
     expect(prompt).toContain('[[links]]');
     expect(prompt).toContain("conversation workspace's board tool");

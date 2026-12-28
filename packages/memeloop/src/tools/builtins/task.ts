@@ -1,44 +1,60 @@
 import { z } from 'zod';
 
-import { backgroundOptionSchema, type BackgroundTaskService, parseBackground } from '../../agent-management/backgroundTasks.js';
+import { type BackgroundTaskService, parseBackground } from '../../agent-management/backgroundTasks.js';
 import { initialConversationTitle } from '../../agent-management/conversationTitle.js';
 import type { AgentLoopStep } from '../../loopAPI/types.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
+import { toolSchemaToJsonSchema } from '../schemaRegistry.js';
 import { truncateToolSummary } from '../structuredToolResult.js';
+import { agentDelegateArguments, formatAgentDelegatePrompt } from './agentToolContracts.js';
 import { prepareRemoteAgent } from './remoteAgent.js';
 import { type ChildRequest, childToolResult, prepareSpawn } from './spawnAgent.js';
 import type { BuiltinToolContext, BuiltinToolImpl } from './types.js';
 
-export const RUN_CHILD_AGENT_ID = 'runChildAgent';
+export { RUN_CHILD_AGENT_ID } from './agentToolContracts.js';
 export const RUN_CHILD_AGENT_DESCRIPTION = 'Delegate one task to a child profile. By default return a background receipt without waking the parent. ' +
-  'Use background:false to wait for the final summary and conversationRef. Set nodeId for a remote execution target.';
+  'Use background:false to wait for the final summary and conversationRef.';
 
 const identifier = z.string().trim().min(1);
-const prompt = z.string().regex(/\S/u);
-const childSchema = z.strictObject({
-  profileId: identifier,
-  prompt,
-  nodeId: identifier.optional(),
-  background: z.unknown().optional(),
+const childSchema = agentDelegateArguments.extend({
+  nodeId: identifier.optional().meta({ description: 'Execute on this remote node instead of locally.' }),
 });
 
-// Only a trusted workflow can resume its own checkpointed child and default the prompt to its input.
+// A workflow needs an explicit profile to allocate or resume a deterministic child identity.
 export const workflowChildSchema = childSchema.extend({
-  prompt: prompt.optional(),
+  profileId: identifier,
+  prompt: agentDelegateArguments.shape.prompt.optional(),
   conversationId: identifier.optional(),
   runId: identifier.optional(),
 });
 
-export function childAgentParameters(schema: typeof childSchema | typeof workflowChildSchema) {
-  const json = z.toJSONSchema(schema, { io: 'input' });
-  return { ...json, additionalProperties: false, properties: { ...json.properties, background: backgroundOptionSchema } };
+/** Synchronous discovery cannot infer remote placement from a client object alone.
+ * Pass remoteWorkload only after the host has verified AgentWorkload/AgentRun support. */
+export function childAgentParameters(
+  schema: typeof childSchema | typeof workflowChildSchema,
+  context: Partial<BuiltinToolContext> = {},
+  remoteWorkload = false,
+) {
+  const remote = typeof context.sendRpcToNode === 'function' || (remoteWorkload && hasWorkloadClient(context));
+  const parameters = toolSchemaToJsonSchema(schema);
+  const { properties } = parameters;
+  if (!remote && properties && typeof properties === 'object' && !Array.isArray(properties)) delete properties.nodeId;
+  return parameters;
 }
 
-export const runChildAgentConfigSchema = childAgentParameters(childSchema);
+export function runChildAgentParametersFor(context: Partial<BuiltinToolContext>, remoteWorkload = false) {
+  return childAgentParameters(childSchema, context, remoteWorkload);
+}
+
+export const runChildAgentConfigSchema = runChildAgentParametersFor({});
+
+function hasWorkloadClient({ orchestration }: Partial<BuiltinToolContext>): boolean {
+  return typeof orchestration?.getCapabilities === 'function' && typeof orchestration.apply === 'function' && typeof orchestration.get === 'function';
+}
 
 export function canRunChildAgent(context: Partial<BuiltinToolContext>): boolean {
   return typeof context.runChildAgent === 'function' || typeof context.runLocalAgent === 'function' || typeof context.sendRpcToNode === 'function' ||
-    (typeof context.orchestration?.getCapabilities === 'function' && typeof context.orchestration.apply === 'function' && typeof context.orchestration.get === 'function');
+    hasWorkloadClient(context);
 }
 
 interface WorkflowProgress {
@@ -64,7 +80,7 @@ export async function delegateChildAgent(
     throw new Error('Remote delegation allocates its own child conversation and run');
   }
   const child = request.nodeId
-    ? await prepareRemoteAgent(context, request, request.nodeId, Boolean(background))
+    ? await prepareRemoteAgent(context, { profileId: request.profileId, prompt: formatAgentDelegatePrompt(request) }, request.nodeId, Boolean(background))
     : await prepareSpawn(context, request, Boolean(background));
   signal?.throwIfAborted();
   progress?.checkCancelled();
@@ -105,7 +121,14 @@ export async function delegateChildAgent(
 
 export const runChildAgentImpl: BuiltinToolImpl = async (arguments_, context) => {
   try {
-    const result = await delegateChildAgent(context, childSchema.parse(arguments_));
+    const request = childSchema.parse(arguments_);
+    context.operationSignal?.throwIfAborted();
+    const parent = context.activeToolConversationId;
+    // Only the invocation's durable binding may supply an omitted profile. A
+    // conversation ID, runtime default or another invocation's profile is not a role.
+    const profileId = request.profileId ?? (parent?.trim() ? (await context.storage?.getConversationMeta(parent))?.definitionId?.trim() : undefined);
+    if (!profileId) throw new Error('agent-delegate requires profileId when the parent has no bound profile');
+    const result = await delegateChildAgent(context, { ...request, profileId });
     // The script bridge unwraps `result` into a JSON value; a structured agent-run instead projects its summary and link.
     return 'taskId' in result ? { result } : childToolResult(result);
   } catch (error) {

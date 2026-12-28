@@ -44,8 +44,8 @@ const reviewer: AgentProfile = {
   permissions: {
     default: "deny",
     rules: [
-      { pattern: "file.read", action: "allow" },
-      { pattern: "file.search", action: "allow" },
+      { pattern: "file-read", action: "allow" },
+      { pattern: "file-search", action: "allow" },
       { pattern: "grep", action: "allow" },
       { pattern: "glob", action: "allow" },
     ],
@@ -62,11 +62,11 @@ For a plugin-owned role, declare the ID in `manifest.exports.agentProfiles` and 
 
 ## Task Delegation
 
-Use `runChildAgent` in the caller's authorized catalog. For example, this `runToolScript` source needs the review **before** it returns:
+Use `agent-delegate` in the caller's authorized catalog. For example, this `run-tool-script` source needs the review **before** it returns:
 
 ```js
 export default async ({ tools }) => {
-  const { summary, conversationRef } = await tools.call("runChildAgent", {
+  const { summary, conversationRef } = await tools.call("agent-delegate", {
     profileId: "myteam:reviewer",
     prompt: "Review the changes to the upload handler.",
     background: false,
@@ -88,7 +88,7 @@ Tool permissions are layered from broadest to narrowest:
 3. persisted user/session permissions
 4. `toolPermissions.rules`
 
-The [tool permission gate](../packages/memeloop/src/loopAPI/agent-tool-loop/toolUseGate.ts) checks the role's rules separately. A role can narrow host access, not install a missing tool, override a denial or bypass an approval. Match the executor's actual tool IDs: `file.*` covers `file.search`, not the separate CLI `grep` and `glob` tools.
+The [tool permission gate](../packages/memeloop/src/loopAPI/agent-tool-loop/toolUseGate.ts) checks the role's rules separately. A role can narrow host access, not install a missing tool, override a denial or bypass an approval. Match the executor's exact tool IDs. `file-*` includes writes; for read-only access grant only `file-read`, `file-list`, `file-search` and `file-find` as appropriate.
 
 ## Source Map
 
@@ -96,5 +96,5 @@ The [tool permission gate](../packages/memeloop/src/loopAPI/agent-tool-loop/tool
 - Built-in profiles: `packages/memeloop/src/agent/agentProfiles.ts`
 - Serializable agent types: `packages/memeloop/src/agent/types.ts`
 - Workflow selection: [workflow execution](WORKFLOWS.md)
-- `runChildAgent` schema and dispatch: [task.ts](../packages/memeloop/src/tools/builtins/task.ts)
+- `agent-delegate` schema and dispatch: [task.ts](../packages/memeloop/src/tools/builtins/task.ts)
 - Host integration boundary: [host integration](HOST_INTEGRATION.md)

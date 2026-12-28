@@ -1,3 +1,6 @@
+// Node 24+ with memeloop installed: node embed.mjs
+// In a built checkout, from packages/memeloop: node --input-type=module < ../../website/examples/embed.mjs
+// For script discovery and a live TiddlyWiki, see wiki.mjs. Both demos use an offline provider.
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -25,7 +28,7 @@ const persona = {
 // This host wants to test the native tool round trip, not script discovery.
 const definition = {
   ...persona,
-  toolPolicy: { allowedTools: ['lookupStock'], disabledTools: ['runToolScript'] },
+  toolPolicy: { allowedTools: ['lookupStock'], disabledTools: ['run-tool-script'] },
 };
 
 // A single-node, append-only subset of FullAgentStorage for this demo.

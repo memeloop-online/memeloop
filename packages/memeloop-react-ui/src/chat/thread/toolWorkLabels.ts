@@ -20,5 +20,6 @@ export const defaultToolWorkLabels: ToolWorkLabels = {
 
 export function toolCardTitle(entry: ToolEntry, labels: ToolWorkLabels, fallback: string): string {
   if (entry.unloadedCallId) return labels.viewParentCall;
-  return entry.name === 'runToolScript' || entry.name === 'script' ? labels.toolScript : entry.name ?? fallback;
+  // Existing threads can contain the former gateway name. Display only; it is not a callable alias.
+  return entry.name === 'run-tool-script' || entry.name === 'runToolScript' || entry.name === 'script' ? labels.toolScript : entry.name ?? fallback;
 }

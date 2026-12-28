@@ -380,7 +380,7 @@ export function createConversationToolChildBridge() {
   ) {
     parent.signal?.throwIfAborted();
     const catalog = parent.tools.list()
-      .filter(tool => tool.name !== 'runToolScript' && tool.name !== 'run-tool-script')
+      .filter(tool => tool.name !== 'run-tool-script')
       .map(scriptToolSummary);
     const names = new Set(catalog.map(tool => tool.name));
     const capabilityId = createAgentDeviceRpcRequestId();

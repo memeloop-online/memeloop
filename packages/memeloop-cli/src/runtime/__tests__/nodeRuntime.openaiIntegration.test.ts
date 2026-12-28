@@ -561,7 +561,7 @@ describe('createNodeRuntime + mock OpenAI HTTP', () => {
         dataDir,
       });
       const tools = node.toolRegistry.listTools();
-      expect(tools).toEqual(expect.arrayContaining(['file.read', 'file.edit', 'file.write', 'git', 'webFetch']));
+      expect(tools).toEqual(expect.arrayContaining(['file-read', 'file-edit', 'file-write', 'git-run', 'web-fetch']));
       for (const retired of ['summary', 'read_file', 'write_file', 'edit_file', 'terminal.execute', 'bash']) {
         expect(tools, retired).not.toContain(retired);
         expect(node.toolRegistry.getTool(retired)).toBeUndefined();

@@ -1,6 +1,6 @@
 import { MAX_WRITE_BYTES } from './fileHashStore.js';
 
-/** Only transform the already verified bytes. file.write and file.edit share
+/** Only transform the already verified bytes. file-write and file-edit share
  * the same commit path and never expand replacement-string metacharacters. */
 export function editContent(bytes: Buffer, parameters: Record<string, unknown>): string {
   const { oldString, newString, replaceAll = false } = parameters;
@@ -13,7 +13,7 @@ export function editContent(bytes: Buffer, parameters: Record<string, unknown>):
   for (let index = content.indexOf(oldString); index !== -1; index = content.indexOf(oldString, index + oldString.length)) {
     if (++count > 1 && !replaceAll) throw new Error('oldString is not unique. Add context or set replaceAll: true.');
   }
-  if (!count) throw new Error('oldString not found. Copy the exact text from file.read.');
+  if (!count) throw new Error('oldString not found. Copy the exact text from file-read.');
   if (bytes.length + count * (Buffer.byteLength(newString) - Buffer.byteLength(oldString)) > MAX_WRITE_BYTES) {
     throw new Error(`Edited content exceeds ${MAX_WRITE_BYTES} byte limit.`);
   }

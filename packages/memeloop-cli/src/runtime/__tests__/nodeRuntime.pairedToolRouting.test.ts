@@ -73,7 +73,7 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
       yield {
         type: 'tool-call',
         toolCallId: 'script',
-        toolName: 'runToolScript',
+        toolName: 'run-tool-script',
         input: {
           source: `export default async ({tools}) => {
             const result = await tools.call('wiki_lookup', {title: 'Child'});

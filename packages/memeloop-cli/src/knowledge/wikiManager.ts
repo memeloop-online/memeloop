@@ -8,6 +8,7 @@ import type { WikiContributions, WikiInstance } from '@memeloop/tiddlywiki';
 import { type AgentDefinition, type MemeLoopLogger, validateAgentDefinition } from 'memeloop';
 import fs from 'node:fs';
 import path from 'node:path';
+import { types } from 'node:util';
 import type { NodeConfig } from '../config.js';
 import { wikiConversationTools } from '../tools/wikiTools.js';
 
@@ -31,6 +32,8 @@ export interface IWikiManager {
   getWikiHost?(wikiId: string, access: WikiAccess): Promise<WikiHost | undefined>;
   getTiddler(wikiId: string, title: string): Promise<TiddlerFields | null>;
   setTiddler(wikiId: string, tiddler: TiddlerFields): Promise<void>;
+  patchTiddler?(wikiId: string, title: string, oldString: string, newString: string): Promise<void>;
+  listPlugins?(wikiId: string): Promise<TiddlerFields[]>;
   listTiddlers(wikiId: string, filter?: { tag?: string; type?: string }): Promise<TiddlerFields[]>;
   search(wikiId: string, query: string): Promise<TiddlerFields[]>;
   /** Tiddlers with tag {@link MEMELOOP_AGENT_DEFINITION_TAG}：正文为 AgentDefinition JSON。 */
@@ -45,6 +48,7 @@ export interface WikiManagerOptions {
 
 type TiddlyWikiInstance = WikiInstance & {
   Tiddler: new(fields: TiddlerFields) => unknown;
+  wiki: { search(query: string, options: { field: string[] }): string[] };
 };
 
 function isWikiFolder(directory: string): boolean {
@@ -52,7 +56,13 @@ function isWikiFolder(directory: string): boolean {
 }
 
 function tiddlerToFields(tiddler: { fields: TiddlerFields }, title: string): TiddlerFields {
-  const f = { ...tiddler.fields };
+  // TW modules run in another realm. Core only accepts host-realm JSON values.
+  const f: TiddlerFields = Object.fromEntries(
+    Object.entries(tiddler.fields).flatMap(([key, value]) => {
+      if (value === undefined) return [];
+      return [[key, types.isDate(value) ? value.toISOString() : Array.isArray(value) ? Array.from(value) : value]];
+    }),
+  );
   if (!f.title) f.title = title;
   if (!f.type) f.type = 'text/vnd.tiddlywiki';
   return f;
@@ -92,6 +102,13 @@ export class TiddlyWikiWikiManager implements IWikiManager {
     return entry;
   }
 
+  private async withWiki<T>(wikiId: string, use: (instance: TiddlyWikiInstance) => T): Promise<T> {
+    const entry = this.getWiki(wikiId);
+    const instance = await entry.instance;
+    if (this.cache.get(wikiId) !== entry) throw new Error('Wiki unavailable');
+    return use(instance);
+  }
+
   async getWikiHost(wikiId: string, access: WikiAccess = 'read'): Promise<WikiHost | undefined> {
     if (!this.cache.has(wikiId) && !isWikiFolder(this.wikiPath(wikiId))) return undefined;
     const entry = this.getWiki(wikiId);
@@ -121,50 +138,66 @@ export class TiddlyWikiWikiManager implements IWikiManager {
   }
 
   async getTiddler(wikiId: string, title: string): Promise<TiddlerFields | null> {
-    const $tw = await this.getWiki(wikiId).instance;
-    const tiddler = $tw.wiki.getTiddler(title);
-    if (!tiddler) return null;
-    return tiddlerToFields(tiddler, title);
+    return this.withWiki(wikiId, ({ wiki }) => {
+      const tiddler = wiki.getTiddler(title);
+      return tiddler ? tiddlerToFields(tiddler, title) : null;
+    });
   }
 
   async setTiddler(wikiId: string, tiddler: TiddlerFields): Promise<void> {
-    const $tw = await this.getWiki(wikiId).instance;
-    const fields = { ...tiddler };
-    if (!fields.title) fields.title = '';
-    $tw.wiki.addTiddler(new $tw.Tiddler(fields));
+    return this.withWiki(wikiId, $tw => {
+      $tw.wiki.addTiddler(new $tw.Tiddler({ ...tiddler, title: tiddler.title ?? '' }));
+    });
+  }
+
+  async patchTiddler(wikiId: string, title: string, oldString: string, newString: string): Promise<void> {
+    return this.withWiki(wikiId, $tw => {
+      // Check and update the same live tiddler without yielding between the read and write.
+      const original = $tw.wiki.getTiddler(title);
+      const text = original?.fields.text;
+      if (!original || typeof text !== 'string' || !oldString) throw new Error('Expected an existing text tiddler and nonempty oldString');
+      const start = text.indexOf(oldString);
+      if (start < 0 || text.indexOf(oldString, start + 1) !== -1) throw new Error('oldString must match exactly once');
+      const updated = text.slice(0, start) + newString + text.slice(start + oldString.length);
+      $tw.wiki.addTiddler(new $tw.Tiddler({ ...original.fields, title, text: updated }));
+    });
+  }
+
+  async listPlugins(wikiId: string): Promise<TiddlerFields[]> {
+    return this.withWiki(wikiId, ({ wiki }) => {
+      // A plugin is identified by its fields, not a title prefix. Most live in the system namespace.
+      return Array.from(wiki.filterTiddlers('[all[tiddlers]type[application/json]plugin-type[plugin]sort[title]]')).flatMap(title => {
+        const tiddler = wiki.getTiddler(title);
+        if (!tiddler || tiddler.isDraft()) return [];
+        const { version, author } = tiddler.fields;
+        return [{ title, ...(typeof version === 'string' && { version }), ...(typeof author === 'string' && { author }) }];
+      });
+    });
   }
 
   async listTiddlers(
     wikiId: string,
     filter?: { tag?: string; type?: string },
   ): Promise<TiddlerFields[]> {
-    const $tw = await this.getWiki(wikiId).instance;
-    let filterString = '[all[tiddlers]!is[system]sort[title]]';
-    if (filter?.tag) {
-      filterString = `[all[tiddlers]!is[system]tag[${filter.tag}]sort[title]]`;
-    } else if (filter?.type) {
-      filterString = `[all[tiddlers]!is[system]type[${filter.type}]sort[title]]`;
-    }
-    const titles = $tw.wiki.filterTiddlers(filterString);
-    const out: TiddlerFields[] = [];
-    for (const title of titles) {
-      const tiddler = $tw.wiki.getTiddler(title);
-      if (tiddler) out.push(tiddlerToFields(tiddler, title));
-    }
-    return out;
+    return this.withWiki(wikiId, ({ wiki }) =>
+      Array.from(wiki.filterTiddlers('[all[tiddlers]!is[system]sort[title]]')).flatMap(title => {
+        const tiddler = wiki.getTiddler(title);
+        if (!tiddler) return [];
+        const fields = tiddlerToFields(tiddler, title);
+        if (filter?.tag && !fields.tags?.includes(filter.tag)) return [];
+        if (filter?.type && fields.type !== filter.type) return [];
+        return [fields];
+      }));
   }
 
   async search(wikiId: string, query: string): Promise<TiddlerFields[]> {
-    const $tw = await this.getWiki(wikiId).instance;
-    const escaped = query.replace(/\\/g, '\\\\').replace(/\]/g, '\\]');
-    const filterString = `[all[tiddlers]!is[system]search:title,text,tags[${escaped}]]`;
-    const titles = $tw.wiki.filterTiddlers(filterString);
-    const out: TiddlerFields[] = [];
-    for (const title of titles) {
-      const tiddler = $tw.wiki.getTiddler(title);
-      if (tiddler) out.push(tiddlerToFields(tiddler, title));
-    }
-    return out;
+    // Keep untrusted keywords out of the filter grammar.
+    return this.withWiki(wikiId, ({ wiki }) =>
+      Array.from(wiki.search(query, { field: ['title', 'text', 'tags'] })).flatMap(title => {
+        if (title.startsWith('$:/')) return [];
+        const tiddler = wiki.getTiddler(title);
+        return tiddler ? [tiddlerToFields(tiddler, title)] : [];
+      }));
   }
 
   async listAgentDefinitionsFromWiki(wikiId: string): Promise<AgentDefinition[]> {

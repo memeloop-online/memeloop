@@ -15,12 +15,12 @@ function baseStorage(): FullAgentStorage {
 describe('createMemeLoopRuntime with runAgentToolLoop', () => {
   it.each(
     [
-      { profileId: 'memeloop:plan', tool: 'file.write', host: 'allow', allowed: false },
-      { profileId: 'memeloop:plan', tool: 'file.read', host: 'allow', allowed: true },
-      { profileId: 'memeloop:plan', tool: 'file.read', host: 'deny', allowed: false },
-      { profileId: 'memeloop:plan', tool: 'file.read', host: 'ask', allowed: false },
-      { profileId: 'memeloop:build', tool: 'file.write', host: 'deny', allowed: false },
-      { profileId: 'memeloop:build', tool: 'file.write', host: 'restricted', allowed: false },
+      { profileId: 'memeloop:plan', tool: 'file-write', host: 'allow', allowed: false },
+      { profileId: 'memeloop:plan', tool: 'file-read', host: 'allow', allowed: true },
+      { profileId: 'memeloop:plan', tool: 'file-read', host: 'deny', allowed: false },
+      { profileId: 'memeloop:plan', tool: 'file-read', host: 'ask', allowed: false },
+      { profileId: 'memeloop:build', tool: 'file-write', host: 'deny', allowed: false },
+      { profileId: 'memeloop:build', tool: 'file-write', host: 'restricted', allowed: false },
     ] as const,
   )('enforces $profileId and the host independently for $tool (host=$host)', async ({ profileId, tool, host, allowed }) => {
     const storage = createTestStorage();

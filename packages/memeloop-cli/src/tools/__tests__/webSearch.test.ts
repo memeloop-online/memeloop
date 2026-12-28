@@ -2,10 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { webSearchImpl } from '../webSearch.js';
 
-describe('webSearch bounded transports', () => {
+describe('web-search bounded transports', () => {
   afterEach(() => {
     delete process.env['MEMELOOP_WEB_SEARCH_ENDPOINT'];
     vi.unstubAllGlobals();
+  });
+
+  it('rejects the removed category before dispatch', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(webSearchImpl({ query: 'example', category: 'news' })).resolves.toHaveProperty('error');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('parses a bounded custom endpoint response', async () => {

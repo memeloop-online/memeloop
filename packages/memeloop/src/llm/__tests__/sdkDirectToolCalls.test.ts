@@ -9,7 +9,7 @@ import { createFetchLLMProvider } from '../fetchProvider.js';
 import type { PortableLlmRequest } from '../request.js';
 import { SdkUndeclaredToolErrors, toPortableStreamParts } from '../sdkStreamTranslator.js';
 
-const gateway = { name: 'runToolScript', inputSchema: { type: 'object', properties: { source: { type: 'string' } } } };
+const gateway = { name: 'run-tool-script', inputSchema: { type: 'object', properties: { source: { type: 'string' } } } };
 
 // TidGi's Chat Completions mock sends a complete direct call in one SSE delta
 // or as the assistant message. Only the HTTP boundary is mocked.
@@ -75,7 +75,7 @@ describe.each([true, false])('OpenAI-compatible direct tool calls (stream=%s)', 
     const parts = await collect(stream);
     expect(requests).toHaveLength(1);
     expect(Boolean(requests[0].stream)).toBe(stream);
-    expect(requests[0].tools.map(tool => tool.function.name)).toEqual(['runToolScript']);
+    expect(requests[0].tools.map(tool => tool.function.name)).toEqual(['run-tool-script']);
     expect(parts.filter(part => part.type === 'tool-call' || part.type === 'tool-result')).toEqual([
       { type: 'tool-call', toolCallId: 'call-test-1', toolName: name, input },
     ]);
@@ -83,7 +83,7 @@ describe.each([true, false])('OpenAI-compatible direct tool calls (stream=%s)', 
   });
 
   it('preserves invalid gateway input errors and unknown-tool errors outside script discovery', async () => {
-    const malformed = mockProvider('runToolScript', '{broken').collect(stream);
+    const malformed = mockProvider('run-tool-script', '{broken').collect(stream);
     const native = mockProvider('wiki-search', '{}').collect(stream, { tools: [{ ...gateway, name: 'other' }] });
     if (stream) {
       await Promise.all([malformed, native].map(async response => {
@@ -100,7 +100,7 @@ describe.each([true, false])('OpenAI-compatible direct tool calls (stream=%s)', 
 it('matches only one SDK-generated companion, never a provider result, unrelated error or replay', () => {
   const tracker = new SdkUndeclaredToolErrors(NoSuchToolError);
   const identity = { toolCallId: 'test', toolName: 'wiki-search', input: {}, dynamic: true };
-  const error = new NoSuchToolError({ toolName: identity.toolName, availableTools: ['runToolScript'] });
+  const error = new NoSuchToolError({ toolName: identity.toolName, availableTools: ['run-tool-script'] });
   const call = { ...identity, type: 'tool-call', invalid: true, error };
   const companion = { ...identity, type: 'tool-error', error: String(error) };
   const unexpected = expect.objectContaining({ code: 'LLM_STREAM_UNEXPECTED_TOOL_RESULT' });
@@ -126,8 +126,8 @@ it.each([false, true])('leaves direct-call authorization to the real conversatio
     workflowCapabilities: { toolDisclosure: 'script' },
     tools: {
       registerTool: vi.fn(),
-      listTools: () => ['runToolScript'],
-      hasTool: name => name === 'runToolScript',
+      listTools: () => ['run-tool-script'],
+      hasTool: name => name === 'run-tool-script',
       getTool: () => undefined,
     },
     resolveAgentDefinition: async () => ({
@@ -136,7 +136,7 @@ it.each([false, true])('leaves direct-call authorization to the real conversatio
       description: 'Test',
       version: '1',
       contributions: { prompts: [] },
-      toolPolicy: { allowedTools: ['runToolScript'], disabledTools: disabled ? ['wiki-search'] : [] },
+      toolPolicy: { allowedTools: ['run-tool-script'], disabledTools: disabled ? ['wiki-search'] : [] },
     }),
     resolveConversationTools: async () => [{
       name: 'wiki-search',
@@ -147,7 +147,7 @@ it.each([false, true])('leaves direct-call authorization to the real conversatio
   });
   const run = createAgentToolLoopRunner(context);
   for await (const _step of run({ conversationId: 'chat', runId: 'run', message: 'Search' })) { /* drain */ }
-  expect(requests.map(request => request.tools.map(tool => tool.function.name))).toEqual([['runToolScript'], ['runToolScript']]);
+  expect(requests.map(request => request.tools.map(tool => tool.function.name))).toEqual([['run-tool-script'], ['run-tool-script']]);
   expect(execute).toHaveBeenCalledTimes(disabled ? 0 : 1);
   const results = storage.state.messages.filter(message => message.role === 'tool');
   expect(results).toHaveLength(1);

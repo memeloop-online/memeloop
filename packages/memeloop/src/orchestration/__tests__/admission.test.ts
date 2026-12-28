@@ -39,17 +39,17 @@ describe('tool admission policy', () => {
     const policy: ToolAdmissionPolicy = {
       defaultAction: 'deny',
       rules: [
-        { toolPattern: 'file.*', effects: ['read'], action: 'allow' },
-        { toolPattern: 'file.*', action: 'require-approval', reason: 'writes need approval' },
+        { toolPattern: 'file-*', effects: ['read'], action: 'allow' },
+        { toolPattern: 'file-*', action: 'require-approval', reason: 'writes need approval' },
         { toolPattern: '*', effects: ['read'], action: 'allow' },
       ],
     };
 
-    const readDecision = evaluateToolAdmission(policy, operationOf('file.read', 'read'));
+    const readDecision = evaluateToolAdmission(policy, operationOf('file-read', 'read'));
     expect(readDecision.action).toBe('allow');
     expect(readDecision.source).toBe('rule');
 
-    const writeDecision = evaluateToolAdmission(policy, operationOf('file.write', 'execute'));
+    const writeDecision = evaluateToolAdmission(policy, operationOf('file-write', 'execute'));
     expect(writeDecision.action).toBe('require-approval');
     expect(writeDecision.reason).toBe('writes need approval');
 

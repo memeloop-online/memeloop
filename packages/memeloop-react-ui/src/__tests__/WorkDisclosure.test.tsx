@@ -60,9 +60,9 @@ describe('work disclosure', () => {
       parts: [{ type: 'attachment', attachment }],
       attachments: [attachment],
     }, 8192);
-    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'submitArtifact', callId: 'submit' }] } });
+    const call = message('call', 'assistant', '', { metadata: { toolActivity: [{ kind: 'call', name: 'artifact-submit', callId: 'submit' }] } });
     const openAttachment = vi.fn(async () => {});
-    const chat = adapter(false, [user, call, delivery, tool('submit', 'submitArtifact'), final]);
+    const chat = adapter(false, [user, call, delivery, tool('submit', 'artifact-submit'), final]);
     chat.loadVisibleAttachments = async ({ identity, revision }) => ({ identity, revision, attachments: [], files: [attachment] });
     chat.openAttachment = openAttachment;
     const { container } = render(<AgentChatView adapter={chat} />);

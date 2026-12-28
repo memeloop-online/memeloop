@@ -44,7 +44,7 @@ it('materializes verified authorized images by hash, repairs its cache, and surv
         role: 'tool',
         content: 'Generated image',
         parts: [
-          { type: 'tool-result', toolCallId: 'generate', toolName: 'generateImage', result: 'Generated image' },
+          { type: 'tool-result', toolCallId: 'generate', toolName: 'image-generate', result: 'Generated image' },
           { type: 'attachment', attachment: image },
         ],
       },

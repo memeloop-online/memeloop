@@ -3,7 +3,7 @@ import type { AttachmentReference } from '../../conversation/types.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY } from '../structuredToolResult.js';
 import type { BuiltinToolImpl } from './types.js';
 
-export const SUBMIT_ARTIFACT = 'submitArtifact';
+export const SUBMIT_ARTIFACT = 'artifact-submit';
 export const submitArtifactSchema = {
   type: 'object',
   additionalProperties: false,

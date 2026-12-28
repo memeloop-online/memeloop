@@ -7,10 +7,10 @@ import type { IToolRegistry } from '../../types.js';
 import type { BuiltinToolContext } from './types.js';
 
 export const IM_SESSION_TOOL_IDS = [
-  'im.listConversations',
-  'im.switchConversation',
-  'im.newConversation',
-  'im.summarizeHistory',
+  'im-list-conversations',
+  'im-switch-conversation',
+  'im-new-conversation',
+  'im-history-digest',
 ] as const;
 
 const listSchema = z.object({});
@@ -178,43 +178,43 @@ export function registerImSessionBuiltinTools(
   const bound = (function_: typeof imListConversationsImpl) => (arguments_: Record<string, unknown>) => function_(arguments_, context, reg);
 
   registry.registerTool(
-    'im.listConversations',
+    'im-list-conversations',
     bound(imListConversationsImpl),
     listSchema,
     'read',
   );
   registry.registerTool(
-    'im.switchConversation',
+    'im-switch-conversation',
     bound(imSwitchConversationImpl),
     switchSchema,
     'update',
   );
   registry.registerTool(
-    'im.newConversation',
+    'im-new-conversation',
     bound(imNewConversationImpl),
     newSchema,
     'create',
   );
   registry.registerTool(
-    'im.summarizeHistory',
+    'im-history-digest',
     bound(imSummarizeHistoryImpl),
     summarizeSchema,
     'update',
   );
 
-  context.toolSchemas?.registerToolParameterSchema('im.listConversations', listSchema, {
+  context.toolSchemas?.registerToolParameterSchema('im-list-conversations', listSchema, {
     displayName: 'IM: list conversations',
     description: 'List conversations the user can switch to (IM sessions only).',
   });
-  context.toolSchemas?.registerToolParameterSchema('im.switchConversation', switchSchema, {
+  context.toolSchemas?.registerToolParameterSchema('im-switch-conversation', switchSchema, {
     displayName: 'IM: switch conversation',
     description: 'Switch this IM user binding to another conversationId.',
   });
-  context.toolSchemas?.registerToolParameterSchema('im.newConversation', newSchema, {
+  context.toolSchemas?.registerToolParameterSchema('im-new-conversation', newSchema, {
     displayName: 'IM: new conversation',
     description: 'Create a new agent conversation and bind this IM user to it.',
   });
-  context.toolSchemas?.registerToolParameterSchema('im.summarizeHistory', summarizeSchema, {
+  context.toolSchemas?.registerToolParameterSchema('im-history-digest', summarizeSchema, {
     displayName: 'IM: summarize history',
     description: 'Return a plain-text digest of recent messages in the current conversation.',
   });

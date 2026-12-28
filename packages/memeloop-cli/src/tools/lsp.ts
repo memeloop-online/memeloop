@@ -2,7 +2,7 @@
  * LSP Tool — real Language Server Protocol operations over stdio.
  *
  * Server commands are selected from a fixed language allowlist. Tool input
- * cannot choose an executable, so granting `lsp.*` never becomes a generic
+ * cannot choose an executable, so granting `code-lookup` never becomes a generic
  * command-execution capability.
  */
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
@@ -34,7 +34,7 @@ export const lspConfigSchema = z.object({
   timeoutMs: z.number().int().min(100).max(60_000).optional(),
 });
 
-export const LSP_TOOL_ID = 'lsp';
+export const LSP_TOOL_ID = 'code-lookup';
 
 interface LanguageServerSpec {
   name: string;

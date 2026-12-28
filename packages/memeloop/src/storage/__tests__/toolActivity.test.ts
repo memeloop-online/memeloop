@@ -6,9 +6,9 @@ import { projectConversationToolActivity, readConversationToolActivity } from '.
 describe('bounded tool activity', () => {
   it.each(
     [
-      ['runChildAgent', { summary: 'Child answer' }, 'Child answer'],
-      ['conversation_send', { delivery: { messages: [{ preview: 'Question' }] } }, 'Question'],
-      ['conversation_readMessages', { items: [{ content: 'Question' }, { content: 'Answer' }] }, 'Question\n\nAnswer'],
+      ['agent-delegate', { summary: 'Child answer' }, 'Child answer'],
+      ['conversation-send', { delivery: { messages: [{ preview: 'Question' }] } }, 'Question'],
+      ['conversation-read-messages', { items: [{ content: 'Question' }, { content: 'Answer' }] }, 'Question\n\nAnswer'],
     ] as const,
   )('separates %s display text from the model result and anchor', (toolName, output, expected) => {
     const conversationRef = { conversationId: 'target', title: 'Project', messageId: 'anchor' };

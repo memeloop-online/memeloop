@@ -15,7 +15,7 @@ describe('live host loop definitions', () => {
       workflow: { kind: 'source', source: 'export default function run() {}' },
       metadata: { child: 'worker' },
       workflowInputs: { note: 'private' },
-      toolPolicy: { disabledTools: ['file.write'] },
+      toolPolicy: { disabledTools: ['file-write'] },
     };
     const dir = mkdtempSync(join(tmpdir(), 'host-yaml-'));
     try {
@@ -59,7 +59,7 @@ describe('live host loop definitions', () => {
         },
         contributions: { settings: { result: 'first' } },
         workflowInputs: { note: 'private' },
-        toolPolicy: { disabledTools: ['file.read'] },
+        toolPolicy: { disabledTools: ['file-read'] },
       };
       definitions.set(definition.id, definition);
       const { conversationId } = await runtime.runtime.createAgent({ definitionId: definition.id, conversationId: 'host-conversation' });

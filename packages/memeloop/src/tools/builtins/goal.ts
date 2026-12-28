@@ -13,6 +13,12 @@ export const goalConfigSchema = {
     reason: { type: 'string', description: 'Specific user input or external change required for further progress.' },
   },
   required: ['action'],
+  additionalProperties: false,
+  oneOf: [
+    { properties: { action: { const: 'get' } }, maxProperties: 1 },
+    { properties: { action: { const: 'complete' } }, required: ['evidence'], maxProperties: 2 },
+    { properties: { action: { const: 'block' } }, required: ['reason'], maxProperties: 2 },
+  ],
 } as const;
 
 function result(goal: AgentGoal | null) {

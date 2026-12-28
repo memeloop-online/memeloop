@@ -247,7 +247,7 @@ describe('SQLiteAgentStorage', () => {
       const created = await host.appendLocalEvent({ ...base, eventId: 'create', patch: { definitionId: 'agent' } });
       await owner.insertEventsIfAbsent([created]);
       expect(await host.getConversationMeta('c1')).not.toHaveProperty('disabledTools');
-      const disabledTools = ['terminal.execute', 'knowledge.wikiSearch'];
+      const disabledTools = ['terminal.execute', 'wiki-search'];
       await owner.appendLocalEvent({ ...base, originNodeId: 'owner', eventId: 'disable', patch: { disabledTools } });
       // Newer, unrelated winners on the host must not suppress the tool patch.
       await host.appendLocalEvent({ ...base, eventId: 'model', patch: { instanceDelta } });
@@ -298,7 +298,7 @@ describe('SQLiteAgentStorage', () => {
       ...base,
       kind: 'metadataPatch',
       eventId: 'create',
-      patch: { definitionId: 'memeloop:test', title: 'private title', isUserInitiated: true, disabledTools: ['file.write'] },
+      patch: { definitionId: 'memeloop:test', title: 'private title', isUserInitiated: true, disabledTools: ['file-write'] },
     });
     const message = messageToConversationEvent(createMessage({ content: 'private text', originNodeId: 'a', originSequence: 2, lamportClock: 2 }));
     await a.insertEventsIfAbsent([message]);
@@ -318,10 +318,10 @@ describe('SQLiteAgentStorage', () => {
     await transfer();
     const list = (scope: 'active' | 'trash') => b.listConversationsPage({ query: { scope }, limit: 10, maxBytes: 65536 });
     expect(await list('active')).toMatchObject({ items: [] });
-    expect(await list('trash')).toMatchObject({ items: [{ title: 'private title', disabledTools: ['file.write'] }] });
+    expect(await list('trash')).toMatchObject({ items: [{ title: 'private title', disabledTools: ['file-write'] }] });
     await change('active', 4);
     await transfer();
-    expect(await list('active')).toMatchObject({ items: [{ messageCount: 1, disabledTools: ['file.write'] }] });
+    expect(await list('active')).toMatchObject({ items: [{ messageCount: 1, disabledTools: ['file-write'] }] });
     await change('trash', 5);
     await change('purged', 6);
     await transfer();
@@ -1022,7 +1022,7 @@ describe('SQLiteAgentStorage', () => {
         timestamp: 3,
         role: 'tool',
         content: 'tool output',
-        parts: [{ type: 'tool-result', toolName: 'grep', result: 'tool output' }],
+        parts: [{ type: 'tool-result', toolName: 'file-search', result: 'tool output' }],
       }),
     ]);
 
@@ -1806,7 +1806,7 @@ describe('SQLiteAgentStorage', () => {
         content: 'Result from grep: found',
         parts: [{
           type: 'tool-result',
-          toolName: 'grep',
+          toolName: 'file-search',
           parameters: { pattern: 'foo' },
           result: 'found',
         }],
@@ -1815,7 +1815,7 @@ describe('SQLiteAgentStorage', () => {
 
     const msgs = await readAllMessages(storage, 'c1');
     expect(msgs.find((message) => message.messageId === 'm-parts')?.parts).toEqual([
-      expect.objectContaining({ type: 'tool-result', toolName: 'grep', result: 'found' }),
+      expect.objectContaining({ type: 'tool-result', toolName: 'file-search', result: 'found' }),
     ]);
   });
 
@@ -2086,10 +2086,10 @@ describe('SQLiteAgentStorage', () => {
         originNodeId: 'owner',
         timestamp: 1,
         conversationId: 'c1',
-        patch: { disabledTools: ['file.write'] },
+        patch: { disabledTools: ['file-write'] },
       });
       await storage.upsertConversationMetadata(snapshot);
-      expect((await storage.getConversationMeta('c1'))?.disabledTools).toEqual(['file.write']);
+      expect((await storage.getConversationMeta('c1'))?.disabledTools).toEqual(['file-write']);
       await expect(storage.upsertConversationMetadata({ ...snapshot, disabledTools: [''] })).rejects.toThrow('invalid conversation disabledTools');
     } finally {
       storage.close();
@@ -2101,13 +2101,13 @@ describe('SQLiteAgentStorage', () => {
     await storage.upsertConversationMetadata(
       createConversationMeta({
         conversationId: 'c-meta',
-        instanceDelta: { contributions: { prompts: [] }, toolPolicy: { disabledTools: ['file.write'] } },
+        instanceDelta: { contributions: { prompts: [] }, toolPolicy: { disabledTools: ['file-write'] } },
         sourceChannel: { channelId: 'ch', imUserId: 'u', platform: 'telegram' } as any,
         isUserInitiated: false,
       }),
     );
     const meta = await storage.getConversationMeta('c-meta');
-    expect(meta?.instanceDelta).toEqual({ contributions: { prompts: [] }, toolPolicy: { disabledTools: ['file.write'] } });
+    expect(meta?.instanceDelta).toEqual({ contributions: { prompts: [] }, toolPolicy: { disabledTools: ['file-write'] } });
     expect((meta as any)?.sourceChannel?.channelId).toBe('ch');
     await persistMessages(storage, []);
   });
@@ -2151,7 +2151,7 @@ describe('SQLiteAgentStorage', () => {
       workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
       contributions: { prompts: [{ id: 'system', role: 'system', text: 'sys' }], promptTrees: { review: [] } },
       workflowInputs: { path: 'local' },
-      toolPolicy: { disabledTools: ['file.write'], options: { 'file.read': { limit: 2 } } },
+      toolPolicy: { disabledTools: ['file-write'], options: { 'file-read': { limit: 2 } } },
     };
     storage.seedAgentDefinitions([def]);
     const loaded = await storage.getAgentDefinition('memeloop:seed-test');
@@ -2200,7 +2200,7 @@ describe('SQLiteAgentStorage', () => {
       conversationId: 'c2',
       createdAt: 1,
       updatedAt: 2,
-      definitionDelta: { contributions: { prompts: [] }, workflowInputs: { note: 'local' }, toolPolicy: { disabledTools: ['file.read'] } },
+      definitionDelta: { contributions: { prompts: [] }, workflowInputs: { note: 'local' }, toolPolicy: { disabledTools: ['file-read'] } },
     } as any);
   });
 

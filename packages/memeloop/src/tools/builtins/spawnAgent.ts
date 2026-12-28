@@ -7,11 +7,13 @@ import { loopRunConversationId } from '../../orchestration/loopRuntimeDriver.js'
 import { agentWorkloadReference } from '../../orchestration/resources.js';
 import { MEMELOOP_STRUCTURED_TOOL_KEY, truncateToolSummary } from '../structuredToolResult.js';
 import { collectAgentLoopText, confirmBackgroundStop, stopUnconfirmed, supportsAgentWorkload, waitForChildRun } from './agentLoopOutput.js';
+import { formatAgentDelegatePrompt } from './agentToolContracts.js';
 import { type BuiltinToolContext, requireBuiltinLocalNodeId } from './types.js';
 
 export interface ChildRequest {
   profileId: string;
   prompt: string;
+  context?: string;
   conversationId?: string;
   runId?: string;
 }
@@ -67,7 +69,7 @@ export function prepareWorkload(
           signal,
           name,
           profileId: request.profileId,
-          promptReference: request.prompt,
+          promptReference: formatAgentDelegatePrompt(request),
           completionPolicy: 'complete',
           ...(nodeId && { placement: { requiredNode: nodeId } }),
           ...(permissions && { toolPolicy: { defaultAction: permissions.default, rules: permissions.rules } }),
@@ -133,7 +135,8 @@ export async function prepareSpawn(
   if (!request.conversationId && context.orchestration && await supportsAgentWorkload(context.orchestration, context.operationSignal)) {
     return prepareWorkload(context, request, background);
   }
-  const { profileId, prompt } = request;
+  const { profileId } = request;
+  const prompt = formatAgentDelegatePrompt(request);
   const run = context.runChildAgent;
   const local = context.runLocalAgent;
   if (!run && !local) throw new Error('Local agent runner not configured');
@@ -166,7 +169,7 @@ export async function prepareSpawn(
           conversationId,
           runId,
           ...(context.localNodeId && { nodeId: context.localNodeId }),
-          title: initialConversationTitle(title || prompt),
+          title: initialConversationTitle(title || request.prompt),
           ...(finalMessage && { messageId: finalMessage.messageId }),
         },
       };

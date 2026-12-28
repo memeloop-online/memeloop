@@ -45,21 +45,21 @@ describe('image tools in nested tool scripts', () => {
       expect(hasAttachment(uploaded.contentHash)).toBe(true);
       return [generated];
     });
-    const inner = 'export default async function({tools}) { await tools.call("updateAvatar", {contentHash: "' + uploaded.contentHash +
-      '"}); const image = await tools.call("generateImage", {prompt: "make blue", referenceImages: ["' + uploaded.contentHash +
-      '"]}); await tools.call("updateAvatar", {contentHash: image.attachments[0].contentHash}); ' +
+    const inner = 'export default async function({tools}) { await tools.call("conversation-set-avatar", {contentHash: "' + uploaded.contentHash +
+      '"}); const image = await tools.call("image-generate", {prompt: "make blue", referenceImages: ["' + uploaded.contentHash +
+      '"]}); await tools.call("conversation-set-avatar", {contentHash: image.attachments[0].contentHash}); ' +
       (outcome === 'publish'
-        ? 'await tools.call("submitArtifact", {contentHash: image.attachments[0].contentHash, caption:"Blue cat"}); return "Shared";'
+        ? 'await tools.call("artifact-submit", {contentHash: image.attachments[0].contentHash, caption:"Blue cat"}); return "Shared";'
         : 'return ' + (outcome === 'return text' ? '"Avatar updated"' : 'image') + ';') +
       ' }';
-    const source = 'export default async function({tools}) { return await tools.call("runToolScript", {source: ' + JSON.stringify(inner) + '}); }';
+    const source = 'export default async function({tools}) { return await tools.call("run-tool-script", {source: ' + JSON.stringify(inner) + '}); }';
     const definition: AgentDefinition = {
       id: 'test:agent',
       name: 'Test',
       description: '',
       contributions: { prompts: [] },
       version: '1',
-      toolPolicy: { allowedTools: ['runToolScript', 'generateImage', 'updateAvatar', 'submitArtifact'] },
+      toolPolicy: { allowedTools: ['run-tool-script', 'image-generate', 'conversation-set-avatar', 'artifact-submit'] },
     };
     const requests: PortableLlmRequest[] = [];
     const context: WorkflowContext = {
@@ -74,14 +74,14 @@ describe('image tools in nested tool scripts', () => {
       },
       tools: {
         registerTool: vi.fn(),
-        listTools: () => ['generateImage', 'updateAvatar', 'submitArtifact'],
-        canCallFromScript: id => ['generateImage', 'updateAvatar', 'submitArtifact'].includes(id),
+        listTools: () => ['image-generate', 'conversation-set-avatar', 'artifact-submit'],
+        canCallFromScript: id => ['image-generate', 'conversation-set-avatar', 'artifact-submit'].includes(id),
         getToolParameterSchema: id =>
-          id === 'generateImage' ? generateImageConfigSchema : id === 'updateAvatar' ? updateAvatarConfigSchema : id === 'submitArtifact' ? submitArtifactSchema : undefined,
+          id === 'image-generate' ? generateImageConfigSchema : id === 'conversation-set-avatar' ? updateAvatarConfigSchema : id === 'artifact-submit' ? submitArtifactSchema : undefined,
         getTool: id =>
-          id === 'generateImage' || id === 'updateAvatar' || id === 'submitArtifact'
+          id === 'image-generate' || id === 'conversation-set-avatar' || id === 'artifact-submit'
             ? (args: Record<string, unknown>, invocation: ToolInvocationContext) =>
-              (id === 'generateImage' ? generateImageImpl : id === 'submitArtifact' ? submitArtifactImpl : updateAvatarImpl)(args, {
+              (id === 'image-generate' ? generateImageImpl : id === 'artifact-submit' ? submitArtifactImpl : updateAvatarImpl)(args, {
                 ...context,
                 activeToolConversationId: invocation.conversationId,
                 operationSignal: invocation.signal,
@@ -93,7 +93,7 @@ describe('image tools in nested tool scripts', () => {
         async *chat(request) {
           requests.push(request);
           if (requests.length === 1) {
-            yield { type: 'tool-call', toolCallId: 'script-parent', toolName: 'runToolScript', input: { source } };
+            yield { type: 'tool-call', toolCallId: 'script-parent', toolName: 'run-tool-script', input: { source } };
             yield { type: 'finish', finishReason: 'tool-calls' };
           } else {
             yield { type: 'text-delta', id: 'done', text: 'Done' };
@@ -117,7 +117,7 @@ describe('image tools in nested tool scripts', () => {
     expect(updateAvatar.mock.calls.map(([input]) => input.contentHash)).toEqual([uploaded.contentHash, generated.contentHash]);
     const parent = messages.find(message => message.parts.some(part => part.type === 'tool-result' && part.toolCallId === 'script-parent'));
     const modelOutput = JSON.stringify(requests[1].messages.filter(message => message.role === 'tool'));
-    const generatedRow = messages.find(message => message.parts.some(part => part.type === 'tool-result' && part.toolName === 'generateImage'));
+    const generatedRow = messages.find(message => message.parts.some(part => part.type === 'tool-result' && part.toolName === 'image-generate'));
     expect(generatedRow?.parts).toContainEqual({ type: 'attachment', attachment: generated });
     if (outcome === 'return image') {
       expect(parent?.parts).toContainEqual({ type: 'attachment', attachment: generated });

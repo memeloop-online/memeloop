@@ -39,7 +39,7 @@ function resolveBash(): string | undefined {
   return candidates.find(candidate => existsSync(candidate));
 }
 
-/** Resolve shell text to argv only. Lifecycle, timeouts and storage belong to terminal.start. */
+/** Resolve shell text to argv only. Lifecycle, timeouts and storage belong to terminal-start. */
 export function bashCommand(text: string, environment_?: Record<string, string>) {
   if (DANGEROUS_PATTERNS.some(pattern => pattern.test(text))) return { error: 'Blocked dangerous Bash command' } as const;
   const command = resolveBash();

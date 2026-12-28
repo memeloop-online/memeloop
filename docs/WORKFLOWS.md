@@ -29,7 +29,7 @@ The [workflow settings resolver](../packages/memeloop/src/loopAPI/workflowCapabi
 {
   "toolPolicy": {
     "allowedTools": ["lookupStock"],
-    "disabledTools": ["conversation_send"]
+    "disabledTools": ["conversation-send"]
   },
   "workflowInputs": { "brief": "Check the west warehouse only." }
 }
@@ -57,26 +57,26 @@ The [request builder](../packages/memeloop/src/loopAPI/agent-tool-loop/modelMess
 
 ## Choose the right tool surface
 
-`runChildAgent` uses `profileId` and `prompt` in both catalogs. The default with a background service is **detach**: `await` waits for registration, not for the child's answer. Choose the return value you need:
+`agent-delegate` uses `profileId` and `prompt` in both catalogs. The default with a background service is **detach**: `await` waits for registration, not for the child's answer. Choose the return value you need:
 
 | Caller                                                             | Tool and arguments                                                          | Result on success                                                                                         |
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Either catalog, with an active conversation and background service | `runChildAgent` with `background: true` or omitted                          | `taskId`, `revision`, `state` and an optional `resourceRef`. No automatic follow-up on normal completion. |
-| Core or orchestration MJS                                          | `ctx.tools.call('runChildAgent', { profileId, prompt, background: false })` | Child `text`, `profileId`, `conversationId`, `steps`, `summary` and `conversationRef`                     |
-| The model's `runToolScript` source                                 | `tools.call('runChildAgent', { profileId, prompt, background: false })`     | Bounded `summary` and `conversationRef`, not the full step history                                        |
+| Either catalog, with an active conversation and background service | `agent-delegate` with `background: true` or omitted                          | `taskId`, `revision`, `state` and an optional `resourceRef`. No automatic follow-up on normal completion. |
+| Core or orchestration MJS                                          | `ctx.tools.call('agent-delegate', { profileId, prompt, background: false })` | Child `text`, `profileId`, `conversationId`, `steps`, `summary` and `conversationRef`                     |
+| The model's `run-tool-script` source                                 | `tools.call('agent-delegate', { profileId, prompt, background: false })`     | Bounded `summary` and `conversationRef`, not the full step history                                        |
 
 Check discovery in the calling context. Sharing a child tool does not give model scripts the workflow's control operations, or give `ctx.tools` every model tool. Standalone `runScript` receives only the caller's tools. Without `backgroundTasks`, the workflow adapter currently waits when the option is omitted; the model tool rejects a detached request. Set `background: false` explicitly whenever you need the answer.
 
-Both [core](../packages/memeloop/src/loopAPI/agent-tool-loop/directRunner.ts) and [orchestration](../packages/memeloop/src/loopAPI/agent-agent-loop/loop.ts) workflows bind `ctx.tools`. Check `await ctx.tools.list()` for available operations. This MJS example assumes `runChildAgent` is available and passes the first child's text to the second:
+Both [core](../packages/memeloop/src/loopAPI/agent-tool-loop/directRunner.ts) and [orchestration](../packages/memeloop/src/loopAPI/agent-agent-loop/loop.ts) workflows bind `ctx.tools`. Check `await ctx.tools.list()` for available operations. This MJS example assumes `agent-delegate` is available and passes the first child's text to the second:
 
 ```js
 export default async function run(ctx) {
-  const draft = await ctx.tools.call("runChildAgent", {
+  const draft = await ctx.tools.call("agent-delegate", {
     profileId: "memeloop:general-assistant",
     prompt: ctx.input.message,
     background: false,
   });
-  const review = await ctx.tools.call("runChildAgent", {
+  const review = await ctx.tools.call("agent-delegate", {
     profileId: "memeloop:code-assistant",
     prompt: `Check this draft:\n${draft.text}`,
     background: false,
@@ -89,17 +89,17 @@ Use [profiles](AGENTS.md) installed on the executor. The [workflow adapter](../p
 
 ## Request one follow-up
 
-For one task, pass `background: { resume: 'Report the findings.', yield: true }`. For several, **leave the members detached** and call `schedule-task` with their existing IDs. This is a completion condition, not a cron expression. Example `runToolScript` source, assuming both tools and host delivery are available:
+For one task, pass `background: { resume: 'Report the findings.', yield: true }`. For several, **leave the members detached** and call `background-task-on-finish` with their existing IDs. This is a completion condition, not a cron expression. Example `run-tool-script` source, assuming both tools and host delivery are available:
 
 ```js
 export default async ({ tools }) => {
   const receipts = await Promise.all(
     ["Check the examples", "Check the links"].map((prompt) =>
-      tools.call("runChildAgent", { profileId: "memeloop:general-assistant", prompt }),
+      tools.call("agent-delegate", { profileId: "memeloop:general-assistant", prompt }),
     ),
   );
   const afterTasks = receipts.map((receipt) => receipt.taskId);
-  await tools.call("schedule-task", {
+  await tools.call("background-task-on-finish", {
     afterTasks,
     resume: "Combine both reviews. Report any failures.",
     yield: true,
@@ -112,7 +112,7 @@ export default async ({ tools }) => {
 
 `resume` is a nonblank instruction (up to 4,096 characters) for one logical follow-up. `yield: true` asks the supporting tool loop to end this turn after tool handling. It neither waits inside the script nor interrupts JavaScript. Without `yield`, the current turn can continue. [Delivery can be deferred](HOST_INTEGRATION.md#background-task-ownership).
 
-Use `listBackgroundTasks({ cursor, limit })` (default 32, maximum 100; follow `nextCursor`) or `getBackgroundTask({ taskId })`. For `updateBackgroundTask` and `cancelBackgroundTask`, supply `taskId` and the latest **task** `revision`. Re-read on conflict. An editable task accepts `label` or `resume`; `resume: null` removes its wake-up. The host binds the conversation, not the caller.
+Use `background-task-list({ cursor, limit })` (default 32, maximum 100; follow `nextCursor`) or `background-task-get({ taskId })`. For `background-task-update` and `background-task-cancel`, supply `taskId` and the latest **task** `revision`. Re-read on conflict. An editable task accepts `label` or `resume`; `resume: null` removes its wake-up. The host binds the conversation, not the caller.
 
 ## Update existing tool calls
 
@@ -120,10 +120,10 @@ Check saved prompts, MJS, plugins, hooks and allow/deny lists as well as example
 
 | Previous usage                                                                                                  | Current call                                                                                                                                                                                                     |
 | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `spawnAgent` with `definitionId`/`message`, `task` with `agent`/`prompt`, or remote execution via `remoteAgent` | `runChildAgent` with `profileId`, `prompt` and optional target `nodeId`. Add `background: false` for an inline result.                                                                                           |
-| `terminal.execute`, `bash`, or `mode: 'await'`                                                                  | `terminal.start` with `command` and literal `args`, or `shell: 'bash'` and command text without `args`. Use `background` for waiting.                                                                            |
-| `demo.start`, `demo.screenshot`, `demo.stop`                                                                    | Start a managed service with `terminal.start` and `mode: 'service'`. After verifying readiness, use the optional `screenshot` tool with an authorized URL. Cancel the owned task or terminal session separately. |
-| `read_file`, `edit_file`, `write_file`                                                                          | `file.read`, `file.edit`, `file.write`. Existing-file changes need a fresh content read and its `expectedVersion`; see [CLI file tools](../packages/memeloop-cli/README.md#workspace-file-tools).                |
+| `spawnAgent` with `definitionId`/`message`, `task` with `agent`/`prompt`, or remote execution via `remoteAgent` | `agent-delegate` with `profileId`, `prompt` and optional target `nodeId`. Add `background: false` for an inline result.                                                                                           |
+| `terminal.execute`, `bash`, or `mode: 'await'`                                                                  | `terminal-start` with `command` and literal `args`, or `shell: 'bash'` and command text without `args`. Use `background` for waiting.                                                                            |
+| `demo.start`, `demo.screenshot`, `demo.stop`                                                                    | Start a managed service with `terminal-start` and `mode: 'service'`. After verifying readiness, use the optional `screenshot` tool with an authorized URL. Cancel the owned task or terminal session separately. |
+| `read_file`, `edit_file`, `write_file`                                                                          | `file-read`, `file-edit`, `file-write`. Existing-file changes need a fresh content read and its `expectedVersion`; see [CLI file tools](../packages/memeloop-cli/README.md#workspace-file-tools).                |
 | `askUserQuestion`                                                                                               | `ask-question` with one `question`, optional `inputType`, `options`, `allowFreeform` and `timeoutMs`. The host must provide an [answer channel](HOST_INTEGRATION.md#questions-and-approvals).                    |
 
 If the host selects [built-in plugins](../packages/memeloop/src/loopAPI/plugins/builtinToolsPlugin.ts) by ID, use `builtin:run-child-agent` and `builtin:ask-question` instead of `builtin:spawn-agent` and `builtin:ask-user-question`. Plugin IDs are not tool names.
@@ -142,4 +142,4 @@ The module's capabilities define disclosure, prompt order, inbox support, send m
 
 An inbox-enabled workflow can receive a saved invitation with source conversation, title, message ID, author and preview. Idle recipients can wake; active recipients consume invitations at a model request boundary after preceding tool results. Retries keep that request's snapshot.
 
-If available, `conversation_readMessages` takes `{ conversationId, messageId, before, after }` for context or `{ conversationId, tail }` for the latest messages. `conversation_send` uses the target `conversationId`, a stable `deliveryId` and either `message` or `messageIds`. Sending to an existing conversation is distinct from starting a child run.
+If available, `conversation-read-messages` takes `{ conversationId, messageId, before, after }` for context or `{ conversationId, tail }` for the latest messages. `conversation-send` uses the target `conversationId`, a stable `deliveryId` and either `message` or `messageIds`. Sending to an existing conversation is distinct from starting a child run.

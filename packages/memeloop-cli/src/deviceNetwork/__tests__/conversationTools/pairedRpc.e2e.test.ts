@@ -133,7 +133,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
       release = resolve;
     });
     const chat = vi.fn<ILLMProvider['chat']>(async function*(request) {
-      if (request.messages.at(-1)?.role === 'user' && request.tools?.some(item => item.name === 'runToolScript')) {
+      if (request.messages.at(-1)?.role === 'user' && request.tools?.some(item => item.name === 'run-tool-script')) {
         const source = `export default async ({tools}) => {
           const save = (await tools.search('wiki_save')).find(tool => tool.name === 'wiki_save');
           if (!save) return 'No paired save tool';
@@ -141,7 +141,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
           if (parameters.type !== 'object') throw new Error('Missing paired tool schema');
           return tools.call(save.name, ${JSON.stringify(args)});
         }`;
-        yield { type: 'tool-call', toolCallId: scriptCallId, toolName: 'runToolScript', input: { source } };
+        yield { type: 'tool-call', toolCallId: scriptCallId, toolName: 'run-tool-script', input: { source } };
         yield { type: 'finish', finishReason: 'tool-calls' };
       } else {
         if (scenario === 'lost-ack') await resume;
@@ -177,7 +177,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
           description: 'Demo',
           workflow: { kind: 'builtin', id: 'builtin:agent-tool-loop/default' },
           contributions: { prompts: [{ id: 'system', role: 'system', text: 'Save a page' }] },
-          toolPolicy: { allowedTools: ['lookupDemo', 'privateDemo', 'disabledDemo', 'runToolScript'], disabledTools: ['disabledDemo'] },
+          toolPolicy: { allowedTools: ['lookupDemo', 'privateDemo', 'disabledDemo', 'run-tool-script'], disabledTools: ['disabledDemo'] },
           version: '1',
         }],
       },
@@ -230,7 +230,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
       const scope = { conversationId, runId, remotePeerId: executorId.peerId };
       expect(list).toHaveBeenCalledOnce();
       expect(list).toHaveBeenCalledWith(expect.objectContaining(scope));
-      expect(chat.mock.calls[0][0].tools?.map(item => item.name)).toEqual(['runToolScript']);
+      expect(chat.mock.calls[0][0].tools?.map(item => item.name)).toEqual(['run-tool-script']);
       expect(execute).toHaveBeenCalledWith(expect.objectContaining({
         ...scope,
         name: tool.name,
@@ -254,7 +254,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
             { parentCallId: 'other' },
             { name: 'privateDemo' },
             { name: 'disabledDemo' },
-            { name: 'runToolScript' },
+            { name: 'run-tool-script' },
           ];
           for (const patch of forged) {
             const request = { ...callback, callId: 'another', ...patch };
@@ -286,7 +286,7 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
             const result = page.items.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
             const payload = JSON.parse(result!.content);
             expect(payload).toEqual({ names: expect.arrayContaining(['lookupDemo']), parameters: lookupSchema, answer: { page: args.title } });
-            for (const name of ['privateDemo', 'disabledDemo', tool.name, 'runToolScript']) expect(payload.names).not.toContain(name);
+            for (const name of ['privateDemo', 'disabledDemo', tool.name, 'run-tool-script']) expect(payload.names).not.toContain(name);
           } else {
             expect(lookup).not.toHaveBeenCalled();
           }

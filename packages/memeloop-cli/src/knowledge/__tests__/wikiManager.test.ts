@@ -22,6 +22,7 @@ function makeMockTiddlyWiki(args: {
       return { fields: v as any };
     },
     addTiddler: vi.fn(),
+    search: vi.fn(() => ['t1']),
     filterTiddlers: (filterStr: string) => {
       return filterTiddlersImpl(filterStr);
     },
@@ -79,9 +80,7 @@ describe('wikiManager', () => {
     const mock = makeMockTiddlyWiki({
       getTiddlerMap,
       filterTiddlersImpl: (filterStr) => {
-        if (filterStr.includes('tag[')) return ['t1'];
-        if (filterStr.includes('type[')) return ['t1'];
-        if (filterStr.includes('search:title,text')) return ['t1'];
+        expect(filterStr).toBe('[all[tiddlers]!is[system]sort[title]]');
         return ['t1', 't2', 'invalid', 'incomplete'];
       },
     });
@@ -108,11 +107,13 @@ describe('wikiManager', () => {
     const listTag = await manager.listTiddlers(wikiId, { tag: 'tag1' });
     expect(listTag.length).toBe(1);
     const listType = await manager.listTiddlers(wikiId, { type: 'text/plain' });
-    expect(listType.length).toBe(1);
+    expect(listType.map(t => t.title)).toEqual(['t1', 't2', 'invalid', 'incomplete']);
+    expect(await manager.listTiddlers(wikiId, { tag: 'tag1', type: 'application/json' })).toEqual([]);
 
-    // search escapes `]` / `\`
+    // Search input stays literal instead of being interpolated into a TW filter.
     const res = await manager.search(wikiId, 'a]b\\c');
     expect(res.length).toBeGreaterThan(0);
+    expect(mock.wiki.search).toHaveBeenCalledWith('a]b\\c', { field: ['title', 'text', 'tags'] });
 
     // listAgentDefinitionsFromWiki parses valid JSON only
     const agents = await manager.listAgentDefinitionsFromWiki(wikiId);
@@ -132,6 +133,16 @@ describe('wikiManager', () => {
     manager.clearWikiCache();
     await manager.getTiddler(wikiId, 't1');
     expect(bootWiki).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not mutate an instance evicted while it was loading', async () => {
+    const mock = makeMockTiddlyWiki({ getTiddlerMap: {}, filterTiddlersImpl: () => [] });
+    bootWiki.mockResolvedValue(mock.instance);
+    const manager = new TiddlyWikiWikiManager(basePath);
+    const pending = manager.setTiddler('default', { title: 'Note', text: 'changed' });
+    manager.clearWikiCache('default');
+    await expect(pending).rejects.toThrow('Wiki unavailable');
+    expect(mock.wiki.addTiddler).not.toHaveBeenCalled();
   });
 
   it('rejects wikiId path escaping base directory', async () => {

@@ -249,10 +249,10 @@ describe('imBuiltinTools', () => {
     const ids = registerTool.mock.calls.map((call) => call[0]);
     expect(ids).toEqual(
       expect.arrayContaining([
-        'im.listConversations',
-        'im.switchConversation',
-        'im.newConversation',
-        'im.summarizeHistory',
+        'im-list-conversations',
+        'im-switch-conversation',
+        'im-new-conversation',
+        'im-history-digest',
       ]),
     );
   });

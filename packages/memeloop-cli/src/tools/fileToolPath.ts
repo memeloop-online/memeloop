@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 
-/** Shared lexical boundary of file.* and host-authorized artifact imports. */
+/** Shared lexical boundary of file-* tools and host-authorized artifact imports. */
 export function resolveFileToolPath(p: string, root: string): string {
   const rootResolved = path.resolve(root);
   const resolved = path.resolve(rootResolved, p);

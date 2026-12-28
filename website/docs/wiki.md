@@ -169,38 +169,48 @@ TW 的 `shadowsource[]`（JS 中的 `getShadowSource()`）决定插件来源，�
 
 ### 从工具目录找到 Wiki 目录
 
-提案建议一开始就给出所有可见语言的简介及来源。MemeLoop 的**默认脚本模式**保留渐进披露：模型先看到 `runToolScript`，`toolGuides` 为空。脚本中 `await tools.search('wiki')` 或 `await tools.list()` 只给名称和简短说明；`await tools.describe(name)` 才给完整说明和宿主提供的 `parameters`。`wiki_plugin_guide` 是宿主按权限提供的普通工具，没有它就不能靠写死名字访问 Wiki。原生模式下，模板中的 `toolGuides` 可把获准的简介作为 `user` 引用放入请求，不新建用户回合。
+提案建议一开始就给出所有可见语言的简介及来源。MemeLoop 的**默认脚本模式**保留渐进披露：模型先看到 `run-tool-script`，`toolGuides` 为空。脚本中 `await tools.search('wiki')` 或 `await tools.list()` 只给名称和简短说明；`await tools.describe(name)` 才给完整说明和宿主提供的 `parameters`。`wiki-catalog` 是宿主按权限提供的普通工具，没有它就不能靠写死名字访问 Wiki。原生模式下，模板中的 `toolGuides` 可把获准的简介作为 `user` 引用放入请求，不新建用户回合。
 
-在 `runToolScript` 中先检查当前目录和参数：
+`tools.search('wiki')` 查的是**可调用工具**，不是 Wiki 条目。在 `run-tool-script` 中先找 `wiki-catalog`，再用空对象列出分组。下面只展开野餐看板；没找到时返回当前页的分组，供下一步选择。
 
 ```js
 export default async ({ tools }) => {
   const matches = await tools.search('wiki');
-  const guide = matches.find(tool => tool.name === 'wiki_plugin_guide');
-  if (!guide) return matches;
-  const { description, parameters } = await tools.describe(guide.name);
-  const root = await tools.call(guide.name, { operation: 'browse' });
-  return { description, parameters, root };
+  const catalog = matches.find(tool => tool.name === 'wiki-catalog');
+  if (!catalog) return matches;
+  const { parameters } = await tools.describe(catalog.name);
+  if (!parameters?.properties?.root) return parameters;
+  const browse = async args => {
+    const page = await tools.call(catalog.name, args);
+    return typeof page === 'string' ? JSON.parse(page) : page;
+  };
+  const groups = await browse({});
+  const board = groups.items.find(group => group.root === '$:/plugins/linonetwo/board');
+  return board ? await browse(board.next) : groups;
 };
 ```
 
-找到该工具后，用 `tools.call` 传入下表中的参数。`source` 从根目录取，`title` 用条目完整标题，两者都不是文件路径。
+**`root` 选分组，`title` 选条目，`name` 调用 JS 工具。** 根页的每一项都有 `kind`（`plugin` 或 `local`）、`root`、`count`、`introductions` 和下一步参数 `next`。例如本地组的 `next` 是 `{ operation: 'browse', root: 'local' }`。只显示有可见条目的分组，不要根据条目标题猜插件名。
 
-| 目的 | `wiki_plugin_guide` 的参数示例 |
+| 目的 | `wiki-catalog` 的参数示例 |
 | --- | --- |
-| 展开一个来源，查看各条目的角色、标题、说明和语言 | `{ operation: 'browse', source: '$:/plugins/linonetwo/board' }` |
-| 搜索标题、名称、说明和插件简介；可限定 `source`，加 `fullText: true` 搜索可读正文 | `{ operation: 'search', query: 'picnic', fullText: true, offset: 0, limit: 10 }` |
-| 读取条目，查询的 `filter` 单独返回 | `{ operation: 'read', title: '$:/plugins/linonetwo/board/DataSource' }` |
+| 列出插件和本地分组，默认操作为 `browse` | `{}` |
+| 展开本地条目或指定插件，查看角色、标题、说明和语言 | `{ root: 'local' }` 或 `{ root: '$:/plugins/linonetwo/board' }` |
+| 在所有分组搜索标题、名称、`caption`、说明和简介 | `{ operation: 'search', query: 'picnic' }` |
+| 只在一个分组搜索，并包含可读正文 | `{ operation: 'search', root: 'local', query: 'picnic', fullText: true, limit: 10 }` |
+| 读取一个条目，查询的 `filter` 单独返回 | `{ operation: 'read', root: '$:/plugins/linonetwo/board', title: '$:/plugins/linonetwo/board/DataSource' }` |
 
-按 `nextOffset` 翻页。`missed` 和 `missedByLanguage` 在分页前统计未命中的条目，不含分组；语言缺失或无效记作 `und`。例如英文搜索未命中中文说明时，可换中文再搜。`text/plain` 原样读取，可信 WikiText 可转成纯文本；纯动作条目可能没有可读正文。
+`search` 必须给非空 `query`，只有它接受 `fullText`。`read` 必须给准确的 `title`，不接受分页参数。两者都可省略 `root`；指定后只在该组查找。`browse`、`search` 和 `wiki-run-query` 每页默认 25 项，`limit` 为 1–100；保留原参数，把返回的 `nextOffset` 作为下一页的 `offset`。没有 `nextOffset` 即已读完。
 
-浏览、搜索、读取都不会运行已发布的查询或动作。只要说明足够且工具获准，就可以跳过 `read`，直接用 `await tools.call('wiki_run_query', { title: '$:/plugins/linonetwo/board/DataSource', offset: 0, limit: 10 })` 调用 TW 原生过滤器。结果是标题，不是 `board_list` 的卡片对象。可在 TW 高级搜索中验证看板的过滤器，修改状态前后都应返回三条：
+`missed` 和 `missedByLanguage` 在分页前统计未命中的条目，不含分组；语言缺失或无效记作 `und`。例如英文搜索未命中中文说明时，可换中文再搜。`text/plain` 原样读取，可信 WikiText 可转成纯文本；纯动作条目可能没有可读正文。
+
+浏览、搜索、读取都不会运行已发布的查询或动作。只要说明足够且工具获准，就可以跳过 `read`，直接用 `await tools.call('wiki-run-query', { title: '$:/plugins/linonetwo/board/DataSource', offset: 0, limit: 10 })` 调用 TW 原生过滤器。结果是标题，不是 `board_list` 的卡片对象。可在 TW 高级搜索中验证看板的过滤器，修改状态前后都应返回三条：
 
 ```text
 [all[tiddlers+shadows]prefix[$:/plugins/linonetwo/board/Card/]tag[$:/plugins/linonetwo/board/Card]sort[title]]
 ```
 
-对发布了动作 Widget 的条目，`wiki_run_action` 按完整标题调用原始 WikiText，`variables` 的值都必须是字符串。仅写一段如何使用工具的文字不会执行该工具。见[可验证写入的内存 Wiki 示例](./embed.md#wiki-host)。看板的 `board_set_status` 则是下面介绍的 Desktop 工具，有自己的参数、模板和授权。
+对发布了动作 Widget 的条目，`wiki-run-action` 按完整标题调用原始 WikiText，`variables` 的值都必须是字符串。仅写一段如何使用工具的文字不会执行该工具。见[可验证写入的内存 Wiki 示例](./embed.md#wiki-host)。看板的 `board_set_status` 则是下面介绍的 Desktop 工具，有自己的参数、模板和授权。
 
 ## Tool：谁运行代码，谁能写入
 
@@ -245,7 +255,7 @@ result: $:/plugins/linonetwo/board/StatusResult
 
 `tools/Highlight.tid` 声明 `kind: action`、`location: client`，只接受 `map`、`signs`、`water` 三种 `id`。`HighlightAction.tid` 用 `<<arg-id>>` 设置 `$:/temp/linonetwo/board/highlight`，`HighlightResult.tid` 读回该值。Desktop 完成授权、版本和参数检查后才通过 `wikiOperationInBrowser` 发送。视图会在写入前复核工作区、声明及两个模板的来源和内容。视图缺失或不同步时调用失败，不会改发到当前标签页或服务端。切换执行位置会改变修订，需要重新授权。
 
-同为 `client`，`board_summary` 是 `kind: mjs`，由 Wiki 宿主的独立 Worker 运行。它可以接收 `{cards}` 独立计算。子工具目录包含 `board_list` 时，传入 `{}` 即可自动读取。它是插件作者提供的固定脚本；[模型主动调用的 `runToolScript`](./workflows.md) 则在智能体执行端编排本轮工具。
+同为 `client`，`board_summary` 是 `kind: mjs`，由 Wiki 宿主的独立 Worker 运行。它可以接收 `{cards}` 独立计算。子工具目录包含 `board_list` 时，传入 `{}` 即可自动读取。它是插件作者提供的固定脚本；[模型主动调用的 `run-tool-script`](./workflows.md) 则在智能体执行端编排本轮工具。
 
 工具目录按会话取快照。Desktop 在授权前后检查绑定，按会话、工作区、调用端和修订确认权限；执行前复查声明、来源、固定模板或模块并校验参数。过期描述符不能运行。动作只接受变量，不把模型输入拼进代码。停止可终止 MJS Worker，服务端 JS 要主动响应 `signal`，已发生的写入不会回滚。只安装可信插件，独立线程不是权限沙箱。
 

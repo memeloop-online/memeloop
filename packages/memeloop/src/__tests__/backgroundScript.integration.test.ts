@@ -19,11 +19,11 @@ const summary = 'Background report: 37 checks passed.';
 const foregroundSummary = 'Foreground complete.';
 
 function childScript(prompt: string, background?: boolean | BackgroundResume) {
-  return `export default ({tools}) => tools.call('runChildAgent', ${JSON.stringify({ profileId, prompt, background })})`;
+  return `export default ({tools}) => tools.call('agent-delegate', ${JSON.stringify({ profileId, prompt, background })})`;
 }
 
 function nestedScript(background?: true | BackgroundResume) {
-  return `export default ({tools}) => tools.call('runToolScript', ${JSON.stringify({ source: childScript(backgroundPrompt, background) })})`;
+  return `export default ({tools}) => tools.call('run-tool-script', ${JSON.stringify({ source: childScript(backgroundPrompt, background) })})`;
 }
 
 function gate(text: string) {
@@ -61,7 +61,7 @@ async function setup(batches: Batch[]) {
         const batch = batches[requests.length - 1];
         if (batch) {
           for (const { id, source } of batch) {
-            yield { type: 'tool-call', toolCallId: id, toolName: 'runToolScript', input: { source } };
+            yield { type: 'tool-call', toolCallId: id, toolName: 'run-tool-script', input: { source } };
           }
           yield { type: 'finish', finishReason: 'tool-calls' };
           return;
@@ -133,7 +133,7 @@ function expectBatch(messages: PortableLlmMessage[], ids: string[]) {
   expect(tools.every(message => message.role === 'tool')).toBe(true);
   const results = tools.flatMap(message => message.role === 'tool' ? message.content : []);
   expect(results.map(part => part.toolCallId).sort()).toEqual([...ids].sort());
-  expect(results.every(part => part.toolName === 'runToolScript' && !part.output.type.startsWith('error'))).toBe(true);
+  expect(results.every(part => part.toolName === 'run-tool-script' && !part.output.type.startsWith('error'))).toBe(true);
 }
 
 describe('background work through the default script workflow', () => {
@@ -203,8 +203,8 @@ describe('background work through the default script workflow', () => {
     const prompts = [backgroundPrompt, otherPrompt, foregroundPrompt];
     const source = `export default async ({tools}) => {
       const [first, other, last] = await Promise.all(${JSON.stringify(prompts)}.map(prompt =>
-        tools.call('runChildAgent', {profileId: ${JSON.stringify(profileId)}, prompt})));
-      await tools.call('schedule-task', {
+        tools.call('agent-delegate', {profileId: ${JSON.stringify(profileId)}, prompt})));
+      await tools.call('background-task-on-finish', {
         afterTasks: [first.taskId, last.taskId], resume: ${JSON.stringify(resume)}, yield: true
       });
       return {taskIds: [first.taskId, other.taskId, last.taskId]};
@@ -262,15 +262,15 @@ describe('background work through the default script workflow', () => {
     const test = await setup([[{ id: 'delegate', source: nestedScript({ resume, yield: true }) }]]);
     const handle = await test.send('Delegate, then yield.');
     await test.completed(handle.requestId);
-    expect(test.advertised).toEqual([['runToolScript']]);
+    expect(test.advertised).toEqual([['run-tool-script']]);
     const task = await test.task();
     expect(task).toMatchObject({ kind: 'agent', state: 'active' });
     const prefix = structuredClone(test.parent());
     const results = prefix.flatMap(message => message.parts).filter(part => part.type === 'tool-result');
     expect(results.map(part => [part.toolName, part.toolCallId, part.parentCallId])).toEqual([
-      ['runChildAgent', 'delegate:child:1:child:1', 'delegate:child:1'],
-      ['runToolScript', 'delegate:child:1', 'delegate'],
-      ['runToolScript', 'delegate', undefined],
+      ['agent-delegate', 'delegate:child:1:child:1', 'delegate:child:1'],
+      ['run-tool-script', 'delegate:child:1', 'delegate'],
+      ['run-tool-script', 'delegate', undefined],
     ]);
     expect(results.at(-1)?.payload).toMatchObject({ taskId: task.taskId });
     expect(test.deliveries).toEqual([]);

@@ -131,7 +131,7 @@ export function createToolScriptExecutor(options: {
     const scriptAttachments = new Map<string, AttachmentReference>();
     try {
       if (scoped) validate(call);
-      else if (!active.has(RUN_TOOL_SCRIPT_ID)) throw new Error('runToolScript is not enabled for this turn');
+      else if (!active.has(RUN_TOOL_SCRIPT_ID)) throw new Error('run-tool-script is not enabled for this turn');
       const ancestors = [...options.ancestors ?? [], call.toolId];
       if (ancestors.length > 8) throw new Error('Tool nesting limit exceeded');
       if (!call.toolCallId) throw new Error('Script requires a parent tool call identity');

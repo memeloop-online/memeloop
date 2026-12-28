@@ -564,7 +564,7 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     };
     const source = `
       export default async function run(ctx) {
-        const result = await ctx.tools.call('runChildAgent', { profileId: 'profile:child', prompt: ctx.input.message, conversationId: 'child-conversation' });
+        const result = await ctx.tools.call('agent-delegate', { profileId: 'profile:child', prompt: ctx.input.message, conversationId: 'child-conversation' });
         ctx.finish('parent:' + result.text);
       }
     `;

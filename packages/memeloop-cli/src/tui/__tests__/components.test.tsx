@@ -57,7 +57,7 @@ describe('ChatMessageList', () => {
         role: 'tool',
         content: '',
         timestamp: new Date(),
-        toolName: 'file.read',
+        toolName: 'file-read',
         toolInput: { path: 'notes/test.txt' },
       },
     ];
@@ -65,7 +65,7 @@ describe('ChatMessageList', () => {
       <ChatMessageList messages={msgs} thinking={false} />,
     );
     const output = lastFrame();
-    expect(output).toContain('file.read');
+    expect(output).toContain('file-read');
     expect(output).toContain('notes/test.txt');
   });
 
@@ -73,14 +73,14 @@ describe('ChatMessageList', () => {
     const msgs: TUIMessage[] = [
       { messageId: 'u1', role: 'user', content: 'q', timestamp: new Date() },
       { messageId: 'a1', role: 'assistant', content: 'a', timestamp: new Date() },
-      { messageId: 't1', role: 'tool', content: '', toolName: 'grep', toolInput: { pattern: 'foo' }, timestamp: new Date() },
+      { messageId: 't1', role: 'tool', content: '', toolName: 'file-search', toolInput: { pattern: 'foo' }, timestamp: new Date() },
     ];
     const { lastFrame } = render(
       <ChatMessageList messages={msgs} thinking={false} />,
     );
     expect(lastFrame()).toContain('q');
     expect(lastFrame()).toContain('a');
-    expect(lastFrame()).toContain('grep');
+    expect(lastFrame()).toContain('file-search');
   });
 
   it('renders thinking text when provided', () => {

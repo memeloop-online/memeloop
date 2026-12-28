@@ -25,10 +25,10 @@ export interface RegisterNodeEnvironmentToolsOptions {
   scriptAccess?: 'trusted' | 'disabled' | 'host';
   /** Bind dispatch to the current requester and run lifetime, including managed ToolOperations. */
   invoke?: InvokeEnvironmentTool;
-  /** When set, registers `terminal.*` tools. */
+  /** When set, registers `terminal-*` tools. */
   terminalManager?: ITerminalSessionManager;
   backgroundTasks?: BackgroundTaskService;
-  /** Root for `file.*` tools; defaults to `process.cwd()`. */
+  /** Root for `file-*` tools; defaults to `process.cwd()`. */
   fileBaseDir?: string;
   /** When set, registers `knowledge.*` / wiki-backed tools for this manager. */
   wikiManager?: IWikiManager;
@@ -43,7 +43,7 @@ export interface RegisterNodeEnvironmentToolsOptions {
   includeVscodeCli?: boolean;
   /** Terminal persistence and, only when supported, atomic current-conversation naming. */
   storage?: FullAgentStorage & Partial<Pick<SQLiteAgentStorage, 'updateConversationIdentityFromTool'>>;
-  /** For `terminal.start` interactive mode (host UI / IM bridge). */
+  /** For `terminal-start` interactive mode (host UI / IM bridge). */
   terminalAskQuestion?: (question: string, signal?: AbortSignal) => Promise<string>;
 }
 

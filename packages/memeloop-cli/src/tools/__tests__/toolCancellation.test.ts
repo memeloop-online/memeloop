@@ -19,16 +19,16 @@ describe('Node tool cancellation', () => {
     vi.unstubAllGlobals();
   });
 
-  it.each(['git', 'grep', 'glob', 'file.read', 'file.write', 'file.edit', 'file.search', 'lsp'])('rejects %s before starting cancelled work', async name => {
+  it.each(['git-run', 'file-find', 'file-read', 'file-write', 'file-edit', 'file-search', 'code-lookup'])('rejects %s before starting cancelled work', async name => {
     const reason = new Error('turn stopped');
     await expect(lookup(name)({ command: 'echo unused', subcommand: 'status' }, { signal: AbortSignal.abort(reason) })).rejects.toBe(reason);
   });
 
   it.each(
     [
-      ['webFetch', undefined],
-      ['webSearch', undefined],
-      ['webSearch', 'https://search.example.test'],
+      ['web-fetch', undefined],
+      ['web-search', undefined],
+      ['web-search', 'https://search.example.test'],
     ] as const,
   )('interrupts %s (%s) without reporting fake search results or a timeout', async (name, endpoint) => {
     vi.stubEnv('MEMELOOP_WEB_SEARCH_ENDPOINT', endpoint);
@@ -43,7 +43,7 @@ describe('Node tool cancellation', () => {
         }, { once: true });
       });
     });
-    const pending = lookup(name)({ query: 'test', url: 'https://example.test' }, { signal: controller.signal });
+    const pending = lookup(name)(name === 'web-fetch' ? { url: 'https://example.test' } : { query: 'test' }, { signal: controller.signal });
     expect(received?.aborted).toBe(false);
     controller.abort(reason);
     expect(received?.aborted).toBe(true);

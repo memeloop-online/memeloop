@@ -151,7 +151,7 @@ describe('durable script message outputs', () => {
     const { definition, definitions, storage, context } = fixture(
       `
       export default async function run(ctx) {
-        const child = await ctx.tools.call('runChildAgent', { profileId: "child", prompt: "Build the draft." });
+        const child = await ctx.tools.call('agent-delegate', { profileId: "child", prompt: "Build the draft." });
         ctx.emit({ type: "message", data: { type: "text-delta", text: "transient" } });
         ctx.finish({ type: "message", data: {
           content: "Parent: " + child.text,
@@ -274,8 +274,8 @@ describe('durable script message outputs', () => {
       `
       export default async function run(ctx) {
         const child = { profileId: 'child', conversationId: 'retried-child', runId: 'retried-child-run', prompt: 'Check both phases' };
-        try { await ctx.tools.call('runChildAgent', child); } catch {}
-        const result = await ctx.tools.call('runChildAgent', child);
+        try { await ctx.tools.call('agent-delegate', child); } catch {}
+        const result = await ctx.tools.call('agent-delegate', child);
         ctx.finish(result.text);
       }`,
       orchestrationWorkflow,
@@ -328,10 +328,10 @@ describe('durable script message outputs', () => {
       export default async function run(ctx) {
         const child = { profileId: 'child', ${sharedConversation ? "conversationId: 'same-child'," : ''} prompt: 'Same request' };
         if (!${checkpointed ? "await ctx.loadCheckpoint('first-child')" : 'false'}) {
-          await ctx.tools.call('runChildAgent', child);
+          await ctx.tools.call('agent-delegate', child);
           ${checkpointed ? "await ctx.checkpoint('first-child', true); throw new Error('Restart after first child');" : ''}
         }
-        await ctx.tools.call('runChildAgent', child);
+        await ctx.tools.call('agent-delegate', child);
         ctx.finish('Both child invocations completed');
       }`,
       orchestrationWorkflow,
@@ -441,8 +441,8 @@ describe('durable script message outputs', () => {
     const { definition, definitions, storage, context } = fixture(
       `
       export default async function run(ctx) {
-        await ctx.tools.call('runChildAgent', { profileId: "child", conversationId: "shared-child", prompt: "First task" });
-        await ctx.tools.call('runChildAgent', { profileId: "child", conversationId: "shared-child", prompt: "Second task" });
+        await ctx.tools.call('agent-delegate', { profileId: "child", conversationId: "shared-child", prompt: "First task" });
+        await ctx.tools.call('agent-delegate', { profileId: "child", conversationId: "shared-child", prompt: "Second task" });
         ctx.emit({ type: "message", data: { messageId: "phase-one", content: "Checked" } });
         ctx.finish({ type: "message", data: { messageId: "phase-two", content: "Checked" } });
       }`,

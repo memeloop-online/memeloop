@@ -38,7 +38,7 @@ const reviewer: Persona = {
 
 const definition: AgentDefinition = {
   ...reviewer,
-  toolPolicy: { disabledTools: ["conversation_send"] },
+  toolPolicy: { disabledTools: ["conversation-send"] },
 };
 ```
 
@@ -68,32 +68,56 @@ The model request still puts all `system` messages first, including retained com
 
 ## Discover tools in a conversation
 
-The default workflow declares `toolDisclosure: 'script'`. When `runToolScript` is enabled and a Worker is available, it is the only native tool the model sees. The model supplies a separate module as `source`. It receives `tools`, not the workflow's `ctx`. For example, check whether the host offers `file.read` and inspect its arguments:
+The default workflow declares `toolDisclosure: 'script'`. When `run-tool-script` is enabled and a Worker is available, it is the only native tool the model sees. The model supplies a separate module as `source`. It receives `tools`, not the workflow's `ctx`. For example, check whether the host offers `file-read` and inspect its arguments:
 
 ```js
 export default async ({ tools }) => {
   const matches = await tools.search("file");
-  const read = matches.find((tool) => tool.name === "file.read");
+  const read = matches.find((tool) => tool.name === "file-read");
   if (!read) return matches;
   return await tools.describe(read.name);
 };
 ```
 
-All four methods are asynchronous. `await tools.list()` and `await tools.search(query)` return only names and short descriptions. `await tools.describe(name)` returns the full description and any `parameters` supplied by the host. If you know the signature, call `await tools.call('file.read', { path: 'notes.txt' })` directly. Use the exact name returned by discovery.
+All four methods are asynchronous. `await tools.list()` and `await tools.search(query)` return only names and short descriptions. `await tools.describe(name)` returns the full description and any `parameters` supplied by the host. If you know the signature, call `await tools.call('file-read', { path: 'notes.txt' })` directly. Use the exact name returned by discovery.
 
 The host selects native tools in `toolPolicy.allowedTools` and supplies parameters by tool ID in `toolPolicy.options`. `toolPolicy.disabledTools` excludes actual tool or group IDs and their registered call aliases from discovery, native calls and script dispatch. Conversation selections and individual approvals cannot lift host denials. While script discovery stays active, changing Wiki tools or excluding a child tool changes the catalog without rewriting the model request prefix.
 
 For direct model calls, export `export const capabilities = { toolDisclosure: 'native' };` from a custom workflow MJS module. The model receives individual tool schemas, so catalog changes can change the request prefix. The runtime also takes the native path when the script entry point is unavailable.
 
-## Delegate to subagents
+### Look up Wiki entries in a script {#wiki-script}
 
-Workflow MJS (`ctx.tools`) and model scripts (`tools`) have separate catalogs. Look for `runChildAgent` in each. Migrate calls to `spawnAgent`, `task` and `remoteAgent` to `profileId` and `prompt`, adding `nodeId` for a remote executor. The target needs the profile, execution capability and permission. Use matching SDK and host builds and check the catalog for this run.
-
-**If the next step needs the answer**, pass `background: false`. This `runToolScript` module receives a bounded summary and a child conversation reference. A workflow waiting via `ctx.tools.call` can also read `text` and `steps`; see the [developer example](https://github.com/memeloop-online/memeloop/blob/master/docs/WORKFLOWS.md).
+Pass this module as the `source` of `run-tool-script`. `tools.search` finds tools for this turn. The `search` operation of `wiki-catalog` finds published Wiki entries. If you know a keyword, search across groups directly. Otherwise start with `{}` and use a returned `root` to narrow the search.
 
 ```js
 export default async ({ tools }) => {
-  const { summary, conversationRef } = await tools.call("runChildAgent", {
+  const hits = await tools.search('wiki');
+  const catalog = hits.find(hit => hit.name === 'wiki-catalog');
+  if (!catalog) return { available: hits.map(hit => hit.name) };
+  const lookup = async args => {
+    const result = await tools.call(catalog.name, args);
+    return typeof result === 'string' ? JSON.parse(result) : result;
+  };
+  const page = await lookup({ operation: 'search', query: 'calendar' });
+  const entry = page.items.find(item => item.role === 'DataSource');
+  if (!entry) return { matches: page.total, nextOffset: page.nextOffset ?? null };
+  const { title, root } = entry;
+  const details = await lookup({ operation: 'read', root, title });
+  return { title, root, description: details.description };
+};
+```
+
+This script only reads instructions. To run a published query, check that `wiki-run-query` is available, then use `await tools.call('wiki-run-query', { title })`. For ordinary notes use the host's `wiki-read`. See the [catalog arguments](./wiki.md#wiki-directory) and the [two-turn offline example](./embed.md#session-bridge).
+
+## Delegate to subagents
+
+Workflow MJS (`ctx.tools`) and model scripts (`tools`) have separate catalogs. Look for `agent-delegate` in each. Migrate calls to `spawnAgent`, `task` and `remoteAgent` to `profileId` and `prompt`, adding `nodeId` for a remote executor. The target needs the profile, execution capability and permission. Use matching SDK and host builds and check the catalog for this run.
+
+**If the next step needs the answer**, pass `background: false`. This `run-tool-script` module receives a bounded summary and a child conversation reference. A workflow waiting via `ctx.tools.call` can also read `text` and `steps`; see the [developer example](https://github.com/memeloop-online/memeloop/blob/master/docs/WORKFLOWS.md).
+
+```js
+export default async ({ tools }) => {
+  const { summary, conversationRef } = await tools.call("agent-delegate", {
     profileId: "memeloop:general-assistant",
     prompt: "Check the examples.",
     background: false,
@@ -106,17 +130,17 @@ export default async ({ tools }) => {
 
 With a background task service, omitting `background` or passing `true` **detaches after registration**. `await` returns a receipt. A `taskId` does not prove success, and normal completion does not wake the parent. Without the service, model scripts cannot detach; the workflow adapter currently waits if the option is omitted. Pass `false` explicitly to wait.
 
-For a single job use `background: { resume: 'Check the results and report failures.', yield: true }`. For one report across several jobs, start the members without individual `resume` instructions. Give their existing IDs to `schedule-task`. This is not a calendar schedule. The following script requires a host that supports delivery:
+For a single job use `background: { resume: 'Check the results and report failures.', yield: true }`. For one report across several jobs, start the members without individual `resume` instructions. Give their existing IDs to `background-task-on-finish`. This is not a calendar schedule. The following script requires a host that supports delivery:
 
 ```js
 export default async ({ tools }) => {
   const receipts = await Promise.all(
     ["Check the examples", "Check the links"].map((prompt) =>
-      tools.call("runChildAgent", { profileId: "memeloop:general-assistant", prompt }),
+      tools.call("agent-delegate", { profileId: "memeloop:general-assistant", prompt }),
     ),
   );
   const afterTasks = receipts.map((receipt) => receipt.taskId);
-  await tools.call("schedule-task", {
+  await tools.call("background-task-on-finish", {
     afterTasks,
     resume: "Combine both reviews. Report any failures.",
     yield: true,
@@ -127,20 +151,20 @@ export default async ({ tools }) => {
 
 `yield: true` asks the tool loop to end this turn after tool handling. It does not interrupt the script. A join takes 1–128 jobs from this conversation, never other joins. It requests a follow-up after every member finishes or is cancelled. Check `ok` for `finished` tasks; `needsRepair` remains unresolved. Cancelling the join leaves its members alone. Delivery can be deferred while the parent awaits input or approval.
 
-Partial registration failure does not cancel siblings. Check `listBackgroundTasks` or call `getBackgroundTask` with `taskId` before launching anything again. `updateBackgroundTask` and `cancelBackgroundTask` require `taskId` and the latest `revision`; read again on conflict. For an editable task, change `label` or use `resume: null` to remove the wake-up.
+Partial registration failure does not cancel siblings. Check `background-task-list` or call `background-task-get` with `taskId` before launching anything again. `background-task-update` and `background-task-cancel` require `taskId` and the latest `revision`; read again on conflict. For an editable task, change `label` or use `resume: null` to remove the wake-up.
 
 ## Start a command
 
-On a CLI node with a terminal manager, use `terminal.start` for all launches. Choose one of these two forms:
+On a CLI node with a terminal manager, use `terminal-start` for all launches. Choose one of these two forms:
 
 ```js
-await tools.call("terminal.start", { command: "node", args: ["--version"], background: false });
-await tools.call("terminal.start", { shell: "bash", command: "node --version", background: false });
+await tools.call("terminal-start", { command: "node", args: ["--version"], background: false });
+await tools.call("terminal-start", { shell: "bash", command: "node --version", background: false });
 ```
 
 Direct execution does not split `command`. Pass `args: []` even for a program path with spaces and no arguments. Only `shell: 'bash'` interprets command text as Bash. Omit `args` in that case; the executor must have Bash. Rewrite old `terminal.execute` and `bash` calls.
 
-Use `background` as for child agents. Omit `mode` or pick `interactive` or `service`. With a background service, track jobs by `taskId`. Use `terminal.list` to find sessions in this conversation and pass `sessionId` to `terminal.follow`, `terminal.respond` and other session tools. `maxWaitMs` limits observation; `timeoutMs` at launch sets the command deadline. Without a background service, a detached terminal is session-only and cannot request `resume`. The file tool root does not sandbox commands.
+Use `background` as for child agents. Omit `mode` or pick `interactive` or `service`. With a background service, track jobs by `taskId`. Use `terminal-list` to find sessions in this conversation and pass `sessionId` to `terminal-follow`, `terminal-respond` and other session tools. `maxWaitMs` limits observation; `timeoutMs` at launch sets the command deadline. Without a background service, a detached terminal is session-only and cannot request `resume`. The file tool root does not sandbox commands.
 
 ## What happens after a move or restart?
 
@@ -150,11 +174,11 @@ After a restart, a persistent host can reconcile saved completion records. Uncer
 
 ## Read and change files on the executor
 
-On the CLI, replace `read_file`, `edit_file` and `write_file` with `file.read`, `file.edit` and `file.write`. Paths are relative to the executor's authorized workspace. `file.list`, `file.search`, `file.tail`, `grep` and `glob` can help locate text but do not count as a read before editing.
+On the CLI, replace `read_file`, `edit_file` and `write_file` with `file-read`, `file-edit` and `file-write`. Paths are relative to the executor's authorized workspace. `file-list`, `file-search`, `file-tail`, `grep` and `glob` can help locate text but do not count as a read before editing.
 
-1. Read a bounded UTF-8 page with `await tools.call('file.read', { path: 'notes.txt', offset: 0, limit: 20 })`. The line `offset` starts at zero. If you receive `nextByteOffset`, continue with `byteOffset` and the same `expectedVersion`, omitting `offset`. Scripts can receive summary text; copy `version` from its header. `mode: 'reference'` does not grant an edit receipt.
-2. In the same conversation and tool registry, use that fresh version for an exact replacement: `await tools.call('file.edit', { path: 'notes.txt', expectedVersion: version, oldString: 'Status: draft', newString: 'Status: reviewed' })`. The original text must be unique unless you pass `replaceAll: true`.
-3. `file.write` with `path` and `content` creates only by default. To replace an existing file, add `overwrite: true` and `expectedVersion`. Read again after a write, conflict or expired read receipt. Files larger than 16 MiB are read-only.
+1. Read a bounded UTF-8 page with `await tools.call('file-read', { path: 'notes.txt', offset: 0, limit: 20 })`. The line `offset` starts at zero. If you receive `nextByteOffset`, continue with `byteOffset` and the same `expectedVersion`, omitting `offset`. Scripts can receive summary text; copy `version` from its header. `mode: 'reference'` does not grant an edit receipt.
+2. In the same conversation and tool registry, use that fresh version for an exact replacement: `await tools.call('file-edit', { path: 'notes.txt', expectedVersion: version, oldString: 'Status: draft', newString: 'Status: reviewed' })`. The original text must be unique unless you pass `replaceAll: true`.
+3. `file-write` with `path` and `content` creates only by default. To replace an existing file, add `overwrite: true` and `expectedVersion`. Read again after a write, conflict or expired read receipt. Files larger than 16 MiB are read-only.
 
 ## Ask the user a question
 
@@ -175,19 +199,19 @@ export default async ({ tools }) =>
 
 ## Deliver an artifact to the user
 
-In the main conversation where the file should appear, check `await tools.describe('submitArtifact')` first. The current default workflow lists this tool, but availability depends on the installed version, host and conversation settings. A summary, path or hash returned by a subagent does not by itself deliver a file to the main conversation.
+In the main conversation where the file should appear, check `await tools.describe('artifact-submit')` first. The current default workflow lists this tool, but availability depends on the installed version, host and conversation settings. A summary, path or hash returned by a subagent does not by itself deliver a file to the main conversation.
 
 Submit one nonempty attachment per call. A reference can describe a file of up to **2 GiB minus one byte** (2,147,483,647 bytes). Upload, import, preview and model input can have smaller limits. Choose one source:
 
 - `contentHash`: reuse an attachment **already referenced by this conversation and present on the executor**. Copy its `sha256:` reference followed by 64 lowercase hexadecimal digits. A hash known only to a child conversation isn't sufficient.
-- `path`: the executor must support file import and authorize reading a nonempty file in its workspace. For example, `await tools.call('submitArtifact', { path: 'reports/review.pdf', filename: 'review.pdf' })`. On a remote executor this path does not refer to the initiating device's disk.
+- `path`: the executor must support file import and authorize reading a nonempty file in its workspace. For example, `await tools.call('artifact-submit', { path: 'reports/review.pdf', filename: 'review.pdf' })`. On a remote executor this path does not refer to the initiating device's disk.
 
-If `generateImage` is also available, generate and deliver an image in one tool script:
+If `image-generate` is also available, generate and deliver an image in one tool script:
 
 ```js
 export default async ({ tools }) => {
-  const image = await tools.call("generateImage", { prompt: "A blue cat" });
-  await tools.call("submitArtifact", {
+  const image = await tools.call("image-generate", { prompt: "A blue cat" });
+  await tools.call("artifact-submit", {
     contentHash: image.attachments[0].contentHash,
     caption: "Blue cat illustration",
   });
@@ -212,4 +236,4 @@ Stop writes and close the CLI before copying the database and its sibling `.atta
 | Show a formatted report in a message     | Web chat displays a `contentType: 'text/html'` message body as a static preview in a sandboxed iframe. Message scripts cannot run or submit forms. The host handles links.                                                                                                          |
 | Display Wiki markup                      | A `text/vnd.tiddlywiki` message needs a renderer from an active Wiki for WikiText preview. The source remains readable when rendering is unavailable. The rendered result is still a static preview.                                                                                |
 | Add buttons or menus in Wiki chat        | Use [Wiki UI slots](./wiki.md) such as `MessageActions` beside a message or `ComposerActions` in the composer. The running Wiki provides the interaction, not a script in the message.                                                                                              |
-| Deliver an HTML report the user can save | Submit `report.html` with `submitArtifact`. The host can offer attachment actions to open or save it. Delivery neither runs the file in chat nor installs a Wiki slot. Check the source before opening the file externally: the preview sandbox does not apply to downloaded files. |
+| Deliver an HTML report the user can save | Submit `report.html` with `artifact-submit`. The host can offer attachment actions to open or save it. Delivery neither runs the file in chat nor installs a Wiki slot. Check the source before opening the file externally: the preview sandbox does not apply to downloaded files. |

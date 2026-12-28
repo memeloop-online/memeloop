@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { runTerminalStart, TerminalSessionManager } from '../../terminal/index.js';
 
-describe('terminal.start explicit Bash mode', () => {
+describe('terminal-start explicit Bash mode', () => {
   it('preserves quoting, env, pipes, stderr and a nonzero exit', async () => {
     const manager = new TerminalSessionManager();
     const result = await runTerminalStart({

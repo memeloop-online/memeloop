@@ -30,7 +30,7 @@
           {
             "id": "code-tool-discovery",
             "caption": "Discover and inspect tools",
-            "text": " When runToolScript is available, use await tools.search(query) to discover the current executor's capabilities and await tools.describe(name) to check unfamiliar tools before calling them."
+            "text": " When run-tool-script is available, use await tools.search(query) to discover the current executor's capabilities and await tools.describe(name) to check unfamiliar tools before calling them."
           }
         ]
       }

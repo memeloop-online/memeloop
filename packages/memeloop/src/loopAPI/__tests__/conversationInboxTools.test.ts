@@ -30,7 +30,7 @@ it('enables the default tools while respecting custom selection and absent host 
       registerTool: vi.fn(),
       getTool: vi.fn(),
       listTools: () => [],
-      getToolParameterSchema: name => name === 'conversation_send' ? conversationSendSchema : conversationReadSchema,
+      getToolParameterSchema: name => name === 'conversation-send' ? conversationSendSchema : conversationReadSchema,
     },
     syncAdapters: [],
     network: { start: async () => {}, stop: async () => {} },
@@ -42,10 +42,10 @@ it('enables the default tools while respecting custom selection and absent host 
     name: 'Custom',
     description: '',
     contributions: { prompts: [{ id: 'system', role: 'system', text: 'Policy' }] },
-    toolPolicy: { allowedTools: ['conversation_send'] },
+    toolPolicy: { allowedTools: ['conversation-send'] },
   };
   const options = { route, conversationId: 'source', stream: true };
-  expect((await prepareAgentModelRequest(context, definition, [], options)).request.tools?.map(tool => tool.name)).toEqual(['conversation_send']);
+  expect((await prepareAgentModelRequest(context, definition, [], options)).request.tools?.map(tool => tool.name)).toEqual(['conversation-send']);
   expect((await prepareAgentModelRequest(context, { ...definition, toolPolicy: { allowedTools: [] } }, [], options)).request.tools).toBeUndefined();
   expect((await prepareAgentModelRequest({ ...context, conversationInbox: undefined }, definition, [], options)).request.tools).toBeUndefined();
   fixture.database.close();
@@ -101,12 +101,12 @@ it('projects real Core schemas for a renamed Persona and respects saved disablem
   const prepare = async (selected = definition) => prepareAgentModelRequest(scopedContext!, selected, [], options);
   const request = async (selected = definition) => (await prepare(selected)).request;
   const first = await request();
-  expect(first.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+  expect(first.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
   const noThreads = vi.spyOn(process, 'getBuiltinModule').mockReturnValue(undefined);
   try {
     const fallback = await prepare();
-    expect(fallback.request.tools?.map(tool => tool.name)).toContain('updateAvatar');
-    expect(fallback.acceptsCall('runToolScript')).toBe(false);
+    expect(fallback.request.tools?.map(tool => tool.name)).toContain('conversation-set-avatar');
+    expect(fallback.acceptsCall('run-tool-script')).toBe(false);
     const createScriptWorker = vi.fn();
     const injected = await prepareAgentModelRequest({ ...scopedContext!, createScriptWorker }, definition, [], options);
     expect(injected.request.tools).toEqual(first.tools);
@@ -115,15 +115,15 @@ it('projects real Core schemas for a renamed Persona and respects saved disablem
     noThreads.mockRestore();
   }
   const initial = (await prepare()).executionTools;
-  expect(initial.find(tool => tool.name === 'updateAvatar')?.inputSchema).toMatchObject({ required: ['contentHash'] });
-  expect(initial.find(tool => tool.name === 'conversation_send')?.inputSchema).toMatchObject({ required: ['conversationId', 'deliveryId'] });
-  expect(initial.some(tool => tool.name === 'generateImage')).toBe(false);
+  expect(initial.find(tool => tool.name === 'conversation-set-avatar')?.inputSchema).toMatchObject({ required: ['contentHash'] });
+  expect(initial.find(tool => tool.name === 'conversation-send')?.inputSchema).toMatchObject({ required: ['conversationId', 'deliveryId'] });
+  expect(initial.some(tool => tool.name === 'image-generate')).toBe(false);
   imagesAvailable = true;
-  expect((await prepare()).executionTools.map(tool => tool.name)).toContain('generateImage');
+  expect((await prepare()).executionTools.map(tool => tool.name)).toContain('image-generate');
   expect(await request()).toEqual(first);
   const disabled: AgentDefinition = {
     ...definition,
-    toolPolicy: { disabledTools: ['conversation_send', 'conversation_readMessages', 'generateImage', 'updateAvatar'] },
+    toolPolicy: { disabledTools: ['conversation-send', 'conversation-read-messages', 'image-generate', 'conversation-set-avatar'] },
   };
   expect(await request(disabled)).toEqual(first);
   const disabledNames = (await prepare(disabled)).executionTools.map(tool => tool.name);
@@ -138,31 +138,31 @@ it('projects real Core schemas for a renamed Persona and respects saved disablem
     },
   });
   expect((await request(workflow([]))).tools).toBeUndefined();
-  expect((await request(workflow(['updateAvatar', 'ungrantedTool']))).tools?.map(tool => tool.name)).toEqual(['updateAvatar', 'runToolScript']);
-  expect((await request({ ...workflow(['generateImage']), toolPolicy: { allowedTools: ['generateImage'], disabledTools: ['generateImage'] } })).tools).toBeUndefined();
+  expect((await request(workflow(['conversation-set-avatar', 'ungrantedTool']))).tools?.map(tool => tool.name)).toEqual(['conversation-set-avatar', 'run-tool-script']);
+  expect((await request({ ...workflow(['image-generate']), toolPolicy: { allowedTools: ['image-generate'], disabledTools: ['image-generate'] } })).tools).toBeUndefined();
   expect((await request({ ...definition, workflow: { kind: 'source', source: 'export default () => {}' } })).tools).toBeUndefined();
-  const avatarOnly = await scope(workflow(['updateAvatar', 'ungrantedTool']));
-  expect(avatarOnly.getTool('updateAvatar')).toBeDefined();
-  expect(avatarOnly.getTool('generateImage')).toBeUndefined();
-  expect(avatarOnly.getTool('conversation_send')).toBeUndefined();
-  expect((await scope(disabled)).getTool('updateAvatar')).toBeUndefined();
-  expect((await scope(workflow([]))).getTool('generateImage')).toBeUndefined();
+  const avatarOnly = await scope(workflow(['conversation-set-avatar', 'ungrantedTool']));
+  expect(avatarOnly.getTool('conversation-set-avatar')).toBeDefined();
+  expect(avatarOnly.getTool('image-generate')).toBeUndefined();
+  expect(avatarOnly.getTool('conversation-send')).toBeUndefined();
+  expect((await scope(disabled)).getTool('conversation-set-avatar')).toBeUndefined();
+  expect((await scope(workflow([]))).getTool('image-generate')).toBeUndefined();
   const restrictedScript: AgentDefinition = {
     ...definition,
     workflow: {
       kind: 'source',
-      source: `export const capabilities = { toolDisclosure: "script", defaultTools: ["updateAvatar"] }; export default () => {}`,
+      source: `export const capabilities = { toolDisclosure: "script", defaultTools: ["conversation-set-avatar"] }; export default () => {}`,
     },
   };
   const restricted = await scope(restrictedScript);
-  expect(restricted.getTool('conversation_send')).toBeUndefined();
-  expect(restricted.getTool('generateImage')).toBeUndefined();
-  expect(restricted.getTool('updateAvatar')).toBeDefined();
+  expect(restricted.getTool('conversation-send')).toBeUndefined();
+  expect(restricted.getTool('image-generate')).toBeUndefined();
+  expect(restricted.getTool('conversation-set-avatar')).toBeDefined();
   const restrictedRequest = await prepare(restrictedScript);
-  expect(restrictedRequest.request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
-  expect(restrictedRequest.acceptsCall('generateImage')).toBe(false);
-  expect(restrictedRequest.acceptsCall('updateAvatar')).toBe(true);
-  expect((await scope({ ...definition, id: 'another-profile' })).getTool('generateImage')).toBeDefined();
+  expect(restrictedRequest.request.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
+  expect(restrictedRequest.acceptsCall('image-generate')).toBe(false);
+  expect(restrictedRequest.acceptsCall('conversation-set-avatar')).toBe(true);
+  expect((await scope({ ...definition, id: 'another-profile' })).getTool('image-generate')).toBeDefined();
   expect(definition).toEqual(original);
   for (const cleanup of dispose.reverse()) cleanup?.();
   tools.dispose();
@@ -182,7 +182,7 @@ it.each([
     name: 'Chosen workflow',
     description: 'Inbox request regression',
     contributions: { prompts: [{ id: 'system', role: 'system' as const, text: 'Read source history when notified' }] },
-    ...(disabled ? { toolPolicy: { disabledTools: ['conversation_send', 'conversation_readMessages'] } } : {}),
+    ...(disabled ? { toolPolicy: { disabledTools: ['conversation-send', 'conversation-read-messages'] } } : {}),
     version: '1',
     workflow: kind === 'other builtin profile' ? { kind: 'builtin', id: 'builtin:agent-tool-loop/default' } : {
       kind: 'source',
@@ -209,7 +209,7 @@ export default async function* run(ctx) {
     async *chat(request) {
       requests.push(structuredClone({ ...request, signal: undefined }));
       if (optedIn && !disabled && requests.length === 1) {
-        yield { type: 'tool-call', toolCallId: 'read-source', toolName: 'conversation_readMessages', input: { conversationId: 'source', messageId: 'source-message' } } as const;
+        yield { type: 'tool-call', toolCallId: 'read-source', toolName: 'conversation-read-messages', input: { conversationId: 'source', messageId: 'source-message' } } as const;
         yield { type: 'finish', finishReason: 'tool-calls' } as const;
       } else {
         yield { type: 'text-delta', id: 'answer', text: 'done' } as const;
@@ -239,11 +239,11 @@ export default async function* run(ctx) {
     expect(requests).toHaveLength(2);
     for (const request of requests) {
       if (kind === 'other builtin profile') {
-        expect(request.tools?.map(tool => tool.name)).toEqual(['runToolScript']);
+        expect(request.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
         continue;
       }
-      expect(request.tools?.map(tool => tool.name)).toEqual(['conversation_send', 'conversation_readMessages', 'runToolScript']);
-      expect(request.tools?.find(tool => tool.name === 'conversation_readMessages')?.inputSchema).toMatchObject({ required: ['conversationId'] });
+      expect(request.tools?.map(tool => tool.name)).toEqual(['conversation-send', 'conversation-read-messages', 'run-tool-script']);
+      expect(request.tools?.find(tool => tool.name === 'conversation-read-messages')?.inputSchema).toMatchObject({ required: ['conversationId'] });
     }
     expect(JSON.stringify(requests[0].messages)).not.toContain('SOURCE_TAIL');
     expect(JSON.stringify(requests[1].messages)).toContain('SOURCE_TAIL');

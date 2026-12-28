@@ -39,9 +39,9 @@ export class FileHashStore {
     const entry = this.reads.get(key);
     if (!entry || Date.now() - entry.readAt > MAX_AGE_MS) {
       this.reads.delete(key);
-      throw new Error('Read content with file.read before editing or overwriting this file.');
+      throw new Error('Read content with file-read before editing or overwriting this file.');
     }
-    if (version !== entry.version) throw new Error('Pass expectedVersion from the latest file.read content result.');
+    if (version !== entry.version) throw new Error('Pass expectedVersion from the latest file-read content result.');
   }
 
   forget(key: string): void {

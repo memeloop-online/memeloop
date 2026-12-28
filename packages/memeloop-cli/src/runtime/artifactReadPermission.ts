@@ -1,6 +1,6 @@
-import { type WorkflowContext, checkPermission, disabledBuiltinToolIds, evaluateToolAdmission, mergePermissionSets, type ToolAdmissionPolicy } from 'memeloop';
+import { type WorkflowContext, checkPermission, disabledBuiltinToolIds, evaluateToolAdmission, mergePermissionSets, type ToolAdmissionPolicy, upgradeToolExclusions } from 'memeloop';
 
-const readTool = 'file.read';
+const readTool = 'file-read';
 
 /** A grant for submitArtifact alone must never confer local file access. */
 export async function assertArtifactReadAllowed(
@@ -11,13 +11,13 @@ export async function assertArtifactReadAllowed(
   path: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const denied = new Error('Artifact import requires file.read permission');
+  const denied = new Error('Artifact import requires file-read permission');
   signal?.throwIfAborted();
   if (admission && evaluateToolAdmission(admission, {
     spec: { toolRef: { kind: 'Tool', name: readTool }, effect: context.tools.getToolEffect?.(readTool) ?? 'execute' },
   }).action !== 'allow') throw denied;
   const conversation = await context.storage.getConversationMeta(conversationId);
-  if (!conversation?.definitionId || conversation.disabledTools?.includes(readTool)) throw denied;
+  if (!conversation?.definitionId || upgradeToolExclusions(conversation.disabledTools).includes(readTool)) throw denied;
   const { definitionId } = conversation;
   const definition = await context.resolveAgentDefinition?.(definitionId, { conversationId, signal });
   if (!definition || disabledBuiltinToolIds(definition).has(readTool)) throw denied;

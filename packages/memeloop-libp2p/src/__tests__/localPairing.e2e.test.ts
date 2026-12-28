@@ -1432,7 +1432,7 @@ describe('local pairing e2e', () => {
       description: 'Test remote execution agent',
       contributions: { prompts: [{ id: 'system', role: 'system', text: 'Run the test turn.' }] },
       workflowInputs: { local: 'executor-only' },
-      toolPolicy: { disabledTools: ['file.read'] },
+      toolPolicy: { disabledTools: ['file-read'] },
     };
     const llmProvider: ILLMProvider = {
       name: 'test',

@@ -18,7 +18,7 @@ it('applies conversation exclusions to real file calls on an existing registry-o
     name: 'role-test',
     async *chat(request) {
       if (request.messages.at(-1)?.role === 'user') {
-        yield { type: 'tool-call', toolCallId: `read-${++sequence}`, toolName: 'file.read', input: { path: 'note.txt' } };
+        yield { type: 'tool-call', toolCallId: `read-${++sequence}`, toolName: 'file-read', input: { path: 'note.txt' } };
         yield { type: 'finish', finishReason: 'tool-calls' };
       } else {
         yield { type: 'text-delta', id: 'done', text: 'Done' };
@@ -50,7 +50,7 @@ it('applies conversation exclusions to real file calls on an existing registry-o
   const select = async (eventId: string, disabledTools: string[]) => {
     await node.storage.appendLocalEvent({
       kind: 'metadataPatch', conversationId, eventId, originNodeId: 'local', timestamp: Date.now(),
-      patch: { definitionId, disabledTools, instanceDelta: { toolPolicy: { allowedTools: ['file.read'] } } },
+      patch: { definitionId, disabledTools, instanceDelta: { toolPolicy: { allowedTools: ['file-read'] } } },
     });
   };
   const read = async (id: string) => {
@@ -63,17 +63,17 @@ it('applies conversation exclusions to real file calls on an existing registry-o
     return page.items.flatMap(message => message.parts).find(part => part.type === 'tool-result' && part.toolCallId === id);
   };
   await select('initial', []);
-  expect(await read('read-1')).toMatchObject({ toolName: 'file.read', isError: false, result: expect.stringContaining('file.read note.txt') });
-  await select('disable', ['file.read']);
-  expect(await read('read-2')).toMatchObject({ toolName: 'file.read', isError: true, result: expect.stringContaining('not available') });
+  expect(await read('read-1')).toMatchObject({ toolName: 'file-read', isError: false, result: expect.stringContaining('file-read note.txt') });
+  await select('disable', ['file-read']);
+  expect(await read('read-2')).toMatchObject({ toolName: 'file-read', isError: true, result: expect.stringContaining('not available') });
   const preview = await prepareAgentExecutionModelRequest(node.context, {
     conversationId, inputText: 'Read', stream: false, signal: new AbortController().signal,
   });
-  expect(preview.prepared.acceptsCall('file.read')).toBe(false);
-  expect(preview.prepared.executionTools.map(tool => tool.name)).not.toContain('file.read');
-  expect(preview.definition.toolPolicy?.disabledTools).toContain('file.read');
+  expect(preview.prepared.acceptsCall('file-read')).toBe(false);
+  expect(preview.prepared.executionTools.map(tool => tool.name)).not.toContain('file-read');
+  expect(preview.definition.toolPolicy?.disabledTools).toContain('file-read');
   expect(preview.definition.permissions).toEqual(planAgent.permissions);
   expect(preview.definition).not.toHaveProperty('type');
   await select('enable', []);
-  expect(await read('read-3')).toMatchObject({ toolName: 'file.read', isError: false, result: expect.stringContaining('file.read note.txt') });
+  expect(await read('read-3')).toMatchObject({ toolName: 'file-read', isError: false, result: expect.stringContaining('file-read note.txt') });
 });

@@ -11,7 +11,7 @@ export function terminalReceiptToBackgroundResult(receipt: TerminalSessionReceip
   const incomplete = receipt.outputComplete ? '' : '\n[output incomplete]';
   return {
     ok: status === 'exited' && exitCode === 0 && receipt.outputComplete && !timedOut && !errorCode && !receipt.signal,
-    summary: `[terminal.start] ${outcome}\nexitCode: ${exitCode ?? 'null'}${incomplete}\n---\n${output}`,
+    summary: `[terminal-start] ${outcome}\nexitCode: ${exitCode ?? 'null'}${incomplete}\n---\n${output}`,
     exitCode,
     detailRef: `terminal:${sessionId}`,
   };

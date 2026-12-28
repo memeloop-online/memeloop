@@ -17,8 +17,8 @@ export interface ImageToolHost {
   updateAvatar(input: { conversationId: string; contentHash: string }, options?: { signal?: AbortSignal }): Promise<{ avatarUrl: string }>;
 }
 
-export const GENERATE_IMAGE_TOOL_ID = 'generateImage';
-export const UPDATE_AVATAR_TOOL_ID = 'updateAvatar';
+export const GENERATE_IMAGE_TOOL_ID = 'image-generate';
+export const UPDATE_AVATAR_TOOL_ID = 'conversation-set-avatar';
 export const generateImageConfigSchema = {
   type: 'object',
   additionalProperties: false,

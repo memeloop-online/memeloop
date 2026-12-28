@@ -2,7 +2,7 @@
 
 The category system is a roadmap feature for semantic routing. It is not implemented in core `memeloop` today.
 
-If a host wants category routing, use trusted metadata to resolve categories to installed [delegation profiles](AGENTS.md) before calling `runChildAgent`. Do not treat a category as a permission grant. This example waits for the answer; for detached work see [workflow execution](WORKFLOWS.md#choose-the-right-tool-surface).
+If a host wants category routing, use trusted metadata to resolve categories to installed [delegation profiles](AGENTS.md) before calling `agent-delegate`. Do not treat a category as a permission grant. This example waits for the answer; for detached work see [workflow execution](WORKFLOWS.md#choose-the-right-tool-surface).
 
 ```typescript
 const profileByCategory: Record<string, string> = {
