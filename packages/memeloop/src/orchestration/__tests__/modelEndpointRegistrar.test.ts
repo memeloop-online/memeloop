@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ControlStore } from '../controlStore.js';
 import { createModelEndpointRegistrar } from '../drivers/modelEndpointRegistrar.js';
@@ -147,6 +147,32 @@ describe('createModelEndpointRegistrar', () => {
 
     const endpoints = await listEndpoints(store);
     expect(endpoints[0].status?.healthy).toBe(false);
+  });
+
+  it('cancels the pending heartbeat timer on stop so one-shot hosts can exit', async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createStore();
+      const driver = fakeDriver({ models: [CHAT_MODEL], healthy: true });
+      const listModels = vi.spyOn(driver, 'listModels');
+      const registrar = createModelEndpointRegistrar(store, driver, {
+        actor: ACTOR,
+        advertisement: { nodeId: 'node-a', trust: 'trusted' },
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listModels).toHaveBeenCalledOnce();
+      await vi.advanceTimersToNextTimerAsync();
+      expect(listModels).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(1);
+
+      await registrar.stop();
+      expect(vi.getTimerCount()).toBe(0);
+      expect((await listEndpoints(store))[0].status?.healthy).toBe(false);
+      expect(listModels).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('autoStart performs an initial registration without manual refresh', async () => {

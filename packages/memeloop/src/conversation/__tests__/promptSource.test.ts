@@ -5,7 +5,9 @@ import { createAgentInstanceFromDefinition, materializeAgentInstanceModel } from
 
 describe('conversation Persona overrides', () => {
   const definition = {
-    id: 'base', name: 'Test', description: '',
+    id: 'base',
+    name: 'Test',
+    description: '',
     contributions: {
       prompts: [{ id: 'instruction', text: 'test' }],
       promptTrees: { notes: [{ id: 'note' }], rules: [{ id: 'rule' }] },
@@ -13,7 +15,8 @@ describe('conversation Persona overrides', () => {
     },
     workflowInputs: { keep: 'retained', replace: 'initial' },
     toolPolicy: {
-      allowedTools: ['read', 'write'], disabledTools: ['write'],
+      allowedTools: ['read', 'write'],
+      disabledTools: ['write'],
       options: { read: { root: '.', approval: { mode: 'confirm' } } },
     },
   };
@@ -25,16 +28,31 @@ describe('conversation Persona overrides', () => {
 
   it('uses the same tree and tool selections for new and reopened conversations', () => {
     const fresh = createAgentInstanceFromDefinition(definition, { id: 'chat', ...edit });
-    const reopened = materializeAgentInstanceModel({
-      ...edit, id: fresh.id, agentDefId: definition.id, created: fresh.created, status: fresh.status, closed: false, volatile: false, preview: false,
-    }, definition, []);
+    const reopened = materializeAgentInstanceModel(
+      {
+        ...edit,
+        id: fresh.id,
+        agentDefId: definition.id,
+        created: fresh.created,
+        status: fresh.status,
+        closed: false,
+        volatile: false,
+        preview: false,
+      },
+      definition,
+      [],
+    );
     for (const instance of [fresh, reopened]) {
       expect(instance.contributions).toEqual({
-        prompts: [], promptTrees: { notes: [{ id: 'note' }], rules: [] }, settings: { count: 0, sound: true },
+        prompts: [],
+        promptTrees: { notes: [{ id: 'note' }], rules: [] },
+        settings: { count: 0, sound: true },
       });
       expect(instance.workflowInputs).toEqual({ keep: 'retained', replace: '' });
       expect(instance.toolPolicy).toEqual({
-        allowedTools: ['read'], disabledTools: ['write'], options: { read: { root: '.', size: 10, approval: { mode: 'confirm' } } },
+        allowedTools: ['read'],
+        disabledTools: ['write'],
+        options: { read: { root: '.', size: 10, approval: { mode: 'confirm' } } },
       });
     }
     expect(definition.contributions.prompts).toHaveLength(1);
@@ -50,6 +68,19 @@ describe('conversation Persona overrides', () => {
     expect(effectiveToolPolicy(policy)).toEqual(policy);
     expect(effectiveToolPolicy({ allowedTools: ['file.read'] }, { allowedTools: ['file-read'] })).toEqual({ allowedTools: [] });
   });
+
+  it.each(['listBackgroundTasks', 'getBackgroundTask', 'background-task-list', 'background-task-get'])(
+    'migrates %s only as a background read exclusion, never as a grant or approval',
+    old => {
+      const read = 'background-task-read';
+      const policy = effectiveToolPolicy({ allowedTools: [read, 'background-task-update'] }, undefined, [old]);
+      expect(policy).toEqual({ allowedTools: ['background-task-update'], disabledTools: [read] });
+      expect(effectiveToolPolicy(policy, { disabledTools: [old] })).toEqual(policy);
+      const saved = { allowedTools: [old], options: { [old]: { approval: { mode: 'auto' } } } };
+      expect(effectiveToolPolicy(saved)).toEqual(saved);
+      expect(effectiveToolPolicy(saved, { allowedTools: [read] })?.allowedTools).toEqual([]);
+    },
+  );
 
   it('distinguishes unset from empty, without adding host or identity fields', () => {
     expect(resolvePromptSource({})).toEqual({});

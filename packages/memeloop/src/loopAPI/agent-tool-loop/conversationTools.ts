@@ -4,12 +4,14 @@ import { assertPortableLlmJsonValue, type PortableLlmToolDefinition } from '../.
 import type { PromptNode } from '../../promptUtilities/types.js';
 import { type ConversationToolPolicy, conversationToolPolicy } from '../../tools/defaultToolCapabilities.js';
 import { isToolDisabled, toolCollisionKey } from '../../tools/toolPolicy.js';
+import { scriptToolParent, scriptToolSource } from '../../tools/toolScript/discovery.js';
 import { RUN_TOOL_SCRIPT_ID } from '../../tools/toolScript/schema.js';
 import type { ConversationTool, WorkflowContext } from '../../types.js';
 import { waitForAbortable } from './llmStream.js';
 
 interface BoundTool {
   definition: PortableLlmToolDefinition;
+  source?: ConversationTool['source'];
   guide?: string;
   execute: ConversationTool['execute'];
   readonly hostRoute?: { runId?: string };
@@ -127,6 +129,7 @@ export async function bindConversationTools<T extends ScopedContext>(
     const execute = tool.execute.bind(tool);
     tools.set(name, {
       definition: { name, description, inputSchema: structuredClone(parameters) as PortableLlmToolDefinition['inputSchema'] },
+      ...scriptToolSource(tool.source),
       ...(tool.guide === undefined ? {} : { guide: tool.guide }),
       ...(route === 'paired-rpc' || route === 'local-host' ? { hostRoute: { runId } } : {}),
       async execute(input, invocation) {
@@ -135,7 +138,9 @@ export async function bindConversationTools<T extends ScopedContext>(
         const id = invocation.toolCallId;
         if (!id || dispatched.has(id)) throw new Error('Missing or reused conversation tool call ID');
         dispatched.add(id);
-        return execute(input, invocation);
+        const value = await execute(input, invocation);
+        // Keep action receipts and query pages as data for the calling script.
+        return invocation.parentCallId && scriptToolParent(tool.source) ? { result: value } : value;
       },
     });
   }

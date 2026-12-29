@@ -1,16 +1,44 @@
-import { describeScriptTool, findScriptTool, scriptToolSummary } from './tools/toolScript/discovery.js';
+import { searchCatalog, treeBranch, treeRoots } from './tools/toolScript/catalog.js';
+import { describeScriptTool, findScriptTool } from './tools/toolScript/discovery.js';
 import { createScriptWorker, type ScriptMessage, scriptProgram, type ScriptWorker, type ScriptWorkerFactory } from './tools/toolScript/scriptWorker.js';
 
 export type { ScriptMessage, ScriptWorker, ScriptWorkerFactory } from './tools/toolScript/scriptWorker.js';
 
+/** Public provenance only. Never a module path, invocation alias or grant. */
+export interface ScriptToolSource {
+  type: 'Actions' | 'DataSource' | 'ai-tool' | 'action' | 'mjs';
+  origin: 'shadow' | 'override' | 'local';
+  pluginTitle?: string;
+  tiddlerTitle: string;
+}
+
 export interface ScriptToolSummary {
   name: string;
   description?: string;
+  source?: ScriptToolSource;
 }
 
 export interface ScriptToolDefinition extends ScriptToolSummary {
+  /** Optional host-side group and localized search terms. Neither grants access nor creates aliases. */
+  root?: string;
+  keywords?: readonly string[];
   /** Full JSON Schema for the tool arguments, when supplied by the host. */
   parameters?: unknown;
+}
+
+export interface ScriptToolPage {
+  offset?: number;
+  limit?: number;
+}
+
+export interface ScriptToolRoot {
+  root: string;
+  count: number;
+}
+
+export interface ScriptToolTree {
+  (): Promise<readonly ScriptToolRoot[]>;
+  (root: string, page?: ScriptToolPage): Promise<readonly ScriptToolSummary[]>;
 }
 
 /** Host-side capabilities. Only expose tools authorized for this invocation. */
@@ -28,10 +56,10 @@ export interface ScriptContext<Input> {
   input: Input;
   signal: AbortSignal;
   tools: {
-    /** Names and short descriptions only. */
-    list(): Promise<readonly ScriptToolSummary[]>;
-    /** Case-insensitive substring search over names and descriptions. */
-    search(query: string): Promise<readonly ScriptToolSummary[]>;
+    /** Root counts, or one group of short summaries (default 20 per page). */
+    tree: ScriptToolTree;
+    /** Ranked matches by name, multilingual terms and description (default 10 per page). */
+    search(query: string, page?: ScriptToolPage): Promise<readonly ScriptToolSummary[]>;
     /** Full description and argument schema for one available tool. */
     describe(name: string): Promise<ScriptToolDefinition>;
     /** Known tools can be called directly without a discovery step. */
@@ -51,7 +79,7 @@ export type ScriptOptions<Input, Output> = {
 } & (undefined extends Input ? { input?: Input } : { input: Input });
 
 /** Keep the catalog on the host. Never treat a previous discovery result as a grant. */
-function createScriptToolApi(host: ScriptTools | undefined, signal: AbortSignal): ScriptContext<unknown>['tools'] {
+export function createScriptToolApi(host: ScriptTools | undefined, signal: AbortSignal): ScriptContext<unknown>['tools'] {
   function lookup(name: string) {
     signal.throwIfAborted();
     if (typeof name !== 'string') throw new TypeError('Tool name must be a string');
@@ -59,16 +87,18 @@ function createScriptToolApi(host: ScriptTools | undefined, signal: AbortSignal)
     if (!host || !tool) throw new Error(`Unknown script tool: ${name}`);
     return { host, tool };
   }
+  function tree(): Promise<readonly ScriptToolRoot[]>;
+  function tree(root: string, page?: ScriptToolPage): Promise<readonly ScriptToolSummary[]>;
+  async function tree(root?: string, page?: ScriptToolPage): Promise<readonly ScriptToolRoot[] | readonly ScriptToolSummary[]> {
+    signal.throwIfAborted();
+    const catalog = host?.list() ?? [];
+    return root === undefined ? treeRoots(catalog) : treeBranch(catalog, root, page);
+  }
   return {
-    async list() {
+    tree,
+    async search(query, page) {
       signal.throwIfAborted();
-      return host?.list().map(scriptToolSummary) ?? [];
-    },
-    async search(query) {
-      signal.throwIfAborted();
-      if (typeof query !== 'string') throw new TypeError('Tool search query must be a string');
-      const term = query.trim().toLowerCase();
-      return host?.list().filter(({ name, description }) => name.toLowerCase().includes(term) || description?.toLowerCase().includes(term)).map(scriptToolSummary) ?? [];
+      return searchCatalog(host?.list() ?? [], query, page);
     },
     async describe(name) {
       const { host: authorized, tool } = lookup(name);
@@ -115,10 +145,10 @@ export async function runScript<Input = undefined, Output = unknown>(options: Sc
       const pending = new Set<Promise<void>>();
       const dispatch = (message: Extract<ScriptMessage, { id: number }>) => {
         switch (message.type) {
-          case 'list':
-            return api.list();
+          case 'tree':
+            return message.root === undefined ? api.tree() : api.tree(message.root, message.page);
           case 'search':
-            return api.search(message.query);
+            return api.search(message.query, message.page);
           case 'describe':
             return api.describe(message.name);
           case 'call':

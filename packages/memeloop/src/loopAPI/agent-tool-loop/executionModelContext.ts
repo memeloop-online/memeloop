@@ -4,7 +4,6 @@ import { type ResolvedAgentModelRoute, resolveExecutionModelRoute } from '../../
 import type { DefineToolWorkflowContext } from '../../tools/types.js';
 import type { WorkflowContext } from '../../types.js';
 import { type ContextCompactionWorkBudget, loadBoundedModelContext } from './boundedModelContext.js';
-import { summarizeModelContext } from './modelContextSummarizer.js';
 import { inferDefinitionId, prepareAgentModelRequest, resolveAgentDefinitionModel } from './modelMessages.js';
 import { fitOversizedToolResults, modelInputBudget } from './modelRequestBudget.js';
 
@@ -18,8 +17,9 @@ export interface LoadAgentExecutionModelContextOptions {
   recentTurnsToKeep?: number;
   maxContextBytes?: number;
   keepToolBatches?: boolean;
-  /** Explicitly run a legacy bounded compaction slice. Omit for a read-only load. */
+  /** Explicit maintenance requires a renderer. Context reads never choose a model or policy. */
   workMode?: 'foreground' | 'background';
+  renderPage?: (route: ResolvedAgentModelRoute, messages: readonly ChatMessage[], signal: AbortSignal) => Promise<string>;
   /** Optional tighter limits for this slice; Core hard caps both values. */
   workBudget?: Partial<ContextCompactionWorkBudget>;
   /** Notify the host that a later bounded slice should be enqueued. */
@@ -77,14 +77,16 @@ export async function loadAgentExecutionModelContext(
     throw new Error(`agent definition '${durableDefinitionId}' was not found`);
   }
   const route = options.route ?? await resolveExecutionModelRoute(context, definition, conversationId);
+  const render = options.renderPage;
+  if (options.workMode && !render) throw new TypeError('Bounded context maintenance requires a workflow renderer');
   const snapshot = await loadBoundedModelContext({
     storage: context.storage,
     conversationId,
     localNodeId: requireExecutionLocalNodeId(context.localNodeId),
     signal,
     keepToolBatches: options.keepToolBatches,
-    ...(options.workMode === undefined ? {} : {
-      summarize: (summaryMessages: readonly ChatMessage[], summarySignal: AbortSignal) => summarizeModelContext(route, summaryMessages, summarySignal),
+    ...(options.workMode === undefined || !render ? {} : {
+      summarize: (summaryMessages: readonly ChatMessage[], summarySignal: AbortSignal) => render(route, summaryMessages, summarySignal),
     }),
     ...(options.recentTurnsToKeep === undefined
       ? {}

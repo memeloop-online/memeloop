@@ -66,20 +66,41 @@ export const capabilities = {
 
 The model request still puts all `system` messages first, including retained compaction summaries. A `system` rule therefore precedes any `user` examples in the main tree even though `persona:rules` comes second. Changing segment order does not change roles or tool permissions.
 
+### Resume from a Wiki
+
+The default workflow checks the estimated input budget before each request. At the threshold (85% by default), it tries appending summary instructions to the existing request. Manual compaction prefers the host's title model. Both store summaries in the conversation, never in the Wiki.
+
+Enable `noteHandoff` and select `knowledgeWorkspaceId` on the executor to prompt the agent earlier. The agent searches, classifies and updates small linked notes, reusing current ones. It reads the entry back with `wiki-read` and, once ready, ends that script with `return {resumeFrom: title}`. The workflow checks the actual read result and title. The next context contains recovery instructions and required original messages, without a separate summary request. Note maintenance and retrieval still cost tokens. If verification fails, normal compaction applies at the threshold without switching Wikis.
+
+The general Persona has three conditional trees in `contributions.promptTrees`: `beforeContextReset` for organization, `afterContextReset` for recovery and `compaction` for summary priorities. They are not part of the stable request prefix. Plugins can add reminders at `agent.beforeContextReset@1`:
+
+```js
+exports.execute = input => ({
+  ...input,
+  prompts: [...input.prompts, 'Check verified outcomes and outstanding work on the project board.'],
+});
+```
+
+The hook passes `{used, budget, prompts}` from one handler to the next. A reminder cannot confirm a write. Handlers do not receive the conversation text. See the [workflow policy contract](https://github.com/memeloop-online/memeloop/blob/master/docs/WORKFLOWS.md#context-decisions-belong-to-the-workflow).
+
 ## Discover tools in a conversation
 
-The default workflow declares `toolDisclosure: 'script'`. When `run-tool-script` is enabled and a Worker is available, it is the only native tool the model sees. The model supplies a separate module as `source`. It receives `tools`, not the workflow's `ctx`. For example, check whether the host offers `file-read` and inspect its arguments:
+The default workflow declares `toolDisclosure: 'script'`. When `run-tool-script` is enabled and a Worker is available, it is the only native tool the model sees. The model supplies a separate module as `source`. It receives `tools`, not the workflow's `ctx`. For example, browse the groups and open the first page of `file` tools if available:
 
 ```js
 export default async ({ tools }) => {
-  const matches = await tools.search("file");
-  const read = matches.find((tool) => tool.name === "file-read");
-  if (!read) return matches;
-  return await tools.describe(read.name);
+  const groups = await tools.tree();
+  if (!groups.some(group => group.root === 'file')) return groups;
+  return tools.tree('file', { offset: 0, limit: 20 });
 };
 ```
 
-All four methods are asynchronous. `await tools.list()` and `await tools.search(query)` return only names and short descriptions. `await tools.describe(name)` returns the full description and any `parameters` supplied by the host. If you know the signature, call `await tools.call('file-read', { path: 'notes.txt' })` directly. Use the exact name returned by discovery.
+All four methods are asynchronous. If you know the name and arguments, call `await tools.call('file-read', { path: 'notes.txt' })` directly. Use `await tools.describe(name)` for the full description and any host-supplied `parameters`.
+
+- `await tools.tree()` returns groups of authorized tools and their counts as `[{ root, count }, …]`. Pass a returned `root` to `tools.tree(root, { offset, limit })` to browse short summaries by name, 20 per page by default.
+- `await tools.search(query, { offset, limit })` returns short summaries ranked by relevance, 10 per page by default. Unicode search ignores case and full-width/half-width differences and recognizes English and Simplified or Traditional Chinese keywords such as `file read`, `读取文件` and `讀取檔案`. An empty query returns `[]`.
+
+Both kinds of summaries contain only `name` and an optional short `description`. Pagination is optional: `offset` starts at 0 and `limit` must be an integer from 1 to 100. Use the exact `name` for calls; search terms are not aliases. The workflow's `ctx.tools` has the same methods but may expose different tools. Only the internal host interface `ScriptTools` retains synchronous `list()`.
 
 The host selects native tools in `toolPolicy.allowedTools` and supplies parameters by tool ID in `toolPolicy.options`. `toolPolicy.disabledTools` excludes actual tool or group IDs and their registered call aliases from discovery, native calls and script dispatch. Conversation selections and individual approvals cannot lift host denials. While script discovery stays active, changing Wiki tools or excluding a child tool changes the catalog without rewriting the model request prefix.
 
@@ -91,7 +112,7 @@ Pass this module as the `source` of `run-tool-script`. `tools.search` finds tool
 
 ```js
 export default async ({ tools }) => {
-  const hits = await tools.search('wiki');
+  const hits = await tools.search('wiki-catalog');
   const catalog = hits.find(hit => hit.name === 'wiki-catalog');
   if (!catalog) return { available: hits.map(hit => hit.name) };
   const lookup = async args => {
@@ -151,7 +172,9 @@ export default async ({ tools }) => {
 
 `yield: true` asks the tool loop to end this turn after tool handling. It does not interrupt the script. A join takes 1–128 jobs from this conversation, never other joins. It requests a follow-up after every member finishes or is cancelled. Check `ok` for `finished` tasks; `needsRepair` remains unresolved. Cancelling the join leaves its members alone. Delivery can be deferred while the parent awaits input or approval.
 
-Partial registration failure does not cancel siblings. Check `background-task-list` or call `background-task-get` with `taskId` before launching anything again. `background-task-update` and `background-task-cancel` require `taskId` and the latest `revision`; read again on conflict. For an editable task, change `label` or use `resume: null` to remove the wake-up.
+Partial registration failure does not cancel siblings. Before launching anything again, use `background-task-read` to check this conversation’s tasks. Pass `{}` for the newest tasks. Both `cursor` and `limit` are optional (default 32 tasks, maximum 100). Pass `nextCursor` as `cursor` for the next page. To read one task’s status, result summary and resource reference without waiting, pass `{ taskId }` alone. Do not combine `taskId` with `cursor` or `limit`.
+
+`background-task-update` and `background-task-cancel` require `taskId` and the latest `revision`; read again on conflict. For an editable task, change `label` or use `resume: null` to remove the wake-up.
 
 ## Start a command
 
@@ -174,11 +197,42 @@ After a restart, a persistent host can reconcile saved completion records. Uncer
 
 ## Read and change files on the executor
 
-On the CLI, replace `read_file`, `edit_file` and `write_file` with `file-read`, `file-edit` and `file-write`. Paths are relative to the executor's authorized workspace. `file-list`, `file-search`, `file-tail`, `grep` and `glob` can help locate text but do not count as a read before editing.
+On the CLI, replace `read_file`, `edit_file` and `write_file` with `file-read`, `file-edit` and `file-write`. Paths are relative to the executor's authorized workspace. `file-list`, `file-find`, `file-tail`, `grep` and `glob` can also help locate text. Files larger than 16 MiB are read-only.
 
-1. Read a bounded UTF-8 page with `await tools.call('file-read', { path: 'notes.txt', offset: 0, limit: 20 })`. The line `offset` starts at zero. If you receive `nextByteOffset`, continue with `byteOffset` and the same `expectedVersion`, omitting `offset`. Scripts can receive summary text; copy `version` from its header. `mode: 'reference'` does not grant an edit receipt.
-2. In the same conversation and tool registry, use that fresh version for an exact replacement: `await tools.call('file-edit', { path: 'notes.txt', expectedVersion: version, oldString: 'Status: draft', newString: 'Status: reviewed' })`. The original text must be unique unless you pass `replaceAll: true`.
-3. `file-write` with `path` and `content` creates only by default. To replace an existing file, add `overwrite: true` and `expectedVersion`. Read again after a write, conflict or expired read receipt. Files larger than 16 MiB are read-only.
+**Write a whole file.** `file-write` accepts only `{ path, content }`. It writes UTF-8, creates missing parent directories and **replaces all existing content**. For partial changes, choose one of two `file-edit` calls:
+
+- Exact replacement: `await tools.call('file-edit', { path: 'notes.txt', oldString: 'Status: draft', newString: 'Status: reviewed' })`. Supply nonempty `oldString` with the original whitespace. It must match exactly once unless you add `replaceAll: true` to replace every occurrence.
+- Line edits: pass `{ anchor, edits }` without `path`. The anchor from `file-read` or `file-search` identifies the contents of the entire file.
+
+**Read numbered lines and an anchor.** By default, `await tools.call('file-read', { path: 'notes.txt', offset: 0, limit: 20 })` shows a header such as `[notes.txt#A1B2C3D4]` for editable files, followed by numbered lines like `1:…`, `2:…`. The `#` precedes eight uppercase hexadecimal digits. Read `offset` starts at **0**; display and edit line numbers start at **1**.
+
+For scripts, `format: 'json'` returns `anchor` without brackets, the first line number `startLine`, raw text in `content` without line numbers, and `fileUri`. When `nextByteOffset` is present, pass it as `byteOffset` on the next call and omit `offset`. Use `mode: 'reference'` for just the link.
+
+Run this `run-tool-script` example in a scratch workspace: it creates or replaces `demo/lines.txt`.
+
+```js
+export default async ({ tools }) => {
+  const path = 'demo/lines.txt';
+  const content = '1\n2\n3\n4\n5\n6\n7\n8\n';
+  await tools.call('file-write', { path, content });
+  const page = await tools.call('file-read', { path, format: 'json' });
+  if (!page.anchor || page.content !== content) throw Error('Unexpected demo file');
+  return tools.call('file-edit', {
+    anchor: page.anchor,
+    edits: [
+      { at: '3-5', text: 'new' },
+      { at: '>6', text: 'inserted' },
+      { at: '8', text: null },
+    ],
+  });
+};
+```
+
+Every `at` refers to the **original** lines. This replaces lines 3–5 inclusive, inserts after the original line 6 and deletes the original line 8. The result is six lines: `1`, `2`, `new`, `6`, `inserted`, `7`.
+
+Use `'<N'` to insert before line N, `'>N'` after it and `'>$'` to append. For a line or range, `text: null` deletes it and `text: ''` leaves a blank line. Overlapping ranges, out-of-bounds lines or a stale anchor cause the entire batch to fail. If the file changed, check its current contents and line numbers before retrying.
+
+**Edit from search results.** `await tools.call('file-search', { path: 'src', pattern: 'TODO', maxMatches: 20, format: 'json' })` uses `maxMatches` to cap output rows across files (default 50). Within the search budget, complete matching lines from editable text files can provide anchors. JSON `anchors` is an array of strings, one per qualifying file. The default display uses `[path#hash]` headers. Select the anchor by path, not by match index. `onlyMatching: true`, `maxColumns` previews and compressed searches omit anchors. If you need a missing anchor for line edits, call `file-read` on the editable original.
 
 ## Ask the user a question
 

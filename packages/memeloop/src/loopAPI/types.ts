@@ -12,6 +12,7 @@ import type { ResolvedAgentModelRoute } from '../llm/prepareModelRequest.js';
 import type { ControlLeaseIdentity } from '../orchestration/controlStore.js';
 import type { AgentOrchestrationClient, ScriptDeploymentClientConfig } from '../orchestration/index.js';
 import type { ScriptTrustClass } from '../orchestration/scripts/scriptAdmission.js';
+import type { WorkflowCompactionPolicy } from './agent-tool-loop/workflowCompaction.js';
 
 export type { WorkflowContributionPoints, WorkflowHookDiagnostic, WorkflowHookHandler, WorkflowHooks } from './workflowHooks.js';
 
@@ -118,6 +119,12 @@ export interface WorkflowSetting {
 
 export type WorkflowSettings = Readonly<Record<string, string | boolean | number>>;
 
+/** Keep the settings declaration and factory from the same admitted workflow. */
+export interface WorkflowCompactionProvider {
+  readonly capabilities: LoopScriptCapabilities;
+  readonly createCompactionPolicy: (settings: WorkflowSettings) => WorkflowCompactionPolicy | Promise<WorkflowCompactionPolicy>;
+}
+
 /** A text entry contributed by the selected workflow. By default it saves a workflow input. */
 export interface WorkflowComposerAction {
   readonly id: string;
@@ -140,6 +147,12 @@ export interface AgentLoopDefinition {
   description: string;
   /** Inspect the selected script through the same loader used by createRunner. */
   resolveCapabilities?: (context: { profile: AgentDefinition; scriptPolicy?: AgentLoopScriptPolicy }) => Promise<LoopScriptCapabilities>;
+  /** Opt in to idle handoffs without starting a turn or installing plugins. */
+  resolveCompaction?: (context: {
+    profile: AgentDefinition;
+    conversationId: string;
+    scriptPolicy?: AgentLoopScriptPolicy;
+  }) => Promise<WorkflowCompactionProvider | undefined>;
   /** Factory: create a loop runner function for the given context. */
   createRunner: (context: {
     [key: string]: unknown;

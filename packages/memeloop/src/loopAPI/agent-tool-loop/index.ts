@@ -21,7 +21,7 @@ export type {
   AgentToolLoopState,
   AgentToolLoopTurnStartResult,
 } from './loop.js';
-export { summarizeModelContext } from './modelContextSummarizer.js';
+export { summarizeModelContextPages } from './modelContextSummarizer.js';
 export { prepareAgentModelRequest } from './modelMessages.js';
 export { resolveAgentToolLoopTerminalState, runAgentToolLoopTurn, type RunAgentToolLoopTurnCallbacks, type RunAgentToolLoopTurnResult } from './runner.js';
 export { loadAgentToolLoopScript } from './scriptLoader.js';

@@ -21,7 +21,7 @@ const total = await runScript({
 console.log(total); // 10
 ```
 
-The host can pass `tools: { list, call }`. `list()` synchronously lists authorized tools. `call(name, args, signal)` validates arguments and permissions and forwards cancellation to the operation. Inside the script use `await tools.call(name, args)`. The caller receives the script's return value. Calculation alone uses no model requests; delegation and image generation may still incur charges.
+The host can pass `tools: { list, call }`. The host's `ScriptTools.list()` synchronously lists authorized tools. `call(name, args, signal)` validates arguments and permissions and forwards cancellation to the operation. Inside the script, use `await tools.tree()` for groups and counts or `await tools.tree(root)` and `await tools.search(query)` for [tool summaries](./workflows.md). If you know the name and arguments, use `await tools.call(name, args)` directly. The caller receives the script's return value. Calculation alone uses no model requests; delegation and image generation may still incur charges.
 
 Call `stop.abort()` when the user clicks Stop. Self-contained source runs in a disposable Worker that can interrupt synchronous loops. An imported function runs on the calling thread and must check `signal` cooperatively. Workers are not security sandboxes.
 

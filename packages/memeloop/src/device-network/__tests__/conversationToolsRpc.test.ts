@@ -11,6 +11,7 @@ describe('paired script schema lookup', () => {
   it('grants only summaries, reads one schema on demand and calls another tool directly', async () => {
     const bridge = createConversationToolChildBridge();
     const description = 'Read a page. '.repeat(40);
+    const source = { type: 'ai-tool', origin: 'shadow', pluginTitle: '$:/plugins/author/calendar', tiddlerTitle: 'Lookup.js' } as const;
     const readSchema = vi.fn(() => parameters);
     const call = vi.fn(async () => 'ok');
     const tools: ScriptTools = {
@@ -18,6 +19,7 @@ describe('paired script schema lookup', () => {
         {
           name: 'read',
           description,
+          source,
           get parameters() {
             return readSchema();
           },
@@ -42,19 +44,19 @@ describe('paired script schema lookup', () => {
         runScript({
           tools,
           script: `export default async ({tools}) => {
-            const matches = await tools.search('read');
+            const matches = await tools.search('calendar');
             const details = await tools.describe('read');
             return [matches, details, await tools.call('write')];
           }`,
         }),
     });
     const response = await bridge.withChildScope({ ...parent, tools }, async () => true, async children => {
-      expect(children.catalog).toEqual([{ name: 'read', description: expect.any(String) }, { name: 'write' }]);
+      expect(children.catalog).toEqual([{ name: 'read', description: expect.any(String), source }, { name: 'write' }]);
       expect(children.catalog[0].description!.length).toBeLessThanOrEqual(160);
       expect(readSchema).not.toHaveBeenCalled();
       return handler({ remotePeerId: 'executor', method: methods.execute, parameters: { ...execute, children } });
     });
-    expect(response).toMatchObject({ result: [[{ name: 'read' }], { name: 'read', description, parameters }, 'ok'] });
+    expect(response).toMatchObject({ result: [[{ name: 'read', source }], { name: 'read', description, parameters, source }, 'ok'] });
     expect(readSchema).toHaveBeenCalledOnce();
     expect(childRpc.mock.calls.map(([request]) => request.parameters)).toMatchObject([{ operation: 'lookup', name: 'read' }, { name: 'write', args: {} }]);
     expect(call).toHaveBeenCalledOnce();

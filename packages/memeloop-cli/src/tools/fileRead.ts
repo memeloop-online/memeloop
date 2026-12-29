@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 
 import { buildMemeloopFileUri, MAX_TOOL_RESULT_SUMMARY_CODE_UNITS, MEMELOOP_STRUCTURED_TOOL_KEY } from 'memeloop';
-import { type FileContext, MAX_WRITE_BYTES, readKey, snapshot } from './fileHashStore.js';
+import { type FileContext, formatAnchor, MAX_WRITE_BYTES, snapshot } from './fileSnapshot.js';
 import { workspacePath } from './fileToolPath.js';
 
 const changed = 'File changed during file-read. Read again.';
@@ -23,19 +23,24 @@ async function locate(
   stat: fs.BigIntStats,
   lines: number,
   byteOffset: number,
-  cachedVersion?: string,
+  name: string,
   signal?: AbortSignal,
 ) {
   const size = Number(stat.size);
-  const hash = !cachedVersion && size <= MAX_WRITE_BYTES ? createHash('sha256') : undefined;
+  const hash = size <= MAX_WRITE_BYTES ? createHash('sha256') : undefined;
   const block = Buffer.allocUnsafe(64 * 1024);
   let start = byteOffset;
+  let line = lines + 1;
   for (let position = 0; position < size && (hash || lines);) {
     signal?.throwIfAborted();
     const { bytesRead } = await file.read(block, 0, Math.min(block.length, size - position), position);
     if (!bytesRead) throw new Error(changed);
     const part = block.subarray(0, bytesRead);
     hash?.update(part);
+    if (byteOffset > position) {
+      const prefix = part.subarray(0, byteOffset - position);
+      for (let index = prefix.indexOf(10); index !== -1; index = prefix.indexOf(10, index + 1)) line++;
+    }
     for (let index = 0; lines && (index = part.indexOf(10, index)) !== -1;) {
       start = position + ++index;
       lines--;
@@ -43,8 +48,23 @@ async function locate(
     position += bytesRead;
   }
   if (lines || start > size || (size && start === size)) throw new Error('Read offset is past the available content.');
-  const version = cachedVersion ?? (hash ? `sha256:${hash.digest('hex')}` : `snapshot:${createHash('sha256').update(snapshot(stat)).digest('hex')}`);
-  return { start, version };
+  return { start, line: hash || !byteOffset ? line : undefined, anchor: hash && formatAnchor(name, hash.digest('hex')) };
+}
+
+/** Count prefixes in the page budget; never skip text just because line numbers consumed space. */
+function numberLines(raw: string, line: number, budget: number) {
+  let display = '';
+  let used = 0;
+  while (used < raw.length) {
+    const newline = raw.indexOf('\n', used);
+    const end = newline === -1 ? raw.length : newline + 1;
+    const row = `${line}:${raw.slice(used, end)}`;
+    if (display.length + row.length > budget) break;
+    display += row;
+    used = end;
+    if (newline !== -1) line++;
+  }
+  return { display, line, content: raw.slice(0, used) };
 }
 
 async function readPage(file: FileHandle, size: number, start: number, budget: number, limit: number) {
@@ -65,18 +85,17 @@ async function readPage(file: FileHandle, size: number, start: number, budget: n
   }
   if (!end && page.length) throw new Error('Invalid UTF-8 byte offset or page size.');
   const content = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(page.subarray(0, end));
-  return { content, next: start + end };
+  return content;
 }
 
 export async function fileReadImpl(parameters: Record<string, unknown>, context: FileContext, nodeId: string) {
-  const { signal, reads, root } = context;
+  const { signal, pages, root } = context;
   signal?.throwIfAborted();
   try {
-    const { mode = 'content', encoding = 'utf-8', expectedVersion, offset = 0, byteOffset = 0, limit = Number.MAX_SAFE_INTEGER } = parameters;
+    const { mode = 'content', offset = 0, byteOffset = 0, limit = Number.MAX_SAFE_INTEGER } = parameters;
     const { format = 'display' } = parameters;
     if (format !== 'display' && format !== 'json') throw new Error('format must be display or json.');
     if (mode !== 'content' && mode !== 'reference') throw new Error('mode must be content or reference.');
-    if (encoding !== 'utf-8') throw new Error('Only utf-8 is supported.');
     if (parameters.byteOffset !== undefined && parameters.offset !== undefined) throw new Error('Choose offset or byteOffset, not both.');
     const { full, name } = workspacePath(parameters.path, root);
     const stat = await fs.promises.lstat(full, { bigint: true });
@@ -86,49 +105,61 @@ export async function fileReadImpl(parameters: Record<string, unknown>, context:
     if (Buffer.byteLength(fileUri) > 2_048) throw new Error('File URI exceeds the detail reference limit.');
     const detailReference = { type: 'file' as const, fileUri, nodeId };
     const header = `file-read ${name} (${byteLength} bytes)`;
-    const metadata = { path: name, mode, encoding, byteLength, fileUri };
+    const metadata = { path: name, mode, byteLength, fileUri };
     // The SDK projects a structured link as text, or an object-valued result
     // as a script payload. Choose the projection only after building the page.
-    const present = (page: typeof metadata, summary: string, version?: string) =>
+    const present = (page: typeof metadata, summary: string) =>
       format === 'json' ? { ...page, result: page } : {
         ...page,
-        [MEMELOOP_STRUCTURED_TOOL_KEY]: { summary, detailRef: { ...detailReference, ...(version && { resourceVersion: version }) } },
+        [MEMELOOP_STRUCTURED_TOOL_KEY]: { summary, detailRef: detailReference },
       };
     if (mode === 'reference') {
-      if ([parameters.offset, parameters.byteOffset, parameters.limit, expectedVersion].some(value => value !== undefined)) {
-        throw new Error('Use content mode for a version or fragment.');
+      if ([parameters.offset, parameters.byteOffset, parameters.limit].some(value => value !== undefined)) {
+        throw new Error('Use content mode for a fragment.');
       }
       return present(metadata, `${header}. Full content: ${fileUri}`);
     }
     const file = await fs.promises.open(full, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
     try {
       if (snapshot(await file.stat({ bigint: true })) !== snapshot(stat)) throw new Error(changed);
-      const key = readKey(full, context);
-      const cached = reads.versionFor(key, snapshot(stat));
-      const { start, version } = await locate(file, stat, integer(offset, 0), integer(byteOffset, 0), cached, signal);
-      if (expectedVersion !== undefined && expectedVersion !== version) throw new Error(changed);
-      const editable = byteLength <= MAX_WRITE_BYTES;
-      const prefix = `${header} version=${version}${editable ? '' : ' (read-only)'} byteOffset=${start}`;
+      const cursor = pages?.get(full);
+      const { start, line, anchor } = cursor && cursor.identity === snapshot(stat) && cursor.offset === byteOffset
+        ? { start: cursor.offset, line: cursor.line, anchor: cursor.anchor }
+        : await locate(file, stat, integer(offset, 0), integer(byteOffset, 0), name, signal);
+      const prefix = anchor ? `[${anchor}]` : `${header} (read-only)`;
       // The tool loop persists summary, not the raw object. Leave room for
       // the longest continuation cursor and never silently drop visible text.
       const budget = MAX_TOOL_RESULT_SUMMARY_CODE_UNITS - prefix.length - ` nextByteOffset=${byteLength}\n`.length;
-      if (budget < 4) throw new Error('Path too long for a content page.');
-      const { content, next } = await readPage(file, byteLength, start, budget, integer(limit, 1));
+      const textBudget = budget - (line === undefined ? 0 : String(line).length + 1) - 2;
+      if (textBudget < 4) throw new Error('Path too long for a content page.');
+      const partialStart = start > 0 && byteOffset !== 0 && (await file.read(Buffer.alloc(1), 0, 1, start - 1)).buffer[0] !== 10;
+      const raw = await readPage(file, byteLength, start, textBudget, integer(limit, 1));
+      const numbered = line === undefined ? undefined : numberLines(raw, line, budget - 2);
+      const content = numbered?.content ?? raw;
+      const next = start + Buffer.byteLength(content);
       signal?.throwIfAborted();
       if (snapshot(await file.stat({ bigint: true })) !== snapshot(stat)) throw new Error(changed);
       const truncated = next < byteLength;
-      const summary = `${prefix}${truncated ? ` nextByteOffset=${next}` : ''}\n${content}`;
-      if (editable) reads.record(key, version, snapshot(stat));
+      const partialEnd = truncated && !content.endsWith('\n');
+      const display = `${partialStart ? '…' : ''}${numbered?.display ?? content}${partialEnd ? '…' : ''}`;
+      const summary = `${prefix}${truncated ? ` nextByteOffset=${next}` : ''}\n${display}`;
+      if (pages && truncated && anchor && numbered) {
+        if (pages.size >= 128) pages.delete(pages.keys().next().value!);
+        pages.set(full, { identity: snapshot(stat), anchor, offset: next, line: numbered.line });
+      }
       const page = {
         ...metadata,
         content,
         byteOffset: start,
-        version,
-        editable,
+        ...(anchor && { anchor }),
+        ...(line !== undefined && { startLine: line }),
+        ...(partialStart && { partialStart }),
+        ...(partialEnd && { partialEnd }),
+        editable: Boolean(anchor),
         truncated,
         ...(truncated && { nextByteOffset: next }),
       };
-      return present(page, summary, version);
+      return present(page, summary);
     } finally {
       await file.close();
     }

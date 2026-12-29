@@ -1,7 +1,33 @@
-import type { AgentRunStateStore } from 'memeloop';
+import { wikiPromptOperation, wikiPromptToolName } from '@memeloop/tiddlywiki';
+import type { AgentRunStateStore, ConversationTool } from 'memeloop';
 import type { WikiHost } from '../knowledge/wikiManager.js';
 
 type Runs = Pick<AgentRunStateStore, 'get'>;
+
+/** A direct entry and the by-title compatibility route share the same denials. */
+function permitsWikiCall(permits: (name: string) => boolean, name: string, title?: unknown) {
+  if (!permits(name)) return false;
+  const parent = wikiPromptOperation(name);
+  if (parent) return permits(parent);
+  if (typeof title === 'string' && (name === 'wiki-run-action' || name === 'wiki-run-query')) {
+    return permits(wikiPromptToolName(name === 'wiki-run-action' ? 'Actions' : 'DataSource', title));
+  }
+  return true;
+}
+
+/** Restrict the dedicated paired resolver without merging in local capabilities. */
+export function restrictPairedWikiTools(resolve: WikiHost['resolveConversationTools'], permits: (name: string) => boolean): WikiHost['resolveConversationTools'] {
+  return async (conversationId, runId) => {
+    const tools = await resolve(conversationId, runId);
+    return tools.filter(tool => permitsWikiCall(permits, tool.name)).map((tool): ConversationTool => ({
+      ...tool,
+      async execute(input, invocation) {
+        if (!permitsWikiCall(permits, tool.name, input.title)) throw new Error('Wiki tool unavailable');
+        return tool.execute(input, invocation);
+      },
+    }));
+  };
+}
 
 async function activeRequester(runs: Runs, conversationId: string, runId: string) {
   if (!runId) return undefined;
@@ -66,7 +92,7 @@ export function createLocalWikiHost(
       if (!host) return [];
       const tools = await host.resolveConversationTools(conversationId, runId);
       if (!tools.length || !await authorized(conversationId, runId)) return [];
-      return tools.filter(tool => permits(tool.name)).map(tool => ({
+      return tools.filter(tool => permitsWikiCall(permits, tool.name)).map(tool => ({
         ...tool,
         async execute(input, invocation) {
           if (
@@ -74,6 +100,7 @@ export function createLocalWikiHost(
             !await authorized(conversationId, runId)
           ) throw new Error('Local Wiki requires the original active local run');
           invocation.signal?.throwIfAborted();
+          if (!permitsWikiCall(permits, tool.name, input.title)) throw new Error('Wiki tool unavailable');
           // Trusting Wiki code does not grant it a bridge to file, terminal or other host tools.
           const { tools: _tools, ...scope } = invocation;
           return tool.execute(input, scope);

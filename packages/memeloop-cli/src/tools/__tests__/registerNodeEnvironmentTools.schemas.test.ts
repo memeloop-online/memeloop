@@ -79,20 +79,19 @@ describe('default Node environment managed-tool catalog', () => {
         mode: { enum: ['content', 'reference'] },
         format: { enum: ['display', 'json'] },
         byteOffset: { minimum: 0 },
-        expectedVersion: { type: 'string' },
       },
     });
     expect(schema('file-write')).toMatchObject({
       required: ['path', 'content'],
-      properties: { overwrite: { type: 'boolean' }, expectedVersion: { type: 'string' } },
+      properties: { path: { type: 'string' }, content: { type: 'string' } },
     });
-    expect(schema('file-edit')).toMatchObject({ required: expect.arrayContaining(['path', 'expectedVersion', 'oldString', 'newString']) });
+    expect(Object.keys(schema('file-write').properties!)).toEqual(['path', 'content']);
+    expect(schema('file-edit')).toMatchObject({ oneOf: [{ required: ['anchor', 'edits'] }, { required: ['path', 'oldString', 'newString'] }] });
     expect(schema('file-search')).toMatchObject({
       required: ['pattern'],
       properties: {
         include: { type: 'string' },
         maxMatches: { maximum: 10_000 },
-        maxResults: { maximum: 200 },
         onlyMatching: { type: 'boolean' },
         format: { enum: ['display', 'json'] },
       },

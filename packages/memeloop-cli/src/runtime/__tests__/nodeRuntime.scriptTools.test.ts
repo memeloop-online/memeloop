@@ -281,7 +281,8 @@ describe('CLI script execution', () => {
     };
     const check = async (enabled: boolean) => {
       const result = await run(`export default async ({tools}) => {
-        const names = (await tools.list()).map(tool => tool.name);
+        const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+        const names = groups.flat().map(tool => tool.name);
         const [wiki, terminal] = await Promise.allSettled([
           tools.call('wiki-search', { query: 'Fixture' }),
           tools.call('terminal-start', ${command})
@@ -487,7 +488,8 @@ describe('CLI script execution', () => {
     const { dataDir, command, run, start, chat, search } = await setup();
     const results = await run(
       `export default async ({ tools }) => {
-      const names = (await tools.list()).map(tool => tool.name);
+      const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+      const names = groups.flat().map(tool => tool.name);
       const schema = (await tools.describe('terminal-start')).parameters;
       await tools.call('terminal-start', ${command});
       await tools.call('file-write', {path: 'fixture.txt', content: 'isolated'});
@@ -522,7 +524,7 @@ describe('CLI script execution', () => {
     writeFileSync(join(dataDir, 'ignore.log'), 'hit-3');
     const results = await run(`export default async ({ tools }) => {
       const query = { pattern: 'hit-[0-9]', include: '*.txt', onlyMatching: true };
-      const display = await tools.call('file-search', { ...query, maxResults: 1 });
+      const display = await tools.call('file-search', { ...query, maxMatches: 1 });
       const page = await tools.call('file-search', { ...query, format: 'json', maxMatches: 2 });
       return { display, matches: page.matches, count: page.count, path: page.path, pattern: page.pattern };
     }`);
@@ -538,27 +540,27 @@ describe('CLI script execution', () => {
     });
   });
 
-  it('passes a file content page and its version through the managed script bridge for a guarded edit', async () => {
+  it('passes a numbered file page and its edit anchor through the managed script bridge', async () => {
     const { dataDir, run } = await setup();
     writeFileSync(join(dataDir, 'page.txt'), 'first\nsecond\n');
     const results = await run(`export default async ({ tools }) => {
       const path = 'page.txt';
       const reference = await tools.call('file-read', { path, mode: 'reference', format: 'json' });
-      if (reference.version || reference.content) throw new Error('Reference unexpectedly exposed content or a version');
+      if (reference.anchor || reference.content) throw new Error('Reference unexpectedly exposed content or an anchor');
       const page = await tools.call('file-read', { path, offset: 1, limit: 1, format: 'json' });
       if (typeof page !== 'object') throw new Error('Expected file-read page, received ' + typeof page);
-      const edit = await tools.call('file-edit', { path, expectedVersion: page.version, oldString: page.content, newString: 'updated\\n' });
+      const edit = await tools.call('file-edit', { anchor: page.anchor, edits: [{at: page.startLine, text: 'updated'}] });
       const display = await tools.call('file-read', { path });
-      return { content: page.content, version: page.version, uri: reference.fileUri, edited: edit.ok && edit.version !== page.version, display };
+      return { content: page.content, anchor: page.anchor, uri: reference.fileUri, edited: edit.ok && edit.anchor !== page.anchor, display };
     }`);
     expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
       isError: false,
       payload: {
         content: 'second\n',
-        version: expect.stringMatching(/^sha256:/u),
+        anchor: expect.stringMatching(/^page\.txt#[0-9A-F]{8}$/u),
         uri: 'memeloop://node/cli/file/page.txt',
         edited: true,
-        display: expect.stringContaining('first\nupdated\n'),
+        display: expect.stringContaining('1:first\n2:updated\n'),
       },
     });
     expect(readFileSync(join(dataDir, 'page.txt'), 'utf8')).toBe('first\nupdated\n');
@@ -620,7 +622,8 @@ describe('CLI script execution', () => {
       blocklist: ['terminal-list'],
     });
     const results = await run(`export default async ({tools}) => {
-      const names = (await tools.list()).map(tool => tool.name).sort();
+      const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+      const names = groups.flat().map(tool => tool.name).sort();
       const blocked = await tools.search('terminal-list');
       const calls = await Promise.allSettled([
         tools.describe('terminal-list'),

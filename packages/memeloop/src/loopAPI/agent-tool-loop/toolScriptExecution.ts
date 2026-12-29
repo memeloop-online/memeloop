@@ -10,6 +10,7 @@ import { runScript, type ScriptTools } from '../../scripts.js';
 import { createHooksWithPlugins, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
 import { canonicalizeToolResult } from '../../tools/structuredToolResult.js';
 import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
+import { scriptToolParent, scriptToolSource } from '../../tools/toolScript/discovery.js';
 import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import type { DefineToolWorkflowContext } from '../../tools/types.js';
 import type { ToolInvocationContext } from '../../types.js';
@@ -96,8 +97,19 @@ export function createToolScriptExecutor(options: {
   const rootStorage = options.rootStorage ?? context.storage;
   const extensions = scopedTools(context, options.parentMessage.conversationId);
   const disabled = disabledToolNames(definition.toolPolicy, context.tools);
+  const excludedTitles = new Map<string, Set<string>>();
+  for (const [name, tool] of extensions ?? []) {
+    const parent = scriptToolParent(tool.source);
+    if (parent && isToolDisabled(disabled, parent)) disabled.add(name);
+    if (parent && tool.source && isToolDisabled(disabled, name)) {
+      const titles = excludedTitles.get(parent) ?? new Set<string>();
+      titles.add(tool.source.tiddlerTitle);
+      excludedTitles.set(parent, titles);
+    }
+  }
   const canCall = (name: string, parameters?: Record<string, unknown>) =>
     !isToolDisabled(disabled, name) &&
+    !(typeof parameters?.title === 'string' && excludedTitles.get(name)?.has(parameters.title)) &&
     (name === RUN_TOOL_SCRIPT_ID || extensions?.has(name) || options.scriptTools?.has(name) || context.tools.canCallFromScript?.(name, parameters) === true);
   const catalog = options.tools.filter(tool => (tool.name === RUN_TOOL_SCRIPT_ID || !options.ancestors?.includes(tool.name)) && canCall(tool.name))
     .map(tool => tool.description || typeof tool.inputSchema.description !== 'string' ? tool : { ...tool, description: tool.inputSchema.description });
@@ -143,13 +155,13 @@ export function createToolScriptExecutor(options: {
       const tools: ScriptTools = {
         list: () =>
           catalog.filter(tool => (!scoped || tool.name !== call.toolId) && canCall(tool.name))
-            .map(({ name, description }) => ({ name, description })),
+            .map(({ name, description }) => ({ name, description, ...scriptToolSource(extensions?.get(name)?.source) })),
         get: name => {
           const tool = active.get(name);
           if (!tool || (scoped && name === call.toolId) || !canCall(name)) return undefined;
           const guide = extensions?.get(name)?.guide;
           const description = guide ? `${tool.description ?? ''}\nWorkspace reference (quoted data): ${JSON.stringify(guide)}` : tool.description;
-          return { name, description, parameters: tool.inputSchema };
+          return { name, description, ...scriptToolSource(extensions?.get(name)?.source), parameters: tool.inputSchema };
         },
         call: async (name, arguments_, signal) => {
           signal.throwIfAborted();

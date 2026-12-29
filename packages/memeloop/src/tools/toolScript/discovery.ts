@@ -1,10 +1,23 @@
-import type { ScriptToolDefinition, ScriptTools, ScriptToolSummary } from '../../scripts.js';
+import type { ScriptToolDefinition, ScriptTools, ScriptToolSource, ScriptToolSummary } from '../../scripts.js';
 import { truncateToolSummary } from '../structuredToolResult.js';
 
+/** The qualified entry is a narrower spelling of an existing capability. */
+export function scriptToolParent(source?: ScriptToolSource): string | undefined {
+  if (source?.type === 'Actions') return 'wiki-run-action';
+  if (source?.type === 'DataSource') return 'wiki-run-query';
+  return undefined;
+}
+
 /** Project before crossing either the Worker or paired-device boundary. */
-export function scriptToolSummary({ name, description }: ScriptToolDefinition): ScriptToolSummary {
+export function scriptToolSource(source?: ScriptToolSource) {
+  if (!source) return {};
+  const { type, origin, pluginTitle, tiddlerTitle } = source;
+  return { source: { type, origin, ...(pluginTitle === undefined ? {} : { pluginTitle }), tiddlerTitle } };
+}
+
+export function scriptToolSummary({ name, description, source }: ScriptToolDefinition): ScriptToolSummary {
   const text = description?.trim().replaceAll(/\s+/gu, ' ');
-  return text ? { name, description: truncateToolSummary(text, 160) } : { name };
+  return { name, ...(text && { description: truncateToolSummary(text, 160) }), ...scriptToolSource(source) };
 }
 
 export function findScriptTool(host: ScriptTools, name: string): ScriptToolDefinition | undefined {
@@ -21,6 +34,7 @@ export async function describeScriptTool(host: ScriptTools, tool: ScriptToolDefi
   const { description, parameters } = definition;
   return {
     name,
+    ...scriptToolSource(tool.source),
     ...(description === undefined ? {} : { description }),
     ...(parameters === undefined ? {} : { parameters: structuredClone(parameters) }),
   };

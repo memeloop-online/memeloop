@@ -154,7 +154,8 @@ describe('MemeLoopRuntime builtin plugin ownership', () => {
 
   it('runs every general-assistant builtin through an empty host tool registry', async () => {
     const source = `export default async ({tools}) => {
-      const names = (await tools.list()).map(tool => tool.name);
+      const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+      const names = groups.flat().map(tool => tool.name);
       await Promise.allSettled([
         tools.call('mcp-call', {nodeId: 'n', serverName: 's', toolName: 't'}),
         tools.call('mcp-discover', {action: 'list'}),

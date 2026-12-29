@@ -66,20 +66,41 @@ export const capabilities = {
 
 组装模型请求时，所有 `system` 消息（包括保留的压缩摘要）仍排在最前。因此即使主树里有 `user` 示例，后面的 `system` 审稿规则也会排在示例前。调整片段顺序不会改变消息角色或工具权限。
 
+### 用知识库恢复上下文
+
+默认工作流按每次请求的估算输入预算判断，默认阈值为 85%。达到阈值会尝试在原请求末尾追加摘要指令；手动「压缩后发送」优先使用宿主的标题小模型。两种摘要都留在会话中，不写入知识库。
+
+开启 `noteHandoff` 并在执行端选定 `knowledgeWorkspaceId` 后，工作流会在接近阈值时提前提醒智能体整理知识库。智能体自己检索、分类、更新有关联的小条目，已有笔记足够时可以不写。最后在同一脚本中用 `wiki-read` 读回该工作区的入口，确认后 `return {resumeFrom: title}`。工作流核对工具结果和标题后，下一段只需要恢复指令和仍须保留的原始消息。此时没有额外的摘要请求，整理和读笔记本身仍消耗词元。无法验证时，到阈值走普通摘要，不另选知识库。
+
+通用身份在 `contributions.promptTrees` 下有三棵按需使用的树：`beforeContextReset` 指导整理，`afterContextReset` 指导恢复，`compaction` 补充普通摘要要求。它们不常驻请求前缀。插件可以在 `agent.beforeContextReset@1` 钩子中追加提醒，例如：
+
+```js
+exports.execute = input => ({
+  ...input,
+  prompts: [...input.prompts, '请检查项目看板上的已验证结果和未完成事项。'],
+});
+```
+
+这个钩子按顺序传递 `{used, budget, prompts}`。它能提醒智能体，但不能代替智能体确认写入，也不直接接收会话正文。详见[工作流策略接口](https://github.com/memeloop-online/memeloop/blob/master/docs/WORKFLOWS.md#context-decisions-belong-to-the-workflow)。
+
 ## 在对话中发现工具
 
-默认 MJS 声明 `toolDisclosure: 'script'`。当 `run-tool-script` 已启用且有可用的 Worker 时，模型只看到这一个原生工具。模型传入的 `source` 是另一个模块，接收 `tools`，不是工作流的 `ctx`。例如，先查宿主是否提供 `file-read`，再取它的参数定义：
+默认 MJS 声明 `toolDisclosure: 'script'`。当 `run-tool-script` 已启用且有可用的 Worker 时，模型只看到这一个原生工具。模型传入的 `source` 是另一个模块，接收 `tools`，不是工作流的 `ctx`。例如，先看有哪些工具组，有 `file` 组时再展开第一页：
 
 ```js
 export default async ({ tools }) => {
-  const matches = await tools.search("file");
-  const read = matches.find((tool) => tool.name === "file-read");
-  if (!read) return matches;
-  return await tools.describe(read.name);
+  const groups = await tools.tree();
+  if (!groups.some(group => group.root === 'file')) return groups;
+  return tools.tree('file', { offset: 0, limit: 20 });
 };
 ```
 
-四个方法都是异步的。`await tools.list()` 和 `await tools.search(query)` 只返回名称和简短说明；`await tools.describe(name)` 才返回完整说明和宿主提供的 `parameters`。已知签名时可直接 `await tools.call('file-read', { path: 'notes.txt' })`，工具名按返回值原样使用。
+四个方法都是异步的。已知工具名和参数时，直接用 `await tools.call('file-read', { path: 'notes.txt' })`。需要完整说明和宿主提供的 `parameters` 时，用 `await tools.describe(name)`。
+
+- `await tools.tree()` 返回授权工具的分组和数量 `[{ root, count }, …]`。用返回的 `root` 调用 `tools.tree(root, { offset, limit })`，按名称浏览短摘要，默认每页 20 条。
+- `await tools.search(query, { offset, limit })` 按相关度返回短摘要，默认每页 10 条。搜索支持 Unicode，忽略大小写和全半角差异，能识别中英文及简繁体关键词，如 `file read`、`读取文件`、`讀取檔案`。空查询返回 `[]`。
+
+两种摘要都只含 `name` 和可选的简短 `description`。分页参数可省略，`offset` 从 0 开始，`limit` 为 1–100 的整数。调用时使用准确的 `name`，不能把搜索词当作别名。工作流的 `ctx.tools` 也用这套方法，但可见工具可能不同。只有宿主内部的 `ScriptTools` 接口保留同步的 `list()`。
 
 宿主在 `toolPolicy.allowedTools` 里选择原生工具，在 `toolPolicy.options` 里按实际工具 ID 提供参数。`toolPolicy.disabledTools` 排除工具或工具组及其已登记的调用别名，对发现、原生调用和脚本调用都有效。会话勾选和单次审批不能解除宿主禁用。脚本发现保持开启时，增删 Wiki 工具或禁用子工具只改变目录，不改写模型请求前缀。
 
@@ -91,7 +112,7 @@ export default async ({ tools }) => {
 
 ```js
 export default async ({ tools }) => {
-  const hits = await tools.search('wiki');
+  const hits = await tools.search('wiki-catalog');
   const catalog = hits.find(hit => hit.name === 'wiki-catalog');
   if (!catalog) return { available: hits.map(hit => hit.name) };
   const lookup = async args => {
@@ -151,7 +172,9 @@ export default async ({ tools }) => {
 
 `yield: true` 请求工具循环在处理完工具后结束本轮，不会中断脚本。汇总只接受当前会话的 1–128 个普通任务，不可嵌套。所有成员完成或取消后才请求后续轮次；`finished` 还要看 `ok`，`needsRepair` 仍未解决。撤销汇总不会停止成员。父会话正等待输入或审批时，投递可能延后。
 
-部分登记失败不会取消其他调用。先查 `background-task-list` 或用 `background-task-get` 加 `taskId` 找回任务，不要重复启动。`background-task-update` 和 `background-task-cancel` 需要 `taskId` 和最新的 `revision`，冲突后重新读取。可编辑的任务可改 `label`，或用 `resume: null` 移除唤醒。
+部分登记失败不会取消其他调用。为避免重复启动，先用 `background-task-read` 查询当前会话的任务。传 `{}` 可按从新到旧的顺序读取第一页；`cursor` 和 `limit` 均可省略，每页默认 32 条，最多 100 条。将返回的 `nextCursor` 作为下一页的 `cursor`。只传 `{ taskId }` 可立即查看单个任务的状态、结果摘要和资源引用，不能同时传 `cursor` 或 `limit`。
+
+`background-task-update` 和 `background-task-cancel` 需要 `taskId` 和最新的 `revision`，冲突后重新读取。可编辑的任务可改 `label`，或用 `resume: null` 移除唤醒。
 
 ## 启动命令
 
@@ -174,11 +197,42 @@ await tools.call("terminal-start", { shell: "bash", command: "node --version", b
 
 ## 在执行端读写文件
 
-CLI 用 `file-read`、`file-edit`、`file-write` 代替 `read_file`、`edit_file`、`write_file`。路径相对于执行端授权的工作区。`file-list`、`file-search`、`file-tail`、`grep` 和 `glob` 可用于定位内容，不能代替修改前的读取。
+CLI 用 `file-read`、`file-edit`、`file-write` 代替 `read_file`、`edit_file`、`write_file`。路径相对于执行端授权的工作区。`file-list`、`file-find`、`file-tail`、`grep` 和 `glob` 也可用于定位内容。超过 16 MiB 的文件只读。
 
-1. 用 `await tools.call('file-read', { path: 'notes.txt', offset: 0, limit: 20 })` 读取一页 UTF-8 正文。行号 `offset` 从 0 开始。若有 `nextByteOffset`，下一页传 `byteOffset` 和同一版的 `expectedVersion`，不要再传 `offset`。脚本可能收到摘要文本，从首行复制 `version`。`mode: 'reference'` 不提供修改凭据。
-2. 同一会话和工具实例内，用刚读到的版本做精确替换：`await tools.call('file-edit', { path: 'notes.txt', expectedVersion: version, oldString: 'Status: draft', newString: 'Status: reviewed' })`。原文必须唯一，除非显式传 `replaceAll: true`。
-3. `file-write` 传 `path`、`content` 默认只新建。覆盖已有文件还要 `overwrite: true` 和 `expectedVersion`。写入后、版本冲突或读取凭据过期时重新读。超过 16 MiB 的文件只读。
+**整文件写入。** `file-write` 只接受 `{ path, content }`，按 UTF-8 写入，自动创建缺失的父目录。文件已存在时会**覆盖全部内容**。只想改一部分时，用以下两种 `file-edit` 调用之一：
+
+- 精确替换：`await tools.call('file-edit', { path: 'notes.txt', oldString: 'Status: draft', newString: 'Status: reviewed' })`。`oldString` 必须非空，包含原有空白且只匹配一次；要替换所有匹配，另传 `replaceAll: true`。
+- 按行编辑：传 `{ anchor, edits }`，不再传 `path`。锚点来自 `file-read` 或 `file-search`，标识整个文件的内容。
+
+**读取行号和锚点。** `await tools.call('file-read', { path: 'notes.txt', offset: 0, limit: 20 })` 默认显示可编辑文件的头部（如 `[notes.txt#A1B2C3D4]`），随后是 `1:…`、`2:…` 等编号行。`#` 后是 8 位大写十六进制数。读取的 `offset` 从 **0** 开始，显示和编辑的行号从 **1** 开始。
+
+脚本传 `format: 'json'` 可取得不带方括号的 `anchor`、起始行号 `startLine`、不带编号的原文 `content` 和 `fileUri`。若返回 `nextByteOffset`，下一页把它作为 `byteOffset`，不要同时传 `offset`。只需要链接时用 `mode: 'reference'`。
+
+以下 `run-tool-script` 示例会新建或覆盖 `demo/lines.txt`，请在临时工作区运行：
+
+```js
+export default async ({ tools }) => {
+  const path = 'demo/lines.txt';
+  const content = '1\n2\n3\n4\n5\n6\n7\n8\n';
+  await tools.call('file-write', { path, content });
+  const page = await tools.call('file-read', { path, format: 'json' });
+  if (!page.anchor || page.content !== content) throw Error('Unexpected demo file');
+  return tools.call('file-edit', {
+    anchor: page.anchor,
+    edits: [
+      { at: '3-5', text: 'new' },
+      { at: '>6', text: 'inserted' },
+      { at: '8', text: null },
+    ],
+  });
+};
+```
+
+所有 `at` 都引用**修改前**的行号：上例替换第 3 至 5 行（含两端），在原第 6 行后插入，再删除原第 8 行。结果是六行：`1`、`2`、`new`、`6`、`inserted`、`7`。
+
+`'<N'`、`'>N'`、`'>$'` 分别在第 N 行前、行后、文件末尾插入。替换时 `text: null` 删除整行或范围，`text: ''` 留一个空行。范围重叠、行号越界或锚点失效都会拒绝整批修改。文件已变化时，先核对最新内容和行号再重试。
+
+**从搜索结果直接编辑。** `await tools.call('file-search', { path: 'src', pattern: 'TODO', maxMatches: 20, format: 'json' })` 用 `maxMatches` 限制跨文件的结果行数（默认 50）。在预算内，可编辑文本文件的完整匹配行可附带锚点。JSON 的 `anchors` 是按文件去重的字符串数组，默认显示模式用 `[路径#哈希]` 头。按路径选取目标锚点，不要按匹配行的下标取。`onlyMatching: true`、`maxColumns` 预览或压缩文件搜索不提供锚点；需要行编辑但缺少锚点时，对可编辑原文件调用 `file-read`。
 
 ## 向用户提问
 

@@ -7,6 +7,9 @@ type ToolNames = Pick<WorkflowContext['tools'], 'getToolCallNames'>;
 /** Reserve lookalike spellings together for conflicts and denials only.
  * Never use this key for registration, positive authorization or dispatch. */
 export function toolCollisionKey(name: string): string {
+  // Qualified Wiki titles are opaque and case-sensitive. Neither the host
+  // nor RPC accepts a camel alias for a tiddler, even for permission checks.
+  if (/^wiki:(?:action|query)[:#]/u.test(name)) return name;
   return name.replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
 }
 

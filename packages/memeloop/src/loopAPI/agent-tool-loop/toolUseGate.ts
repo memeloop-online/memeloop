@@ -3,9 +3,11 @@ import type { MergedPermissions, PermissionAction, PermissionSet } from '../../p
 import { checkPermission, mergePermissionSets } from '../../permission/index.js';
 import type { ToolCallingMatch } from '../../promptUtilities/responsePatternUtility.js';
 import { canonicalizePreToolUseHookResult, canonicalizeToolCallIdentity, ToolArgumentNormalizationError } from '../../tools/structuredToolArguments.js';
+import { scriptToolParent } from '../../tools/toolScript/discovery.js';
 import type { WorkflowContext } from '../../types.js';
 import type { HookHandler, HookResult, PreToolUseData } from '../hooks/types.js';
 import type { AgentLoopStep } from '../types.js';
+import { scopedTools } from './conversationTools.js';
 import { appendLocalMessageEvent } from './localMessageEvent.js';
 
 export const TOOL_ARGUMENT_NORMALIZATION_ERROR_KEY = '__memeloopToolArgumentError';
@@ -306,7 +308,15 @@ export async function* gateToolCallsWithPreToolUse(
   acceptsCall?: (name: string) => boolean,
 ): AsyncGenerator<AgentLoopStep, PendingToolCall[], unknown> {
   const hookContext: WorkflowContext = { ...context, operationSignal: signal };
-  const permissionHook = createPermissionPreToolUseHook(createToolPermissionCheck(context, definitionId, options));
+  const permission = createToolPermissionCheck(context, definitionId, options);
+  const extensions = scopedTools(context, conversationId);
+  const permissionHook = createPermissionPreToolUseHook(name => {
+    const action = permission(name);
+    const parent = scriptToolParent(extensions?.get(name)?.source);
+    if (!parent || action === 'deny') return action;
+    const inherited = permission(parent);
+    return inherited === 'allow' ? action : inherited;
+  });
   const allowedCalls: PendingToolCall[] = [];
 
   for (const [callIndex, originalCall] of calls.entries()) {

@@ -169,13 +169,30 @@ TW 的 `shadowsource[]`（JS 中的 `getShadowSource()`）决定插件来源，�
 
 ### 从工具目录找到 Wiki 目录
 
-提案建议一开始就给出所有可见语言的简介及来源。MemeLoop 的**默认脚本模式**保留渐进披露：模型先看到 `run-tool-script`，`toolGuides` 为空。脚本中 `await tools.search('wiki')` 或 `await tools.list()` 只给名称和简短说明；`await tools.describe(name)` 才给完整说明和宿主提供的 `parameters`。`wiki-catalog` 是宿主按权限提供的普通工具，没有它就不能靠写死名字访问 Wiki。原生模式下，模板中的 `toolGuides` 可把获准的简介作为 `user` 引用放入请求，不新建用户回合。
+提案建议一开始就给出所有可见语言的简介及来源。MemeLoop 的**默认脚本模式**保留渐进披露：模型先看到 `run-tool-script`，`toolGuides` 为空。脚本中 `await tools.tree()` 只给工具分组和数量；`await tools.tree('wiki')` 按名称列出组内短摘要，默认 20 条。`await tools.describe(name)` 才给完整说明和宿主提供的 `parameters`。`wiki-catalog` 是宿主按权限提供的普通工具，没有它就不能靠写死名字访问 Wiki。原生模式下，模板中的 `toolGuides` 可把获准的简介作为 `user` 引用放入请求，不新建用户回合。
 
-`tools.search('wiki')` 查的是**可调用工具**，不是 Wiki 条目。在 `run-tool-script` 中先找 `wiki-catalog`，再用空对象列出分组。下面只展开野餐看板；没找到时返回当前页的分组，供下一步选择。
+`tools.search` 跨组查找**可调用工具**，默认按相关度返回 10 条短摘要。获准的 `Actions`、`DataSource` 和 JS 模块都可以直接搜到；普通笔记用 `wiki-search`。插件在 `tools.tree()` 里有独立的 `wiki:plugin:` 分组，直接把返回的 `root` 交给 `tools.tree(root)` 展开。`source.type` 表示贡献类型，`source.pluginTitle` 和 `source.tiddlerTitle` 分别是插件和贡献条目的完整标题。`name` 是调用标识，可能含转义，不要自己拼。
+
+例如，[日历插件的动作](https://github.com/tiddly-gittly/tiddlywiki-calendar/blob/55d4564dcdcf9e5e3078297b34285e952040512e/src/tiddlywiki-calendar/agent/Actions.tid)在正文中说明了三个变量，没有声明 JSON Schema。下面的脚本适用于已加载该插件及其日期过滤器的测试 Wiki：
+
+```js
+export default async function ({ tools }) {
+  const hits = await tools.search('新建日程');
+  const entry = hits.find(t => t.source?.tiddlerTitle === '$:/plugins/linonetwo/tw-calendar/agent/Actions');
+  if (!entry) return hits;
+  const tool = await tools.describe(entry.name);
+  if (!tool.parameters?.properties?.variables) return tool;
+  return tools.call(tool.name, {
+    variables: { caption: 'Breakfast', startDate: '2026-05-07T08:00:00+08:00', endDate: '2026-05-07T08:30:00+08:00' },
+  });
+}
+```
+
+`invoked: true` 表示动作被调用，不代表条件成立或已经写入；用查询核对实际结果。若条目提供了宿主支持的 `parameters` 对象 Schema，则按 `tools.describe` 返回的字段直接传参。目录仍适合阅读文档、查看多语言介绍和浏览未开放执行的条目。下面的示例只展开野餐看板。
 
 ```js
 export default async ({ tools }) => {
-  const matches = await tools.search('wiki');
+  const matches = await tools.search('wiki 目录', { offset: 0, limit: 10 });
   const catalog = matches.find(tool => tool.name === 'wiki-catalog');
   if (!catalog) return matches;
   const { parameters } = await tools.describe(catalog.name);
@@ -251,7 +268,7 @@ result: $:/plugins/linonetwo/board/StatusResult
 | --- | --- |
 | `action` / `wiki` | Wiki 进程执行 `action` 指定的固定 WikiText。读取 `<<arg-id>>`、`<<arg-status>>`、完整 JSON `<<args>>`、`<<workspaceId>>`；`currentTiddler` 为声明标题。执行后把 `result` 指定模板渲染成纯文本，未指定返回 `null`。不是浏览器 DOM 操作 |
 | `action` / `client` | 在会话绑定工作区的主 Wiki 视图执行固定动作，并在同一视图渲染可选结果模板。变量和返回规则同上。`action` 省略 `location` 时默认在 `wiki` 执行 |
-| `mjs` / `client` | 声明正文是自包含 `export default async ({ input, tools }) => …`。接收调用的 Desktop 宿主通过 `runScript` 在独立 Worker 执行，不是网页，也不直接提供 `$tw`。用 `await tools.list()` 查看子工具摘要，`await tools.call(name, args)` 仅能调用获授权的子工具 |
+| `mjs` / `client` | 声明正文是自包含 `export default async ({ input, tools }) => …`。接收调用的 Desktop 宿主通过 `runScript` 在独立 Worker 执行，不是网页，也不直接提供 `$tw`。用 `await tools.tree()` 查看子工具分组和数量，`await tools.tree(root)` 展开短摘要，`await tools.call(name, args)` 仅能调用获授权的子工具 |
 
 `tools/Highlight.tid` 声明 `kind: action`、`location: client`，只接受 `map`、`signs`、`water` 三种 `id`。`HighlightAction.tid` 用 `<<arg-id>>` 设置 `$:/temp/linonetwo/board/highlight`，`HighlightResult.tid` 读回该值。Desktop 完成授权、版本和参数检查后才通过 `wikiOperationInBrowser` 发送。视图会在写入前复核工作区、声明及两个模板的来源和内容。视图缺失或不同步时调用失败，不会改发到当前标签页或服务端。切换执行位置会改变修订，需要重新授权。
 

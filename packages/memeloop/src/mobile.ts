@@ -60,7 +60,7 @@ export type {
 } from './loopAPI/agent-tool-loop/executionModelContext.js';
 export { prepareAgentModelRequest } from './loopAPI/agent-tool-loop/modelMessages.js';
 export { resolveAgentToolLoopTerminalState, runAgentToolLoopTurn, type RunAgentToolLoopTurnCallbacks, type RunAgentToolLoopTurnResult } from './loopAPI/agent-tool-loop/runner.js';
-export type { WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
+export type { ContextSlice, WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 export { AgentLoopModuleImportUnavailableError } from './loopAPI/mobileAgentLoopModuleImporter.js';
 export type * from './loopAPI/types.js';
 export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';

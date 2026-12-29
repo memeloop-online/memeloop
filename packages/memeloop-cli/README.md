@@ -333,21 +333,54 @@ Use workspace-relative paths on the executor. The registry provides `file-read`,
 `file-find` subject to policy. Use `file-search` to match content and `file-find`
 to match paths. Update saved scripts and grants together. `file-*` includes writes.
 
-1. Call `file-read` with `{ path: 'notes.txt', offset: 0, limit: 20 }` for a
-   bounded UTF-8 page. `offset` counts lines from zero. To continue, use the
-   returned `nextByteOffset` as `byteOffset` with the same `expectedVersion`;
-   omit `offset`. Pass the **version**, not a file URI. `mode: 'reference'`
-   returns a reference without content or edit rights.
-2. For an existing file, use a fresh content read from this same registry and
-   conversation. Copy its `version` into `expectedVersion`. The script-facing
-   summary can carry the version and cursor in its header rather than returning
-   the raw registry object. `file-edit` takes exact `oldString` and `newString`;
-   the match must be unique unless `replaceAll: true`.
-3. `file-write` with `path` and `content` creates a new file by default. To
-   replace one, also set `overwrite: true` and `expectedVersion`. Read again
-   after a write, conflict, expired read or change of executor. A search, tail
-   or successful write is not a content read. Files larger than 16 MiB are
-   read-only through these tools.
+`file-write` accepts only `{ path, content }`. It writes UTF-8, creates missing
+parent directories and **replaces the entire file** if it exists. Files larger
+than 16 MiB are read-only through these tools.
+
+`file-read` with `{ path: 'notes.txt', offset: 0, limit: 20 }` shows a bounded
+UTF-8 page. For editable files the header is `[notes.txt#A1B2C3D4]` (path plus
+eight uppercase hexadecimal digits), followed by `1:…`, `2:…` and so on.
+`offset` counts from zero; displayed line numbers count from one.
+Use `format: 'json'` for the unbracketed `anchor`, one-based `startLine`, raw
+`content` without line numbers, `fileUri` and, if more remains, `nextByteOffset`.
+Pass that cursor as `byteOffset` instead of `offset` to continue. Use
+`mode: 'reference'` for a link without content.
+
+For a partial change, choose **one** form of `file-edit`:
+
+- `{ path: 'notes.txt', oldString: 'Status: draft', newString: 'Status: reviewed' }`
+  replaces exact text, including whitespace. `oldString` must be nonempty.
+  It must match once unless you set `replaceAll: true` to replace every occurrence.
+- `{ anchor, edits }` targets the file identified by the anchor from
+  `file-read` or `file-search`, without a separate `path`.
+
+Run this `run-tool-script` source in a scratch workspace. It creates or
+replaces `demo/lines.txt` before editing it:
+
+```js
+export default async ({ tools }) => {
+  const path = 'demo/lines.txt';
+  const content = '1\n2\n3\n4\n5\n6\n7\n8\n';
+  await tools.call('file-write', { path, content });
+  const page = await tools.call('file-read', { path, format: 'json' });
+  if (!page.anchor || page.content !== content) throw Error('Unexpected demo file');
+  return tools.call('file-edit', {
+    anchor: page.anchor,
+    edits: [
+      { at: '3-5', text: 'new' },
+      { at: '>6', text: 'inserted' },
+      { at: '8', text: null },
+    ],
+  });
+};
+```
+
+Every locator uses the **original one-based** line numbers. `'N'` selects a
+line and `'N-M'` an inclusive range. `null` deletes the selection; `''` leaves
+a blank line. `'<N'` inserts before a line, `'>N'` after it and `'>$'` appends.
+The entire batch is rejected for overlapping edits, invalid lines or a stale
+anchor. If the file changed, check the current lines and anchor before retrying.
+The example leaves six lines: `1`, `2`, `new`, `6`, `inserted`, `7`.
 
 `file-search` accepts a directory (normal recursive ripgrep search), a single
 file, or a single `.zst` file streamed through Node's Zstandard decoder into
@@ -364,9 +397,26 @@ export default async ({ tools }) =>
   });
 ```
 
-The underlying search result contains `{ pattern, path, matches, count }` and line numbers. Omit
-`onlyMatching` to include line context. `maxColumns` previews long lines;
-`maxMatches` stops at the requested number of output rows across files.
+`maxMatches` limits output rows across files (default 50). With `format: 'json'`
+the result is `{ pattern, path, matches, anchors, count }`. Complete matching
+lines from editable text files can supply `file-edit` anchors within the search
+budget. `anchors` contains unbracketed `path#hash` strings, at most one per file,
+not one per match. Default display shows `[path#hash]` headers. For example:
+
+```js
+export default async ({ tools }) => {
+  const path = 'notes.txt';
+  const { matches, anchors } = await tools.call('file-search', {
+    path, pattern: '^Status:', maxMatches: 10, format: 'json',
+  });
+  const anchor = anchors.find(value => value.startsWith(path + '#')) ?? null;
+  if (matches.length && !anchor) return tools.call('file-read', { path, format: 'json' });
+  return { matches, anchor };
+};
+```
+
+`onlyMatching: true` returns just matched text with line numbers; `maxColumns`
+previews long lines. Both options suppress anchors, as does searching a `.zst` file.
 Search itself limits output to 10,000 rows and 2 MiB combined stdout/stderr;
 the tool bridge has a smaller result budget, so request small previews. To limit
 access to specific inputs, use a separate read-only root containing only

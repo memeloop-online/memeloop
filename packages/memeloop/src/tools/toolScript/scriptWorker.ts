@@ -1,4 +1,5 @@
 import { parse } from 'acorn';
+import type { ScriptToolPage } from '../../scripts.js';
 
 export interface ScriptWorker {
   postMessage(message: unknown): void;
@@ -12,8 +13,8 @@ export type ScriptWorkerFactory = (
 ) => ScriptWorker;
 
 export type ScriptMessage =
-  | { type: 'list'; id: number }
-  | { type: 'search'; id: number; query: string }
+  | { type: 'tree'; id: number; root?: string; page?: ScriptToolPage }
+  | { type: 'search'; id: number; query: string; page?: ScriptToolPage }
   | { type: 'describe'; id: number; name: string }
   | { type: 'call'; id: number; name: string; args: Record<string, unknown> }
   | { type: 'result'; value: unknown }
@@ -55,8 +56,8 @@ globalThis.onmessage = async ({data}) => {
   try {
     const run = await (async () => { ${moduleBody(source)}\n })();
     const tools = {
-      list: () => request({type: 'list'}),
-      search: query => request({type: 'search', query}),
+      tree: (root, page) => request({type: 'tree', root, page}),
+      search: (query, page) => request({type: 'search', query, page}),
       describe: name => request({type: 'describe', name}),
       call: (name, args = {}) => request({type: 'call', name, args})
     };

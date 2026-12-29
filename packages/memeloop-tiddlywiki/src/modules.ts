@@ -1,4 +1,5 @@
 import { Ajv, type ValidateFunction } from 'ajv';
+import { wikiToolSource } from './promptTools.js';
 import { revisionOf } from './revision.js';
 import { asWikiInstance, type WikiInstance, wikiLanguage } from './types.js';
 
@@ -7,6 +8,7 @@ const hookTag = '$:/tags/AI/Hook';
 
 export interface WikiModuleTool {
   title: string;
+  source: ReturnType<typeof wikiToolSource>;
   name: string;
   description: string;
   parameters: Record<string, unknown> & { type: 'object' };
@@ -96,7 +98,8 @@ export function createWikiModules(instance: unknown, workspaceId: string) {
         cached = { revision, validate };
         validators.set(title, cached);
       }
-      return { descriptor: { title, name, description, language, parameters, revision }, validate: cached.validate };
+      const source = wikiToolSource(wiki, title, 'ai-tool');
+      return { descriptor: { title, name, description, language, parameters, revision, source }, validate: cached.validate };
     } catch {
       // A broken schema disables just its own tool, including during revalidation.
       validators.delete(title);

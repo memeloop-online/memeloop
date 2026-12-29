@@ -53,7 +53,14 @@ export function createModelEndpointRegistrar(
   options: ModelEndpointRegistrarOptions,
 ): ModelEndpointRegistrarHandle {
   const now = options.now ?? (() => new Date());
-  const sleep = options.sleep ?? ((ms: number) => new Promise((resolve) => setTimeout(resolve, ms)));
+  let cancelHeartbeatWait: (() => void) | undefined;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    cancelHeartbeatWait = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+  }));
   const intervalMs = options.heartbeatIntervalMs ?? 30_000;
   const statusWriteAttempts = options.statusWriteAttempts ?? 3;
   const onError = options.onError ?? ((): void => {});
@@ -173,6 +180,7 @@ export function createModelEndpointRegistrar(
         await runRefresh();
         if (stopped) break;
         await sleep(intervalMs);
+        cancelHeartbeatWait = undefined;
       }
     })().catch(onError);
   }
@@ -181,6 +189,7 @@ export function createModelEndpointRegistrar(
     refresh: runRefresh,
     async stop() {
       stopped = true;
+      cancelHeartbeatWait?.();
       await inFlight.catch(() => undefined);
       await markAllOwned(false);
     },

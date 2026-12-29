@@ -220,7 +220,7 @@ Direct `execute` above is a test of tiddlers you created. For model requests, le
 
 ## 7. Connect a web page to the backend Wiki agent {#session-bridge}
 
-Download [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs) and run `node wiki.mjs` in the directory from step 6. Real `Request` and `Response` objects exercise a same-origin route in process, offline. Between scheduling an event and a follow-up, the test edits a plugin guide. The script sees the new guide while the model request prefix and tool definitions stay unchanged.
+Download [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs) and run `node wiki.mjs` in the directory from step 6. Real `Request` and `Response` objects exercise a same-origin route in process, offline. The first turn uses `tools.tree()` to find the calendar plugin, creates an event using the action's declared `caption` argument and verifies it with a query. The follow-up finds the same query directly with `tools.search('calendar')`. Between turns the test edits a plugin guide. The script sees the new guide while the model request prefix and tool definitions stay unchanged.
 
 Keep `runtime` on the backend and mount `handle` on a same-origin `/api/session` route. Write `authorize` to authenticate each operation and return a server-selected `{ conversationId, requestPeerId }` or `null`. Never accept these IDs from the message.
 

@@ -142,7 +142,7 @@ describe('background work through the default script workflow', () => {
       [{ id: 'start', source: nestedScript({ resume }) }],
       [
         { id: 'blocking', source: childScript(foregroundPrompt, false) },
-        { id: 'other', source: 'export default async ({tools}) => (await tools.list()).map(tool => tool.name)' },
+        { id: 'other', source: "export default async ({tools}) => (await tools.tree('agent')).map(tool => tool.name)" },
       ],
     ]);
     const handle = await test.send('Start a job and run a second batch.');

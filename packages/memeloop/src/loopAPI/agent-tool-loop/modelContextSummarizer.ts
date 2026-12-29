@@ -8,28 +8,6 @@ import { buildSemanticModelContextSummaryPrompt, SemanticModelContextProjectionE
 
 const summaryTextEncoder = new TextEncoder();
 
-/** Exact-route bounded summarizer for explicit legacy compaction slices. */
-export async function summarizeModelContext(
-  route: ResolvedAgentModelRoute,
-  messages: readonly ChatMessage[],
-  signal: AbortSignal,
-): Promise<string> {
-  signal.throwIfAborted();
-  const prompt = buildSemanticModelContextSummaryPrompt(messages);
-  const prepared = prepareModelRequest({
-    route,
-    conversationId: messages[0].conversationId,
-    messages: [{
-      role: 'user',
-      content: prompt,
-    }],
-    stream: true,
-    toolChoice: 'none',
-    signal,
-  });
-  return collectSummary(prepared, signal);
-}
-
 /** Preserve the entire compiled provider prefix, including goals, tool schemas and cache key. */
 export async function summarizePreparedRequest(
   prepared: PreparedModelRequest,
@@ -65,7 +43,17 @@ export async function summarizeModelContextPages(
     if (call >= BOUNDED_MODEL_CONTEXT_LIMITS.maximumProviderCallsPerSlice) {
       throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
     }
-    let count = Math.min(messages.length - offset, BOUNDED_MODEL_CONTEXT_LIMITS.candidateMessages);
+    // Source rows and retained controls have independent projection budgets.
+    // A full source page plus an earlier handoff is still one model request.
+    let count = 0;
+    let sources = 0;
+    let controls = prior ? 1 : 0;
+    while (offset + count < messages.length) {
+      if (messages[offset + count].metadata?.compacted === true) {
+        if (++controls > BOUNDED_MODEL_CONTEXT_LIMITS.retainedControlPage) break;
+      } else if (++sources > BOUNDED_MODEL_CONTEXT_LIMITS.candidateMessages) break;
+      count++;
+    }
     let prepared: PreparedModelRequest | undefined;
     while (count > 0) {
       const page = messages.slice(offset, offset + count);

@@ -25,7 +25,7 @@ export function createWikiHost(options: WikiHostOptions): WikiContributions {
   return {
     async resolveConversationTools(id, run) {
       if (!allowed(id, run)) return [];
-      const { revision, operations, summary } = directory.snapshot();
+      const { revision, operations, summary, promptTools } = directory.snapshot();
       const tools: ConversationTool[] = operations.map(name => ({
         name,
         ...wikiOperations[name],
@@ -38,17 +38,31 @@ export function createWikiHost(options: WikiHostOptions): WikiContributions {
       }));
       if (options.access === 'trusted') {
         for (const descriptor of modules.listTools()) {
-          const { title, name, description, parameters } = descriptor;
+          const { title, name, description, parameters, source } = descriptor;
           const visible = () => options.visible?.(title, 'Tool', name) ?? true;
           if (isWikiOperation(name) || !visible()) continue;
           tools.push({
             name,
             description,
             parameters,
+            source,
             async execute(input, invocation) {
               requireAccess(id, run, invocation.signal);
               if (!visible() || id !== invocation.conversationId || run !== invocation.runId) throw new Error('Wrong Wiki session');
               return modules.executeTool(descriptor, input, invocation.signal);
+            },
+          });
+        }
+        for (const { name, source, description, parameters, operation } of promptTools) {
+          tools.push({
+            name,
+            source,
+            description,
+            parameters,
+            async execute(input, invocation) {
+              requireAccess(id, run, invocation.signal);
+              if (id !== invocation.conversationId || run !== invocation.runId) throw new Error('Wrong Wiki session');
+              return directory.execute(operation, input, revision, name);
             },
           });
         }

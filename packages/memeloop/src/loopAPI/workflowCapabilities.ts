@@ -65,7 +65,9 @@ function setting(value: unknown): value is WorkflowSetting {
 export function resolveWorkflowSettings(capabilities: LoopScriptCapabilities, values?: WorkflowSettings, overrides?: WorkflowSettings): WorkflowSettings {
   const result: Record<string, string | boolean | number> = {};
   for (const [key, declaration] of Object.entries(capabilities.settings ?? {})) {
-    const selected = [overrides?.[key], values?.[key]].find(value =>
+    // A portable Persona may opt out but cannot enable or redirect a device-local resource.
+    const override = declaration.requires && overrides?.[key] !== false ? undefined : overrides?.[key];
+    const selected = [override, values?.[key]].find(value =>
       declaration.type === 'number'
         ? typeof value === 'number' && Number.isFinite(value) && (declaration.format !== 'percent' || (value > 0 && value <= 1))
         : declaration.type === 'boolean'

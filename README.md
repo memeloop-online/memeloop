@@ -27,7 +27,7 @@ const total = await runScript({
 console.log(total); // 10
 ```
 
-Pass `tools: { list, call }` to expose host operations. `list()` describes the available tools; `call(name, args, signal)` validates the request and forwards cancellation to the operation. Self-contained module source runs in a disposable worker. An imported function runs on the caller’s thread and must check `signal` itself. A worker is not a security sandbox.
+Pass `tools: { list, call }` to expose host operations. The host's `ScriptTools.list()` supplies authorized definitions; `call(name, args, signal)` validates the request and forwards cancellation to the operation. Inside the script, use `await tools.tree()` for groups and counts, `await tools.tree(root)` or `await tools.search(query)` for short summaries, or `await tools.call(name, args)` directly for a known tool. Self-contained module source runs in a disposable worker. An imported function runs on the caller’s thread and must check `signal` itself. A worker is not a security sandbox.
 
 ## Customize a Persona
 

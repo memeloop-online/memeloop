@@ -5,7 +5,8 @@ import type { ResolvedAgentModelRoute } from '../../llm/prepareModelRequest.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import type { ILLMProvider } from '../../types.js';
 import { BOUNDED_MODEL_CONTEXT_LIMITS } from '../agent-tool-loop/boundedModelContext.js';
-import { summarizeModelContext } from '../agent-tool-loop/modelContextSummarizer.js';
+import { compactionInstruction } from '../agent-tool-loop/defaultWorkflow.js';
+import { summarizeModelContextPages } from '../agent-tool-loop/modelContextSummarizer.js';
 import {
   buildSemanticModelContextSummaryPrompt,
   projectSemanticModelContext,
@@ -13,6 +14,9 @@ import {
   type SemanticModelContextProjection,
   SemanticModelContextProjectionError,
 } from '../agent-tool-loop/semanticModelContextProjection.js';
+
+const summarizeModelContext = (model: ResolvedAgentModelRoute, messages: readonly ChatMessage[], signal: AbortSignal) =>
+  summarizeModelContextPages(model, messages, signal, compactionInstruction());
 
 const sourceMessage: ChatMessage = {
   messageId: 'message-source',
@@ -332,7 +336,7 @@ describe('bounded model-context summarizer', () => {
         content: `决定-${index}-` + '🧭'.repeat(900),
         reasoning_content: '理由🙂'.repeat(120),
       }));
-    const prompt = buildSemanticModelContextSummaryPrompt(page);
+    const prompt = buildSemanticModelContextSummaryPrompt(page, compactionInstruction());
     const bytes = new TextEncoder().encode(prompt).byteLength;
     const parsed = promptProjection({ messages: [{ role: 'user', content: prompt }] } as PortableLlmRequest);
 
@@ -356,7 +360,7 @@ describe('bounded model-context summarizer', () => {
         lamportClock: index + 1,
         content: `Candidate fact ${index}`,
       }));
-    const prompt = buildSemanticModelContextSummaryPrompt([...retained, ...candidates]);
+    const prompt = buildSemanticModelContextSummaryPrompt([...retained, ...candidates], compactionInstruction());
     const parsed = promptProjection({ messages: [{ role: 'user', content: prompt }] } as PortableLlmRequest);
 
     expect(parsed.continuity.priorSummaryCount).toBe(SEMANTIC_MODEL_CONTEXT_LIMITS.retainedSummaryMessages);

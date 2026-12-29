@@ -27,9 +27,9 @@ function systemText(prompts: PromptNode[]): string {
   return content;
 }
 
-// SHA-256 of the original single system message's UTF-8 text, before splitting it into nodes.
+// Only the stable system prefix is fingerprinted. Conditional workflow trees must not leak into it.
 const originalPromptHashes = {
-  'memeloop:general-assistant': '0d61f8bc00940c35dc43f24f1feb434627c28a726e867e69c4eda7ac7882fd92',
+  'memeloop:general-assistant': '66314097dc42eef00d8dd346443f4fe0352433d00a460f89c447aa984fe92fc5',
   'memeloop:code-assistant': '574939109828526e95c55f3f2de3175ec61595b30dbcb1b1a880d77e544c32de',
   'memeloop:frontend-ui-ux': 'f6c34a37f0889f7da7f993146bfa9e7db4b28c83a83a1b597283d37fb35fcfe5',
   'memeloop:git-master': 'ecb787a8b0bd94cc9d255c0920a2f6fd4a21295cd378de0b501c43694f09bd03',
@@ -67,7 +67,9 @@ describe('getBuiltinPersonas', () => {
     const persona = getBuiltinPersonas().find(item => item.id === `memeloop:${name}`)!;
     expect(persona).toStrictEqual(template);
     expect(Object.keys(persona).sort()).toEqual(['contributions', 'description', 'id', 'name', 'version', 'workflow']);
-    expect(Object.keys(persona.contributions!)).toEqual(['prompts']);
+    if (name === 'general-assistant') {
+      expect(Object.keys(persona.contributions!.promptTrees!).sort()).toEqual(['afterContextReset', 'beforeContextReset', 'compaction']);
+    } else expect(Object.keys(persona.contributions!)).toEqual(['prompts']);
     const single = getBuiltinPersona(persona.id)!;
     expect(single).toStrictEqual(template);
     expect(single.contributions!.prompts).not.toBe(persona.contributions!.prompts);

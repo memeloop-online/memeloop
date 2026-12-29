@@ -21,7 +21,7 @@ const total = await runScript({
 console.log(total); // 10
 ```
 
-宿主可以传入 `tools: { list, call }`。`list()` 同步列出允许的工具；`call(name, args, signal)` 校验参数和权限，向操作传递取消信号。脚本里用 `await tools.call(name, args)`，返回值交给调用方。计算本身不请求模型，委派或生图等工具仍可能产生费用。
+宿主可以传入 `tools: { list, call }`。宿主的 `ScriptTools.list()` 同步列出允许的工具；`call(name, args, signal)` 校验参数和权限，向操作传递取消信号。脚本里用 `await tools.tree()` 看分组和数量，用 `await tools.tree(root)` 或 `await tools.search(query)` [查工具摘要](./workflows.md)，已知名称和参数可直接 `await tools.call(name, args)`。脚本返回值交给调用方。计算本身不请求模型，委派或生图等工具仍可能产生费用。
 
 用户点停止时调用 `stop.abort()`。自包含模块源码由独立 Worker 执行，可中断同步循环。直接传入已导入的函数时，函数在调用线程执行，需要主动响应 `signal`。Worker 不是安全沙箱。
 

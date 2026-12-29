@@ -96,6 +96,49 @@ async function run(context: WorkflowContext, signal?: AbortSignal) {
 }
 
 describe('tool script dispatch', () => {
+  it('applies a parent operation permission denial to its direct Wiki entries', async () => {
+    const test = setup(`return tools.call("wiki:action:add-event").catch(e => e.message);`);
+    const execute = vi.fn();
+    test.context.resolveConversationTools = async () => [{
+      name: 'wiki:action:add-event',
+      source: { type: 'Actions', origin: 'local', tiddlerTitle: 'add-event' },
+      parameters: { type: 'object' },
+      description: 'Add',
+      execute,
+    }];
+    test.context.agentToolLoop!.toolPermissions = { default: 'allow', rules: [{ pattern: 'wiki-run-action', action: 'deny' }] };
+    await run(test.context);
+    expect(execute).not.toHaveBeenCalled();
+    expect(test.messages.find(message => message.role === 'tool')?.content).toContain('Denied by tool permission');
+  });
+
+  it.each(['wiki-run-action', 'wiki:action:add-event', 'none'])('keeps qualified Wiki IDs exact with exclusion %s, including the legacy call', async disabled => {
+    const test = setup(`
+      const names = (await tools.tree("wiki:local")).map(t => t.name);
+      for (const name of ["wiki:action:add-event", "wiki:action:addEvent", "wiki-run-action"]) {
+        try { await tools.call(name, name === "wiki-run-action" ? {title: "add-event"} : {}); } catch {}
+      }
+      return names;
+    `);
+    const executed: string[] = [];
+    test.definition.toolPolicy!.disabledTools = [disabled];
+    test.context.resolveConversationTools = async () => ['add-event', 'addEvent', ''].map(title => ({
+      name: title ? `wiki:action:${title}` : 'wiki-run-action',
+      ...(title && { source: { type: 'Actions' as const, origin: 'local' as const, tiddlerTitle: title } }),
+      parameters: { type: 'object' },
+      description: 'Add',
+      async execute() {
+        executed.push(title);
+        return { invoked: true };
+      },
+    }));
+    await run(test.context);
+    const expected = disabled === 'wiki-run-action' ? [] : disabled === 'none' ? ['add-event', 'addEvent', ''] : ['addEvent'];
+    expect(executed).toEqual(expected);
+    const result = test.messages.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
+    expect(JSON.parse(result!.content)).toEqual(expected.filter(Boolean).map(title => `wiki:action:${title}`));
+  });
+
   it('waits for human input after a nested question and rejects subsequent script actions', async () => {
     const test = setup(`
       await tools.call('ask', {});
@@ -140,7 +183,7 @@ describe('tool script dispatch', () => {
     await run(test.context);
     const [first, next] = test.sent;
     expect(first.tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
-    for (const api of ['tools.list()', 'tools.search(query)', 'tools.describe(name)', 'tools.call(name, args)']) {
+    for (const api of ['tools.tree()', 'tools.tree(root)', 'tools.search(query)', 'tools.describe(name)', 'tools.call(name, args)']) {
       expect(first.tools?.[0]?.description).toContain(api);
     }
     expect(JSON.stringify([first.tools, first.messages])).not.toMatch(/Private guide|secretField|workspaceRead/);
@@ -154,7 +197,10 @@ describe('tool script dispatch', () => {
   });
 
   it.each(['writeNote', 'write-note'])('rejects disabled script tool %s even if the model remembers its name', async name => {
-    const test = setup(`return Promise.all([tools.list(), tools.search('write'), tools.call('${name}',{value:1}).catch(()=>'blocked')]);`);
+    const test = setup(`
+      const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+      return Promise.all([groups.flat(), tools.search('write'), tools.call('${name}',{value:1}).catch(()=>'blocked')]);
+    `);
     test.definition.toolPolicy!.disabledTools = ['writeNote'];
     test.definition.toolPolicy!.options!.writeNote = { approval: { mode: 'auto' } };
     await run(test.context);
@@ -197,7 +243,8 @@ describe('tool script dispatch', () => {
 
   it('lists scoped and local tools together and gives each approved child its persisted call ID', async () => {
     const test = setup(`
-      const names = (await tools.list()).map(tool => tool.name);
+      const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+      const names = groups.flat().map(tool => tool.name).sort();
       const first = await tools.call('wikiRead', {value: 1});
       const second = await tools.call('wikiRead', {value: 2});
       return {names, first, second};
@@ -232,7 +279,7 @@ describe('tool script dispatch', () => {
       ).toBe(true);
     }
     const parent = test.messages.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
-    expect(JSON.parse(parent!.content)).toEqual({ names: ['run-tool-script', 'readNote', 'writeNote', 'wikiRead'], first: 1, second: 2 });
+    expect(JSON.parse(parent!.content)).toEqual({ names: ['readNote', 'run-tool-script', 'wikiRead', 'writeNote'], first: 1, second: 2 });
   });
 
   it('carries immediate parent IDs from script through a scoped sibling to parallel paired RPC calls', async () => {
@@ -438,7 +485,8 @@ describe('tool script dispatch', () => {
 
   it('discovers one delegate, hides unavailable questions and returns independent task receipts to a real script', async () => {
     const test = setup(`
-      const names = (await tools.list()).map(tool => tool.name);
+      const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+      const names = groups.flat().map(tool => tool.name);
       const child = await tools.describe('agent-delegate');
       const absent = await Promise.allSettled([tools.describe('ask-question'), tools.call('ask-question', {question:'Q'})]);
       const receipts = await Promise.all(['first','second'].map(prompt => tools.call('agent-delegate', {profileId:'test:agent',prompt})));

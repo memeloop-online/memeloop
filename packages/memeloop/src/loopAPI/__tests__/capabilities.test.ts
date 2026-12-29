@@ -40,6 +40,17 @@ function definition(source: string, workflow = inlineWorkflow): AgentDefinition 
 }
 
 describe('selected MJS workflow capabilities', () => {
+  it('never accepts a memory workspace or local opt-in from an imported Persona', async () => {
+    const profile = {
+      ...definition('export default () => "ok"'),
+      contributions: { settings: { noteHandoff: true, knowledgeWorkspaceId: 'foreign' } },
+    };
+    const denied = await workflowRunSettings(defaultWorkflowCapabilities, profile);
+    expect(denied.noteHandoff).toBe(false);
+    expect(denied.knowledgeWorkspaceId).toBeUndefined();
+    const allowed = await workflowRunSettings(defaultWorkflowCapabilities, profile, () => ({ noteHandoff: true, knowledgeWorkspaceId: 'local' }));
+    expect(allowed.knowledgeWorkspaceId).toBe('local');
+  });
   it('prefers valid Persona contributions, ignores stale fields and preserves settings admitted before an edit', async () => {
     const profile = {
       ...definition('export default () => "ok"'),
@@ -92,20 +103,44 @@ describe('selected MJS workflow capabilities', () => {
     await expect(resolveAgentLoopCapabilities(ctx, options)).resolves.toEqual({ goal: false });
   });
 
-  it('selects manual, hot and opted-in knowledge handoffs from the default MJS policy', () => {
-    const facts = { used: 85, budget: 100, manual: false, knowledgeAvailable: true };
+  it('allows an early tool iteration only with a specific, available Wiki and room for the reminder', async () => {
+    const facts = { used: 85, budget: 100, hasTool: () => true, fits: () => true, prompt: () => '' };
     const defaults = createDefaultCompactionPolicy();
-    expect(defaults.decide({ ...facts, used: 84 })).toBeUndefined();
-    expect(defaults.decide({ ...facts, budget: undefined })).toBeUndefined();
-    expect(defaults.decide(facts)).toBe('hot');
-    expect(defaults.decide({ ...facts, manual: true })).toBe('free');
-    const custom = createDefaultCompactionPolicy({ threshold: 0.5, noteHandoff: true, manualModel: 'current' });
-    expect(custom.target).toBeLessThan(0.5);
-    expect(custom.decide({ ...facts, used: 50 })).toBe('knowledge');
-    expect(custom.decide({ ...facts, knowledgeAvailable: false })).toBe('hot');
-    expect(custom.decide({ ...facts, manual: true })).toBe('current');
-    expect(custom.instruction({ mode: 'knowledge', keepIndex: 2, toolCallId: 'batch-1' })).toContain('batch-1');
-    expect(custom.recovery('wiki/name/rev')).toContain('wiki/name/rev');
+    expect(await defaults.decide({ ...facts, used: 84 })).toBeUndefined();
+    expect(await defaults.decide({ ...facts, budget: undefined })).toBeUndefined();
+    expect(await defaults.decide(facts)).toMatchObject({ type: 'replace', target: 0.6 });
+    const custom = createDefaultCompactionPolicy({ threshold: 0.5, noteHandoff: true, knowledgeWorkspaceId: 'project' });
+    const unavailable = createDefaultCompactionPolicy({ threshold: 0.5, noteHandoff: true, knowledgeWorkspaceId: 'project' });
+    expect(await unavailable.decide({ ...facts, used: 45, hasTool: name => name !== 'wiki-read' })).toBeUndefined();
+    expect(await unavailable.decide({ ...facts, used: 50, fits: () => false })).toMatchObject({ type: 'replace', target: 0.35 });
+    expect(await custom.decide({ ...facts, used: 45 })).toMatchObject({ type: 'append', text: expect.stringContaining('project') });
+    expect(await custom.decide({ ...facts, used: 45 })).toBeUndefined();
+    expect(await custom.decide({ ...facts, used: 50 })).toMatchObject({ type: 'replace', target: 0.35 });
+  });
+
+  it.each(['wrong Wiki', 'mismatched title', 'other script', 'missing', 'failed', 'claim alone'])('rejects unverified reset: %s', async reason => {
+    const policy = createDefaultCompactionPolicy({ noteHandoff: true, knowledgeWorkspaceId: 'project' });
+    const facts = { used: 85, budget: 100, hasTool: () => true, fits: () => true, prompt: () => '' };
+    expect(await policy.decide(facts)).toMatchObject({ type: 'append' });
+    if (reason !== 'claim alone') {
+      policy.onToolResult!({
+        type: 'tool-result',
+        toolName: 'wiki-read',
+        parentCallId: reason === 'other script' ? 'x' : 'a',
+        isError: reason === 'failed',
+        result: JSON.stringify({
+          workspaceId: reason === 'wrong Wiki' ? 'other' : 'project',
+          tiddler: reason === 'missing' ? undefined : { title: 'Entry', text: '[[Work]]' },
+        }),
+      });
+    }
+    policy.onToolResult!({
+      type: 'tool-result',
+      toolName: 'run-tool-script',
+      toolCallId: 'a',
+      result: JSON.stringify({ resumeFrom: reason === 'mismatched title' ? 'Other' : 'Entry' }),
+    });
+    expect(await policy.decide(facts)).toMatchObject({ type: 'replace', target: 0.6 });
   });
 
   it('uses the statically bundled MJS capabilities when no script is selected', async () => {
