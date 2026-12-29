@@ -223,6 +223,26 @@ describe('progressive tool discovery', () => {
       expect(schema).toMatchObject({ properties: { source: { description: expect.stringContaining(usage) } } });
     }
   });
+
+  it('runs the advertised example directly and projects only the requested fields across UTF-8 pages', async () => {
+    const script = runToolScriptSchema.shape.source.description?.split('\n').find(line => line.startsWith('export default'));
+    if (!script) throw new Error('Missing runnable tool script example');
+    const first = '{"title":"项目';
+    const nextByteOffset = Buffer.byteLength(first);
+    const call = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      expect(name).toBe('file-read');
+      expect(args.format).toBe('json');
+      if (args.path === 'a.json' && args.byteOffset === 0) return { content: first, nextByteOffset };
+      if (args.path === 'a.json' && args.byteOffset === nextByteOffset) return { content: ' A","body":"long"}' };
+      if (args.path === 'b.json' && args.byteOffset === 0) return { content: '{"title":"B","body":"long"}' };
+      throw new Error('Unexpected read');
+    });
+    const list = vi.fn(() => [{ name: 'file-read' }]);
+    const get = (name: string) => name === 'file-read' ? { name } : undefined;
+    await expect(runScript({ script, tools: { get, list, call } })).resolves.toEqual(['项目 A', 'B']);
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(list).not.toHaveBeenCalled();
+  });
 });
 
 describe('tool script module', () => {
