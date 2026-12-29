@@ -1,5 +1,5 @@
 import { createHookSlot as createCoreHookSlot, type HookSlot as CoreHookSlot } from 'memeloop';
-import type { ChatHookContext } from './types.js';
+import type { ChatHookContext, ChatLaunchContext } from './types.js';
 
 export type HookSlot = CoreHookSlot<ChatHookContext>;
 
@@ -8,8 +8,8 @@ export function createHookSlot(): HookSlot {
 }
 
 export interface ChatHooks {
-  beforeLaunch: HookSlot;
-  runPrintMode: HookSlot;
+  beforeLaunch: CoreHookSlot<ChatLaunchContext>;
+  runPrintMode: CoreHookSlot<ChatLaunchContext>;
   initRuntime: HookSlot;
   onProviderMissing: HookSlot;
   beforeTUIRender: HookSlot;
@@ -24,8 +24,8 @@ export interface ChatHooks {
 
 export function createChatHooks(): ChatHooks {
   return {
-    beforeLaunch: createHookSlot(),
-    runPrintMode: createHookSlot(),
+    beforeLaunch: createCoreHookSlot<ChatLaunchContext>(),
+    runPrintMode: createCoreHookSlot<ChatLaunchContext>(),
     initRuntime: createHookSlot(),
     onProviderMissing: createHookSlot(),
     beforeTUIRender: createHookSlot(),

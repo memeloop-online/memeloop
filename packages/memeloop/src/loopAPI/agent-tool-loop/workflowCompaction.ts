@@ -20,8 +20,6 @@ import { estimateMessageTokens, estimateRequestTokens, fitOversizedToolResults, 
 export interface ContextSlice {
   readonly messages: readonly ChatMessage[];
   readonly keepIndex?: number;
-  readonly firstRetained?: string;
-  readonly toolCallId?: string;
   readonly smallModel?: () => Promise<ResolvedAgentModelRoute>;
   prompt(slot: string): string;
   prefix(instruction: string): Promise<string | undefined>;
@@ -63,7 +61,6 @@ function createSlice(
   signal: AbortSignal,
   prepared?: PreparedModelRequest,
   keepIndex?: number,
-  firstRetained?: ChatMessage,
 ): ContextSlice {
   const { route } = loaded;
   const budget = modelInputBudget(route, context.agentToolLoop?.autoCompact?.maxTokens);
@@ -71,17 +68,16 @@ function createSlice(
     messages,
     prompt: promptReader(loaded),
     keepIndex,
-    firstRetained: firstRetained?.content.slice(0, 96),
-    toolCallId: firstRetained?.parts.find(part => part.type === 'tool-call')?.toolCallId,
     smallModel: context.resolveSmallModelRoute?.bind(context),
     async prefix(instruction) {
-      if (!prepared || keepIndex === 0) return undefined;
+      if (!prepared || (keepIndex !== undefined && keepIndex <= 0)) return undefined;
       const fits = (request: PreparedModelRequest['request']) =>
         budget === undefined ||
         estimateRequestTokens(request) + estimateMessageTokens({ role: 'user', content: instruction }) <= budget;
-      if (fits(prepared.request)) return summarizePreparedRequest(prepared, instruction, signal);
-      if (keepIndex === undefined) return undefined;
-      const request = { ...prepared.request, messages: prepared.request.messages.slice(0, keepIndex) };
+      // The wire format may split or coalesce messages. Do not ask a model to
+      // infer a numeric boundary; send precisely the cached prefix being replaced.
+      // An idle edit replaces the entire old context; it has no retained tail.
+      const request = keepIndex === undefined ? prepared.request : { ...prepared.request, messages: prepared.request.messages.slice(0, keepIndex) };
       if (fits(request)) return summarizePreparedRequest({ ...prepared, request }, instruction, signal);
       return undefined;
     },
@@ -288,7 +284,6 @@ export async function prepareWorkflowModelRequest(
           summarySignal,
           keepIndex > 0 && selected.every(message => projected.has(message.messageId)) ? prepared : undefined,
           keepIndex,
-          firstRetained,
         )),
     },
     prefix,

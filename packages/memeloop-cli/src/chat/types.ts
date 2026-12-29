@@ -21,9 +21,12 @@ export interface ChatOptions {
   resumeSessionId?: string;
 }
 
-export interface ChatHookContext {
+export interface ChatLaunchContext {
   options: ChatOptions;
   dataDir: string;
+}
+
+export interface ChatHookContext extends ChatLaunchContext {
   tui: ReturnType<typeof createTUIDispatcher>;
   runtime?: NodeRuntimeResult;
   /** End the Ink session so launchChat can drain and close the runtime. */

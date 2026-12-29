@@ -4,7 +4,7 @@ import { createUnconfiguredLLMProvider } from '../../providers/unconfiguredProvi
 import { createNodeRuntime } from '../../runtime/nodeRuntime.js';
 import { TerminalSessionManager } from '../../terminal/index.js';
 import type { ChatHooks } from '../hooks.js';
-import type { ChatHookContext } from '../types.js';
+import type { ChatHookContext, ChatLaunchContext } from '../types.js';
 
 function askProviderNotFound(providerName: string): Promise<'config' | 'exit'> {
   return new Promise((resolve) => {
@@ -36,7 +36,7 @@ export function registerRuntimeInitHandler(hooks: ChatHooks) {
   });
 }
 
-export function chatRuntimeOptions(context: ChatHookContext) {
+export function chatRuntimeOptions(context: ChatLaunchContext) {
   const { config, localNodeId, print } = context.options;
   return {
     localNodeId: localNodeId ?? (print ? 'memeloop-cli-print' : 'memeloop-cli'),

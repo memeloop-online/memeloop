@@ -54,6 +54,16 @@ describe('workspace file contract', () => {
     });
   });
 
+  it('reads an ordinary manifest in one script call without expanding the display budget', async () => {
+    const { call, root } = environment();
+    const manifest = { name: 'fixture', version: '1.2.3', text: '条目'.repeat(1400) };
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify(manifest));
+    const file = { path: 'package.json' };
+    expect(await call('file-read', file)).toMatchObject({ truncated: true });
+    const value = canonicalizeToolResult(await call('file-read', { ...file, format: 'json' }));
+    expect(value.payload).toMatchObject({ truncated: false, content: JSON.stringify(manifest) });
+  });
+
   it('writes and edits without prior reads, timers or registry-specific receipts', async () => {
     const { call, root } = environment();
     const file = { path: 'dir/note.txt' };

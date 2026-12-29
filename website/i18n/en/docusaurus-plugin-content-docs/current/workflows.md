@@ -68,7 +68,7 @@ The model request still puts all `system` messages first, including retained com
 
 ### Resume from a Wiki
 
-The default workflow checks the estimated input budget before each request. At the threshold (85% by default), it tries appending summary instructions to the existing request. Manual compaction prefers the host's title model. Both store summaries in the conversation, never in the Wiki.
+The default workflow checks the estimated input budget before each request. At the threshold (85% by default), it appends summary instructions to the exact compiled prefix being replaced. Recent messages and tool receipts are excluded from the summary and retained verbatim. Manual compaction prefers the host's title model. Both store summaries in the conversation, never in the Wiki.
 
 Enable `noteHandoff` and select `knowledgeWorkspaceId` on the executor to prompt the agent earlier. The agent searches, classifies and updates small linked notes, reusing current ones. It reads the entry back with `wiki-read` and, once ready, ends that script with `return {resumeFrom: title}`. The workflow checks the actual read result and title. The next context contains recovery instructions and required original messages, without a separate summary request. Note maintenance and retrieval still cost tokens. If verification fails, normal compaction applies at the threshold without switching Wikis.
 

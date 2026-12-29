@@ -321,9 +321,11 @@ describe('workflow-selected compaction', () => {
     const request = chat.mock.calls[0][0];
     expect(request.tools).toHaveLength(1);
     expect(request.tools).toEqual(baseline.prepared.request.tools);
-    expect(request.messages.slice(0, -1)).toEqual(baseline.prepared.request.messages);
+    const retainedIndex = baseline.prepared.provenance.findIndex(entry => entry.messageId === result.messages[1].messageId);
+    expect(retainedIndex).toBeGreaterThan(0);
+    expect(request.messages.slice(0, -1)).toEqual(baseline.prepared.request.messages.slice(0, retainedIndex));
     expect(request.conversationId).toBe(CONVERSATION_ID);
-    expect(request.messages.at(-1)?.content).toContain('only the history');
+    expect(request.messages.at(-1)?.content).toContain('entire history');
     expect(result.messages.at(-1)?.content).toBe('content-67');
     expect(result.messages[0].content).toContain('persistent exact route summary');
     expect(storage.appendLocalEvent).toHaveBeenCalledOnce();
@@ -474,8 +476,8 @@ describe('workflow-selected compaction', () => {
     const loaded = await loadWorkflowModelContext(context, options);
     loaded.route = { ...loaded.route, limit: { context: 5000 } };
     const result = await prepareWorkflowModelRequest(context, loaded, options);
-    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('tool-2');
-    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Never list steps in the retained messages as pending');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages.at(-2))).toContain('tool-1');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toContain('tool-2');
     expect(result.messages[0].content).toContain('Do not repeat completed actions');
     expect(result.messages.slice(1).map(item => item.messageId)).toEqual(['message-1', 'message-4', 'message-5']);
     const restored = await loadWorkflowModelContext(context, options);
@@ -511,7 +513,8 @@ describe('workflow-selected compaction', () => {
     const loaded = await loadWorkflowModelContext(context, options);
     loaded.route = { ...loaded.route, limit: { context: 5000 } };
     const result = await prepareWorkflowModelRequest(context, loaded, options);
-    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('tool-2');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages.at(-2))).toContain('tool-1');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toContain('tool-2');
     expect(result.messages.slice(1).map(item => item.messageId)).toEqual(['message-3', 'message-6', 'message-7']);
   });
 

@@ -7,6 +7,11 @@ import { type FileContext, formatAnchor, MAX_WRITE_BYTES, snapshot } from './fil
 import { workspacePath } from './fileToolPath.js';
 
 const changed = 'File changed during file-read. Read again.';
+// Scripts can parse ordinary manifests locally without streaming every display
+// page back through the model. Leave room in the 64 KiB canonical envelope for
+// metadata, escaping and the two copies in the native result and script payload.
+const SCRIPT_PAGE_BYTES = 16 * 1024;
+const SCRIPT_ESCAPED_BYTES = 24 * 1024;
 
 function integer(value: unknown, minimum: number): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) {
@@ -133,8 +138,13 @@ export async function fileReadImpl(parameters: Record<string, unknown>, context:
       const textBudget = budget - (line === undefined ? 0 : String(line).length + 1) - 2;
       if (textBudget < 4) throw new Error('Path too long for a content page.');
       const partialStart = start > 0 && byteOffset !== 0 && (await file.read(Buffer.alloc(1), 0, 1, start - 1)).buffer[0] !== 10;
-      const raw = await readPage(file, byteLength, start, textBudget, integer(limit, 1));
-      const numbered = line === undefined ? undefined : numberLines(raw, line, budget - 2);
+      const lines = integer(limit, 1);
+      const scriptPage = format === 'json';
+      let raw = await readPage(file, byteLength, start, scriptPage ? SCRIPT_PAGE_BYTES : textBudget, lines);
+      if (scriptPage && Buffer.byteLength(JSON.stringify(raw)) > SCRIPT_ESCAPED_BYTES) {
+        raw = await readPage(file, byteLength, start, SCRIPT_ESCAPED_BYTES / 6, lines);
+      }
+      const numbered = line === undefined || scriptPage ? undefined : numberLines(raw, line, budget - 2);
       const content = numbered?.content ?? raw;
       const next = start + Buffer.byteLength(content);
       signal?.throwIfAborted();
@@ -143,9 +153,10 @@ export async function fileReadImpl(parameters: Record<string, unknown>, context:
       const partialEnd = truncated && !content.endsWith('\n');
       const display = `${partialStart ? '…' : ''}${numbered?.display ?? content}${partialEnd ? '…' : ''}`;
       const summary = `${prefix}${truncated ? ` nextByteOffset=${next}` : ''}\n${display}`;
-      if (pages && truncated && anchor && numbered) {
+      if (pages && truncated && anchor && line !== undefined) {
         if (pages.size >= 128) pages.delete(pages.keys().next().value!);
-        pages.set(full, { identity: snapshot(stat), anchor, offset: next, line: numbered.line });
+        const nextLine = numbered?.line ?? line + (content.match(/\n/g)?.length ?? 0);
+        pages.set(full, { identity: snapshot(stat), anchor, offset: next, line: nextLine });
       }
       const page = {
         ...metadata,

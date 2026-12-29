@@ -13,9 +13,8 @@ export const runToolScriptSchema = z.object({
   source: z.string().min(1).describe(
     'Self-contained JavaScript ES module: export default async function({ tools }) { ... }. No imports. ' +
       'Async API: tools.tree(), tools.tree(root), tools.search(query), tools.describe(name) → { name, description, parameters }, tools.call(name, args). ' +
-      'Combine discovery and execution in one script. Example for local files: export default async ({tools}) => { ' +
-      'if (!(await tools.search("file-read")).some(t => t.name === "file-read")) return tools.search("file"); ' +
-      'return Promise.all(["a.txt","b.txt"].map(path => tools.call("file-read",{path}))); }\n' +
+      'Combine discovery and execution in one script. For known tools skip the lookup round. Example on a filesystem host: ' +
+      'export default async ({tools}) => Promise.all(["a.txt","b.txt"].map(path => tools.call("file-read",{path})))\n' +
       'Use Promise.all for independent calls, including child agents. You can nest scripts with await tools.call("run-tool-script", { source }). ' +
       'Return a concise final result.',
   ),

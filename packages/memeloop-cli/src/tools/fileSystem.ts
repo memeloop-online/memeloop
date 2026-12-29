@@ -45,14 +45,14 @@ const pathProperty = {
 export const fileToolSchemas = {
   [FILE_READ_ID]: {
     type: 'object',
-    description: 'Read UTF-8 text as [path#hash] and numbered lines for file-edit. JSON returns raw content, anchor and startLine.',
+    description: 'Read UTF-8 text as [path#hash] and numbered lines for file-edit. For scripts use format:"json": concatenate raw content pages using byteOffset=nextByteOffset while truncated before parsing.',
     properties: {
       path: pathProperty,
       mode: { type: 'string', enum: ['content', 'reference'], description: 'Default: content. Use reference to obtain just the file link.' },
       format: {
         type: 'string',
         enum: ['display', 'json'],
-        description: 'Default: display. For scripts choose json.',
+        description: 'Default: display. json returns {content, truncated, nextByteOffset?, anchor, startLine} with up to 16 KiB per page.',
       },
       offset: { type: 'integer', minimum: 0, description: 'Zero-based starting line. Do not combine with byteOffset.' },
       limit: { type: 'integer', minimum: 1, description: 'Maximum lines, subject to the page budget.' },

@@ -3,7 +3,7 @@ import { createNodeRuntime } from '../../runtime/nodeRuntime.js';
 import { assistantText } from '../assistantText.js';
 import type { ChatHooks } from '../hooks.js';
 import { createCliAgentRunner } from '../types.js';
-import type { ChatHookContext } from '../types.js';
+import type { ChatLaunchContext } from '../types.js';
 import { chatRuntimeOptions } from './runtimeInit.js';
 
 export function registerPrintModeHandler(hooks: ChatHooks) {
@@ -14,7 +14,7 @@ export function registerPrintModeHandler(hooks: ChatHooks) {
   });
 }
 
-async function runPrintMode(context: ChatHookContext): Promise<void> {
+async function runPrintMode(context: ChatLaunchContext): Promise<void> {
   let prompt = context.options.prompt;
   if (!prompt) {
     prompt = await readStdin();

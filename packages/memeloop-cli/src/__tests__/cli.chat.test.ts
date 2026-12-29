@@ -25,6 +25,10 @@ vi.mock('../chat/index.js', async importOriginal => {
 });
 vi.mock('../runtime/nodeRuntime.js', () => ({ createNodeRuntime: async () => ({ stop: host.stop }) }));
 vi.mock('../chat/types.js', () => ({ createCliAgentRunner: async () => host.run }));
+// Interactive launches are stubbed above; one-shot chat must not even import Ink.
+vi.mock('ink', () => {
+  throw new Error('chat --print loaded the interactive renderer');
+});
 
 const previousExitCode = process.exitCode;
 const originalArguments = process.argv;
