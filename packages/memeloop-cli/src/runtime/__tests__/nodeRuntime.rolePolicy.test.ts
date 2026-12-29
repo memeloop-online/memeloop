@@ -62,8 +62,13 @@ it('applies conversation exclusions to real file calls on an existing registry-o
     if (page.reset) throw new Error('Unexpected reset');
     return page.items.flatMap(message => message.parts).find(part => part.type === 'tool-result' && part.toolCallId === id);
   };
+  const allowedRead = {
+    toolName: 'file-read',
+    isError: false,
+    result: expect.stringMatching(/^\[note\.txt#[A-F0-9]{8}\]\n1:fixture$/),
+  };
   await select('initial', []);
-  expect(await read('read-1')).toMatchObject({ toolName: 'file-read', isError: false, result: expect.stringContaining('file-read note.txt') });
+  expect(await read('read-1')).toMatchObject(allowedRead);
   await select('disable', ['file-read']);
   expect(await read('read-2')).toMatchObject({ toolName: 'file-read', isError: true, result: expect.stringContaining('not available') });
   const preview = await prepareAgentExecutionModelRequest(node.context, {
@@ -75,5 +80,5 @@ it('applies conversation exclusions to real file calls on an existing registry-o
   expect(preview.definition.permissions).toEqual(planAgent.permissions);
   expect(preview.definition).not.toHaveProperty('type');
   await select('enable', []);
-  expect(await read('read-3')).toMatchObject({ toolName: 'file-read', isError: false, result: expect.stringContaining('file-read note.txt') });
+  expect(await read('read-3')).toMatchObject(allowedRead);
 });
