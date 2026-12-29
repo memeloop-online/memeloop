@@ -1,4 +1,5 @@
 // Node 24+, with memeloop, @memeloop/tiddlywiki and tiddlywiki installed: node wiki.mjs
+// Use a matching MemeLoop SDK with tools.tree and multilingual tools.search.
 // In a built checkout, from packages/memeloop-tiddlywiki: node --input-type=module < ../../website/examples/wiki.mjs
 // No network, API key, Wiki folder or HTTP listener. Only the model is scripted.
 import assert from 'node:assert/strict';
@@ -26,16 +27,21 @@ const definition = {
 };
 
 // Only this example's trusted tiddlers can publish actions. No widget source comes from the page.
-const intro = { title: 'Calendar/Instructions', tags: [tag.Describe], text: 'Calendar handbook edition 1.' };
+const plugin = '$:/plugins/example/calendar';
+const intro = { title: `${plugin}/Instructions`, tags: [tag.Describe], text: 'Calendar handbook edition 1.' };
 const add = {
-  title: 'Calendar/Add', tags: [tag.Actions], description: 'Create the 08:00 event. Pass its caption.',
+  title: `${plugin}/Add`, tags: [tag.Actions], description: 'Create the 08:00 event. Pass its caption.',
+  parameters: JSON.stringify({ type: 'object', properties: { caption: { type: 'string' } }, required: ['caption'], additionalProperties: false }),
   text: '<$action-setfield $tiddler="Event/0800" tags="Event" caption=<<caption>> time="08:00"/>',
 };
 const list = {
-  title: 'Calendar/List', tags: [tag.DataSource], description: 'List calendar events.',
+  title: `${plugin}/List`, tags: [tag.DataSource], description: 'List calendar events.',
   filter: '[tag[Event]sort[title]]',
 };
-const instance = await bootWiki({ tiddlers: [intro, add, list] });
+const instance = await bootWiki({ tiddlers: [{
+  title: plugin, 'plugin-type': 'plugin', type: 'application/json',
+  text: JSON.stringify({ tiddlers: Object.fromEntries([intro, add, list].map(entry => [entry.title, entry])) }),
+}] });
 
 // One node, one conversation, two short turns. Production hosts supply durable storage.
 // Keep both turns, including nested tool calls and their receipts, in one audit page.
@@ -100,30 +106,31 @@ function createStorage() {
 // a filter or action body, and returns only a small summary to the next model request.
 function calendarScript(write) {
   return `export default async ({ tools }) => {
-    const hits = await tools.search('wiki');
-    const catalog = hits.find(hit => hit.name === 'wiki-catalog');
-    if (!catalog) throw Error('No authorized Wiki catalog');
-    const { parameters } = await tools.describe(catalog.name);
-    if (!parameters.properties.root) throw Error('Missing root schema');
+    // No need to open a directory first. Use the host's exact IDs, never the display captions.
+    let hits;
+    if (${write}) {
+      const roots = await tools.tree();
+      const wiki = roots.find(group => group.root.startsWith('wiki:plugin:') && group.root.endsWith('/calendar'));
+      if (!wiki) throw Error('No authorized Wiki tools');
+      hits = await tools.tree(wiki.root, { offset: 0, limit: 20 });
+    } else {
+      hits = await tools.search('calendar', { offset: 0, limit: 10 });
+    }
+    const { description } = await tools.describe('wiki-catalog');
+    const edition = description.match(/edition ([0-9]+)/)[1];
     const call = async (name, args) => {
       const value = await tools.call(name, args);
       return typeof value === 'string' ? JSON.parse(value) : value;
     };
-    const groups = await call(catalog.name, {});
-    const local = groups.items.find(group => group.root === 'local');
-    if (!local) throw Error('No local entries');
-    const branch = await call(catalog.name, local.next);
-    const intro = branch.items.find(entry => entry.role === 'Describe');
-    const details = await call(catalog.name, { operation: 'read', root: local.root, title: intro.title });
-    const edition = details.text.match(/edition ([0-9]+)/)[1];
-    const { items } = await call(catalog.name, { operation: 'search', root: local.root, query: 'calendar' });
     if (${write}) {
-      const action = items.find(item => item.role === 'Actions');
-      const receipt = await call('wiki-run-action', { title: action.title, variables: { caption: 'Breakfast' } });
+      const action = hits.find(item => item.source?.type === 'Actions');
+      const { parameters } = await tools.describe(action.name);
+      if (!parameters.properties.caption) throw Error('Missing caption schema');
+      const receipt = await call(action.name, { caption: 'Breakfast' });
       if (!receipt.invoked) throw Error('Action was not invoked');
     }
-    const query = items.find(item => item.role === 'DataSource');
-    const page = await call('wiki-run-query', { title: query.title });
+    const query = hits.find(item => item.source?.type === 'DataSource');
+    const page = await call(query.name, {});
     return { edition, events: page.items };
   }`;
 }
@@ -243,7 +250,7 @@ try {
     assert.deepEqual(request.toolChoice, first.toolChoice);
     const previous = requests[index - 1];
     if (previous) assert.deepEqual(request.messages.slice(0, previous.messages.length), previous.messages);
-    assert.doesNotMatch(JSON.stringify(request), /Calendar handbook|Calendar\/Instructions|Calendar\/Add|Calendar\/List/);
+    assert.doesNotMatch(JSON.stringify(request), /Calendar handbook|\$:\/plugins\/example\/calendar/);
     for (const message of request.messages) {
       if (!Array.isArray(message.content)) continue;
       for (const part of message.content) {
@@ -259,9 +266,8 @@ try {
   assert.equal(page.hasMoreAfter, false);
   const results = page.items.flatMap(message => message.parts).filter(part => part.type === 'tool-result');
   assert.ok(results.every(part => !part.isError));
-  const discovery = ['wiki-catalog', 'wiki-catalog', 'wiki-catalog', 'wiki-catalog'];
   const expected = prompts.flatMap((_, turn) => [
-    ...[...discovery, ...(turn === 0 ? ['wiki-run-action'] : []), 'wiki-run-query'].map(name => [name, `calendar-${turn}`]),
+    ...[...(turn === 0 ? [`wiki:action:${add.title}`] : []), `wiki:query:${list.title}`].map(name => [name, `calendar-${turn}`]),
     ['run-tool-script', undefined],
   ]);
   assert.deepEqual(results.map(part => [part.toolName, part.parentCallId]), expected);

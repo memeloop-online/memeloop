@@ -10,7 +10,7 @@ export interface WikiInstance {
   Tiddler: new(fields: Record<string, unknown>) => WikiTiddler;
   wiki: {
     getTiddler(title: string): WikiTiddler | undefined;
-    getShadowSource(title: string): string | undefined;
+    getShadowSource(title: string): string | null | undefined;
     tiddlerExists(title: string): boolean;
     getTiddlersWithTag(tag: string): string[];
     renderTiddler(outputType: string, title: string): string;
@@ -19,7 +19,7 @@ export interface WikiInstance {
     getChangeCount(title: string): number;
     addTiddler(tiddler: unknown): void;
   };
-  rootWidget: unknown;
+  rootWidget: { makeFakeWidgetWithVariables(variables: Record<string, string>): unknown };
   modules: {
     titles: Record<string, { definition: unknown; moduleType: string }>;
     execute(title: string, root: string): { execute?: unknown };

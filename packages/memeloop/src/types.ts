@@ -8,7 +8,7 @@ import type { ChatMessage, ContextCompactionProgress } from './conversation/inde
 import type { AgentOrchestrationClient, NodeTrustClass, ScriptDeploymentClientConfig, ToolOperationEffect } from './orchestration/index.js';
 import type { PromptSource } from './promptUtilities/types.js';
 import type { AgentRunError, AgentRunStateStore } from './runState.js';
-import type { ScriptTools, ScriptWorkerFactory } from './scripts.js';
+import type { ScriptTools, ScriptToolSource, ScriptWorkerFactory } from './scripts.js';
 import type { Sha256HexProvider } from './storage/atomicAgentRetry.js';
 import type { FullAgentStorage } from './storage/ports.js';
 import type { ConversationMeta } from './sync/protocol.js';
@@ -81,6 +81,8 @@ export interface ToolInvocationContext {
 export interface ConversationTool {
   name: string;
   description: string;
+  /** Discovery data for scripts, separate from the model's schema and workspace guide. */
+  source?: ScriptToolSource;
   /** Optional workspace reference material. The host controls its role and placement. */
   guide?: string;
   /** Portable JSON Schema for the arguments object. */
@@ -307,10 +309,6 @@ export interface WorkflowContext {
   }) => Promise<readonly WorkflowHookHandler[]>;
   getWorkflowSettings?: (profile: AgentDefinition) => WorkflowSettings | Promise<WorkflowSettings>;
   resolveSmallModelRoute?: () => Promise<ResolvedAgentModelRoute>;
-  workflowKnowledge?: {
-    /** Save a handoff in the selected knowledge base and return its verified reference. */
-    writeAndRead(input: { conversationId: string; title: string; text: string; signal?: AbortSignal }): Promise<string>;
-  };
   /** Runtime-local schema and prompt-plugin catalogs. */
   toolSchemas?: ToolSchemaRegistry;
   promptPlugins?: Map<string, PromptConcatTool>;

@@ -47,8 +47,11 @@ selects the main tree and `persona:rules` selects `contributions.promptTrees.rul
 ## Delegate or wait for an answer
 
 The default workflow uses script discovery when available. In `run-tool-script`
-source, check the authorized catalog with `await tools.list()`. This example
-waits for a child on a host that provides the requested profile:
+source, `await tools.tree()` returns `{ root, count }[]`. Browse a group with
+`await tools.tree('agent')` or search with `await tools.search('delegate')`.
+Both return short summaries. Use `await tools.describe(name)` for the full
+description and argument schema. If you know the name and arguments, call
+directly. This example waits for a child on a host that provides the requested profile:
 
 ```js
 export default async ({ tools }) =>
@@ -76,7 +79,9 @@ For model routing use `createLLMProviderFromAccountRoute` from `memeloop/llm-pro
 
 Use [`runScript` from `memeloop/scripts`](https://memeloop-online.github.io/memeloop/en/)
 when you only need input or host tools. The guide shows a runnable example and
-the host's `list` and `call` contract. No conversation storage or provider is required.
+the host's `ScriptTools.list()` and `call` contract. The host supplies the
+authorized definitions synchronously; scripts browse them with `tree` and
+`search`. No conversation storage or provider is required.
 
 Self-contained source modules run in a disposable worker. Connect the Stop action to
 `stop.abort()` to interrupt synchronous computation as well as outstanding tool calls.

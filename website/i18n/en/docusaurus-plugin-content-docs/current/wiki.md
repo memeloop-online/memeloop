@@ -169,13 +169,30 @@ TW's `shadowsource[]` (`getShadowSource()` in JS) identifies the plugin. A title
 
 ### Find the Wiki directory in the tool catalog
 
-The proposal recommends including all visible introductions with their sources and languages up front. MemeLoop's **default script mode** uses progressive disclosure: the model initially sees `run-tool-script` and the `toolGuides` segment is empty. Inside a script, `await tools.search('wiki')` or `await tools.list()` returns names and short descriptions. `await tools.describe(name)` returns the full description and host-supplied `parameters`. `wiki-catalog` is an ordinary tool exposed by the host when authorized. Knowing its name does not grant access. In native mode, `toolGuides` can quote authorized introductions in a `user`-role node without creating a new user turn.
+The proposal recommends including all visible introductions with their sources and languages up front. MemeLoop's **default script mode** uses progressive disclosure: the model initially sees `run-tool-script` and the `toolGuides` segment is empty. Inside a script, `await tools.tree()` returns tool groups and counts. `await tools.tree('wiki')` lists short summaries in that group by name, 20 by default. `await tools.describe(name)` returns the full description and host-supplied `parameters`. `wiki-catalog` is an ordinary tool exposed by the host when authorized. Knowing its name does not grant access. In native mode, `toolGuides` can quote authorized introductions in a `user`-role node without creating a new user turn.
 
-`tools.search('wiki')` searches **callable tools**, not tiddlers. Inside `run-tool-script`, find `wiki-catalog` and pass an empty object to list groups. This example expands the picnic board if present, otherwise it returns the current page of groups.
+`tools.search` ranks **callable tools** across groups, returning 10 short summaries by default. Authorized `Actions`, `DataSource` and JS modules are directly searchable. Use `wiki-search` for ordinary notes. Each plugin has a `wiki:plugin:` group in `tools.tree()`; pass its returned `root` to `tools.tree(root)`. `source.type` identifies the contribution, while `source.pluginTitle` and `source.tiddlerTitle` are the full plugin and entry titles. Pass the returned `name` unchanged; it can contain escapes.
+
+The [calendar action](https://github.com/tiddly-gittly/tiddlywiki-calendar/blob/55d4564dcdcf9e5e3078297b34285e952040512e/src/tiddlywiki-calendar/agent/Actions.tid) documents three variables in its body without a JSON Schema. Run this in a test Wiki with the plugin and its date filter loaded:
+
+```js
+export default async function ({ tools }) {
+  const hits = await tools.search('新建日程');
+  const entry = hits.find(t => t.source?.tiddlerTitle === '$:/plugins/linonetwo/tw-calendar/agent/Actions');
+  if (!entry) return hits;
+  const tool = await tools.describe(entry.name);
+  if (!tool.parameters?.properties?.variables) return tool;
+  return tools.call(tool.name, {
+    variables: { caption: 'Breakfast', startDate: '2026-05-07T08:00:00+08:00', endDate: '2026-05-07T08:30:00+08:00' },
+  });
+}
+```
+
+`invoked: true` means the action ran, not that its conditions matched. Query the result to verify a write. If an entry declares a supported `parameters` object schema, pass the fields returned by `tools.describe` directly. Use the catalog to read documentation, browse multilingual introductions and inspect non-executable entries. This example expands the picnic board.
 
 ```js
 export default async ({ tools }) => {
-  const matches = await tools.search('wiki');
+  const matches = await tools.search('wiki 目录', { offset: 0, limit: 10 });
   const catalog = matches.find(tool => tool.name === 'wiki-catalog');
   if (!catalog) return matches;
   const { parameters } = await tools.describe(catalog.name);
@@ -251,7 +268,7 @@ result: $:/plugins/linonetwo/board/StatusResult
 | --- | --- |
 | `action` / `wiki` | The Wiki process runs fixed WikiText named by `action`. Read `<<arg-id>>`, `<<arg-status>>`, full JSON `<<args>>` and `<<workspaceId>>`; `currentTiddler` is the declaration title. The optional `result` template renders to plain text after the action, otherwise the return is `null`. No browser DOM |
 | `action` / `client` | The primary Wiki view of the conversation's bound workspace runs the fixed action and renders the optional result template in that same view. Variables and return values are as above. An `action` without `location` defaults to `wiki` |
-| `mjs` / `client` | The declaration body is a self-contained `export default async ({ input, tools }) => …`. The receiving Desktop host uses `runScript` in a dedicated Worker, not the browser view. There is no direct `$tw`. Use `await tools.list()` for child tool summaries. `await tools.call(name, args)` can only invoke authorized children |
+| `mjs` / `client` | The declaration body is a self-contained `export default async ({ input, tools }) => …`. The receiving Desktop host uses `runScript` in a dedicated Worker, not the browser view. There is no direct `$tw`. Use `await tools.tree()` for child groups and counts, then `await tools.tree(root)` for summaries. `await tools.call(name, args)` can only invoke authorized children |
 
 `tools/Highlight.tid` declares `kind: action`, `location: client` and accepts only `map`, `signs` or `water` as `id`. `HighlightAction.tid` sets `$:/temp/linonetwo/board/highlight` from `<<arg-id>>`. `HighlightResult.tid` reads it back. Desktop sends the request through `wikiOperationInBrowser` only after consent, revision checks and argument validation. Before writing, the view checks its workspace, the declaration and the origin and content of both templates. A missing or out-of-sync view fails the call. There is no fallback to the active tab or server. Changing the execution location changes the revision and requires fresh approval.
 

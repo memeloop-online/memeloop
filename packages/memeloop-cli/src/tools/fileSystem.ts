@@ -7,9 +7,9 @@ import path from 'node:path';
 
 import type { ToolInvocationContext } from 'memeloop';
 import { findFiles } from './fileFind.js';
-import { FileHashStore } from './fileHashStore.js';
 import { fileReadImpl } from './fileRead.js';
-import { searchFiles, searchLimits } from './fileSearch.js';
+import { searchAnchors, searchFiles, searchLimits } from './fileSearch.js';
+import type { FileContext } from './fileSnapshot.js';
 import { workspacePath } from './fileToolPath.js';
 import { fileWriteImpl } from './fileWrite.js';
 import { disposeOwnedToolRegistrations, type OwnedToolRegistry } from './ownedToolRegistry.js';
@@ -42,53 +42,68 @@ const pathProperty = {
   description: 'Path relative to the configured file-tool root',
 } as const;
 
-const expectedVersion = {
-  type: 'string',
-  minLength: 1,
-  description: 'Copy version from file-read in content mode. Read again after a change.',
-} as const;
-
 export const fileToolSchemas = {
   [FILE_READ_ID]: {
     type: 'object',
+    description: 'Read UTF-8 text as [path#hash] and numbered lines for file-edit. For scripts use format:"json": concatenate raw content pages using byteOffset=nextByteOffset while truncated before parsing.',
     properties: {
       path: pathProperty,
-      encoding: { type: 'string', enum: ['utf-8'] },
-      mode: { type: 'string', enum: ['content', 'reference'], description: 'Default: bounded UTF-8 content plus URI. Reference alone does not authorize edits.' },
+      mode: { type: 'string', enum: ['content', 'reference'], description: 'Default: content. Use reference to obtain just the file link.' },
       format: {
         type: 'string',
         enum: ['display', 'json'],
-        description: 'Default: readable summary and file link. In scripts choose json for an object with fileUri, content, version and nextByteOffset.',
+        description: 'Default: display. json returns {content, truncated, nextByteOffset?, anchor, startLine} with up to 16 KiB per page.',
       },
       offset: { type: 'integer', minimum: 0, description: 'Zero-based starting line. Do not combine with byteOffset.' },
       limit: { type: 'integer', minimum: 1, description: 'Maximum lines, subject to the page budget.' },
-      byteOffset: { type: 'integer', minimum: 0, description: 'Continue at nextByteOffset with the same expectedVersion.' },
-      expectedVersion,
+      byteOffset: { type: 'integer', minimum: 0, description: 'Continue at nextByteOffset.' },
     },
     required: ['path'],
     additionalProperties: false,
   },
   [FILE_WRITE_ID]: {
     type: 'object',
+    description: 'Write a whole UTF-8 file, creating parent folders or replacing existing contents. Use file-edit for partial changes.',
     properties: {
       path: pathProperty,
       content: { type: 'string' },
-      overwrite: { type: 'boolean', description: 'Create only by default. To replace an existing file set true and supply expectedVersion.' },
-      expectedVersion,
     },
     required: ['path', 'content'],
     additionalProperties: false,
   },
   [FILE_EDIT_ID]: {
     type: 'object',
+    description: 'Edit original 1-based lines with {anchor, edits}, or replace exact text with {path, oldString, newString}. All edits commit together.',
     properties: {
       path: pathProperty,
-      expectedVersion,
+      anchor: { type: 'string', pattern: '^.+#[A-F0-9]{8}$', description: 'Copy path#hash from file-read or file-search without brackets.' },
+      edits: {
+        type: 'array',
+        minItems: 1,
+        items: {
+          type: 'object',
+          properties: {
+            at: {
+              oneOf: [
+                { type: 'integer', minimum: 1 },
+                { type: 'string', pattern: '^(?:[<>]?[1-9][0-9]*|[1-9][0-9]*-[1-9][0-9]*|>\\$)$' },
+              ],
+              description: 'Original line "7", inclusive range "7-9", insert before "<7", after ">7", append ">$".',
+            },
+            text: { type: ['string', 'null'], description: 'Replacement lines without numbers. null deletes a range; "" writes a blank line.' },
+          },
+          required: ['at', 'text'],
+          additionalProperties: false,
+        },
+      },
       oldString: { type: 'string', minLength: 1, description: 'Exact text from file-read, including whitespace.' },
       newString: { type: 'string' },
       replaceAll: { type: 'boolean', description: 'Replace every occurrence. Otherwise oldString must be unique.' },
     },
-    required: ['path', 'expectedVersion', 'oldString', 'newString'],
+    oneOf: [
+      { required: ['anchor', 'edits'], maxProperties: 2 },
+      { required: ['path', 'oldString', 'newString'], not: { anyOf: [{ required: ['anchor'] }, { required: ['edits'] }] } },
+    ],
     additionalProperties: false,
   },
   [FILE_LIST_ID]: {
@@ -101,20 +116,19 @@ export const fileToolSchemas = {
   },
   [FILE_SEARCH_ID]: {
     type: 'object',
-    description: 'Search file contents by regular expression. Matches include line numbers. Prefer small previews in scripts.',
+    description: 'Search by regular expression. Complete matching lines can include file-edit anchors. For partial hits or missing anchors use file-read.',
     properties: {
       pattern: { type: 'string', minLength: 1, description: 'Ripgrep regular expression, e.g. ^export\\s+' },
       include: { type: 'string', minLength: 1, description: 'Restrict the search to a file glob, e.g. *.ts or src/**/*.ts' },
       format: {
         type: 'string',
         enum: ['display', 'json'],
-        description: 'Default: readable matching lines. In scripts choose json for an object with pattern, path, matches and count.',
+        description: 'Default: readable matching lines. JSON returns pattern, path, matches, anchors and count.',
       },
       path: { ...pathProperty, description: 'Directory, regular file, or a single .zst file below the configured file root' },
       onlyMatching: { type: 'boolean', description: 'Return only the matching text with line numbers' },
       maxColumns: { type: 'integer', minimum: 1, maximum: searchLimits.bytes, description: 'Preview long lines instead of returning their entire contents' },
       maxMatches: { type: 'integer', minimum: 1, maximum: searchLimits.matches, description: 'Stop after this many output rows across all files (default 50)' },
-      maxResults: { type: 'integer', minimum: 1, maximum: 200, description: 'Alternative row limit for filtered searches. Do not combine with maxMatches.' },
     },
     required: ['pattern'],
     additionalProperties: false,
@@ -153,11 +167,10 @@ export function registerFileTools(
   const root = path.resolve(baseDirectory ?? process.cwd());
   const nodeId = options.nodeId.trim();
   if (!nodeId) throw new Error('registerFileTools requires a stable nodeId');
-  const reads = new FileHashStore();
+  const pages: FileContext['pages'] = new Map();
   const context = (invocation?: ToolInvocationContext) => ({
     root,
-    reads,
-    conversationId: invocation?.conversationId,
+    pages,
     signal: invocation?.signal,
   });
 
@@ -268,22 +281,15 @@ async function collectDirectoryEntries(
 
 async function searchTool(parameters: Record<string, unknown>, root: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const { format = 'display', maxResults, maxMatches } = parameters;
+  const { format = 'display', maxMatches = 50 } = parameters;
   if (format !== 'display' && format !== 'json') return { error: 'format must be display or json.' };
-  if (maxResults !== undefined) {
-    if (maxMatches !== undefined) return { error: 'Choose maxMatches or maxResults, not both.' };
-    if (typeof maxResults !== 'number' || !Number.isInteger(maxResults) || maxResults < 1 || maxResults > 200) {
-      return { error: 'maxResults must be an integer between 1 and 200.' };
-    }
-  }
-  const limit = maxResults !== undefined ? maxResults : maxMatches === undefined ? 50 : maxMatches;
-  const page = await searchImpl({ ...parameters, maxMatches: limit }, root, signal);
+  const page = await searchImpl({ ...parameters, maxMatches }, root, signal);
   if ('error' in page) return page;
   // Core projects object-valued `result` to the script payload, as for file-read.
   const result = format === 'json'
     ? page
     : page.count
-    ? `Found ${page.count} matches for "${page.pattern}"\n${page.matches.join('\n')}`
+    ? [`Found ${page.count} matches for "${page.pattern}"`, ...page.anchors.map(anchor => `[${anchor}]`), ...page.matches].join('\n')
     : `No matches found for "${page.pattern}"`;
   return { ...page, result };
 }
@@ -301,7 +307,8 @@ async function searchImpl(
   try {
     const { full, name } = workspacePath(arguments_.path ?? '.', root);
     const lines = await searchFiles(root, full, pattern, arguments_, signal);
-    return { pattern, path: name, matches: lines, count: lines.length };
+    const anchors = arguments_.onlyMatching || arguments_.maxColumns ? [] : await searchAnchors(root, full, lines, signal);
+    return { pattern, path: name, matches: lines, anchors, count: lines.length };
   } catch (error) {
     signal?.throwIfAborted();
     return { error: String(error), hint: 'Ensure ripgrep (rg) is installed and in PATH.' };
@@ -368,19 +375,16 @@ async function readTailLines(filePath: string, requestedLines: number): Promise<
   return { lines, totalLines };
 }
 
-// Standalone callers do not share read receipts with a registered CLI runtime.
-const rpcReads = new FileHashStore();
-
 export function runFileReadRpc(
   arguments_: Record<string, unknown>,
   root: string,
   nodeId: string,
 ): Promise<unknown> {
   if (!nodeId.trim()) throw new Error('runFileReadRpc requires a stable nodeId');
-  return fileReadImpl(arguments_, { root, reads: rpcReads }, nodeId.trim());
+  return fileReadImpl(arguments_, { root }, nodeId.trim());
 }
 export function runFileWriteRpc(arguments_: Record<string, unknown>, root: string): Promise<unknown> {
-  return fileWriteImpl(arguments_, { root, reads: rpcReads });
+  return fileWriteImpl(arguments_, { root });
 }
 export function runFileListRpc(arguments_: Record<string, unknown>, root: string): Promise<unknown> {
   return Promise.resolve(listImpl(arguments_, root));

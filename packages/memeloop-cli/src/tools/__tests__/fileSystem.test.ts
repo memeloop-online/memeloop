@@ -42,17 +42,13 @@ describe('fileSystem tools', () => {
     );
   });
 
-  it('uses the same create-only default and version check in standalone RPC calls', async () => {
+  it('creates and overwrites with the same two fields in standalone RPC calls', async () => {
     const root = mkRoot();
     const file = { path: 'new.txt' };
     expect(await runFileWriteRpc({ ...file, content: '' }, root)).toMatchObject({ ok: true });
     const write = { ...file, content: 'updated' };
-    expect(await runFileWriteRpc(write, root)).toMatchObject({ error: expect.stringContaining('already exists') });
-    const read = await runFileReadRpc(file, root, 'test-node') as { version: string; content: string };
-    expect(read.content).toBe('');
-    const update = { ...write, overwrite: true, expectedVersion: read.version };
-    expect(await runFileWriteRpc(update, root)).toMatchObject({ ok: true });
-    expect(await runFileWriteRpc(update, root)).toHaveProperty('error');
+    expect(await runFileWriteRpc(write, root)).toMatchObject({ ok: true, anchor: expect.stringMatching(/^new\.txt#/) });
+    expect(await runFileReadRpc(file, root, 'test-node')).toMatchObject({ content: 'updated' });
     expect(fs.readFileSync(path.join(root, file.path), 'utf8')).toBe('updated');
   });
 
@@ -149,7 +145,7 @@ describe('fileSystem tools', () => {
     expect(missRead.error).toContain("Missing 'path'");
 
     const missWrite = (await runFileWriteRpc({ path: 'a.txt' }, root)) as any;
-    expect(missWrite.error).toContain("invalid 'content'");
+    expect(missWrite.error).toContain('path, content');
 
     const badList = (await runFileListRpc({ path: 'missing.txt' }, root)) as any;
     expect(badList.error).toBeTruthy();

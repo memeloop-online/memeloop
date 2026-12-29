@@ -220,7 +220,7 @@ export function startWikiRuntime(context, options, $tw, workspaceId) {
 
 ## 7. 网页连接后端 Wiki 智能体 {#session-bridge}
 
-下载 [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs)，在第 6 步的目录运行 `node wiki.mjs`。它用真实的 `Request` 和 `Response` 在进程内模拟同源路由，离线完成预约和追问。两轮之间会修改插件说明，并断言模型收到的消息前缀与工具定义不变、脚本却能读到新说明。
+下载 [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs)，在第 6 步的目录运行 `node wiki.mjs`。它用真实的 `Request` 和 `Response` 在进程内模拟同源路由，离线完成预约和追问。第一轮用 `tools.tree()` 展开日历插件，按动作声明的 `caption` 参数创建日程并查询验证；第二轮用 `tools.search('calendar')` 直接找到同一查询。两轮之间会修改插件说明，并断言模型收到的消息前缀与工具定义不变、脚本却能读到新说明。
 
 后端持有 `runtime`，将下面的 `handle` 挂到同源 `/api/session`。`authorize` 是应用自己的函数，每次按登录身份和操作校验权限，返回服务端选定的 `{ conversationId, requestPeerId }` 或 `null`。不要从问题正文接受这些 ID。
 

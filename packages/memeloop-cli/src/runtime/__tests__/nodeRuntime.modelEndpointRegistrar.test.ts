@@ -31,6 +31,57 @@ async function cleanup(runtime: RegistrarTestRuntime): Promise<void> {
 }
 
 describe('createNodeRuntime model endpoint registration (plan 24.36)', () => {
+  it('uses the same route limits for local compaction and model advertisements', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-route-limits-'));
+    let runtime: Awaited<ReturnType<typeof createNodeRuntime>> | undefined;
+    try {
+      runtime = await createNodeRuntime({
+        dataDir,
+        includeVscodeCli: false,
+        workloadExecution: { enabled: false },
+        modelGateway: { enabled: false },
+        config: {
+          defaultModelConfig: { providerId: 'local', modelId: 'small' },
+          providers: [{
+            providerType: 'openai-compatible',
+            providerId: 'local',
+            baseUrl: 'http://127.0.0.1:1/v1',
+            models: [
+              { modelId: 'small', wireModelId: 'wire-small', apiMode: 'chat-completions', limit: { context: 6000 } },
+              { modelId: 'large', wireModelId: 'wire-large', apiMode: 'chat-completions', limit: { context: 64000, output: 4096 } },
+            ],
+            catalogProvider: {
+              id: 'local',
+              name: 'Local',
+              env: [],
+              models: [{
+                id: 'small',
+                name: 'Small',
+                attachment: false,
+                reasoning: false,
+                toolCall: true,
+                limit: { context: 32768, input: 0, output: 1024 },
+              }],
+            },
+          }],
+        },
+      });
+      expect(runtime.providerRegistry.resolve('local', 'small').limit).toEqual({ context: 6000, output: 1024 });
+      expect(runtime.providerRegistry.resolve('local', 'large').limit).toEqual({ context: 64000, output: 4096 });
+      await runtime.modelEndpointRegistrar!.refresh();
+      const classes = await runtime.controlStore!.list({ apiVersion: 'models.memeloop.io/v1alpha1', kind: 'ModelClass' });
+      expect(classes.items.map(item => item.spec)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ model: 'wire-small', contextWindow: 6000, maxOutputTokens: 1024 }),
+        expect.objectContaining({ model: 'wire-large', contextWindow: 64000, maxOutputTokens: 4096 }),
+      ]));
+    } finally {
+      if (runtime) {
+        await cleanup(runtime);
+        fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 });
+      }
+    }
+  });
+
   it('advertises configured models and keeps endpoint health in the ControlStore', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-modelreg-'));
     let runtime: RegistrarTestRuntime | undefined;

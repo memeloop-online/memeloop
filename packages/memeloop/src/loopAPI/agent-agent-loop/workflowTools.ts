@@ -4,7 +4,7 @@ import type { DetailReference } from '../../conversation/index.js';
 import { createAgentClient } from '../../orchestration/agentClient.js';
 import { agentClientTools } from '../../orchestration/agentClientTools.js';
 import { safeErrorFromUnknown } from '../../safeError.js';
-import { runScript, type ScriptContext, type ScriptTools } from '../../scripts.js';
+import { createScriptToolApi, type ScriptContext, type ScriptTools } from '../../scripts.js';
 import { supportsAgentWorkload } from '../../tools/builtins/agentLoopOutput.js';
 import { canRunChildAgent, childAgentParameters, delegateChildAgent, RUN_CHILD_AGENT_DESCRIPTION, RUN_CHILD_AGENT_ID, workflowChildSchema } from '../../tools/builtins/task.js';
 import type { BuiltinToolContext } from '../../tools/builtins/types.js';
@@ -29,16 +29,9 @@ export interface AgentWorkflowToolOptions {
   emit: (step: AgentLoopStep) => void;
 }
 
-/** Use the same async discovery and call contract for both workflow hosts.
- * The function form of runScript runs locally, without loading MJS or starting a Worker. */
+/** Share the same live, permission-scoped discovery API with script workers. */
 export function bindWorkflowTools(host: ScriptTools, signal?: AbortSignal): ScriptContext<unknown>['tools'] {
-  const invoke = <T>(script: (context: ScriptContext<undefined>) => Promise<T>) => runScript({ tools: host, signal, script });
-  return {
-    list: () => invoke(({ tools }) => tools.list()),
-    search: query => invoke(({ tools }) => tools.search(query)),
-    describe: name => invoke(({ tools }) => tools.describe(name)),
-    call: (name, arguments_) => invoke(({ tools }) => tools.call(name, arguments_)),
-  };
+  return createScriptToolApi(host, signal ?? new AbortController().signal);
 }
 
 export function workflowCancelled(input: AgentLoopInput, context: AgentWorkflowToolOptions['context']): boolean {

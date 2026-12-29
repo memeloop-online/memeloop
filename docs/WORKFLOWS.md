@@ -55,6 +55,15 @@ The [compiler](../packages/memeloop/src/promptUtilities/promptConcat.ts) walks e
 
 The [request builder](../packages/memeloop/src/loopAPI/agent-tool-loop/modelMessages.ts) prefixes **all system messages**, including retained compaction summaries, before examples, guides and ordinary history. A `system` rule therefore precedes a `user` example even when `persona:rules` follows `persona`. Reordering guides does not change their role or grant tool access.
 
+### Context decisions belong to the workflow
+
+The [default MJS](../packages/memeloop/src/loops/agent-tool-loop/default.mjs) installs one `createCompactionPolicy(settings, ctx.hooks)` per turn. A custom workflow sets `state.compaction` itself; exporting `createCompactionPolicy(settings)` with `manual(slice)` also opts into idle handoff before a prompt edit. There is no hard-coded list of strategy names. See the [TypeScript contract](../packages/memeloop/src/loopAPI/agent-tool-loop/workflowCompaction.ts).
+
+- `decide({used, budget, hasTool, fits, prompt})` runs before each ordinary model request, including long tool turns. Return nothing, `{type:'append', text, slot}` for a one-request tail instruction, or `{type:'replace', target, render}` for a new context boundary. A zero target selects the latest safe cut, **not** deletion of pending input, the active batch or stored history.
+- `render(slice)` returns recovery text. It can call `slice.prefix(instruction)` to reuse the compiled request when possible, `slice.pages(instruction, route?)` to summarize only the selected prefix, or neither. `manual` and `overflow` render explicit handoffs and bounded catch-up pages. Core owns budget checks, complete batches, storage and replay. A read-only preview never invokes a renderer or plugin review.
+- With local `noteHandoff` and `knowledgeWorkspaceId` enabled, the default workflow asks the agent to organize linked tiddlers through ordinary tools. An explicit `return {resumeFrom: title}` must match the last successful, nonempty `wiki-read` from that same script and selected workspace. A valid receipt replaces history with an exact recovery instruction without making a summary request. No summary is ever written to the Wiki. If unverified, the usual hot summary applies at the threshold. A read receipt proves reachability then, not that all links are complete or that another executor has a replica.
+- Persona slots `beforeContextReset`, `afterContextReset` and `compaction` are conditional text trees, not permanent additions to `promptTemplate`. The `agent.beforeContextReset@1` waterfall receives `{used, budget, prompts: []}`; handlers can return a copy with additional prompts. It never receives tool output bodies. Only the executing workflow observes tool receipts. A reminder cannot force a model to act.
+
 ## Choose the right tool surface
 
 `agent-delegate` uses `profileId` and `prompt` in both catalogs. The default with a background service is **detach**: `await` waits for registration, not for the child's answer. Choose the return value you need:
@@ -67,7 +76,13 @@ The [request builder](../packages/memeloop/src/loopAPI/agent-tool-loop/modelMess
 
 Check discovery in the calling context. Sharing a child tool does not give model scripts the workflow's control operations, or give `ctx.tools` every model tool. Standalone `runScript` receives only the caller's tools. Without `backgroundTasks`, the workflow adapter currently waits when the option is omitted; the model tool rejects a detached request. Set `background: false` explicitly whenever you need the answer.
 
-Both [core](../packages/memeloop/src/loopAPI/agent-tool-loop/directRunner.ts) and [orchestration](../packages/memeloop/src/loopAPI/agent-agent-loop/loop.ts) workflows bind `ctx.tools`. Check `await ctx.tools.list()` for available operations. This MJS example assumes `agent-delegate` is available and passes the first child's text to the second:
+Both [core](../packages/memeloop/src/loopAPI/agent-tool-loop/directRunner.ts) and [orchestration](../packages/memeloop/src/loopAPI/agent-agent-loop/loop.ts) workflows bind `ctx.tools`. Use `await ctx.tools.tree()` to see available groups. The workflow and the model script share these asynchronous methods, each scoped to its own catalog:
+
+- `await tools.tree()` returns `{ root, count }[]`. Use a returned root, e.g. `await tools.tree('file', { offset: 0, limit: 20 })`, for short summaries sorted by name (default 20).
+- `await tools.search(query, { offset, limit })` returns short summaries ranked by relevance (default 10). Unicode search normalizes case and width and recognizes English and Simplified or Traditional Chinese keywords. An empty query returns `[]`.
+- Both pages use optional zero-based `offset` and integer `limit` from 1 to 100. Summaries contain `name` and an optional short `description`. Use `await tools.describe(name)` for the full description and available `parameters`, or `await tools.call(name, args)` directly when you know the signature.
+
+Only the host-side [`ScriptTools`](../packages/memeloop/src/scripts.ts) adapter implements synchronous `list()`. This workflow MJS example assumes `agent-delegate` is available and passes the first child's text to the second:
 
 ```js
 export default async function run(ctx) {
@@ -112,7 +127,9 @@ export default async ({ tools }) => {
 
 `resume` is a nonblank instruction (up to 4,096 characters) for one logical follow-up. `yield: true` asks the supporting tool loop to end this turn after tool handling. It neither waits inside the script nor interrupts JavaScript. Without `yield`, the current turn can continue. [Delivery can be deferred](HOST_INTEGRATION.md#background-task-ownership).
 
-Use `background-task-list({ cursor, limit })` (default 32, maximum 100; follow `nextCursor`) or `background-task-get({ taskId })`. For `background-task-update` and `background-task-cancel`, supply `taskId` and the latest **task** `revision`. Re-read on conflict. An editable task accepts `label` or `resume`; `resume: null` removes its wake-up. The host binds the conversation, not the caller.
+The host binds `background-task-read` to the current conversation. Call `await tools.call("background-task-read", {})` for the newest tasks. Both `cursor` and `limit` are optional (default 32, maximum 100). Pass the page’s `nextCursor` as `cursor` for the next page. To read one task’s status, bounded result and resource reference without waiting, pass `{ taskId }` alone. Combining `taskId` with either pagination field is invalid. A saved exclusion for either former read operation disables both modes; grants and approval exceptions do not carry over.
+
+For `background-task-update` and `background-task-cancel`, supply `taskId` and the latest **task** `revision`. Re-read on conflict. An editable task accepts `label` or `resume`; `resume: null` removes its wake-up.
 
 ## Update existing tool calls
 
@@ -123,7 +140,7 @@ Check saved prompts, MJS, plugins, hooks and allow/deny lists as well as example
 | `spawnAgent` with `definitionId`/`message`, `task` with `agent`/`prompt`, or remote execution via `remoteAgent` | `agent-delegate` with `profileId`, `prompt` and optional target `nodeId`. Add `background: false` for an inline result.                                                                                           |
 | `terminal.execute`, `bash`, or `mode: 'await'`                                                                  | `terminal-start` with `command` and literal `args`, or `shell: 'bash'` and command text without `args`. Use `background` for waiting.                                                                            |
 | `demo.start`, `demo.screenshot`, `demo.stop`                                                                    | Start a managed service with `terminal-start` and `mode: 'service'`. After verifying readiness, use the optional `screenshot` tool with an authorized URL. Cancel the owned task or terminal session separately. |
-| `read_file`, `edit_file`, `write_file`                                                                          | `file-read`, `file-edit`, `file-write`. Existing-file changes need a fresh content read and its `expectedVersion`; see [CLI file tools](../packages/memeloop-cli/README.md#workspace-file-tools).                |
+| `read_file`, `edit_file`, `write_file`                                                                          | `file-read` shows numbered lines. `file-edit` takes exact text or anchored line edits. `file-write` replaces the whole file. See [CLI file tools](../packages/memeloop-cli/README.md#workspace-file-tools).       |
 | `askUserQuestion`                                                                                               | `ask-question` with one `question`, optional `inputType`, `options`, `allowFreeform` and `timeoutMs`. The host must provide an [answer channel](HOST_INTEGRATION.md#questions-and-approvals).                    |
 
 If the host selects [built-in plugins](../packages/memeloop/src/loopAPI/plugins/builtinToolsPlugin.ts) by ID, use `builtin:run-child-agent` and `builtin:ask-question` instead of `builtin:spawn-agent` and `builtin:ask-user-question`. Plugin IDs are not tool names.

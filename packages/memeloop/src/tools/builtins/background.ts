@@ -5,7 +5,7 @@ import { toolSchemaToJsonSchema } from '../schemaRegistry.js';
 import type { BuiltinToolContext } from './types.js';
 
 const taskId = z.string().trim().min(1).max(512).regex(/\S/u);
-const revision = z.int().positive().describe('Current revision from the task receipt, list or get.');
+const revision = z.int().positive().describe('Current revision from the task receipt or background-task-read.');
 const resume = z.string().min(1).max(4096).regex(/\S/u).describe('Prompt for a single continuation in this conversation.');
 
 function define<T>(
@@ -36,18 +36,17 @@ function define<T>(
 /** All management actions derive their scope from the host, never from script arguments. */
 export const backgroundTools = [
   define(
-    'background-task-list',
-    'List this conversation’s background jobs, newest first. Use nextCursor for another page.',
-    z.strictObject({ cursor: taskId.optional(), limit: z.int().min(1).max(100).optional() }),
+    'background-task-read',
+    'List this conversation’s background jobs newest first with {} or { cursor?, limit? } (default 32, max 100; use nextCursor as cursor). ' +
+      'Pass { taskId } alone to read one job’s status, bounded result and resource reference without waiting.',
+    z.strictObject({ taskId: taskId.optional(), cursor: taskId.optional(), limit: z.int().min(1).max(100).optional() })
+      .refine(
+        input => !('taskId' in input) || (input.taskId !== undefined && Object.keys(input).length === 1),
+        'Provide taskId alone, without cursor or limit.',
+      )
+      .meta({ if: { required: ['taskId'] }, then: { maxProperties: 1 } }),
     'read',
-    (service, id, options) => service.list(id, options),
-  ),
-  define(
-    'background-task-get',
-    'Read one job’s status, bounded result and resource reference without waiting.',
-    z.strictObject({ taskId }),
-    'read',
-    (service, id, input) => service.get(id, input.taskId),
+    (service, id, input) => input.taskId === undefined ? service.list(id, input) : service.get(id, input.taskId),
   ),
   define(
     'background-task-update',

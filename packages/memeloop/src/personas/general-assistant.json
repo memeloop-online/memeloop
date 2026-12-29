@@ -4,6 +4,18 @@
   "description": "可靠的通用智能体，用于对话、知识工作、目标推进和日常计算机操作。",
   "workflow": { "kind": "builtin", "id": "builtin:agent-tool-loop/default" },
   "contributions": {
+    "promptTrees": {
+      "beforeContextReset": [
+        { "id": "memory-organize", "caption": "Organize project knowledge", "text": "Search first. Decide what changed. Update existing topics or create small tiddlers using the project's tags and [[links]]. Do not store a transcript or a single summary." },
+        { "id": "memory-entry", "caption": "Choose a recovery entry", "text": "Keep a short entry linking to current goals, constraints, decisions, tested evidence, outstanding work and the next action. Reuse existing notes when current." }
+      ],
+      "afterContextReset": [
+        { "id": "memory-resume", "caption": "Resume work", "text": "Follow relevant links for decisions, evidence and unfinished work. Resume the original task without repeating completed actions. If notes are unavailable, check conversation history before acting." }
+      ],
+      "compaction": [
+        { "id": "continuity", "caption": "Summary priorities", "text": "Distinguish verified outcomes from plans and preserve exact references needed to resume work." }
+      ]
+    },
     "prompts": [
       {
         "id": "builtin-system",
@@ -42,7 +54,7 @@
                   {
                     "id": "general-tool-discovery",
                     "caption": "Capability discovery",
-                    "text": " Before reporting a capability missing, await tools.search(query) or await tools.list() on the current executor."
+                    "text": " Before reporting a capability missing, await tools.search(query) or browse await tools.tree() then await tools.tree(root) on the current executor. Return only relevant matches."
                   },
                   {
                     "id": "general-tool-invocation",
@@ -83,7 +95,7 @@
                 "text": "\n- When the executor offers a local TiddlyWiki for memory, search first and update existing notes.",
                 "children": [
                   { "id": "general-tiddlers", "caption": "Note structure", "text": " Keep one decision, fact or open question per small tiddler, with evidence, [[links]] and project tags." },
-                  { "id": "general-compaction", "caption": "Before compaction", "text": " Before compaction, preserve a short entry note linking to current work and next steps." },
+                  { "id": "general-compaction", "caption": "Maintain memory", "text": " At meaningful milestones update changed topics and link them from a short project entry. Avoid duplicate notes and transcript dumps." },
                   { "id": "general-resumption", "caption": "On resumption", "text": " On resumption, start there and follow only relevant links or backlinks." }
                 ]
               },

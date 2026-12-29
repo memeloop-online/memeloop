@@ -319,7 +319,8 @@ describe('AgentAgent_Loop', () => {
     } as unknown as AgentOrchestrationClient;
     const runner = definition.createRunner({
       script: async (ctx: AgentAgentScriptContext) => {
-        expect((await ctx.tools.list()).map(tool => tool.name)).toEqual(['agent-workload-create', 'agent-run-create', 'agent-run-wait']);
+        expect(await ctx.tools.tree()).toEqual([{ root: 'agent', count: 3 }]);
+        expect((await ctx.tools.tree('agent')).map(tool => tool.name)).toEqual(['agent-run-create', 'agent-run-wait', 'agent-workload-create']);
         const workload = await ctx.tools.call('agent-workload-create', { name: 'child', profileId: 'worker' });
         expect(workload).toMatchObject({ kind: 'AgentWorkload', metadata: { name: 'child' } });
         ctx.finish('scheduled');

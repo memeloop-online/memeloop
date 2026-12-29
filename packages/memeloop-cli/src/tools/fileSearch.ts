@@ -3,8 +3,61 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createZstdDecompress } from 'node:zlib';
+import { fileAnchor, MAX_WRITE_BYTES } from './fileSnapshot.js';
+import { workspacePath } from './fileToolPath.js';
 
 export const searchLimits = { bytes: 2 * 1024 * 1024, matches: 10_000 } as const;
+
+/** A search may cross a huge tree. Stamp only complete, still-matching lines,
+ * with at most one editable file's worth of additional I/O for the whole query. */
+export async function searchAnchors(root: string, full: string, rows: string[], signal?: AbortSignal): Promise<string[]> {
+  if (!rows.length) return [];
+  const directory = (await fs.promises.stat(full)).isDirectory();
+  const groups = new Map<string, Map<number, string>>();
+  for (const row of rows) {
+    const match = /^(?:(.+?):)?([1-9]\d*):(.*)$/u.exec(directory ? row : `.:${row}`);
+    if (!match) continue;
+    const file = directory ? path.resolve(full, match[1] ?? '.') : full;
+    const lines = groups.get(file) ?? new Map<number, string>();
+    lines.set(Number(match[2]), match[3]);
+    groups.set(file, lines);
+  }
+  const anchors: string[] = [];
+  let remaining = MAX_WRITE_BYTES;
+  for (const [target, lines] of groups) {
+    signal?.throwIfAborted();
+    if (!remaining || anchors.length >= 50) break;
+    if (target.toLowerCase().endsWith('.zst')) continue;
+    try {
+      const { full: file, name } = workspacePath(target, root);
+      const stat = await fs.promises.lstat(file);
+      if (!stat.isFile() || stat.size > remaining) continue;
+      remaining -= stat.size;
+      const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+      const bytes = Buffer.alloc(stat.size);
+      try {
+        if ((await handle.read(bytes, 0, bytes.length, 0)).bytesRead !== bytes.length) continue;
+      } finally {
+        await handle.close();
+      }
+      let start = 0;
+      for (let line = 1; start < bytes.length && lines.size; line++) {
+        const lf = bytes.indexOf(10, start);
+        const end = lf < 0 ? bytes.length : lf;
+        if (lines.has(line)) {
+          if (bytes.toString('utf8', start, end).replace(/\r$/u, '') !== lines.get(line)) break;
+          lines.delete(line);
+        }
+        start = end + 1;
+      }
+      if (!lines.size) anchors.push(fileAnchor(name, bytes));
+    } catch {
+      // Deleted, unreadable or renamed files still have a useful search hit, not a usable anchor.
+      signal?.throwIfAborted();
+    }
+  }
+  return anchors;
+}
 
 function limit(value: unknown, name: string, maximum: number): number | undefined {
   if (value === undefined) return undefined;

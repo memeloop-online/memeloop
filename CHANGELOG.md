@@ -1,5 +1,13 @@
 # Changelog
 
+## Core 0.9.0 — workflow handoffs and live tool discovery (breaking)
+
+Upgrade `memeloop@0.9.0`, `@memeloop/tiddlywiki@0.3.0`, `memeloop-cli@0.8.0`, `@memeloop/libp2p@0.6.2`, `@memeloop/protocol@0.4.1` and `@memeloop/react-ui@0.7.1` together.
+
+- Use `tools.tree()` and `tools.search()` instead of `tools.list()`. Live Wiki tools participate in the same discovery, description and invocation path.
+- The selected workflow owns the handoff policy. The default MJS can retain recent tool batches, use a small model for manual summaries or resume from a verified Wiki entry. Nested script traces and timeline copies of prior summaries are not replayed.
+- CLI registration preserves per-route context limits. File edits use anchors from `file-read`; review scripts relying on the old revision or overwrite parameters. Stopping the model registrar now cancels its heartbeat timer.
+
 ## Core 0.7.0 — background tasks and tool contracts (breaking)
 
 Upgrade `memeloop@0.7.0`, `@memeloop/libp2p@0.6.0`, `@memeloop/react-ui@0.6.0`, `@memeloop/protocol@0.4.0` and `memeloop-cli@0.6.0` together.

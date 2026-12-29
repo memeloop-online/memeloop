@@ -148,8 +148,10 @@ describe('agent workflow tools', () => {
     const steps: AgentLoopStep[] = [];
     const workflow = runWorkflow(
       async function*({ tools }) {
-        expect(await tools.list()).toEqual([{ name: 'agent-delegate', description: expect.any(String) }]);
-        expect(await tools.search('child')).toEqual(await tools.list());
+        expect(await tools.tree()).toEqual([{ root: 'agent', count: 1 }]);
+        const summaries = await tools.tree('agent');
+        expect(summaries).toEqual([{ name: 'agent-delegate', description: expect.any(String) }]);
+        expect(await tools.search('child')).toEqual(summaries);
         expect(await tools.describe('agent-delegate')).toMatchObject({ parameters: { required: ['profileId'] } });
         const result = await tools.call('agent-delegate', { profileId: 'reviewer', prompt: 'review', conversationId: 'review:1' });
         expect(result).toMatchObject({ conversationId: 'review:1', text: 'review complete' });
@@ -169,7 +171,8 @@ describe('agent workflow tools', () => {
     const { context } = fixture();
     const workflow = runWorkflow(
       async ({ tools }) => {
-        expect(await tools.list()).toEqual([]);
+        expect(await tools.tree()).toEqual([]);
+        expect(await tools.tree('agent')).toEqual([]);
         await expect(tools.describe('agent-delegate')).rejects.toThrow('Unknown script tool');
         await expect(tools.call('agent-delegate', { profileId: 'worker' })).rejects.toThrow('Unknown script tool');
         return 'done';
@@ -236,9 +239,10 @@ describe('agent workflow tools', () => {
     const runner = createAgentAgentLoopDefinition().createRunner({
       ...context,
       script: async ({ tools }: AgentAgentScriptContext) => {
-        const list = await tools.list();
-        expect(list).toEqual([{ name: 'agent-delegate', description: expect.any(String) }]);
-        expect(await tools.search('CHILD PROFILE')).toEqual(list);
+        expect(await tools.tree()).toEqual([{ root: 'agent', count: 1 }]);
+        const summaries = await tools.tree('agent');
+        expect(summaries).toEqual([{ name: 'agent-delegate', description: expect.any(String) }]);
+        expect(await tools.search('CHILD PROFILE')).toEqual(summaries);
         expect(await tools.search('parallel')).toEqual([]);
         expect(await tools.describe('agent-delegate')).toMatchObject({
           name: 'agent-delegate',
@@ -333,7 +337,8 @@ describe('agent workflow tools', () => {
       ...context,
       agentToolLoop: { toolPermissions: { perAgent: { orchestrator: { default: 'deny' } } } },
       script: async (ctx: AgentAgentScriptContext) => {
-        expect(await ctx.tools.list()).toEqual([]);
+        expect(await ctx.tools.tree()).toEqual([]);
+        expect(await ctx.tools.tree('agent')).toEqual([]);
         await expect(ctx.tools.describe('agent-delegate')).rejects.toThrow('Unknown script tool');
         await expect(ctx.tools.call('agent-delegate', { profileId: 'worker' })).rejects.toThrow('Unknown script tool');
       },

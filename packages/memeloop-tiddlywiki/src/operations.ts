@@ -38,7 +38,7 @@ export const wikiOperations = {
         else: { required: ['title'], properties: { query: false, fullText: false, offset: false, limit: false } },
       },
       description:
-        'Use root to scope browse, search or read. Documentation entries are read-only. When available, call a Tool by name, a DataSource via wiki-run-query or an Actions entry via wiki-run-action.',
+        'Use root to scope browse, search or read. Documentation entries are read-only. Call a published tool directly by its discovered name; use tools.describe(name) for its parameters.',
       examples: [
         {},
         { root: 'local' },

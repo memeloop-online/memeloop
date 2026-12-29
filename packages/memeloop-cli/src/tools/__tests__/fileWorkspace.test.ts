@@ -43,38 +43,42 @@ describe('workspace file contract', () => {
     }
     fs.writeFileSync(path.join(root, 'package.json'), 'workspace fixture');
     const read = await call('file-read', { path: './sub/../package.json' });
-    expect(read).toMatchObject({ path: 'package.json', content: 'workspace fixture', version: expect.stringMatching(/^sha256:/) });
+    expect(read).toMatchObject({ path: 'package.json', content: 'workspace fixture', anchor: expect.stringMatching(/^package\.json#[A-F0-9]{8}$/) });
+    expect(read).not.toHaveProperty('version');
     const result = canonicalizeToolResult(read);
-    expect(result.summary).toContain('workspace fixture');
-    expect(result.summary).toContain(read.version);
+    expect(result.summary).toBe(`[${String(read.anchor)}]\n1:workspace fixture`);
     expect(result.detailRef).toEqual({
       type: 'file',
       nodeId: 'test-node',
       fileUri: 'memeloop://node/test-node/file/package.json',
-      resourceVersion: read.version,
     });
   });
 
-  it('requires a content read by this registry and conversation, even when a version is known', async () => {
+  it('reads an ordinary manifest in one script call without expanding the display budget', async () => {
+    const { call, root } = environment();
+    const manifest = { name: 'fixture', version: '1.2.3', text: '条目'.repeat(1400) };
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify(manifest));
+    const file = { path: 'package.json' };
+    expect(await call('file-read', file)).toMatchObject({ truncated: true });
+    const value = canonicalizeToolResult(await call('file-read', { ...file, format: 'json' }));
+    expect(value.payload).toMatchObject({ truncated: false, content: JSON.stringify(manifest) });
+  });
+
+  it('writes and edits without prior reads, timers or registry-specific receipts', async () => {
     const { call, root } = environment();
     const file = { path: 'dir/note.txt' };
     const created = await call('file-write', { ...file, content: 'old' });
     expect(created).toMatchObject({ ok: true, path: file.path });
-    const edit = { ...file, oldString: 'old', newString: 'new', expectedVersion: created.version };
+    const edit = { ...file, oldString: 'old', newString: 'new' };
     const reference = await call('file-read', { ...file, mode: 'reference' });
     expect(reference).not.toHaveProperty('content');
     expect(reference).not.toHaveProperty('version');
-    expect(await call('file-edit', edit)).toHaveProperty('error');
-    const read = await call('file-read', { path: './dir/../dir/note.txt' });
-    expect(read.version).toBe(created.version);
-    expect(await call('file-edit', edit, 'two')).toHaveProperty('error');
-    expect(await environment(root).call('file-edit', edit)).toHaveProperty('error');
-    expect(await call('file-edit', { ...edit, expectedVersion: undefined })).toHaveProperty('error');
-    expect(await call('file-edit', { ...edit, expectedVersion: 'stale' })).toHaveProperty('error');
-    const updated = await call('file-edit', edit);
+    expect(reference).not.toHaveProperty('anchor');
+    const updated = await environment(root).call('file-edit', edit, 'two');
     expect(updated).toMatchObject({ ok: true, path: file.path });
     expect(fs.readFileSync(path.join(root, file.path), 'utf8')).toBe('new');
-    expect(await call('file-edit', { ...edit, oldString: 'new', newString: 'again', expectedVersion: updated.version })).toHaveProperty('error');
+    expect(await call('file-write', { ...file, content: 'again' })).toMatchObject({ ok: true });
+    expect(fs.readFileSync(path.join(root, file.path), 'utf8')).toBe('again');
   });
 
   it('rejects changed bytes outside the read window, even for an equal size and restored mtime', async () => {
@@ -87,30 +91,53 @@ describe('workspace file contract', () => {
     expect(read).toMatchObject({ content: 'one\n', nextByteOffset: 4, truncated: true });
     fs.writeFileSync(target, 'one\nTWO');
     fs.utimesSync(target, stat.atime, stat.mtime);
-    const stale = { ...file, expectedVersion: read.version };
-    expect(await call('file-read', { ...stale, byteOffset: 4 })).toHaveProperty('error');
-    expect(await call('file-edit', { ...stale, oldString: 'one', newString: '1' })).toHaveProperty('error');
-    expect(await call('file-write', { ...stale, overwrite: true, content: '1' })).toHaveProperty('error');
+    const stale = { anchor: read.anchor, edits: [{ at: '1', text: '1' }] };
+    expect(await call('file-edit', stale)).toMatchObject({ error: expect.stringContaining('Stale anchor') });
     expect(fs.readFileSync(target, 'utf8')).toBe('one\nTWO');
   });
 
-  it('uses exclusive creation, explicit versioned replacement and a single winner for racing updates', async () => {
+  it('commits one complete result when two edits race for the same anchor', async () => {
     const { call, root } = environment();
     const file = { path: 'new/target.txt' };
     const write = { ...file, content: 'new' };
     expect(await call('file-write', { ...write, overwrite: true })).toHaveProperty('error');
     const creations = await Promise.all([call('file-write', write), call('file-write', write)]);
     expect(creations.filter(result => result.ok)).toHaveLength(1);
-    const { version } = await call('file-read', file);
-    for (const options of [{}, { expectedVersion: version }, { overwrite: true }, { overwrite: 'true', expectedVersion: version }]) {
-      expect(await call('file-write', { ...file, content: 'wrong', ...options })).toHaveProperty('error');
-    }
+    const { anchor } = await call('file-read', file);
     expect(fs.readFileSync(path.join(root, file.path), 'utf8')).toBe('new');
-    const replace = (content: string) => call('file-write', { ...file, content, expectedVersion: version, overwrite: true });
+    const replace = (text: string) => call('file-edit', { anchor, edits: [{ at: '1', text }] });
     const results = await Promise.all([replace('a'), replace('b')]);
     expect(results.filter(result => result.ok)).toHaveLength(1);
     expect(fs.readFileSync(path.join(root, file.path), 'utf8')).toBe(results[0].ok ? 'a' : 'b');
     expect(fs.readdirSync(path.join(root, 'new'))).toEqual(['target.txt']);
+  });
+
+  it('uses original line numbers for mixed batches, preserves BOM/CRLF, and rejects partial edits', async () => {
+    const { call, root } = environment();
+    const file = { path: '目录/版本#ABCD.txt' };
+    const { anchor } = await call('file-write', { ...file, content: '\uFEFFa\r\nb\r\nc\r\nd\r\ne\r\n' });
+    const read = await call('file-read', { ...file, offset: 1, limit: 2 });
+    expect(read).toMatchObject({ anchor, startLine: 2, content: 'b\r\nc\r\n' });
+    expect(canonicalizeToolResult(read).summary).toContain('2:b\r\n3:c\r\n');
+    const edit = (edits: unknown[]) => call('file-edit', { anchor, edits });
+    for (const at of ['3-5', '8', '3-1', '0', 'bad']) {
+      expect(await edit([{ at: '2-3', text: null }, { at, text: 'x' }])).toHaveProperty('error');
+    }
+    const done = await edit([{ at: '5', text: null }, { at: '2-3', text: 'x\ny' }, { at: '<1', text: '开头' }, { at: '>4', text: 'after' }, { at: '>$', text: 'end' }]);
+    expect(done.ok).toBe(true);
+    expect(done.anchor).not.toBe(anchor);
+    expect(fs.readFileSync(path.join(root, file.path), 'utf8')).toBe('\uFEFF开头\r\na\r\nx\r\ny\r\nd\r\nafter\r\nend\r\n');
+  });
+
+  it('promotes complete search matches to editable anchors without a separate read', async () => {
+    const { call, root } = environment();
+    const file = { path: 'sub/file.ts' };
+    const { anchor } = await call('file-write', { ...file, content: 'same\nsame' });
+    const page = await call('file-search', { pattern: 'same', path: 'sub', format: 'json' });
+    expect(page.anchors).toEqual([anchor]);
+    expect(await call('file-search', { ...file, pattern: 'sam', onlyMatching: true })).toMatchObject({ anchors: [] });
+    expect(await call('file-edit', { anchor, edits: [{ at: '2', text: 'changed' }] })).toMatchObject({ ok: true });
+    expect(fs.readFileSync(path.join(root, file.path), 'utf8')).toBe('same\nchanged');
   });
 
   it('preserves BOM, CRLF and literal replacement syntax; refuses ambiguous edits', async () => {
@@ -118,8 +145,7 @@ describe('workspace file contract', () => {
     const file = { path: '..notes.txt' };
     const target = path.join(root, file.path);
     fs.writeFileSync(target, '\uFEFFone\r\none\r\n');
-    const read = await call('file-read', file);
-    const edit = { ...file, expectedVersion: read.version, oldString: 'one', newString: '$&$$' };
+    const edit = { ...file, oldString: 'one', newString: '$&$$' };
     expect(await call('file-edit', edit)).toHaveProperty('error');
     expect(await call('file-edit', { ...edit, oldString: 'absent' })).toHaveProperty('error');
     expect(await call('file-edit', { ...edit, replaceAll: true })).toMatchObject({ ok: true });
@@ -135,7 +161,7 @@ describe('workspace file contract', () => {
     fs.writeFileSync(target, 'original');
     const read = await call('file-read', { path: 'alias/note.txt' });
     expect(read.path).toBe('actual/note.txt');
-    const update = { path: 'actual/note.txt', overwrite: true, content: 'changed', expectedVersion: read.version };
+    const update = { path: 'actual/note.txt', content: 'changed' };
     vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
       throw new Error('simulated commit failure');
     });
@@ -152,20 +178,21 @@ describe('workspace file contract', () => {
     const prefix = 'x'.repeat(600_000) + '\n';
     fs.writeFileSync(path.join(root, file.path), prefix + line + 'end');
     const first = await call('file-read', { ...file, offset: 1, limit: 1 });
-    expect(first).toMatchObject({ byteOffset: prefix.length, truncated: true, editable: true });
-    const expectedVersion = first.version;
+    expect(first).toMatchObject({ byteOffset: prefix.length, truncated: true, editable: true, startLine: 2, partialEnd: true });
+    expect(canonicalizeToolResult(first).summary).toMatch(/…$/u);
     let page = first;
     let text = '';
     for (let index = 0; index < 10; index++) {
       const { summary, detailRef: reference } = canonicalizeToolResult(page);
-      expect(summary).toContain(page.content);
-      expect(summary).toContain(expectedVersion);
+      expect(summary).toContain(first.anchor);
+      expect(summary.length).toBeLessThanOrEqual(2000);
       expect(reference?.fileUri).toBe('memeloop://node/test-node/file/%E5%A4%A7%20%E6%96%87%E4%BB%B6.txt');
       text += String(page.content);
       if (!page.truncated) break;
       expect(summary).toContain(`nextByteOffset=${String(page.nextByteOffset)}`);
       expect(page.nextByteOffset).toBe(prefix.length + Buffer.byteLength(text));
-      page = await call('file-read', { ...file, byteOffset: page.nextByteOffset, expectedVersion });
+      page = await call('file-read', { ...file, byteOffset: page.nextByteOffset });
+      if (page.startLine === 2) expect(page.partialStart).toBe(true);
     }
     expect(text).toBe(line + 'end');
     expect(await call('file-read', { ...file, byteOffset: prefix.length + 1 })).toHaveProperty('error');
@@ -187,7 +214,7 @@ describe('workspace file contract', () => {
     expect(open).not.toHaveBeenCalled();
     const page = await call('file-read', { ...file, byteOffset });
     expect(page).toMatchObject({ content: 'tail', truncated: false, editable: false });
-    expect(await call('file-write', { ...file, content: 'no', overwrite: true, expectedVersion: page.version })).toHaveProperty('error');
+    expect(await call('file-write', { ...file, content: 'no' })).toHaveProperty('error');
     expect(fs.statSync(target).size).toBe(byteOffset + 4);
   });
 
@@ -234,7 +261,7 @@ describe('workspace file contract', () => {
     vi.stubEnv('PATH', windows ? path.dirname(grep) : bin);
     fs.writeFileSync(path.join(root, 'sample.ts'), '--help\n--held\n');
     fs.writeFileSync(path.join(root, 'ignore.log'), '--help\n');
-    const response = await call('file-search', { pattern: '--hel[dp]', include: '*.ts', maxResults: 1 });
+    const response = await call('file-search', { pattern: '--hel[dp]', include: '*.ts', maxMatches: 1 });
     expect(response).toMatchObject({ count: 1, matches: [expect.stringContaining('sample.ts:1:--help')] });
   });
 
@@ -244,10 +271,16 @@ describe('workspace file contract', () => {
     const search = (options = {}) => call('file-search', { pattern: '^hit', path: 'many.txt', ...options });
     expect(await search()).toMatchObject({ count: 50, result: expect.stringContaining('Found 50 matches') });
     expect(await search({ maxMatches: 220 })).toMatchObject({ count: 220 });
-    const page = await search({ format: 'json', maxResults: 2 });
-    expect(canonicalizeToolResult(page).payload).toEqual({ path: 'many.txt', pattern: '^hit', count: 2, matches: ['1:hit', '2:hit'] });
+    const page = await search({ format: 'json', maxMatches: 2 });
+    expect(canonicalizeToolResult(page).payload).toEqual({
+      path: 'many.txt',
+      pattern: '^hit',
+      count: 2,
+      matches: ['1:hit', '2:hit'],
+      anchors: [expect.stringMatching(/^many\.txt#/)],
+    });
     expect(await search({ pattern: 'absent' })).toMatchObject({ count: 0, matches: [], result: 'No matches found for "absent"' });
-    for (const options of [{ maxResults: 0 }, { maxResults: 201 }, { maxMatches: 1, maxResults: 2 }, { format: 'unknown' }]) {
+    for (const options of [{ maxMatches: 0 }, { maxMatches: 10001 }, { format: 'unknown' }]) {
       expect(await search(options)).toHaveProperty('error');
     }
   });

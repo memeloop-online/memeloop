@@ -1,5 +1,6 @@
 import { createWikiModules, type WikiModuleTool } from './modules.js';
 import { assertWikiOperationInput, isWikiOperation, type WikiOperation } from './operations.js';
+import { assertWikiPromptInput, promptTool, type WikiPromptTool, wikiPromptToolName } from './promptTools.js';
 import { revisionOf } from './revision.js';
 import { asWikiInstance, type WikiInstance, wikiLanguage, type WikiTiddler } from './types.js';
 
@@ -38,6 +39,7 @@ interface Item {
   entry: WikiEntry;
   tiddler: WikiTiddler;
   tool?: WikiModuleTool;
+  prompt?: WikiPromptTool;
 }
 
 function readable(wiki: WikiInstance['wiki'], tiddler: WikiTiddler, trusted: boolean): string {
@@ -100,11 +102,21 @@ function entriesFor(options: WikiDirectoryOptions, instance: WikiInstance, tools
       if (role === 'Tool') {
         if (!tool || isWikiOperation(tool.name)) continue;
       } else if (tiddler.fields.type && !['text/plain', 'text/vnd.tiddlywiki'].includes(tiddler.fields.type)) continue;
-      if (options.visible && !options.visible(title, role, tool?.name)) continue;
+      const name = role === 'Actions' || role === 'DataSource' ? wikiPromptToolName(role, title) : tool?.name;
+      if (options.visible && !options.visible(title, role, name)) continue;
       const entry = describeEntry(wiki, tiddler, role);
       if (role === 'Describe') entry.introduction = readable(wiki, tiddler, options.access === 'trusted');
       if (tool) entry.name = tool.name;
-      items.set(title, { entry, tiddler, tool });
+      let prompt: WikiPromptTool | undefined;
+      if (options.access === 'trusted' && (entry.role === 'Actions' || entry.role === 'DataSource')) {
+        prompt = promptTool(wiki, tiddler, entry.role);
+        if (prompt) entry.name = prompt.name;
+        else {
+          entry.declaredRole = entry.role;
+          entry.role = 'Documentation';
+        }
+      }
+      items.set(title, { entry, tiddler, tool, prompt });
     }
   }
   return Array.from(items.values()).sort((a, b) => a.entry.title < b.entry.title ? -1 : 1);
@@ -125,6 +137,7 @@ export interface WikiDirectorySnapshot {
   summary: string;
   revision: string;
   operations: WikiOperation[];
+  promptTools: WikiPromptTool[];
 }
 
 /** Resolve against TW itself. No secondary index, filesystem scanner, or plugin lifecycle. */
@@ -145,18 +158,21 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
     const revision = revisionOf([
       options.workspaceId,
       trusted,
-      items.map(({ entry, tool, tiddler }) => [entry, tool?.revision, tiddler.fields.type, tiddler.fields.filter, tool ? undefined : tiddler.fields.text]),
+      items.map(({ entry, tool, tiddler: { fields } }) => [
+        entry, tool?.revision, fields.type, fields.filter, fields.parameters, tool ? undefined : fields.text,
+      ]),
     ]);
-    return { items, snapshot: { summary, revision, operations } };
+    const promptTools = items.flatMap(({ prompt }) => prompt ? [prompt] : []);
+    return { items, snapshot: { summary, revision, operations, promptTools } };
   }
 
   function inspect(items: Item[], input: Input) {
     const scope = input.root === undefined ? items : items.filter(({ entry }) => entry.root === input.root);
     if (input.operation === undefined || input.operation === 'browse') {
       if (input.root !== undefined) return page(scope.map(item => item.entry), input);
-      const groups = new Map<string, { root: string; kind: 'local' | 'plugin'; introductions: WikiEntry[]; count: number }>();
+      const groups = new Map<string, { root: string; type: 'local' | 'plugin'; introductions: WikiEntry[]; count: number }>();
       for (const { entry } of scope) {
-        const group = groups.get(entry.root) ?? { root: entry.root, kind: entry.origin === 'local' ? 'local' : 'plugin', introductions: [], count: 0 };
+        const group = groups.get(entry.root) ?? { root: entry.root, type: entry.origin === 'local' ? 'local' : 'plugin', introductions: [], count: 0 };
         if (entry.role === 'Describe') group.introductions.push(entry);
         group.count++;
         groups.set(entry.root, group);
@@ -171,6 +187,7 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
       if (tool) return { ...entry, parameters: structuredClone(tool.parameters) };
       return {
         ...entry,
+        ...(item.prompt && { parameters: item.prompt.parameters }),
         text: entry.introduction ?? readable(wiki, tiddler, trusted),
         ...(entry.role === 'DataSource' && { filter: tiddler.getFieldString('filter', '') }),
       };
@@ -194,23 +211,33 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
     return { ...page(matches, input), missed: scope.length - matches.length, missedByLanguage };
   }
 
-  function execute(operation: WikiOperation, input: Input, revision: string) {
-    assertWikiOperationInput(operation, input);
+  function execute(operation: WikiOperation, input: Input, revision: string, promptName?: string) {
+    if (promptName === undefined) assertWikiOperationInput(operation, input);
     const { items, snapshot } = collect();
     if (revision !== snapshot.revision || !snapshot.operations.includes(operation)) throw new Error('Wiki directory unavailable or changed');
-    if (operation === 'wiki-catalog') return inspect(items, input);
-    const title = stringArgument(input.title);
-    const item = items.find(candidate => candidate.entry.title === title);
+    if (operation === 'wiki-catalog' && promptName === undefined) return inspect(items, input);
+    const direct = promptName !== undefined;
+    const item = direct
+      ? items.find(candidate => candidate.prompt?.name === promptName)
+      : items.find(candidate => candidate.entry.title === input.title);
     if (!item || !trusted) throw new Error('Wiki entry unavailable');
-    const { entry, tiddler } = item;
-    if (operation === 'wiki-run-query' && entry.role === 'DataSource') {
+    const { prompt, tiddler, entry: { title } } = item;
+    if (prompt?.operation !== operation) throw new Error('Wiki entry has the wrong role');
+    const arguments_ = direct ? input : (input.variables ?? {}) as Input;
+    if (direct || prompt.declared) assertWikiPromptInput(prompt, arguments_, tiddler);
+    const variables = Object.create(null) as Record<string, string>;
+    if (prompt.declared) {
+      for (const [key, value] of Object.entries(arguments_)) variables[key] = typeof value === 'string' ? value : JSON.stringify(value);
+    } else {
+      Object.assign(variables, input.variables);
+    }
+    if (operation === 'wiki-run-query') {
       const filter = stringArgument(tiddler.fields.filter);
+      const widget = prompt.declared ? instance.rootWidget.makeFakeWidgetWithVariables(variables) : instance.rootWidget;
       // Node TW filters allocate arrays in their own realm. Return host arrays
       // to keep Core's strict portable-result checks intact.
-      return page(Array.from(wiki.filterTiddlers(filter, instance.rootWidget)), input);
+      return page(Array.from(wiki.filterTiddlers(filter, widget)), direct && prompt.declared ? {} : input);
     }
-    if (operation !== 'wiki-run-action' || entry.role !== 'Actions') throw new Error('Wiki entry has the wrong role');
-    const variables = Object.assign(Object.create(null) as Record<string, string>, input.variables);
     wiki.invokeActionString(stringArgument(tiddler.fields.text), null, variables, { parentWidget: instance.rootWidget });
     // TW dispatch has no return value. The action may have decided to make no changes.
     return { title, invoked: true };

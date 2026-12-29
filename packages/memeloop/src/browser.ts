@@ -55,7 +55,7 @@ export type {
   PrepareLoadedAgentExecutionModelRequestOptions,
 } from './loopAPI/agent-tool-loop/executionModelContext.js';
 export { prepareAgentModelRequest } from './loopAPI/agent-tool-loop/modelMessages.js';
-export type { WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
+export type { ContextSlice, WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 export type * from './loopAPI/controlStoreLoopCheckpointStore.js';
 export type * from './loopAPI/types.js';
 export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';

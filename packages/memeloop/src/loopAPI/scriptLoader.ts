@@ -17,19 +17,21 @@
 
 import { digestNormalizedScript, normalizeScript } from '../orchestration/scripts/scriptValidation.js';
 import { defaultAgentLoopModuleImporter } from './nodeAgentLoopModuleImporter.js';
+import { assertWorkflowReference } from './persona.js';
 import { LOOP_CHECKPOINT_API_VERSION, LOOP_CHECKPOINT_SCHEMA_VERSION } from './types.js';
 import type {
-  AgentLoopScriptPolicy,
   AgentDefinition,
-  WorkflowReference,
+  AgentLoopDefinition,
+  AgentLoopScriptPolicy,
   LoopScriptCapabilities,
   LoopScriptCheckpointBinding,
   LoopScriptCheckpointDeclaration,
   ScriptLoadGate,
+  WorkflowCompactionProvider,
+  WorkflowReference,
 } from './types.js';
 import { isLoopScriptCapabilities, snapshotWorkflowCapabilities } from './workflowCapabilities.js';
 import type { WorkflowContributionPoints } from './workflowHooks.js';
-import { assertWorkflowReference } from './persona.js';
 
 export interface LoadAgentLoopScriptOptions extends AgentLoopScriptPolicy {
   getBuiltinScriptModule?: (id: string) => unknown;
@@ -42,26 +44,42 @@ export interface BuiltinAgentLoopScriptLoaderOptions {
   getBuiltinScriptModule: (id: string) => unknown;
   getBuiltinScriptSource: (id: string) => string | undefined;
   scriptType: string;
+  /** Statically bundled workflow used only when the profile has no script reference. */
+  defaultCompaction?: WorkflowCompactionProvider;
 }
 
 /**
  * Build a typed loader for a loop family and register its first-party sources
  * in the digest allowlist once. Non-builtin sources still pass through the
- * common validation and authorization chain in {@link loadAgentLoopScript}.
+ * common validation and authorization chain in {@link loadAgentLoopModule}.
  */
 export function createBuiltinAgentLoopScriptLoader<TScript>(
   loaderOptions: BuiltinAgentLoopScriptLoaderOptions,
-): (workflow: WorkflowReference, policy?: AgentLoopScriptPolicy) => Promise<TScript> {
+): {
+  loadScript: (workflow: WorkflowReference, policy?: AgentLoopScriptPolicy) => Promise<TScript>;
+  resolveCompaction: NonNullable<AgentLoopDefinition['resolveCompaction']>;
+} {
   let builtinDigestsRegistered: Promise<unknown> | undefined;
-  return async (workflow, policy = {}) => {
+  const load = async (workflow: WorkflowReference, policy: AgentLoopScriptPolicy = {}) => {
     builtinDigestsRegistered ??= registerBuiltinScriptSources(loaderOptions.sources);
     await builtinDigestsRegistered;
-    return loadAgentLoopScript<TScript>(workflow, {
+    return loadAgentLoopModule(workflow, {
       ...policy,
       getBuiltinScriptModule: loaderOptions.getBuiltinScriptModule,
       getBuiltinScriptSource: loaderOptions.getBuiltinScriptSource,
       scriptType: loaderOptions.scriptType,
     });
+  };
+  return {
+    loadScript: async (workflow, policy) => (await load(workflow, policy)).script as TScript,
+    async resolveCompaction({ profile, scriptPolicy }) {
+      if (profile.workflow === undefined) return loaderOptions.defaultCompaction;
+      const { moduleExports, capabilities } = await load(profile.workflow, scriptPolicy);
+      if (!isModuleExports(moduleExports) || !Object.hasOwn(moduleExports, 'createCompactionPolicy')) return;
+      const factory: unknown = Reflect.get(moduleExports, 'createCompactionPolicy');
+      if (typeof factory !== 'function') throw new TypeError('Workflow createCompactionPolicy export must be callable.');
+      return { capabilities: capabilities ?? {}, createCompactionPolicy: factory as WorkflowCompactionProvider['createCompactionPolicy'] };
+    },
   };
 }
 
@@ -430,6 +448,14 @@ export async function loadAgentLoopScript<TScript>(
   reference: WorkflowReference,
   options: LoadAgentLoopScriptOptions = {},
 ): Promise<TScript> {
+  return (await loadAgentLoopModule(reference, options)).script as TScript;
+}
+
+/** Keep named exports local to this load: unrelated modules may re-export the same run function. */
+async function loadAgentLoopModule(
+  reference: WorkflowReference,
+  options: LoadAgentLoopScriptOptions,
+) {
   const policy = { ...DEFAULT_POLICY, ...options };
   const importModule = options.importModule ?? defaultAgentLoopModuleImporter;
   assertWorkflowReference(reference);
@@ -515,8 +541,8 @@ export async function loadAgentLoopScript<TScript>(
     // declarations. Never annotate that shared implementation or reuse its trust.
     const boundScript = workflow === exportedScript ? exportedScript.bind(undefined) : workflow;
     if (capabilities) specifierCapabilities.set(boundScript, capabilities);
-    return boundScript as TScript;
+    return { script: boundScript, moduleExports, capabilities };
   }
 
-  return workflow as TScript;
+  return { script: workflow, moduleExports, capabilities };
 }

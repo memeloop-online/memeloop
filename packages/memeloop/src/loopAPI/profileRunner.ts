@@ -73,15 +73,23 @@ async function ensureConversationDefinition(
   });
 }
 
+export function getRegisteredAgentDefinition(
+  context: Pick<WorkflowContext, 'loopRegistry' | 'agentProfiles'>,
+  definitionId: string,
+): AgentDefinition | undefined {
+  const registered = context.loopRegistry?.getProfile(definitionId);
+  if (registered) return registered;
+  const agentProfile = context.agentProfiles?.getAgentProfile(definitionId);
+  return agentProfile ? validateAgentDefinition(agentDefinitionForRole(agentProfile)) : undefined;
+}
+
 export async function resolveAgentDefinition(
   context: Pick<WorkflowContext, 'loopRegistry' | 'agentProfiles' | 'resolveAgentDefinition' | 'storage'>,
   definitionId: string,
   options?: ResolveAgentDefinitionOptions,
 ): Promise<AgentDefinition | null> {
-  const registered = context.loopRegistry?.getProfile(definitionId);
+  const registered = getRegisteredAgentDefinition(context, definitionId);
   if (registered) return registered;
-  const agentProfile = context.agentProfiles?.getAgentProfile(definitionId);
-  if (agentProfile) return validateAgentDefinition(agentDefinitionForRole(agentProfile));
   const definition = (context.resolveAgentDefinition
     ? await context.resolveAgentDefinition(definitionId, options)
     : null) ?? await context.storage.getAgentDefinition(definitionId);
@@ -360,6 +368,12 @@ export function createScriptRuntime(
   };
 }
 
+export function resolveWorkflowHost(context: Pick<WorkflowContext, 'loopRegistry'>, profile: AgentDefinition) {
+  const registry = context.loopRegistry ?? new LoopRegistryImpl();
+  registerBuiltinLoops(registry);
+  return registry.getLoop(workflowHostId(profile));
+}
+
 /** Inspect the effective workflow without running its turn or installing plugins. */
 export async function resolveAgentLoopCapabilities(
   context: Pick<WorkflowContext, 'loopRegistry' | 'agentProfiles' | 'resolveAgentDefinition' | 'storage' | 'loopScriptPolicy'>,
@@ -369,9 +383,7 @@ export async function resolveAgentLoopCapabilities(
   const profile = resolvedProfile ??
     await resolveAgentDefinition(context, options.definitionId, options.conversationId === undefined ? undefined : { conversationId: options.conversationId });
   if (!profile) return {};
-  const registry = context.loopRegistry ?? new LoopRegistryImpl();
-  registerBuiltinLoops(registry);
-  const loop = registry.getLoop(workflowHostId(profile));
+  const loop = resolveWorkflowHost(context, profile);
   return await loop?.resolveCapabilities?.({ profile, scriptPolicy: context.loopScriptPolicy }) ?? {};
 }
 

@@ -4,7 +4,7 @@ export * from './encoding/canonicalJson.js';
 export * from './loopAPI/agent-agent-loop/index.js';
 export { defaultWorkflowCapabilities } from './loopAPI/agent-tool-loop/defaultWorkflow.js';
 export * from './loopAPI/agent-tool-loop/index.js';
-export type { WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
+export type { ContextSlice, WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 export * from './loopAPI/controlStoreLoopCheckpointStore.js';
 export * from './loopAPI/plugins/builtinLoopsPlugin.js';
 export * from './loopAPI/plugins/index.js';

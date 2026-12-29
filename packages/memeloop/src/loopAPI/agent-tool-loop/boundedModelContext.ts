@@ -8,6 +8,7 @@ import {
   type ConversationCompactionEvent,
   type ConversationCompactionSummaryEvent,
   createContextCompactionBoundaryFromCoverage,
+  isContextCompactionSummary,
 } from '../../conversation/index.js';
 import { canonicalJsonBytes } from '../../encoding/canonicalJson.js';
 import { AGENT_RUN_ERROR_MESSAGE_KEYS, AgentRunFailure, createAgentRunError } from '../../runState.js';
@@ -205,7 +206,7 @@ export async function loadBoundedModelContext(
       throw new BoundedModelContextError('CONTEXT_COMPACTION_STALLED');
     }
 
-    const visible = page.messages.filter(isModelMessage);
+    const visible = page.messages.filter(isSourceMessage);
     if (!options.summarize) {
       if (visible.length > 0) {
         hasUncoveredPrefix = true;
@@ -341,7 +342,9 @@ export async function compactModelContextPrefix(
         throw new BoundedModelContextError('CONTEXT_COMPACTION_STALLED');
       }
       coverage = next;
-      source.push(...page.messages);
+      // Coverage advances over every stored row, but the prefix was loaded
+      // without nested script calls and their private tool results.
+      source.push(...page.messages.filter(isSourceMessage));
       if (source.length + summaries.length > prefix.length) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
       if (!page.hasMore) break;
     }
@@ -612,7 +615,7 @@ async function loadRecentCompleteTurns(
       throw new BoundedModelContextError('CONTEXT_COMPACTION_STALLED');
     }
     // Trace rows remain in storage, but must never displace their parent from the model window.
-    const visible = page.items.filter(isModelMessage);
+    const visible = page.items.filter(isSourceMessage);
     messages = [...visible, ...messages];
     if (!fitsCanonicalBudget(messages, maximumBytes)) {
       return newestCompleteTurnSuffix(messages.slice(visible.length), recentTurnsToKeep, keepToolBatches);
@@ -649,6 +652,12 @@ function newestCompleteTurnSuffix(
     !message.parts.some(part => part.type === 'tool-call' && part.parentCallId !== undefined)
   );
   return batch < 0 ? [] : messages.slice(batch);
+}
+
+// Some stores also project summary controls into the display timeline. Load
+// summaries exclusively from retained controls so superseded ones never replay.
+function isSourceMessage(message: ChatMessage): boolean {
+  return isModelMessage(message) && !isContextCompactionSummary(message);
 }
 
 export function isModelMessage(message: ChatMessage) {

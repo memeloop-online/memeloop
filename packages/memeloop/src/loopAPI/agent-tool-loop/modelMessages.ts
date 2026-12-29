@@ -13,6 +13,7 @@ import { GOAL_SYSTEM_PROMPT, GOAL_TOOL_ID, goalConfigSchema } from '../../tools/
 import { defaultHostToolIds, isOptionalHostTool, unavailableHostTools } from '../../tools/defaultToolCapabilities.js';
 import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
 import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
+import { scriptToolParent } from '../../tools/toolScript/discovery.js';
 import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import { hasScriptWorker } from '../../tools/toolScript/scriptWorker.js';
 import type { ResolveAgentDefinitionOptions, WorkflowContext } from '../../types.js';
@@ -281,6 +282,11 @@ export async function prepareAgentModelRequest(
     (selected.has(RUN_TOOL_SCRIPT_ID) || context.tools.hasTool?.(RUN_TOOL_SCRIPT_ID) === true || conversationScriptRegistered(context));
   for (const id of discover ? discoverHostTools(context, capabilities) : defaultHostToolIds(capabilities)) selected.add(id);
   const extensions = scopedTools(context, options.conversationId);
+  // Qualified Wiki entries are script metadata, not additional provider schemas.
+  for (const [name, tool] of extensions ?? []) {
+    const parent = scriptToolParent(tool.source);
+    if (parent && (!discover || isToolDisabled(disabledTools, parent))) disabledTools.add(name);
+  }
   const contributionNodes = (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) =>
     conversationToolPrompts(context, options.conversationId, [
       ...selected,

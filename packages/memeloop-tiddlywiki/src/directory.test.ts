@@ -57,6 +57,97 @@ async function setup() {
 }
 
 describe('live Wiki catalog', { timeout: 30_000 }, () => {
+  it('keeps equal captions, punctuation, lookalike names and long titles independently callable', async () => {
+    const titles = ['add-event', 'addEvent', 'add%2Devent', 'add event', 'add event ', '会议', '会议'.repeat(100), '会议'.repeat(301)];
+    const instance = await bootWiki({ tiddlers: titles.map(title => ({ ...action, title })) });
+    const host = createWikiHost({ instance, workspaceId: 'notes', access: 'trusted' });
+    const actions = (await host.resolveConversationTools('one')).filter(tool => tool.source?.type === 'Actions');
+    expect(actions).toHaveLength(titles.length);
+    expect(new Set(actions.map(tool => tool.name)).size).toBe(titles.length);
+    for (const tool of actions) {
+      expect(new TextEncoder().encode(tool.name).length).toBeLessThanOrEqual(512);
+      expect(tool.name.trim()).toBe(tool.name);
+      await expect(tool.execute({}, { conversationId: 'one' })).resolves.toEqual({ invoked: true, title: tool.source?.tiddlerTitle });
+    }
+  });
+
+  it('retains the exact calendar title and directs untyped actions to their published variable notes', async () => {
+    const plugin = '$:/plugins/linonetwo/tw-calendar';
+    const title = `${plugin}/agent/Actions`;
+    const event = { ...action, title, description: '', text: `Pass the event caption.\n\n${action.text}` };
+    const instance = await bootWiki({
+      tiddlers: [{ title: plugin, 'plugin-type': 'plugin', type: 'application/json', text: JSON.stringify({ tiddlers: { [title]: event } }) }],
+    });
+    const host = createWikiHost({ instance, workspaceId: 'notes', access: 'trusted' });
+    const tools = await host.resolveConversationTools('one');
+    const add = tools.find(tool => tool.source?.type === 'Actions')!;
+    expect(add.name).toBe(`wiki:action:${title}`);
+    expect(add.source).toEqual({ type: 'Actions', pluginTitle: plugin, origin: 'shadow', tiddlerTitle: title });
+    expect(add.description).toContain('variables');
+    expect(add.description).toContain('wiki-catalog');
+    expect(add.description).toContain('source.tiddlerTitle');
+    expect(Object.keys(add.parameters.properties as object)).toEqual(['variables']);
+    const scope = { conversationId: 'one' };
+    const read = tools.find(tool => tool.name === 'wiki-catalog')!;
+    await expect(read.execute({ operation: 'read', title: add.source!.tiddlerTitle }, scope)).resolves.toMatchObject({
+      text: expect.stringContaining('Pass the event caption.'),
+    });
+    await add.execute({ variables: { caption: 'Breakfast' } }, scope);
+    expect(instance.wiki.getTiddler('Scheduled')?.fields.caption).toBe('Breakfast');
+  });
+
+  it('pins qualified names and provenance across caption edits, local overrides and permission changes', async () => {
+    const { wiki, options } = await setup();
+    let hidden: string | undefined;
+    const host = createWikiHost({ ...options, visible: (_title, _role, name) => !hidden || hidden !== name });
+    const scope = { conversationId: 'notes' };
+    const list = () => host.resolveConversationTools(scope.conversationId);
+    const tools = await list();
+    const add = tools.find(tool => tool.source?.type === 'Actions')!;
+    expect(add.source).toEqual({ type: 'Actions', origin: 'shadow', pluginTitle: source, tiddlerTitle: action.title });
+    expect(tools.find(tool => tool.name === js.name)?.source).toEqual({ type: 'ai-tool', origin: 'shadow', pluginTitle: source, tiddlerTitle: js.title });
+    expect(tools.find(tool => tool.name === `wiki:query:${source}/Unowned`)?.source)
+      .toEqual({ type: 'DataSource', origin: 'local', tiddlerTitle: `${source}/Unowned` });
+    const find = tools.find(tool => tool.source?.tiddlerTitle === query.title)!;
+    await expect(find.execute({ limit: 1 }, scope)).resolves.toEqual({ items: ['A'], total: 2, nextOffset: 1 });
+    await expect(find.execute({ filter: '[all[tiddlers]]' }, scope)).rejects.toThrow();
+    await expect(add.execute({ title: 'Other' }, scope)).rejects.toThrow();
+    await expect(add.execute({ source: 'code' }, scope)).rejects.toThrow();
+    hidden = add.name;
+    expect((await list()).some(tool => tool.name === add.name)).toBe(false);
+    await expect(add.execute({}, scope)).rejects.toThrow('changed');
+    hidden = undefined;
+    wiki.addTiddler({ ...action, caption: 'Renamed', plugin: 'forged' });
+    await expect(add.execute({}, scope)).rejects.toThrow('changed');
+    expect(wiki.getTiddler('Scheduled')).toBeUndefined();
+    const refreshed = (await list()).find(tool => tool.name === add.name)!;
+    expect(refreshed.source).toEqual({ ...add.source, origin: 'override' });
+    await refreshed.execute({ variables: { caption: 'Breakfast' } }, scope);
+    expect(wiki.getTiddler('Scheduled')?.fields.caption).toBe('Breakfast');
+  });
+
+  it('executes declared arguments as variables, never as filter syntax, and fails closed on schema changes', async () => {
+    const { options, wiki } = await setup();
+    const parameters = { type: 'object', properties: { category: { type: 'string' } }, required: ['category'], additionalProperties: false };
+    const entry = { ...query, parameters: JSON.stringify(parameters), filter: '[tag<category>sort[title]]' };
+    wiki.addTiddler(entry);
+    const host = createWikiHost(options);
+    const scope = { conversationId: 'chat' };
+    const list = () => host.resolveConversationTools('chat');
+    const tool = (await list()).find(item => item.source?.tiddlerTitle === query.title)!;
+    expect(tool.parameters).toEqual(parameters);
+    await expect(tool.execute({ category: 'Event' }, scope)).resolves.toEqual({ items: ['A', 'B'], total: 2 });
+    await expect(tool.execute({ category: 'Event]] [all[tiddlers' }, scope)).resolves.toEqual({ items: [], total: 0 });
+    await expect(tool.execute({ category: 'Event', progress: 1 }, scope)).rejects.toThrow('Invalid');
+    await expect(tool.execute({}, scope)).rejects.toThrow('Invalid');
+    wiki.addTiddler({ ...entry, parameters: '{"type":"object"}' });
+    await expect(tool.execute({ category: 'Event' }, scope)).rejects.toThrow('changed');
+    wiki.addTiddler({ ...entry, parameters: '{' });
+    const updated = await list();
+    expect(updated.some(item => item.name === tool.name)).toBe(false);
+    await expect(updated[0].execute({ operation: 'read', title: query.title }, scope)).resolves.toMatchObject({ role: 'Documentation' });
+  });
+
   it('keeps malformed contributions readable without publishing a query or action', async () => {
     const instance = await bootWiki({
       tiddlers: [
@@ -129,7 +220,8 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     const catalog = (input: Record<string, unknown>) => directory.execute('wiki-catalog', input, revision);
     const page = catalog({});
     if (!('items' in page)) throw new Error('Expected a group page');
-    const groups = page.items as Array<{ kind: string; root: string; next: { root: string }; introductions: Array<{ title: string }> }>;
+    const groups = page.items as Array<{ type: string; root: string; next: { root: string }; introductions: Array<{ title: string }> }>;
+    for (const group of groups) expect(group).not.toHaveProperty('kind');
     expect(new Set(groups.map(group => group.root)).size).toBe(plugins.length + 1);
     expect(catalog({ root: 'local' })).toMatchObject({ total: 1, items: [{ title: 'Home' }] });
     for (const [index, plugin] of plugins.entries()) {
@@ -138,7 +230,7 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
       const group = groups.find(item => item.introductions.some(entry => entry.title === title))!;
       const { root } = group;
       if (plugin === source) expect(root).toBe(source);
-      expect(group).toMatchObject({ kind: 'plugin', count: 2, next: { operation: 'browse', root } });
+      expect(group).toMatchObject({ type: 'plugin', count: 2, next: { operation: 'browse', root } });
       expect(catalog(group.next)).toMatchObject({ items: [{ title: `Data ${index}`, root }, { title, root }] });
       expect(catalog({ operation: 'search', query: `Marker ${index}` })).toMatchObject({ total: 2 });
       expect(catalog({ operation: 'read', title, root })).toMatchObject({ title, root });
@@ -161,7 +253,15 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     const catalog = () => host.resolveConversationTools(scope.conversationId, scope.runId);
     expect(await host.resolveConversationTools('another')).toEqual([]);
     const original = await catalog();
-    expect(original.map(tool => tool.name)).toEqual(['wiki-catalog', 'wiki-run-query', 'wiki-run-action', js.name]);
+    expect(original.map(tool => tool.name)).toEqual([
+      'wiki-catalog',
+      'wiki-run-query',
+      'wiki-run-action',
+      js.name,
+      `wiki:query:${source}/Unowned`,
+      'wiki:action:Calendar/Add',
+      'wiki:query:Calendar/Find',
+    ]);
     const call = original.find(tool => tool.name === 'wiki-run-action')!;
     const find = original.find(tool => tool.name === 'wiki-catalog')!;
     const module = original.find(tool => tool.name === js.name)!;
@@ -202,8 +302,8 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     expect(guide({})).toMatchObject({
       total: 2,
       items: [
-        { kind: 'local', root: 'local', count: 1, next: { operation: 'browse', root: 'local' } },
-        { kind: 'plugin', root: source, count: 4, next: { operation: 'browse', root: source } },
+        { type: 'local', root: 'local', count: 1, next: { operation: 'browse', root: 'local' } },
+        { type: 'plugin', root: source, count: 4, next: { operation: 'browse', root: source } },
       ],
     });
     expect(guide({ root: 'local' })).toMatchObject({

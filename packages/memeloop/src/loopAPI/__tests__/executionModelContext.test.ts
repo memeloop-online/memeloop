@@ -7,12 +7,16 @@ import { ProviderRegistry } from '../../llm/providerRegistry.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import type { CompactionCandidatePage, ConversationReadCallOptions, GetCompactionCandidatePageOptions } from '../../storage/ports.js';
 import type { ILLMProvider, WorkflowContext } from '../../types.js';
-import { createDefaultCompactionPolicy } from '../agent-tool-loop/defaultWorkflow.js';
-import { loadAgentExecutionModelContext, prepareAgentExecutionModelRequest } from '../agent-tool-loop/executionModelContext.js';
+import { compactionInstruction, createDefaultCompactionPolicy } from '../agent-tool-loop/defaultWorkflow.js';
+import { createAgentToolLoopRunner } from '../agent-tool-loop/directRunner.js';
+import { loadAgentExecutionModelContext, type LoadAgentExecutionModelContextOptions, prepareAgentExecutionModelRequest } from '../agent-tool-loop/executionModelContext.js';
+import { summarizeModelContextPages } from '../agent-tool-loop/modelContextSummarizer.js';
 import { estimateRequestTokens, modelInputBudget } from '../agent-tool-loop/modelRequestBudget.js';
 import { compactBeforeEdit, loadWorkflowModelContext, prepareWorkflowModelRequest } from '../agent-tool-loop/workflowCompaction.js';
+import { HookRegistry } from '../hooks/registry.js';
 
 const CONVERSATION_ID = 'execution-context-conversation';
+const renderPage: LoadAgentExecutionModelContextOptions['renderPage'] = (route, messages, signal) => summarizeModelContextPages(route, messages, signal, compactionInstruction());
 
 function message(sequence: number, role: ChatMessage['role']): ChatMessage {
   const turnSequence = role === 'user' ? sequence : sequence - 1;
@@ -123,7 +127,7 @@ function contextFixture(messageCount = 6) {
     };
   });
 
-  const chat = vi.fn(async function*(request: PortableLlmRequest) {
+  const chat = vi.fn<ILLMProvider['chat']>(async function*(request: PortableLlmRequest) {
     expect(request.providerId).toBe('provider-exact');
     expect(request.logicalModelId).toBe('logical-exact');
     expect(request.wireModelId).toBe('wire-exact');
@@ -178,6 +182,7 @@ describe('loadAgentExecutionModelContext', () => {
     const signal = new AbortController().signal;
     const first = await loadAgentExecutionModelContext(context, {
       workMode: 'foreground',
+      renderPage,
       conversationId: CONVERSATION_ID,
       signal,
       recentTurnsToKeep: 1,
@@ -226,6 +231,7 @@ describe('loadAgentExecutionModelContext', () => {
       signal,
       recentTurnsToKeep: 1,
       workMode: 'foreground',
+      renderPage,
       onCompactionContinuationNeeded: continuation,
     })).rejects.toMatchObject({
       code: 'CONTEXT_COMPACTION_PENDING',
@@ -240,6 +246,7 @@ describe('loadAgentExecutionModelContext', () => {
       signal,
       recentTurnsToKeep: 1,
       workMode: 'background',
+      renderPage,
       workBudget: { maxProviderCalls: 8, maxWorkPages: 10 },
     });
 
@@ -314,11 +321,13 @@ describe('workflow-selected compaction', () => {
     const request = chat.mock.calls[0][0];
     expect(request.tools).toHaveLength(1);
     expect(request.tools).toEqual(baseline.prepared.request.tools);
-    expect(request.messages.slice(0, -1)).toEqual(baseline.prepared.request.messages);
+    const retainedIndex = baseline.prepared.provenance.findIndex(entry => entry.messageId === result.messages[1].messageId);
+    expect(retainedIndex).toBeGreaterThan(0);
+    expect(request.messages.slice(0, -1)).toEqual(baseline.prepared.request.messages.slice(0, retainedIndex));
     expect(request.conversationId).toBe(CONVERSATION_ID);
-    expect(request.messages.at(-1)?.content).toContain('only the history');
+    expect(request.messages.at(-1)?.content).toContain('entire history');
     expect(result.messages.at(-1)?.content).toBe('content-67');
-    expect(result.messages[0].content).toBe('persistent exact route summary');
+    expect(result.messages[0].content).toContain('persistent exact route summary');
     expect(storage.appendLocalEvent).toHaveBeenCalledOnce();
     const restored = await loadWorkflowModelContext(context, options);
     expect(restored.messages.map(item => item.messageId)).toEqual(result.messages.map(item => item.messageId));
@@ -362,23 +371,18 @@ describe('workflow-selected compaction', () => {
     expect(storage.appendLocalEvent).not.toHaveBeenCalled();
   });
 
-  it('only switches to an exact knowledge reference after verified readback', async () => {
-    const { context, storage } = contextFixture(9);
+  it('lets a custom workflow append an audited prompt without persisting it as a user message', async () => {
+    const { context, storage, chat } = contextFixture(9);
     const loaded = await loadWorkflowModelContext(context, options);
-    loaded.route = { ...loaded.route, limit: { context: 5000 } };
-    const writeAndRead = vi.fn<NonNullable<WorkflowContext['workflowKnowledge']>['writeAndRead']>()
-      .mockRejectedValueOnce(new Error('readback failed'))
-      .mockResolvedValue('wiki://dedicated/note?revision=42');
-    context.workflowKnowledge = { writeAndRead };
-    const handoff = { ...options, policy: createDefaultCompactionPolicy({ threshold: 0.01, noteHandoff: true }) };
-    await expect(prepareWorkflowModelRequest(context, loaded, handoff)).rejects.toMatchObject({ code: 'CONTEXT_COMPACTION_FAILED' });
+    const result = await prepareWorkflowModelRequest(context, loaded, {
+      ...options,
+      policy: { decide: () => ({ type: 'append', text: 'Use the board.' }) },
+    });
+    expect(result.prepared.request.messages.at(-1)).toEqual({ role: 'user', content: 'Use the board.' });
+    expect(result.prepared.provenance.at(-1)).toMatchObject({ source: 'prompt' });
+    expect(result.prepared.provenance).toHaveLength(result.prepared.request.messages.length);
     expect(storage.appendLocalEvent).not.toHaveBeenCalled();
-    const result = await prepareWorkflowModelRequest(context, loaded, handoff);
-    expect(writeAndRead.mock.calls[0][0].title).toBe(writeAndRead.mock.calls[1][0].title);
-    expect(writeAndRead.mock.calls[0][0].text).toBe('persistent exact route summary');
-    expect(result.messages[0].content).toContain('wiki://dedicated/note?revision=42');
-    expect(result.messages[0].content).not.toContain('persistent exact route summary');
-    expect(storage.appendLocalEvent).toHaveBeenCalledOnce();
+    expect(chat).not.toHaveBeenCalled();
   });
 
   it('uses minimal knowledge recovery instead of retaining 60% of a long active conversation', async () => {
@@ -388,23 +392,82 @@ describe('workflow-selected compaction', () => {
     supplement.role = 'user';
     supplement.turnId = supplement.messageId;
     supplement.metadata = { supplementToRunId: 'active' };
-    context.workflowKnowledge = { writeAndRead: vi.fn(async () => 'wiki://dedicated/active?revision=8') };
     const loaded = await loadWorkflowModelContext(context, options);
+    context.tools = { listTools: () => [], getTool: () => undefined, registerTool: vi.fn() };
+    loaded.definition.toolPolicy = { allowedTools: ['wiki-read', 'wiki-search', 'wiki-put', 'run-tool-script'] };
     const baseline = await prepareWorkflowModelRequest(context, loaded, { ...options, policy: undefined });
     const input = Math.floor(estimateRequestTokens(baseline.prepared.request) / 0.86);
     loaded.route = { ...loaded.route, limit: { input } };
-    const result = await prepareWorkflowModelRequest(context, loaded, {
-      ...options,
-      policy: createDefaultCompactionPolicy({ noteHandoff: true }),
+    const handoff = createDefaultCompactionPolicy({ noteHandoff: true, knowledgeWorkspaceId: 'dedicated' });
+    expect(await handoff.decide({ used: 80, budget: 100, hasTool: () => true, fits: () => true, prompt: () => '' })).toMatchObject({ type: 'append' });
+    handoff.onToolResult!({
+      type: 'tool-result',
+      toolName: 'wiki-read',
+      parentCallId: 'batch',
+      result: '',
+      payload: { workspaceId: 'dedicated', tiddler: { title: 'Active', text: '[[Decisions]]' } },
     });
-    expect(chat).toHaveBeenCalledOnce();
-    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('tool-2');
-    expect(result.messages[0].content).toContain('wiki://dedicated/active?revision=8');
+    handoff.onToolResult!({ type: 'tool-result', toolName: 'run-tool-script', toolCallId: 'batch', result: '{"resumeFrom":"Active"}' });
+    const result = await prepareWorkflowModelRequest(context, loaded, { ...options, policy: handoff });
+    expect(chat).not.toHaveBeenCalled();
+    expect(result.messages[0].content).toContain('{"workspaceId":"dedicated","title":"Active"}');
     expect(result.messages.slice(1).map(item => item.messageId)).toEqual(['message-121', 'message-124', 'message-125', 'message-126']);
     expect(result.prepared.request.messages.slice(-4).map(item => item.role)).toEqual(['user', 'assistant', 'tool', 'user']);
     const restored = await loadWorkflowModelContext(context, options);
     expect(restored.messages.map(item => item.messageId)).toEqual(result.messages.map(item => item.messageId));
-    expect(context.workflowKnowledge.writeAndRead).toHaveBeenCalledOnce();
+    expect(storage.appendLocalEvent).toHaveBeenCalledOnce();
+  });
+
+  it('runs the real script worker and a Wiki hook in the ordinary turn, then resumes from the verified entry without a summary request', async () => {
+    const { context, storage, chat } = contextFixture(6);
+    const active = definition();
+    active.contributions!.promptTrees = {
+      beforeContextReset: [{ id: 'prepare', text: 'Check milestones.', children: [{ id: 'omit', text: 'DISABLED', enabled: false }] }],
+      afterContextReset: [{ id: 'resume', text: 'Verify the tests.' }],
+    };
+    context.resolveAgentDefinition = async () => active;
+    context.hooks = new HookRegistry();
+    context.tools = { listTools: () => [], getTool: () => undefined, registerTool: vi.fn(), hasTool: name => name === 'run-tool-script' };
+    const notes = new Map<string, string>();
+    context.resolveConversationTools = async () =>
+      ['wiki-read', 'wiki-search', 'wiki-put'].map(name => ({
+        name,
+        description: name,
+        parameters: { type: 'object' },
+        async execute({ workspaceId, title, text }) {
+          if (name === 'wiki-put') notes.set(String(title), String(text));
+          return { workspaceId, tiddler: { title, text: notes.get(String(title)) } };
+        },
+      }));
+    const invoke = vi.fn((input: unknown) => ({ ...input as object, prompts: ['Check the board first.'] }));
+    context.resolveWorkflowHookHandlers = async () => [{ point: 'agent.beforeContextReset@1', id: 'board', invoke }];
+    const source = `export default async function({tools}) {
+      const workspaceId = 'dedicated', title = 'Current';
+      await tools.call('wiki-put', {workspaceId, title: 'Tests', text: 'Three passed'});
+      await tools.call('wiki-put', {workspaceId, title, text: 'See [[Tests]]'});
+      await tools.call('wiki-read', {workspaceId, title});
+      return {resumeFrom: title};
+    }`;
+    chat.mockImplementationOnce(async function*() {
+      yield { type: 'tool-call' as const, toolCallId: 'script', toolName: 'run-tool-script', input: { source } };
+      yield { type: 'finish' as const, finishReason: 'tool-calls' };
+    });
+    const run = createAgentToolLoopRunner(context)({
+      conversationId: CONVERSATION_ID,
+      runId: 'work',
+      message: 'Continue the project.',
+      workflowSettings: { threshold: 0.0001, noteHandoff: true, knowledgeWorkspaceId: 'dedicated' },
+    });
+    for await (const _step of run) { /* drain */ }
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check the board first.');
+    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check milestones.');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toMatch(/DISABLED|Verify the tests/);
+    expect(notes.get('Current')).toBe('See [[Tests]]');
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(chat.mock.calls[1][0].messages)).toContain('Context reset.');
+    expect(JSON.stringify(chat.mock.calls[1][0].messages)).toContain('Verify the tests.');
+    expect(storage.state.events.filter(event => event.kind === 'compaction')).toHaveLength(1);
   });
 
   it('keeps the original active task and a complete last tool batch across reload', async () => {
@@ -413,11 +476,35 @@ describe('workflow-selected compaction', () => {
     const loaded = await loadWorkflowModelContext(context, options);
     loaded.route = { ...loaded.route, limit: { context: 5000 } };
     const result = await prepareWorkflowModelRequest(context, loaded, options);
-    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('tool-2');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages.at(-2))).toContain('tool-1');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toContain('tool-2');
+    expect(result.messages[0].content).toContain('Do not repeat completed actions');
     expect(result.messages.slice(1).map(item => item.messageId)).toEqual(['message-1', 'message-4', 'message-5']);
     const restored = await loadWorkflowModelContext(context, options);
     expect(restored.messages.map(item => item.messageId)).toEqual(result.messages.map(item => item.messageId));
     expect(result.prepared.request.messages.slice(-3).map(item => item.role)).toEqual(['user', 'assistant', 'tool']);
+  });
+
+  it('covers nested script traces without replaying them or duplicating timeline summaries on reload', async () => {
+    const { context, storage, chat } = contextFixture(7);
+    const history = storage.state.messages;
+    toolTurn([history[0], history[1], history[4], history[5], history[6]], 'public receipt');
+    toolTurn([history[0], history[2], history[3]], 'private nested result');
+    for (const row of [history[2], history[3]]) {
+      Object.assign(row.parts[0], { parentCallId: 'tool-1', toolCallId: 'nested' });
+      const { content, toolCalls } = projectChatMessageParts(row.parts);
+      Object.assign(row, { content, ...(toolCalls ? { toolCalls } : {}) });
+    }
+    const loaded = await loadWorkflowModelContext(context, options);
+    loaded.route = { ...loaded.route, limit: { context: 5000 } };
+    const result = await prepareWorkflowModelRequest(context, loaded, options);
+    expect(chat).toHaveBeenCalledOnce();
+    expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toContain('private nested result');
+    expect(result.messages.slice(1).map(item => item.messageId)).toEqual(['message-1', 'message-6', 'message-7']);
+    // SQLite projects retained summary events onto the display timeline too.
+    history.push(result.messages[0]);
+    const restored = await loadWorkflowModelContext(context, options);
+    expect(restored.messages.map(item => item.messageId)).toEqual(result.messages.map(item => item.messageId));
   });
 
   it('cuts inside an active tool turn when a small prior turn cannot free enough space', async () => {
@@ -426,7 +513,8 @@ describe('workflow-selected compaction', () => {
     const loaded = await loadWorkflowModelContext(context, options);
     loaded.route = { ...loaded.route, limit: { context: 5000 } };
     const result = await prepareWorkflowModelRequest(context, loaded, options);
-    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('tool-2');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages.at(-2))).toContain('tool-1');
+    expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toContain('tool-2');
     expect(result.messages.slice(1).map(item => item.messageId)).toEqual(['message-3', 'message-6', 'message-7']);
   });
 

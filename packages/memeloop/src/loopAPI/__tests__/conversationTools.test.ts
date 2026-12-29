@@ -167,7 +167,11 @@ describe('conversation-scoped tools', () => {
   });
 
   it.each(
-    [[], ['profile'], ['toolGuides'], ['persona', 'persona'], ['persona', 'toolGuides', 'toolGuides'], ['persona', 'unknown'], ['persona', 'persona:'], ['persona', 'persona:a', 'persona:a'], [
+    [[], ['profile'], ['toolGuides'], ['persona', 'persona'], ['persona', 'toolGuides', 'toolGuides'], ['persona', 'unknown'], ['persona', 'persona:'], [
+      'persona',
+      'persona:a',
+      'persona:a',
+    ], [
       'persona',
       'persona:../rules',
     ]].map(order => ({ order })),
@@ -560,7 +564,8 @@ describe('conversation-scoped tools', () => {
         signal,
         input,
         script: `export default async ({tools, input}) => {
-          const names = (await tools.list()).map(tool => tool.name);
+          const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+          const names = groups.flat().map(tool => tool.name).sort();
           return {result: {names, answer: await tools.call('wikiLookup', input)}};
         }`,
       });
@@ -580,7 +585,7 @@ describe('conversation-scoped tools', () => {
     expect(lookup.execute).toHaveBeenCalledWith({ title: 'Home' }, expect.objectContaining({ toolCallId: 'read-1:child:1', runId: 'mjs' }));
     const saved = test.messages.filter(message => message.role === 'tool');
     expect(saved[0].metadata?.parentCallId).toBe('read-1');
-    expect(JSON.parse(saved[1].content)).toEqual({ names: ['wikiLookup', 'run-tool-script'], answer: 'Home' });
+    expect(JSON.parse(saved[1].content)).toEqual({ names: ['run-tool-script', 'wikiLookup'], answer: 'Home' });
     expect(test.requests[1].messages.filter(message => message.role === 'tool')).toHaveLength(1);
     await expect(captured!.call('wikiLookup', { title: 'Late' }, new AbortController().signal)).rejects.toThrow();
     expect(lookup.execute).toHaveBeenCalledTimes(1);

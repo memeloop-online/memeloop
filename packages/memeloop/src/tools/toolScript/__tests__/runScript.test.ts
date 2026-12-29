@@ -4,6 +4,30 @@ import { toolSchemaToJsonSchema } from '../../schemaRegistry.js';
 import { runToolScriptSchema } from '../schema.js';
 
 describe('progressive tool discovery', () => {
+  it('projects only public Wiki provenance and keeps plugin and local roots distinct', async () => {
+    const pluginTitle = '$:/plugins/author/calendar';
+    const root = `wiki:plugin:${pluginTitle}`;
+    const source = { type: 'ai-tool', origin: 'shadow', pluginTitle, tiddlerTitle: 'Total.js' } as const;
+    const actions = { type: 'Actions', origin: 'override', pluginTitle, tiddlerTitle: 'Add event' } as const;
+    const query = { type: 'DataSource', origin: 'local', tiddlerTitle: 'List' } as const;
+    const catalog = [
+      { name: 'total', source: { ...source, text: 'private' }, parameters: { type: 'object' } },
+      { name: 'wiki:action:Add event', source: actions }, { name: 'wiki:query:List', source: query },
+    ];
+    const rows = [{ name: 'total', source }, catalog[1]];
+    await expect(runScript({
+      tools: { list: () => catalog, call: vi.fn() },
+      script: `export default async ({tools}) => {
+        const groups = await tools.tree();
+        return [groups, await tools.tree(groups[1].root), await tools.search('author/calendar'),
+          await tools.search('Total.js'), await tools.search('private'), await tools.describe('total')];
+      }`,
+    })).resolves.toEqual([
+      [{ root: 'wiki:local', count: 1 }, { root, count: 2 }], rows, rows, [rows[0]], [],
+      { name: 'total', source, parameters: { type: 'object' } },
+    ]);
+  });
+
   it('starts without consulting the host and calls a known name without enumerating tools or loading schemas', async () => {
     const list = vi.fn(() => {
       throw new Error('unexpected enumeration');
@@ -46,11 +70,12 @@ describe('progressive tool discovery', () => {
     const result = await runScript({
       tools: { list: () => [read, write], call },
       script: `export default async ({tools}) => Promise.all([
-        tools.list(), tools.search('  PAGE '), tools.search('WRITE'), tools.search('title'), tools.describe('wikiRead')
+        tools.tree(), tools.tree('wiki'), tools.search('  PAGE '), tools.search('WRITE'), tools.search('title'), tools.describe('wikiRead')
       ])`,
     });
     const brief = { name: read.name, description: `${description.replace('\n', ' ').slice(0, 157)}...` };
     expect(result).toEqual([
+      [{ root: 'wiki', count: 2 }],
       [brief, { name: write.name }],
       [brief],
       [{ name: write.name }],
@@ -59,6 +84,63 @@ describe('progressive tool discovery', () => {
     ]);
     expect(readSchema).toHaveBeenCalledOnce();
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it('separates products from protocols, ranks localized intents, and keeps keywords local', async () => {
+    const catalog = [
+      { name: 'run-tool-script', description: 'Try terminal, files, MCP and Wiki.' },
+      { name: 'tidgi-ui-snapshot', description: 'Read a page via MCP.' },
+      { name: 'tidgi-ui-screenshot' },
+      { name: 'mcp-discover' },
+      { name: 'mcp-server-ui-snapshot' },
+      { name: 'terminal-start' },
+      { name: 'background-task-read' },
+      { name: 'board-open', keywords: ['看板', 'タスクボード'], root: 'project' },
+    ];
+    const found = await runScript({
+      tools: { list: () => catalog, call: vi.fn() },
+      script: `export default async ({tools}) => {
+        if ('list' in tools) throw Error('flat discovery still exposed');
+        return Promise.all(['太记截图', '太極快照', 'ＭＣＰ', 'SHell', '后台任务', 'タスクボード', '  ', 'tidgi ui snapshot']
+          .map(q => tools.search(q)));
+      }`,
+    });
+    expect(found).toEqual([
+      [catalog[2]],
+      [catalog[1]],
+      [catalog[3], catalog[4]],
+      [catalog[5]],
+      [catalog[6]],
+      [{ name: 'board-open' }],
+      [],
+      [catalog[1]],
+    ]);
+  });
+
+  it('pages each branch and query, prioritizes exact names and never reads schemas for discovery', async () => {
+    const rows = Array.from({ length: 111 }, (_, i) => ({
+      name: `file-read-${100 + i}`,
+      get parameters(): never {
+        throw Error('lazy');
+      },
+    }));
+    await runScript({
+      tools: { list: () => [...rows, { name: 'file-read' }], call: vi.fn() },
+      script: async ({ tools }) => {
+        expect(await tools.tree()).toEqual([{ root: 'file', count: 112 }]);
+        expect(await tools.tree('file')).toHaveLength(20);
+        expect(await tools.tree('file', { offset: 110, limit: 5 })).toEqual([{ name: 'file-read-209' }, { name: 'file-read-210' }]);
+        expect(await tools.tree('unknown')).toEqual([]);
+        expect(await tools.search('file-read')).toHaveLength(10);
+        expect((await tools.search('file-read'))[0]).toEqual({ name: 'file-read' });
+        expect((await tools.search('read local files'))[0]).toEqual({ name: 'file-read' });
+        expect((await tools.search('读取本地文件'))[0]).toEqual({ name: 'file-read' });
+        expect(await tools.search('read remote files')).toEqual([]);
+        expect(await tools.search('读取文件', { offset: 1, limit: 1 })).toEqual([{ name: 'file-read-100' }]);
+        await expect(tools.tree('file', { limit: 101 })).rejects.toThrow('limit');
+        await expect(tools.search('file', { offset: -1 })).rejects.toThrow('offset');
+      },
+    });
   });
 
   it('does not fall back to enumeration when the authorized lookup rejects a name', async () => {
@@ -84,10 +166,10 @@ describe('progressive tool discovery', () => {
     const result = await runScript({
       tools: { list: () => enabled ? [{ name: 'once' }] : [], call },
       script: `export default async ({tools}) => {
-        const [known] = await tools.list();
+        const [known] = await tools.tree('other');
         await tools.call(known.name);
         return Promise.all([
-          tools.list(), tools.search('once'),
+          tools.tree(), tools.search('once'),
           tools.describe(known.name).catch(error => error.message),
           tools.call(known.name).catch(error => error.message)
         ]);
@@ -104,7 +186,7 @@ describe('progressive tool discovery', () => {
       tools: { list: () => [tool], call },
       script: async ({ tools }) => {
         const brief = { name: 'read', description: 'Read a page' };
-        expect(await tools.list()).toEqual([brief]);
+        expect(await tools.tree('other')).toEqual([brief]);
         expect(await tools.search('PAGE')).toEqual([brief]);
         const details = await tools.describe('read');
         expect(details).toEqual({ ...brief, parameters: tool.parameters });
@@ -118,7 +200,7 @@ describe('progressive tool discovery', () => {
   });
 
   it('allows a recursive run-tool-script call under the child invocation’s own grant', async () => {
-    const child = `export default async ({tools}) => [await tools.list(), await tools.call('read')]`;
+    const child = `export default async ({tools}) => [await tools.tree('other'), await tools.call('read')]`;
     const tools: ScriptTools = {
       list: () => [{ name: 'run-tool-script' }],
       call: async (name, args, signal) => {
@@ -137,7 +219,7 @@ describe('progressive tool discovery', () => {
   it('documents direct calls, discovery and recursion in the native source schema', () => {
     const schema = toolSchemaToJsonSchema(runToolScriptSchema);
     expect(schema).toMatchObject({ type: 'object', required: ['source'], additionalProperties: false });
-    for (const usage of ['tools.call(name, args)', 'tools.list()', 'tools.search(query)', 'tools.describe(name)', 'parameters', 'run-tool-script']) {
+    for (const usage of ['tools.call(name, args)', 'tools.tree()', 'tools.tree(root)', 'tools.search(query)', 'tools.describe(name)', 'parameters', 'run-tool-script']) {
       expect(schema).toMatchObject({ properties: { source: { description: expect.stringContaining(usage) } } });
     }
   });
@@ -157,7 +239,7 @@ describe('tool script module', () => {
       script: `export default async ({ tools }) => {
       const titles = await tools.call('search');
       const rows = await Promise.all(titles.slice(1).map(title => tools.call('read', {title})));
-      return [(await tools.list())[1].name, rows.map(row => row.body), typeof process, typeof fetch];
+      return [(await tools.tree('other'))[0].name, rows.map(row => row.body), typeof process, typeof fetch];
     }`,
       tools: { list: () => [{ name: 'search' }, { name: 'read' }], call },
     });

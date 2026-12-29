@@ -1,8 +1,8 @@
-import { type ChatMessage, getContextCompactionBoundary, isContextCompactionSummary } from '../../conversation/index.js';
-import type { PreparedModelRequest } from '../../llm/prepareModelRequest.js';
+import { type ChatMessage, type ChatToolResultPart, getContextCompactionBoundary, isContextCompactionSummary } from '../../conversation/index.js';
+import type { PreparedModelRequest, ResolvedAgentModelRoute } from '../../llm/prepareModelRequest.js';
+import { flattenPrompts } from '../../promptUtilities/promptConcat.js';
 import type { WorkflowContext } from '../../types.js';
 import { BoundedModelContextError, compactModelContextPrefix, loadBoundedModelContext } from './boundedModelContext.js';
-import { createDefaultCompactionPolicy } from './defaultWorkflow.js';
 import {
   type AgentExecutionModelContext,
   loadAgentExecutionModelContext,
@@ -11,22 +11,78 @@ import {
   prepareLoadedAgentExecutionModelRequest,
   type PrepareLoadedAgentExecutionModelRequestOptions,
 } from './executionModelContext.js';
+import { resolveIdleCompaction } from './idleCompaction.js';
 import { summarizeModelContextPages, summarizePreparedRequest } from './modelContextSummarizer.js';
 import { estimateMessageTokens, estimateRequestTokens, fitOversizedToolResults, modelInputBudget } from './modelRequestBudget.js';
 
-type HandoffMode = 'current' | 'free' | 'hot' | 'knowledge';
+/** A workflow can use the cached request, project a prefix onto a different
+ * model, or supply its own recovery text without calling a model at all. */
+export interface ContextSlice {
+  readonly messages: readonly ChatMessage[];
+  readonly keepIndex?: number;
+  readonly smallModel?: () => Promise<ResolvedAgentModelRoute>;
+  prompt(slot: string): string;
+  prefix(instruction: string): Promise<string | undefined>;
+  pages(instruction: string, route?: ResolvedAgentModelRoute): Promise<string>;
+}
+
+type Render = (slice: ContextSlice) => Promise<string>;
+type ContextDecision =
+  | { type: 'append'; text: string; slot?: string }
+  | { type: 'replace'; target: number; render: Render }
+  | undefined;
 
 /** Installed on turn state by the workflow, not inferred from a send-mode ID. */
 export interface WorkflowCompactionPolicy {
-  readonly threshold?: number;
-  readonly target: number;
-  /** A minimal handoff uses the last safe cut, preserving pending inputs and the active tool batch. */
-  readonly retention?: Readonly<Partial<Record<HandoffMode, 'minimal' | 'target'>>>;
-  readonly manualModel?: 'current' | 'free';
-  readonly noteHandoff?: boolean;
-  readonly decide: (facts: { used: number; budget?: number; manual: boolean; knowledgeAvailable: boolean }) => HandoffMode | undefined;
-  readonly instruction: (facts: { mode: HandoffMode; keepIndex?: number; firstRetained?: string; toolCallId?: string }) => string;
-  readonly recovery: (reference: string) => string;
+  readonly manual?: Render;
+  readonly overflow?: Render;
+  readonly onToolResult?: (result: Readonly<ChatToolResultPart>) => void;
+  readonly decide: (facts: {
+    used: number;
+    budget?: number;
+    hasTool(name: string): boolean;
+    fits(text: string): boolean;
+    prompt(slot: string): string;
+  }) => ContextDecision | Promise<ContextDecision>;
+}
+
+function promptReader({ definition }: AgentExecutionModelContext) {
+  return (slot: string) => {
+    const trees = definition.contributions?.promptTrees;
+    if (!trees || !Object.hasOwn(trees, slot)) return '';
+    return flattenPrompts(trees[slot]).map(message => message.content).join('\n');
+  };
+}
+
+function createSlice(
+  context: WorkflowContext,
+  loaded: AgentExecutionModelContext,
+  messages: readonly ChatMessage[],
+  signal: AbortSignal,
+  prepared?: PreparedModelRequest,
+  keepIndex?: number,
+): ContextSlice {
+  const { route } = loaded;
+  const budget = modelInputBudget(route, context.agentToolLoop?.autoCompact?.maxTokens);
+  return {
+    messages,
+    prompt: promptReader(loaded),
+    keepIndex,
+    smallModel: context.resolveSmallModelRoute?.bind(context),
+    async prefix(instruction) {
+      if (!prepared || (keepIndex !== undefined && keepIndex <= 0)) return undefined;
+      const fits = (request: PreparedModelRequest['request']) =>
+        budget === undefined ||
+        estimateRequestTokens(request) + estimateMessageTokens({ role: 'user', content: instruction }) <= budget;
+      // The wire format may split or coalesce messages. Do not ask a model to
+      // infer a numeric boundary; send precisely the cached prefix being replaced.
+      // An idle edit replaces the entire old context; it has no retained tail.
+      const request = keepIndex === undefined ? prepared.request : { ...prepared.request, messages: prepared.request.messages.slice(0, keepIndex) };
+      if (fits(request)) return summarizePreparedRequest({ ...prepared, request }, instruction, signal);
+      return undefined;
+    },
+    pages: (instruction, selected = route) => summarizeModelContextPages(selected, messages, signal, instruction),
+  };
 }
 
 interface WorkflowOptions {
@@ -42,33 +98,18 @@ export async function compactBeforeEdit(
   const { conversationId, definitionId, signal } = options;
   const loaded = await loadAgentExecutionModelContext(context, { conversationId, signal, keepToolBatches: true });
   if (loaded.definitionId !== definitionId) throw new Error('Conversation identity changed');
-  const { workflow } = loaded.definition;
-  if (workflow && (workflow.kind !== 'builtin' || workflow.id !== 'builtin:agent-tool-loop/default')) {
-    throw new Error('The selected workflow does not support an idle handoff');
-  }
+  const { manual } = await resolveIdleCompaction(context, loaded.definition, conversationId);
+  if (!manual) throw new Error('The selected workflow does not support an idle handoff');
   if (loaded.hasUncoveredPrefix) throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
   const prefix = uncoveredPrefix(loaded.messages, loaded.messages.length);
   if (!prefix.some(message => !isContextCompactionSummary(message))) return;
-  const policy = createDefaultCompactionPolicy(await context.getWorkflowSettings?.(loaded.definition));
-  const mode = policy.decide({ used: 0, manual: true, knowledgeAvailable: false });
-  if (!mode) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
   const { prepared } = await prepareLoadedAgentExecutionModelRequest(context, loaded, { conversationId, signal, stream: true });
-  const instruction = policy.instruction({ mode });
-  const budget = modelInputBudget(prepared.route, context.agentToolLoop?.autoCompact?.maxTokens);
-  const fits = budget === undefined || estimateRequestTokens(prepared.request) + estimateMessageTokens({ role: 'user', content: instruction }) <= budget;
   await compactModelContextPrefix({
     storage: context.storage,
     conversationId,
     localNodeId: context.localNodeId ?? '',
     signal,
-    summarize: async (messages, summarySignal) => {
-      if (mode === 'free' && context.resolveSmallModelRoute) {
-        return summarizeModelContextPages(await context.resolveSmallModelRoute(), messages, summarySignal, instruction);
-      }
-      return fits
-        ? summarizePreparedRequest(prepared, instruction, summarySignal)
-        : summarizeModelContextPages(prepared.route, messages, summarySignal, instruction);
-    },
+    summarize: (messages, summarySignal) => manual(createSlice(context, loaded, messages, summarySignal, prepared)),
   }, prefix);
 }
 
@@ -84,14 +125,14 @@ export async function loadWorkflowModelContext(
   context: WorkflowContext,
   options: LoadAgentExecutionModelContextOptions & WorkflowOptions & { pendingMessageId?: string },
 ): Promise<AgentExecutionModelContext> {
-  if (!options.policy) return loadAgentExecutionModelContext(context, { ...options, workMode: 'foreground' });
   // The host's approximate token count is not the storage envelope. A short
   // conversation may span many pages, without needing a semantic summary.
   const loadOptions = { ...options, maxContextBytes: undefined, workMode: undefined, keepToolBatches: true };
   let loaded = await loadAgentExecutionModelContext(context, loadOptions);
   const policy = options.policy;
   const manual = options.compactFirst === true;
-  const mode = manual ? policy.decide({ used: 0, manual, knowledgeAvailable: false }) : undefined;
+  const render = manual ? policy?.manual : policy?.overflow;
+  if (manual && !render) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
   const budget = modelInputBudget(loaded.route, context.agentToolLoop?.autoCompact?.maxTokens);
   const pendingIndex = manual
     ? loaded.messages.findIndex(message => message.messageId === options.pendingMessageId && isUserRoot(message))
@@ -106,40 +147,32 @@ export async function loadWorkflowModelContext(
     const minimum = await prepareLoadedAgentExecutionModelRequest(context, { ...loaded, messages }, { ...options, stream: true });
     checkBudget(minimum, budget);
   }
-  let smallRoute: ReturnType<NonNullable<WorkflowContext['resolveSmallModelRoute']>> | undefined;
-  const summaryRoute = () =>
-    mode === 'free' && context.resolveSmallModelRoute
-      ? (smallRoute ??= context.resolveSmallModelRoute())
-      : loaded.route;
   if (loaded.hasUncoveredPrefix) {
     // More than the hard in-memory envelope. Bound the catch-up independently
     // of the next model window and never drop the pending turn.
     if (!loaded.messages.some(isUserRoot)) throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
-    const route = await summaryRoute();
-    const instruction = policy.instruction({ mode: mode ?? 'hot' });
+    if (!render) throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
     const snapshot = await loadBoundedModelContext({
       ...loadOptions,
       storage: context.storage,
       localNodeId: context.localNodeId ?? '',
-      summarize: (page, signal) => summarizeModelContextPages(route, page, signal, instruction),
+      summarize: (page, signal) => render(createSlice(context, loaded, page, signal)),
       workMode: 'foreground',
     });
     loaded = { ...loaded, messages: snapshot.messages, hasUncoveredPrefix: false };
   }
-  if (!manual || !mode) return loaded;
+  if (!manual || !render) return loaded;
   const cut = loaded.messages.findIndex(message => message.messageId === options.pendingMessageId && isUserRoot(message));
   if (cut < 0) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
   const prefix = uncoveredPrefix(loaded.messages, cut);
   if (!prefix.some(message => !isContextCompactionSummary(message))) return loaded;
-  const instruction = policy.instruction({ mode });
-  const route = await summaryRoute();
   const summary = await compactModelContextPrefix(
     {
       storage: context.storage,
       conversationId: options.conversationId,
       localNodeId: context.localNodeId ?? '',
       signal: options.signal,
-      summarize: (messages, signal) => summarizeModelContextPages(route, messages, signal, instruction),
+      summarize: (messages, signal) => render(createSlice(context, loaded, messages, signal)),
     },
     prefix,
     loaded.messages[cut],
@@ -209,10 +242,22 @@ export async function prepareWorkflowModelRequest(
   const budget = modelInputBudget(prepared.route, context.agentToolLoop?.autoCompact?.maxTokens);
   if (!policy || options.compactFirst) return checkBudget(compiled, budget);
   const used = estimateRequestTokens(prepared.request);
-  const mode = policy.decide({ used, budget, manual: false, knowledgeAvailable: context.workflowKnowledge !== undefined });
-  if (!mode) return checkBudget(compiled, budget);
-  const target = policy.retention?.[mode] === 'minimal' ? 0 : policy.target;
-  const cut = chooseBoundary(compiled, used - (budget ?? used) * target);
+  const decision = await policy.decide({
+    used,
+    budget,
+    prompt: promptReader(loaded),
+    hasTool: name => prepared.executionTools.some(tool => tool.name === name) && prepared.acceptsCall(name),
+    fits: text => budget === undefined || used + estimateMessageTokens({ role: 'user', content: text }) <= budget,
+  });
+  signal.throwIfAborted();
+  if (!decision) return checkBudget(compiled, budget);
+  if (decision.type === 'append') {
+    // A workflow reminder is part of this request, not a synthetic user turn.
+    prepared.request = { ...prepared.request, messages: [...prepared.request.messages, { role: 'user', content: decision.text }] };
+    prepared.provenance.push({ source: 'prompt', ...(decision.slot && { promptPath: [{ id: 'promptTrees' }, { id: decision.slot }] }) });
+    return checkBudget(compiled, budget);
+  }
+  const cut = chooseBoundary(compiled, used - (budget ?? used) * decision.target);
   if (cut < 0) return checkBudget(compiled, budget);
   const activeRoot = messages.find(message => isUserRoot(message) && message.messageId === messages[cut].turnId);
   const prefix = uncoveredPrefix(messages, cut);
@@ -224,42 +269,22 @@ export async function prepareWorkflowModelRequest(
     checkBudget(minimum, budget);
   }
   const keepIndex = prepared.provenance.findIndex(entry => entry.messageId === firstRetained.messageId);
-  const knowledge = mode === 'knowledge' ? context.workflowKnowledge : undefined;
-  const instruction = policy.instruction({
-    mode,
-    keepIndex,
-    firstRetained: firstRetained.content.slice(0, 96),
-    toolCallId: firstRetained.parts.find(part => part.type === 'tool-call')?.toolCallId,
-  });
+  const projected = new Set(prepared.provenance.map(entry => entry.messageId));
   const summary = await compactModelContextPrefix(
     {
       storage: context.storage,
       conversationId,
       localNodeId: context.localNodeId ?? '',
       signal,
-      summarize: async (selected, summarySignal) => {
-        const extra = estimateMessageTokens({ role: 'user', content: instruction });
-        const projected = new Set(prepared.provenance.map(entry => entry.messageId));
-        let hot: PreparedModelRequest | undefined = selected.every(message => projected.has(message.messageId)) ? prepared : undefined;
-        if (hot && budget !== undefined && used + extra > budget) {
-          // The newest input may itself push us over the limit. Cut only the
-          // complete retained suffix, never a tool-call/result pair.
-          hot = { route: prepared.route, request: { ...prepared.request, messages: prepared.request.messages.slice(0, keepIndex) } };
-          if (estimateRequestTokens(hot.request) + extra > budget) hot = undefined;
-        }
-        const route = mode === 'free' && context.resolveSmallModelRoute ? await context.resolveSmallModelRoute() : prepared.route;
-        const text = hot && keepIndex > 0 && (mode === 'hot' || mode === 'knowledge')
-          ? await summarizePreparedRequest(hot, instruction, summarySignal)
-          : await summarizeModelContextPages(route, selected, summarySignal, policy.instruction({ mode }));
-        if (!knowledge) return text;
-        summarySignal.throwIfAborted();
-        const endpoint = selected.at(-1)!;
-        const title = `Memeloop/${conversationId}/${endpoint.originNodeId}-${endpoint.originSequence}-${endpoint.messageId}`;
-        const reference = await knowledge.writeAndRead({ conversationId, title, text, signal: summarySignal });
-        summarySignal.throwIfAborted();
-        if (!reference.trim()) throw new BoundedModelContextError('CONTEXT_COMPACTION_FAILED');
-        return policy.recovery(reference);
-      },
+      summarize: (selected, summarySignal) =>
+        decision.render(createSlice(
+          context,
+          loaded,
+          selected,
+          summarySignal,
+          keepIndex > 0 && selected.every(message => projected.has(message.messageId)) ? prepared : undefined,
+          keepIndex,
+        )),
     },
     prefix,
     firstRetained,

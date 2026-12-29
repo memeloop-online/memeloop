@@ -8,7 +8,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { createCliAgentRunner } from '../../chat/types.js';
 import { TiddlyWikiWikiManager, type WikiHost } from '../../knowledge/wikiManager.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
-import { createLocalWikiHost } from '../localWikiHost.js';
+import { createLocalWikiHost, restrictPairedWikiTools } from '../localWikiHost.js';
 import { createNodeRuntime, type NodeRuntimeOptions } from '../nodeRuntime.js';
 
 async function setup(options: NodeRuntimeOptions = {}) {
@@ -126,6 +126,115 @@ it('uses the embedded host and its conversation policy without opening a second 
   expect(await resolve('chat')).toMatchObject([{ name: 'wiki-catalog', guide: expect.stringContaining('From the host') }]);
 });
 
+it('discovers and calls live plugin entries in a CLI turn with the documentation gateway disabled', async () => {
+  const plugin = '$:/plugins/author/calendar';
+  const title = `${plugin}/Add event`;
+  const fields = [
+    {
+      title,
+      caption: '安排会议',
+      description: 'Save the meeting',
+      tags: ['$:/tags/AI/Prompt/Actions'],
+      parameters: JSON.stringify({ type: 'object', properties: { subject: { type: 'string' } }, required: ['subject'], additionalProperties: false }),
+      text: '<$action-setfield $tiddler="Meeting" tags="Event" text=<<subject>>/>',
+    },
+    { title: 'Upcoming', tags: ['$:/tags/AI/Prompt/DataSource'], filter: '[tag[Event]]', description: 'Find meetings' },
+    {
+      title: `${plugin}/total.js`,
+      type: 'application/javascript',
+      'module-type': 'ai-tool',
+      tags: ['$:/tags/AI/Tool'],
+      name: 'total',
+      description: 'Count meetings',
+      parameters: '{"type":"object"}',
+      text: 'exports.execute = (_, {$tw}) => $tw.wiki.getTiddlersWithTag("Event").length;',
+    },
+  ];
+  const instance = await bootWiki({
+    tiddlers: [{
+      title: plugin,
+      type: 'application/json',
+      'plugin-type': 'plugin',
+      text: JSON.stringify({ tiddlers: Object.fromEntries(fields.map(item => [item.title, item])) }),
+    }],
+  });
+  const wikiHost = createWikiHost({ instance, access: 'trusted', workspaceId: 'notes' });
+  const chat = vi.fn<ILLMProvider['chat']>(async function*(request) {
+    if (request.messages.at(-1)?.role === 'user') {
+      yield {
+        type: 'tool-call',
+        toolName: 'run-tool-script',
+        toolCallId: 'discover',
+        input: {
+          source: `export default async ({tools}) => {
+            const [hit] = await tools.search("安排会议");
+            const root = (await tools.tree()).find(r => r.root.includes(hit.source.pluginTitle));
+            const branch = await tools.tree(root.root);
+            const action = await tools.describe(hit.name);
+            const query = branch.find(t => t.source.type === "DataSource");
+            const js = (await tools.search(hit.source.pluginTitle)).find(t => t.source.type === "ai-tool");
+            await tools.call(action.name, {subject:"Budget"});
+            return [root.count, action.parameters.required, action.source.tiddlerTitle, (await tools.call(query.name)).items,
+              (await tools.describe(js.name)).source.tiddlerTitle, await tools.call(js.name)];
+          }`,
+        },
+      };
+      yield { type: 'finish', finishReason: 'tool-calls' };
+    } else {
+      yield { type: 'text-delta', id: 'done', text: 'done' };
+      yield { type: 'finish', finishReason: 'stop' };
+    }
+  });
+  const provider = { name: 'synthetic', chat };
+  const providerRegistry = new ProviderRegistry();
+  providerRegistry.register({ kind: 'host', ownerId: 'test' }, provider, { models: [{ modelId: 'demo', wireModelId: 'demo', apiMode: 'chat-completions' }] });
+  const node = await setup({
+    wikiHost,
+    llmProvider: provider,
+    providerRegistry,
+    config: { tools: { blocklist: ['wiki-catalog'] }, defaultModelConfig: { providerId: provider.name, modelId: 'demo' } },
+  });
+  const run = await createCliAgentRunner(node, 'chat');
+  for await (const _step of run!({ conversationId: 'chat', message: 'Schedule a meeting' })) { /* drain */ }
+  const [first, next] = chat.mock.calls;
+  expect(first[0].tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
+  expect(JSON.stringify(first[0])).not.toContain(plugin);
+  const result = JSON.stringify(next[0].messages.filter(message => message.role === 'tool'));
+  expect(result).toContain(title);
+  expect(result).toContain('Meeting');
+  expect(result).toContain(`${plugin}/total.js`);
+  expect(result).not.toContain('wiki-catalog');
+  expect(instance.wiki.getTiddler('Meeting')?.fields.text).toBe('Budget');
+});
+
+it('rechecks individual and operation exclusions on local and paired Wiki routes, including legacy by-title calls', async () => {
+  const instance = await bootWiki({
+    tiddlers: [{
+      title: 'Save',
+      tags: ['$:/tags/AI/Prompt/Actions'],
+      text: '<$action-setfield $tiddler="Edited" text="yes"/>',
+    }],
+  });
+  const host = createWikiHost({ instance, workspaceId: 'notes', access: 'trusted' });
+  const disabled = new Set<string>();
+  const permits = (name: string) => !disabled.has(name);
+  const local = createLocalWikiHost(() => host, { get: async () => undefined }, 'local', true, permits);
+  for (const resolve of [local.resolveConversationTools, restrictPairedWikiTools(host.resolveConversationTools, permits)]) {
+    const invocation = { conversationId: 'chat' };
+    const tools = await resolve('chat');
+    const direct = tools.find(tool => tool.source?.type === 'Actions')!;
+    const generic = tools.find(tool => tool.name === 'wiki-run-action')!;
+    for (const name of [direct.name, generic.name]) {
+      disabled.add(name);
+      expect((await resolve('chat')).some(tool => tool.name === direct.name)).toBe(false);
+      await expect(direct.execute({}, invocation)).rejects.toThrow('unavailable');
+      await expect(generic.execute({ title: 'Save' }, invocation)).rejects.toThrow('unavailable');
+      disabled.clear();
+    }
+  }
+  expect(instance.wiki.getTiddler('Edited')).toBeUndefined();
+});
+
 it('keeps the paired resolver dedicated and never falls back to the local host for an unknown owner', async () => {
   const { host } = hostFixture();
   const node = await setup({ wikiHost: host, pairedConversationTools: { getTrustedDevice: vi.fn(), sendRpc: vi.fn() } });
@@ -212,7 +321,8 @@ it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a 
         toolName: 'run-tool-script',
         input: {
           source: `export default async ({ tools }) => {
-            const names = (await tools.list()).map(tool => tool.name);
+            const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+            const names = groups.flat().map(tool => tool.name);
             const page = await tools.call('wiki-catalog', { operation: 'read', title: 'Guide' });
             const search = JSON.parse(await tools.call('wiki-search', { query: 'Unpublished' }));
             const note = JSON.parse(await tools.call('wiki-read', { title: search.tiddlers[0].title }));

@@ -131,7 +131,7 @@ import { SQLiteControlStore } from '../orchestration/sqliteControlStore.js';
 import { type WorkerArtifactUploadStore, type WorkerArtifactUploadStoreOptions } from '../orchestration/workerArtifactUploadStore.js';
 import { normalizeWorkerGatewaySessionTtlMs, type WorkerGatewayHttpHandler, type WorkerGatewayHttpHandlerOptions } from '../orchestration/workerGatewayHttpHandler.js';
 import { loadAllPlugins } from '../plugin/filePluginLoader.js';
-import { createConfiguredProvider, resolveConfiguredModels } from '../providers/configuredProvider.js';
+import { createConfiguredProvider } from '../providers/configuredProvider.js';
 import { createUnconfiguredLLMProvider } from '../providers/unconfiguredProvider.js';
 import { FileCheckpointStore } from '../storage/fileCheckpointStore.js';
 import { SQLiteAgentStorage } from '../storage/sqliteStorage.js';
@@ -140,7 +140,7 @@ import { registerNodeEnvironmentTools } from '../tools/registerNodeEnvironmentTo
 import { assertArtifactReadAllowed } from './artifactReadPermission.js';
 import { conversationDefinition } from './conversationDefinition.js';
 import { createDriverRequestBuilder, sha256DriverValue } from './envelopeBuilders.js';
-import { createLocalWikiHost, routeWikiHosts } from './localWikiHost.js';
+import { createLocalWikiHost, restrictPairedWikiTools, routeWikiHosts } from './localWikiHost.js';
 import { createPeerModelGateway } from './peerModelGateway.js';
 import { createProviderPreflight, providerCredentialMetadata } from './providerPreflight.js';
 import { createRuntimeLifecycle } from './runtimeLifecycle.js';
@@ -177,6 +177,26 @@ function routeProvidersThrough(
   });
 }
 
+function withCatalogLimits(account: import('memeloop').ProviderAccountConfig): import('memeloop').ProviderAccountConfig {
+  if (!account.catalogProvider) return account;
+  const catalog = new Map(account.catalogProvider.models.map(model => [model.id, model.limit]));
+  return {
+    ...account,
+    models: account.models.map(route => {
+      const defaults = catalog.get(route.modelId);
+      if (!defaults) return route;
+      // Catalog zeroes mean unknown; only explicit positive capacities are routable.
+      const limit = {
+        ...(defaults.context ? { context: defaults.context } : {}),
+        ...(defaults.input ? { input: defaults.input } : {}),
+        ...(defaults.output ? { output: defaults.output } : {}),
+        ...route.limit,
+      };
+      return Object.keys(limit).length ? { ...route, limit } : route;
+    }),
+  };
+}
+
 async function registerProvidersFromConfig(
   providerRegistry: ProviderRegistry,
   providers: readonly import('memeloop').ProviderAccountConfig[],
@@ -184,7 +204,6 @@ async function registerProvidersFromConfig(
   const registrations: ProviderRegistration[] = [];
   for (const entry of providers) {
     const provider = await createConfiguredProvider(entry);
-    const configuredModels = resolveConfiguredModels(entry);
     const hasCredential = entry.secretRef !== undefined &&
       typeof getApiKey(entry.secretRef) === 'string' &&
       getApiKey(entry.secretRef)!.length > 0;
@@ -195,20 +214,7 @@ async function registerProvidersFromConfig(
         ...(entry.baseUrl === undefined ? {} : { baseUrl: entry.baseUrl }),
         ...(entry.secretRef === undefined ? {} : { secretRef: entry.secretRef }),
         ...providerCredentialMetadata(entry, hasCredential),
-        models: configuredModels.length > 0
-          ? configuredModels.map(model => ({
-            modelId: model.id,
-            wireModelId: model.modelName,
-            apiMode: model.apiMode,
-            ...(model.requestDefaults === undefined
-              ? {}
-              : { requestDefaults: model.requestDefaults }),
-          }))
-          : [{
-            modelId: provider.modelId ?? 'default',
-            wireModelId: provider.modelId ?? 'default',
-            apiMode: 'chat-completions',
-          }],
+        models: entry.models,
       },
     ));
   }
@@ -864,6 +870,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     });
   }
   const config = options.config ?? {};
+  const configuredProviders = (config.providers ?? []).map(withCatalogLimits);
   const logger = options.logger ?? defaultLogger;
 
   let storage: FullAgentStorage;
@@ -1040,7 +1047,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     ownedProviderRegistrations.push(
       ...await registerProvidersFromConfig(
         providerRegistry,
-        config.providers ?? [],
+        configuredProviders,
       ),
     );
     if (providerRegistry.list().length === 0 && !options.resolvePeerModelRoute) {
@@ -1217,7 +1224,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   const pairedResolver = options.pairedConversationTools && workerTrustClass === 'trusted'
     ? createPairedConversationToolsResolver(runStateStore, syncNodeId, options.pairedConversationTools)
     : undefined;
-  if (pairedResolver) Object.defineProperty(pairedResolver, 'executionRoute', { value: 'paired-rpc' });
+  const permitsWikiTool = (name: string) => !(toolRegistry instanceof ToolRegistry) || toolRegistry.permits(name);
   const wikiBasePath = options.wikiBasePath ?? config.wikiPath;
   const wikiManager = workerTrustClass === 'trusted'
     ? options.wikiManager ?? (wikiBasePath && !options.wikiHost ? new TiddlyWikiWikiManager(wikiBasePath, { logger }) : undefined)
@@ -1235,13 +1242,14 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       // Deduplicate actual registrations, not a prefix: wiki-catalog and ordinary
       // Wiki tools share a namespace but only the latter are installed globally.
       name => !(registerLocalKnowledge && (toolRegistry.hasTool?.(name) ?? toolRegistry.getTool(name) !== undefined)) &&
-        (!(toolRegistry instanceof ToolRegistry) || toolRegistry.permits(name)),
+        permitsWikiTool(name),
     )
     : undefined;
   if (localWiki) Object.defineProperty(localWiki.resolveConversationTools, 'executionRoute', { value: 'local-host' });
   const pairedWiki = pairedResolver
-    ? { resolveConversationTools: pairedResolver, resolveWorkflowHookHandlers: pairedResolver.resolveHooks }
+    ? { resolveConversationTools: restrictPairedWikiTools(pairedResolver, permitsWikiTool), resolveWorkflowHookHandlers: pairedResolver.resolveHooks }
     : undefined;
+  if (pairedWiki) Object.defineProperty(pairedWiki.resolveConversationTools, 'executionRoute', { value: 'paired-rpc' });
   const wikiBindings = localWiki && pairedWiki
     ? routeWikiHosts(runStateStore, syncNodeId, localWiki, pairedWiki)
     : localWiki ?? pairedWiki;
@@ -1538,14 +1546,14 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   // Plan 24.36: advertise this node's models as ModelClass/ModelEndpoint
   // resources and keep their health/heartbeat fresh so the scheduler can
   // place model calls. Trust and node identity stay host-bound.
-  const configuredModels: ModelClassSpec[] = (config.providers ?? []).flatMap((entry) =>
+  const configuredModels: ModelClassSpec[] = configuredProviders.flatMap((entry) =>
     entry.models.map((route) => {
       const model = entry.catalogProvider?.models.find(candidate => candidate.id === route.modelId);
       return {
         provider: entry.providerId,
         model: route.wireModelId,
-        ...(model?.limit?.context ? { contextWindow: model.limit.context } : {}),
-        ...(model?.limit?.output ? { maxOutputTokens: model.limit.output } : {}),
+        ...(route.limit?.context ? { contextWindow: route.limit.context } : {}),
+        ...(route.limit?.output ? { maxOutputTokens: route.limit.output } : {}),
         ...(model?.toolCall !== undefined
           ? { capabilities: { toolUse: model.toolCall } }
           : {}),
@@ -1564,7 +1572,12 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     })
   );
   const registryModels: ModelClassSpec[] = providerRegistry.listConfigs().flatMap(config =>
-    config.models.map(route => ({ provider: config.providerId, model: route.wireModelId }))
+    config.models.map(route => ({
+      provider: config.providerId,
+      model: route.wireModelId,
+      ...(route.limit?.context ? { contextWindow: route.limit.context } : {}),
+      ...(route.limit?.output ? { maxOutputTokens: route.limit.output } : {}),
+    }))
   );
   // `ILLMProvider.model` is often an AI SDK model factory/object. It is a
   // runtime capability, not serializable orchestration metadata. Persist only

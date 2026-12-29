@@ -41,7 +41,7 @@ const STRUCTURED_LIMITS = Object.freeze({
   maxStringBytes: 65_536,
   maxBytes: 524_288,
 });
-const LOOP_KEYS = new Set(['id', 'name', 'description', 'createRunner', 'resolveCapabilities']);
+const LOOP_KEYS = new Set(['id', 'name', 'description', 'createRunner', 'resolveCapabilities', 'resolveCompaction']);
 const PLUGIN_KEYS = new Set([
   'id',
   'targetLoopId',
@@ -128,12 +128,16 @@ function normalizeLoopDefinition(value: AgentLoopDefinition): AgentLoopDefinitio
   if (definition.resolveCapabilities !== undefined && typeof definition.resolveCapabilities !== 'function') {
     throw new TypeError('Loop definition resolveCapabilities must be callable');
   }
+  if (definition.resolveCompaction !== undefined && typeof definition.resolveCompaction !== 'function') {
+    throw new TypeError('Loop definition resolveCompaction must be callable');
+  }
   return Object.freeze({
     id,
     name,
     description,
     createRunner: definition.createRunner,
     ...(definition.resolveCapabilities === undefined ? {} : { resolveCapabilities: definition.resolveCapabilities }),
+    ...(definition.resolveCompaction === undefined ? {} : { resolveCompaction: definition.resolveCompaction }),
   }) as AgentLoopDefinition;
 }
 

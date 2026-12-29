@@ -85,7 +85,8 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
           tools: call.tools,
           signal: call.signal,
           script: `export default async ({input, tools}) => {
-            const names = (await tools.list()).map(tool => tool.name);
+            const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
+            const names = groups.flat().map(tool => tool.name);
             const blocked = await Promise.allSettled([tools.describe('disabledDemo'), tools.call('disabledDemo', input)]);
             if (blocked.some(result => result.status !== 'rejected')) throw new Error('Disabled tool exposed');
             const {parameters} = await tools.describe('lookupDemo');

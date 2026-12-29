@@ -21,7 +21,7 @@ import { type AgentLoopScriptResult, messageStep } from '../scriptRuntime.js';
 import type { AgentDefinition, AgentLoopDefinition, AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, WorkflowReference } from '../types.js';
 import { workflowRunSettings } from '../workflowCapabilities.js';
 import { type Persona, toPersona } from '../persona.js';
-import { loadAgentAgentLoopScript } from './scriptLoader.js';
+import { loadAgentAgentLoopScript, resolveCompaction } from './scriptLoader.js';
 import { createWorkflowSteps } from './workflowSteps.js';
 import { bindWorkflowTools, createAgentWorkflowTools, workflowCancelled } from './workflowTools.js';
 
@@ -198,6 +198,7 @@ export function createAgentAgentLoopDefinition(): AgentLoopDefinition {
     id: LOOP_ID,
     name: LOOP_NAME,
     description: LOOP_DESC,
+    resolveCompaction,
     resolveCapabilities: async ({ profile, scriptPolicy }) => {
       if (!profile.workflow) return {};
       const script = await loadAgentAgentLoopScript(profile.workflow, scriptPolicy);

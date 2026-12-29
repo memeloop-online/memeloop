@@ -1,3 +1,4 @@
+import { Ajv2020 } from 'ajv/dist/2020.js';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestStorage } from '../../../__tests__/testStorage.js';
 import { BackgroundTaskService, MemoryBackgroundTaskStore } from '../../../agent-management/backgroundTasks.js';
@@ -6,7 +7,7 @@ import type { ToolInvocationContext } from '../../../types.js';
 import { toolSchemaToJsonSchema } from '../../schemaRegistry.js';
 import { type BuiltinToolContext, registerBuiltinTools } from '../index.js';
 
-const names = ['background-task-list', 'background-task-get', 'background-task-update', 'background-task-cancel', 'background-task-on-finish'];
+const names = ['background-task-read', 'background-task-update', 'background-task-cancel', 'background-task-on-finish'];
 const invocation = { conversationId: 'parent', runId: 'run', toolCallId: 'join', signal: new AbortController().signal };
 const job = { conversationId: 'parent', kind: 'agent', label: 'Review' } as const;
 
@@ -32,12 +33,22 @@ function setup(enabled = true) {
 }
 
 describe('Core background tools', () => {
-  it.each([true, false])('registers the five script calls only with a background service (%s)', enabled => {
+  it.each([true, false])('registers the four script calls only with a background service (%s)', enabled => {
     const { registered, tools } = setup(enabled);
     const ids = registered.map(([id]) => id);
     expect(ids.filter(id => id.startsWith('background-task-'))).toEqual(enabled ? names : []);
-    for (const old of ['schedule-task', 'listBackgroundTasks', 'getBackgroundTask', 'updateBackgroundTask', 'cancelBackgroundTask']) {
+    const retired = [
+      'schedule-task',
+      'listBackgroundTasks',
+      'getBackgroundTask',
+      'updateBackgroundTask',
+      'cancelBackgroundTask',
+      'background-task-list',
+      'background-task-get',
+    ];
+    for (const old of retired) {
       expect(ids).not.toContain(old);
+      expect(tools.setToolScriptAccess).not.toHaveBeenCalledWith(old, true);
     }
     if (!enabled) return;
     for (const name of names) {
@@ -51,6 +62,63 @@ describe('Core background tools', () => {
       additionalProperties: false,
       properties: { afterTasks: { minItems: 1, maxItems: 128 }, yield: { type: 'boolean' } },
     });
+  });
+
+  it('accepts only pagination or a single task ID in both the published schema and the handler', async () => {
+    const { registered, call, service } = setup();
+    const [, , schema, effect] = registered.find(([id]) => id === 'background-task-read')!;
+    expect(effect).toBe('read');
+    const accepts = new Ajv2020({ strict: false }).compile(toolSchemaToJsonSchema(schema));
+    for (const input of [{}, { cursor: 'id' }, { limit: 1 }, { cursor: 'id', limit: 100 }, { taskId: 'id' }]) {
+      expect(accepts(input)).toBe(true);
+    }
+    const list = vi.spyOn(service, 'list');
+    const get = vi.spyOn(service, 'get');
+    for (
+      const input of [
+        { taskId: 'id', cursor: 'id' },
+        { taskId: 'id', limit: 1 },
+        { taskId: 'id', cursor: 'id', limit: 1 },
+        { taskId: ' ' },
+        { cursor: '' },
+        { limit: 0 },
+        { limit: 101 },
+        { limit: 1.5 },
+        { conversationId: 'other' },
+        { taskId: 'id', conversationId: 'other' },
+      ]
+    ) {
+      expect(accepts(input)).toBe(false);
+      await expect(call('background-task-read', input)).rejects.toThrow();
+    }
+    await expect(call('background-task-read', {}, { conversationId: '' })).rejects.toThrow('bound conversation');
+    await expect(call('background-task-read', { taskId: 'id' }, { ...invocation, signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(list).not.toHaveBeenCalled();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('keeps result and resource details out of pages and scopes both modes to the caller', async () => {
+    const { service, call } = setup();
+    const { taskId } = await service.start(job, async ({ bindResource }) => {
+      await bindResource('resource');
+      return { ok: true, summary: 'done' };
+    });
+    await vi.waitFor(async () => {
+      expect(await call('background-task-read', { taskId })).toMatchObject({
+        taskId,
+        state: 'finished',
+        resourceId: 'resource',
+        result: { ok: true, summary: 'done' },
+      });
+    });
+    const page = await call('background-task-read', {});
+    expect(page).toMatchObject({ items: [{ taskId, state: 'finished' }] });
+    expect(page).not.toHaveProperty('items.0.resourceId');
+    expect(page).not.toHaveProperty('items.0.result');
+    const other = { conversationId: 'other' };
+    expect(await call('background-task-read', {}, other)).toEqual({ items: [] });
+    await expect(call('background-task-read', { taskId }, other)).rejects.toThrow('background_task_not_found');
+    await expect(call('background-task-read', { cursor: taskId }, other)).rejects.toThrow('background_invalid_page');
   });
 
   it('waits for the selected jobs only, includes failures and cancellations, and yields once for the bound run', async () => {
@@ -98,7 +166,7 @@ describe('Core background tools', () => {
     });
     await service.drain('parent');
     expect(deliver).toHaveBeenCalledOnce();
-    expect(await call('background-task-get', { taskId: other.taskId })).toMatchObject({ kind: 'agent', state: 'active' });
+    expect(await call('background-task-read', { taskId: other.taskId })).toMatchObject({ kind: 'agent', state: 'active' });
     finishOther();
     await service.shutdown();
   });
@@ -116,8 +184,10 @@ describe('Core background tools', () => {
     await call('background-task-on-finish', { afterTasks: [member.taskId], resume: 'Check' });
     expect(service.consumeYield('parent', 'run')).toBe(false);
     const { taskId, revision } = (await service.list('parent')).items[0];
-    expect(await call('background-task-list', { limit: 1 })).toMatchObject({ items: [{ taskId, kind: 'join' }], nextCursor: taskId });
-    expect(await call('background-task-list', { cursor: taskId })).toMatchObject({ items: [{ taskId: member.taskId }] });
+    expect(await call('background-task-read', { limit: 1 })).toMatchObject({ items: [{ taskId, kind: 'join' }], nextCursor: taskId });
+    expect(await call('background-task-read', { cursor: taskId })).toMatchObject({ items: [{ taskId: member.taskId }] });
+    expect(await call('background-task-read', { cursor: taskId, limit: 1 })).toMatchObject({ items: [{ taskId: member.taskId }] });
+    expect(await call('background-task-read', { taskId })).toMatchObject({ revision, afterTasks: [member.taskId] });
     const update = { taskId, revision, label: 'New label', resume: 'Updated' };
     expect(await call('background-task-update', update)).toMatchObject({ label: 'New label', revision: revision + 1 });
     await expect(call('background-task-cancel', { taskId, revision })).rejects.toThrow('revision_conflict');

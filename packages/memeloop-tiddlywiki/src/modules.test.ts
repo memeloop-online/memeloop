@@ -77,6 +77,7 @@ describe('native TiddlyWiki AI modules', { timeout: 30_000 }, () => {
     const [descriptor] = host.listTools();
     expect(descriptor).toEqual({
       title: toolTitle,
+      source: { type: 'ai-tool', origin: 'shadow', pluginTitle: '$:/plugins/example/wiki', tiddlerTitle: toolTitle },
       name: tool.name,
       description: tool.description,
       language: 'zh-Hans',

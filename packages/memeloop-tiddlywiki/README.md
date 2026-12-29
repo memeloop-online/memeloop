@@ -37,18 +37,34 @@ Spread `...wiki` into the context passed to `createMemeLoopRuntime`, or compose 
 
 ## Call tools from a script
 
-In a `run-tool-script` module, use `await tools.list()` or `await tools.search('wiki')` to find authorized tools. `await tools.describe('wiki-catalog')` returns the full description, including any attached guide, and the `parameters` schema. `tools.search` searches tool summaries, not tiddlers.
+In a `run-tool-script` module, use `await tools.search('calendar')` for ranked matches (default 10) or `await tools.tree()` for groups and counts. Copy a returned root into `await tools.tree(root)` for up to 20 summaries. `wiki` contains host operations; `wiki:local` and `wiki:plugin:$:/plugins/author/calendar` are examples of roots for published tools. Neither API searches ordinary notes.
+
+Search, expanded branches and `tools.describe(name)` include `source`: `type` (`Actions`, `DataSource` or `ai-tool`), `tiddlerTitle`, `origin` (`shadow`, `override` or `local`) and, for shadows and overrides, the actual `pluginTitle` reported by TW. Copy the returned `name`, not the caption. JS keeps its declared name. Other names qualify the exact title with `wiki:action:` or `wiki:query:`; reserved characters are escaped and oversized identifiers use a title digest. Changing the caption does not change the name.
+
+```js
+export default async ({ tools }) => {
+  const [hit] = await tools.search('Calendar/Find');
+  if (!hit) return 'Unavailable';
+  const { name, source, parameters } = await tools.describe(hit.name);
+  if (source?.type !== 'DataSource' || parameters.required?.length) return { name, source, parameters };
+  return tools.call(name, {});
+};
+```
+
+An Actions or DataSource tiddler may declare `parameters` as a JSON object schema, just like a JS tool. Pass that object **directly**, e.g. `{ caption: 'Breakfast' }` for a declared `caption`. Keys become TW variables, with non-string values encoded as JSON. A malformed schema leaves documentation only. Without a schema, Actions accept `{ variables: { caption: 'Breakfast' } }` using documented string variables, and DataSources accept `{ limit, offset }`. If the variables are documented only in the body, use `await tools.call('wiki-catalog', { operation: 'read', title: hit.source.tiddlerTitle })`. Only the published WikiText or filter runs. `invoked: true` confirms dispatch, not a state change.
+
+`wiki-catalog` is optional for calling tools. Keep it for introductions, readable documentation and full-text searches. `await tools.describe('wiki-catalog')` includes the attached guide, if present.
 
 | Call inside `export default async ({ tools }) => { … }` | Result |
 | --- | --- |
-| `await tools.call('wiki-catalog', {})` | Groups with `kind`, `root`, `count`, `introductions` and `next` arguments |
+| `await tools.call('wiki-catalog', {})` | Groups with `type`, `root`, `count`, `introductions` and `next` arguments |
 | `await tools.call('wiki-catalog', { root: 'local' })` | Local entries. For a plugin, copy its `root` from the first call |
 | `await tools.call('wiki-catalog', { operation: 'search', query: 'events', fullText: true })` | Matching published entries, including readable text in the search |
 | `await tools.call('wiki-catalog', { operation: 'read', title: 'Calendar/Guide' })` | One exact entry. JS entries expose metadata and parameters, not source |
 
 `root` scopes browse, search or read to a group. `title` is an entry ID, not a group or a tool name. Only search accepts `query` (required) and `fullText`. Browse, search and query results default to 25 items (`limit`: 1–100); pass `nextOffset` as `offset` with the same arguments for the next page. Read is not paginated.
 
-For a published `DataSource`, call `wiki-run-query` with `{ title }` to get matching tiddler titles. For `Actions`, call `wiki-run-action` with `{ title, variables: { caption: 'Breakfast' } }` using the entry's documented string variables. Check the resulting state: `invoked: true` only confirms dispatch. Neither tool accepts `root` or executable source. Call a registered `ai-tool` by its own `name`. A workflow hook is not a callable tool.
+The compatibility tools `wiki-run-query` (`{ title }`) and `wiki-run-action` (`{ title, variables }`) also remain available for existing workflows. Neither accepts `root` or executable source. A workflow hook is not a callable tool.
 
 ## Expose ordinary notes separately
 

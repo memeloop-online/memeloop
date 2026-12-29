@@ -14,7 +14,7 @@ import type { AgentToolLoopIterationGenerator, AgentToolLoopState, AgentToolLoop
 import { scopedTools } from './conversationTools.js';
 import { loadAgentExecutionModelContext } from './executionModelContext.js';
 import { streamLlm } from './llmStream.js';
-import { appendLocalMessageEvent, requireLocalNodeId } from './localMessageEvent.js';
+import { appendLocalMessageEvent, observeToolResult, requireLocalNodeId } from './localMessageEvent.js';
 import { inferDefinitionId, resolveAgentDefinitionModel } from './modelMessages.js';
 import { NativeModelStreamAccumulator, type NativeModelTransientStreamSnapshot } from './nativeStreamAccumulator.js';
 import { persistToolResult, runRegistryToolCalls } from './toolCallRunner.js';
@@ -529,6 +529,7 @@ export async function* runAgentToolLoopIteration(
     ? await context.resolveAgentRuntimeView(input.conversationId, history)
     : ({ id: input.conversationId, messages: history } as AgentInstanceModel);
 
+  if (state.compaction?.onToolResult) context = Object.assign({}, context, { [observeToolResult]: state.compaction.onToolResult });
   const hookContext: DefineToolWorkflowContext = {
     ...context,
     operationSignal: input.signal,

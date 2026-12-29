@@ -3,7 +3,7 @@ import { builtinAgentAgentLoopSources, getBuiltinAgentAgentLoopSource } from '..
 import { createBuiltinAgentLoopScriptLoader } from '../scriptLoader.js';
 import type { AgentAgentLoopScript } from './loop.js';
 
-export const loadAgentAgentLoopScript = createBuiltinAgentLoopScriptLoader<AgentAgentLoopScript>({
+export const { loadScript: loadAgentAgentLoopScript, resolveCompaction } = createBuiltinAgentLoopScriptLoader<AgentAgentLoopScript>({
   sources: builtinAgentAgentLoopSources,
   getBuiltinScriptModule: getBuiltinAgentAgentLoopModule,
   getBuiltinScriptSource: getBuiltinAgentAgentLoopSource,

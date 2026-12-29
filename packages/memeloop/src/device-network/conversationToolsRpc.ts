@@ -1,5 +1,5 @@
-import type { ScriptToolDefinition, ScriptTools } from '../scripts.js';
-import { describeScriptTool, findScriptTool, scriptToolSummary } from '../tools/toolScript/discovery.js';
+import type { ScriptToolDefinition, ScriptTools, ScriptToolSource } from '../scripts.js';
+import { describeScriptTool, findScriptTool, scriptToolSource, scriptToolSummary } from '../tools/toolScript/discovery.js';
 import { AGENT_DEVICE_RPC_LIMITS, assertAgentDeviceRpcRequestEnvelope } from './agentDeviceRpc.js';
 import { type AgentDeviceRpcSend, createAgentDeviceRpcRequestId } from './agentDeviceRpcClient.js';
 import { hasOnlyKeys } from './libp2pEnvelope.js';
@@ -24,6 +24,7 @@ export function isConversationToolsRpcMethod(method: string): method is Method {
 export interface ConversationToolDescriptor {
   name: string;
   description: string;
+  source?: ScriptToolSource;
   guide?: string;
   parameters: Record<string, unknown>;
   revision: string;
@@ -129,9 +130,18 @@ function identifier(value: unknown): value is string {
     value.trim().length > 0 && value.trim() === value && !/[\p{Cc}]/u.test(value);
 }
 
+function validSource(value: unknown): value is ScriptToolSource | undefined {
+  return value === undefined || (record(value) && hasOnlyKeys(value, ['type', 'origin', 'pluginTitle', 'tiddlerTitle']) &&
+    typeof value.type === 'string' && ['Actions', 'DataSource', 'ai-tool', 'action', 'mjs'].includes(value.type) &&
+    typeof value.tiddlerTitle === 'string' && value.tiddlerTitle.length > 0 &&
+    (value.origin === 'local'
+      ? value.pluginTitle === undefined
+      : (value.origin === 'shadow' || value.origin === 'override') && typeof value.pluginTitle === 'string'));
+}
+
 function isChildDefinition(value: unknown): value is ScriptToolDefinition {
   return record(value) && identifier(value.name) && (value.description === undefined || typeof value.description === 'string') &&
-    hasOnlyKeys(value, ['name', 'description', 'parameters']);
+    validSource(value.source) && hasOnlyKeys(value, ['name', 'description', 'parameters', 'source']);
 }
 
 function childGrant(value: unknown): ChildGrant {
@@ -199,7 +209,7 @@ function descriptors(value: unknown): ConversationToolDescriptor[] {
       !record(item) || !identifier(item.name) || !identifier(item.revision) ||
       typeof item.description !== 'string' || !record(item.parameters) ||
       (item.guide !== undefined && typeof item.guide !== 'string') ||
-      !hasOnlyKeys(item, ['name', 'description', 'parameters', 'revision', 'guide']) || names.has(item.name)
+      !validSource(item.source) || !hasOnlyKeys(item, ['name', 'description', 'parameters', 'revision', 'guide', 'source']) || names.has(item.name)
     ) throw new Error('invalid_conversation_tool_catalog');
     names.add(item.name);
     return {
@@ -207,6 +217,7 @@ function descriptors(value: unknown): ConversationToolDescriptor[] {
       description: item.description,
       parameters: item.parameters,
       revision: item.revision,
+      ...scriptToolSource(item.source),
       ...(item.guide === undefined ? {} : { guide: item.guide }),
     };
   });
