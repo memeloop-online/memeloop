@@ -45,18 +45,19 @@ describe('attachment hostile input validation', () => {
 
   it('counts one dropped file once even when the browser advertises several formats', () => {
     const file = { name: 'note.txt' };
-    const transfer = {
+    const transferWithTypes = (types: string[]) => ({
       files: [file],
-      types: ['Files', 'text/plain', 'text/html'],
+      types,
       getData: (type: string) => type === 'Files' ? '' : 'note',
-    } as unknown as DataTransfer;
+    } as unknown as DataTransfer);
+    const transfer = transferWithTypes(['Files', 'text/plain', 'text/html']);
     expect(snapshotDroppedAttachments(transfer, { maxSelectedCount: 1 })).toEqual({
       files: [file],
       stringData: { Files: '', 'text/plain': 'note', 'text/html': 'note' },
     });
     expectCode(() => snapshotDroppedAttachments(transfer, { maxDropFormats: 2 }), 'attachment-count-exceeded');
     expectCode(() => snapshotDroppedAttachments(transfer, { maxSelectedCount: 1, maxDropPayloadBytes: 15 }), 'attachment-drop-payload-too-large');
-    const many = { ...transfer, types: Array.from({ length: 17 }, (_, index) => `application/x-${index}`) };
+    const many = transferWithTypes(Array.from({ length: 17 }, (_, index) => `application/x-${index}`));
     expect(snapshotDroppedAttachments(many, { maxSelectedCount: 17 }).files).toEqual([file]);
     expect(snapshotDroppedAttachments(many, { maxSelectedCount: 1, maxDropFormats: 17 }).files).toEqual([file]);
   });

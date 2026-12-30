@@ -41,7 +41,9 @@ describe('TerminalSessionManager follow', () => {
       stdout.write('one');
       await Promise.resolve();
       stdout.write('two');
-      const observed = await Promise.race([next, new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)))]);
+      const observed = await Promise.race([next, new Promise<undefined>(resolve => {
+        setImmediate(() => { resolve(undefined); });
+      })]);
       expect(observed?.chunks.map(chunk => chunk.seq)).toEqual([2]);
       stdout.write('three');
       exit({ exitCode: 0 });
