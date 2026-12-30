@@ -97,10 +97,12 @@ export default async ({ tools }) => {
 
 All four methods are asynchronous. If you know the name and arguments, call `await tools.call('file-read', { path: 'notes.txt' })` directly. Use `await tools.describe(name)` for the full description and any host-supplied `parameters`.
 
-- `await tools.tree()` returns groups of authorized tools and their counts as `[{ root, count }, …]`. Pass a returned `root` to `tools.tree(root, { offset, limit })` to browse short summaries by name, 20 per page by default.
-- `await tools.search(query, { offset, limit })` returns short summaries ranked by relevance, 10 per page by default. Unicode search ignores case and full-width/half-width differences and recognizes English and Simplified or Traditional Chinese keywords such as `file read`, `读取文件` and `讀取檔案`. An empty query returns `[]`.
+**Breaking change:** `tools.search` now always returns a JSON object `{ items, total, nextOffset?, missed, missedByLanguage }`, not an array. Use `(await tools.search(query)).items` before `find` or `map`.
 
-Both kinds of summaries contain only `name` and an optional short `description`. Pagination is optional: `offset` starts at 0 and `limit` must be an integer from 1 to 100. Use the exact `name` for calls; search terms are not aliases. The workflow's `ctx.tools` has the same methods but may expose different tools. Only the internal host interface `ScriptTools` retains synchronous `list()`.
+- `await tools.tree()` returns groups of authorized tools and their counts as `[{ root, count }, …]`. Pass a returned `root` to `tools.tree(root, { offset, limit })` to browse short summaries by name, 20 per page by default.
+- `await tools.search(query, { offset, limit })` lists short summaries in `items` ranked by relevance, 10 per page by default. Unicode search ignores case and full-width/half-width differences and recognizes English and Simplified or Traditional Chinese keywords such as `file read`, `读取文件` and `讀取檔案`. An empty query gives `items: []` and `total: 0`.
+
+Both kinds of summaries include `name` and an optional short `description`. Pagination is optional: `offset` starts at 0 and `limit` must be an integer from 1 to 100. Use the exact `name` for calls; search terms are not aliases. The workflow's `ctx.tools` has the same methods but may expose different tools. Only the internal host interface `ScriptTools` retains synchronous `list()`.
 
 The host selects native tools in `toolPolicy.allowedTools` and supplies parameters by tool ID in `toolPolicy.options`. `toolPolicy.disabledTools` excludes actual tool or group IDs and their registered call aliases from discovery, native calls and script dispatch. Conversation selections and individual approvals cannot lift host denials. While script discovery stays active, changing Wiki tools or excluding a child tool changes the catalog without rewriting the model request prefix.
 
@@ -112,23 +114,26 @@ Pass this module as the `source` of `run-tool-script`. `tools.search` finds tool
 
 ```js
 export default async ({ tools }) => {
-  const hits = await tools.search('wiki-catalog');
+  const { items: hits } = await tools.search('wiki-catalog');
   const catalog = hits.find(hit => hit.name === 'wiki-catalog');
   if (!catalog) return { available: hits.map(hit => hit.name) };
   const lookup = async args => {
     const result = await tools.call(catalog.name, args);
     return typeof result === 'string' ? JSON.parse(result) : result;
   };
-  const page = await lookup({ operation: 'search', query: 'calendar' });
+  const query = 'calendar';
+  const found = await tools.search(query);
+  const page = await lookup({ operation: 'search', query });
+  const missedEn = { tools: found.missedByLanguage.en ?? 0, entries: page.missedByLanguage.en ?? 0 };
   const entry = page.items.find(item => item.role === 'DataSource');
-  if (!entry) return { matches: page.total, nextOffset: page.nextOffset ?? null };
+  if (!entry) return { missedEn, matches: page.total, nextOffset: page.nextOffset ?? null };
   const { title, root } = entry;
   const details = await lookup({ operation: 'read', root, title });
-  return { title, root, description: details.description };
+  return { missedEn, title, root, description: details.description };
 };
 ```
 
-This script only reads instructions. To run a published query, check that `wiki-run-query` is available, then use `await tools.call('wiki-run-query', { title })`. For ordinary notes use the host's `wiki-read`. See the [catalog arguments](./wiki.md#wiki-directory) and the [two-turn offline example](./embed.md#session-bridge).
+This script only reads instructions. To run a published query without variables, check that `wiki-run-query` is available, then use `await tools.call('wiki-run-query', { title })`. For ordinary notes use the host's `wiki-read`. See the [catalog arguments](./wiki.md#wiki-directory) and the [two-turn offline example](./embed.md#session-bridge).
 
 ## Delegate to subagents
 

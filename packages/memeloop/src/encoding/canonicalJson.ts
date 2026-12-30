@@ -75,6 +75,11 @@ export function canonicalJsonString(
   return new CanonicalJsonEncoder(resolveLimits(limits)).encode(value);
 }
 
+/** @internal Only for final script returns; never for validation or IPC. */
+export function canonicalScriptResultString(value: unknown, limits: CanonicalJsonLimits): string {
+  return new CanonicalJsonEncoder(resolveLimits(limits), true).encode(value);
+}
+
 /** UTF-8 bytes of {@link canonicalJsonString}. */
 export function canonicalJsonBytes(
   value: unknown,
@@ -114,7 +119,10 @@ class CanonicalJsonEncoder {
   private bytes = 0;
   private nodes = 0;
 
-  public constructor(private readonly limits: CanonicalJsonLimits) {}
+  public constructor(
+    private readonly limits: CanonicalJsonLimits,
+    private readonly scriptResult = false,
+  ) {}
 
   public encode(value: unknown): string {
     this.writeValue(value, 0);
@@ -124,7 +132,7 @@ class CanonicalJsonEncoder {
   private writeValue(value: unknown, depth: number): void {
     if (depth > this.limits.maxDepth) this.fail('max_depth');
     this.consumeNode();
-    if (value === null) {
+    if (value === null || (this.scriptResult && value === undefined)) {
       this.append('null');
       return;
     }
@@ -237,8 +245,17 @@ class CanonicalJsonEncoder {
     entries.sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0);
 
     this.append('{');
-    entries.forEach(([, item, encodedKey], index) => {
-      if (index > 0) this.append(',');
+    let first = true;
+    entries.forEach(([, item, encodedKey]) => {
+      if (this.scriptResult && item === undefined) {
+        // Charge omitted members like a key and null value, without emitting them.
+        if (depth + 1 > this.limits.maxDepth) this.fail('max_depth');
+        this.consumeNode();
+        this.bytes += this.addMinimumBytes(0, utf8ByteLength(encodedKey) + 5);
+        return;
+      }
+      if (!first) this.append(',');
+      first = false;
       this.append(encodedKey);
       this.append(':');
       this.writeValue(item, depth + 1);

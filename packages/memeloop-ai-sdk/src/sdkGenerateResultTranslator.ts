@@ -1,5 +1,4 @@
-import { assertPortableLlmJsonValue } from './request.js';
-import { assertPortableLlmStreamPart, type PortableLlmStreamPart } from './response.js';
+import { assertPortableLlmJsonValue, assertPortableLlmStreamPart, type PortableLlmStreamPart } from 'memeloop/llm-providers';
 import { type SdkUndeclaredToolErrors, toPortableToolErrorPart, toPortableToolResultOutput, unsupportedSdkPart } from './sdkStreamTranslator.js';
 
 interface SdkGenerateResult {

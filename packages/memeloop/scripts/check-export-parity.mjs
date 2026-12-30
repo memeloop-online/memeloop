@@ -50,12 +50,7 @@ for (const entry of cases) {
     );
   }
 }
-assertConsumerTypeExports('memeloop/llm-providers', ['node'], ['LLMProviderId']);
-assertConsumerTypeExports(
-  'memeloop/mobile/providers',
-  ['react-native'],
-  ['FetchLLMChatRequest', 'FetchLLMProviderConfig'],
-);
+assertConsumerTypeExports('memeloop/llm-providers', ['node'], ['ILLMProvider', 'FetchLLMProviderConfig', 'PortableLlmRequest']);
 assertConsumerValueExports(
   'memeloop/device-network',
   ['node'],

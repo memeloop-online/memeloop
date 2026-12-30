@@ -97,10 +97,12 @@ export default async ({ tools }) => {
 
 四个方法都是异步的。已知工具名和参数时，直接用 `await tools.call('file-read', { path: 'notes.txt' })`。需要完整说明和宿主提供的 `parameters` 时，用 `await tools.describe(name)`。
 
-- `await tools.tree()` 返回授权工具的分组和数量 `[{ root, count }, …]`。用返回的 `root` 调用 `tools.tree(root, { offset, limit })`，按名称浏览短摘要，默认每页 20 条。
-- `await tools.search(query, { offset, limit })` 按相关度返回短摘要，默认每页 10 条。搜索支持 Unicode，忽略大小写和全半角差异，能识别中英文及简繁体关键词，如 `file read`、`读取文件`、`讀取檔案`。空查询返回 `[]`。
+**不兼容变更：** `tools.search` 现在始终返回 JSON 对象 `{ items, total, nextOffset?, missed, missedByLanguage }`，不再返回数组。对 `(await tools.search(query)).items` 使用 `find` 或 `map`。
 
-两种摘要都只含 `name` 和可选的简短 `description`。分页参数可省略，`offset` 从 0 开始，`limit` 为 1–100 的整数。调用时使用准确的 `name`，不能把搜索词当作别名。工作流的 `ctx.tools` 也用这套方法，但可见工具可能不同。只有宿主内部的 `ScriptTools` 接口保留同步的 `list()`。
+- `await tools.tree()` 返回授权工具的分组和数量 `[{ root, count }, …]`。用返回的 `root` 调用 `tools.tree(root, { offset, limit })`，按名称浏览短摘要，默认每页 20 条。
+- `await tools.search(query, { offset, limit })` 在 `items` 中按相关度列出短摘要，默认每页 10 条。搜索支持 Unicode，忽略大小写和全半角差异，能识别中英文及简繁体关键词，如 `file read`、`读取文件`、`讀取檔案`。空查询的 `items` 为 `[]`，`total` 为 0。
+
+两种摘要都含 `name` 和可选的简短 `description`。分页参数可省略，`offset` 从 0 开始，`limit` 为 1–100 的整数。调用时使用准确的 `name`，不能把搜索词当作别名。工作流的 `ctx.tools` 也用这套方法，但可见工具可能不同。只有宿主内部的 `ScriptTools` 接口保留同步的 `list()`。
 
 宿主在 `toolPolicy.allowedTools` 里选择原生工具，在 `toolPolicy.options` 里按实际工具 ID 提供参数。`toolPolicy.disabledTools` 排除工具或工具组及其已登记的调用别名，对发现、原生调用和脚本调用都有效。会话勾选和单次审批不能解除宿主禁用。脚本发现保持开启时，增删 Wiki 工具或禁用子工具只改变目录，不改写模型请求前缀。
 
@@ -112,23 +114,26 @@ export default async ({ tools }) => {
 
 ```js
 export default async ({ tools }) => {
-  const hits = await tools.search('wiki-catalog');
+  const { items: hits } = await tools.search('wiki-catalog');
   const catalog = hits.find(hit => hit.name === 'wiki-catalog');
   if (!catalog) return { available: hits.map(hit => hit.name) };
   const lookup = async args => {
     const result = await tools.call(catalog.name, args);
     return typeof result === 'string' ? JSON.parse(result) : result;
   };
-  const page = await lookup({ operation: 'search', query: 'calendar' });
+  const query = 'calendar';
+  const found = await tools.search(query);
+  const page = await lookup({ operation: 'search', query });
+  const missedEn = { tools: found.missedByLanguage.en ?? 0, entries: page.missedByLanguage.en ?? 0 };
   const entry = page.items.find(item => item.role === 'DataSource');
-  if (!entry) return { matches: page.total, nextOffset: page.nextOffset ?? null };
+  if (!entry) return { missedEn, matches: page.total, nextOffset: page.nextOffset ?? null };
   const { title, root } = entry;
   const details = await lookup({ operation: 'read', root, title });
-  return { title, root, description: details.description };
+  return { missedEn, title, root, description: details.description };
 };
 ```
 
-这段脚本只读说明。需要运行已发布的查询时，先确认本轮有 `wiki-run-query`，再用 `await tools.call('wiki-run-query', { title })`。需要读普通笔记时用宿主提供的 `wiki-read`。详见[目录参数](./wiki.md#wiki-directory)和[两轮离线示例](./embed.md#session-bridge)。
+这段脚本只读说明。运行不带变量的已发布查询时，先确认本轮有 `wiki-run-query`，再用 `await tools.call('wiki-run-query', { title })`。需要读普通笔记时用宿主提供的 `wiki-read`。详见[目录参数](./wiki.md#wiki-directory)和[两轮离线示例](./embed.md#session-bridge)。
 
 ## 委派给子代理
 

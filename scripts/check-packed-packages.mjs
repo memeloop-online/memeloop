@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, stat, symlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { bundledVendor, coreVendorEdges, coreVendorImport } from './check-portable-boundaries.mjs';
+import { mkdir, readFile, readdir, mkdtemp, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -10,12 +13,111 @@ const execFileAsync = promisify(execFile);
 const root = path.resolve(import.meta.dirname, '..');
 const packageDirectories = [
   'packages/memeloop',
+  'packages/memeloop-acp',
+  'packages/memeloop-ai-sdk',
   'packages/memeloop-tiddlywiki',
   'packages/memeloop-libp2p',
   'packages/memeloop-cli',
   'packages/memeloop-protocol',
   'packages/memeloop-react-ui',
 ];
+
+const adapters = {
+  '@memeloop/acp': {
+    './client': ['connectAgent', 'codexAgent'],
+    './agent': ['serveAgent'],
+  },
+  '@memeloop/ai-sdk': {
+    '.': ['createLLMProviderFromAccount', 'createLLMProviderFromAccountRoute'],
+    './provider': ['createAiSdkProvider'],
+  },
+};
+
+export function assertAdapterEntries(manifest) {
+  const { name, exports } = manifest;
+  if (manifest.private || !adapters[name]) throw new Error('Expected distributable adapter: ' + name);
+  const paths = Object.keys(adapters[name]);
+  for (const condition of ['types', 'import', 'require']) {
+    const targets = paths.map(key => exports?.[key]?.[condition]);
+    if (condition === 'require' && name === '@memeloop/acp' && targets.every(t => !t)) continue;
+    const pattern = condition === 'types' ? /^\.\/dist\/.+\.d\.m?ts$/ :
+      condition === 'require' ? /^\.\/dist\/.+\.[cm]?js$/ : /^\.\/dist\/.+\.m?js$/;
+    if (!targets.every(t => pattern.test(t)) || new Set(targets).size !== paths.length) {
+      throw new Error(name + ': expected distinct local ' + condition + ' targets');
+    }
+  }
+}
+
+export function assertAdapterDependencies(manifests) {
+  const cli = manifests.get('memeloop-cli');
+  for (const name of Object.keys(adapters)) {
+    const version = manifests.get(name)?.version;
+    if (!version || cli?.dependencies?.[name] !== '^' + version) {
+      throw new Error('memeloop-cli: expected runtime dependency on packed ' + name);
+    }
+  }
+  const core = manifests.get('memeloop');
+  const sdk = manifests.get('@memeloop/ai-sdk');
+  if (!core?.version || sdk.peerDependencies?.memeloop !== '^' + core.version || sdk.peerDependenciesMeta?.memeloop?.optional) {
+    throw new Error('@memeloop/ai-sdk: expected peer on packed memeloop');
+  }
+  const edges = coreVendorEdges(core);
+  if (edges.length) throw new Error('memeloop: forbidden vendor ' + edges.join(', '));
+}
+
+export function assertCoreArtifact(file, text) {
+  if (file.endsWith('.map')) {
+    const source = JSON.parse(text).sources?.find(bundledVendor);
+    if (source) throw new Error(file + ': bundled vendor ' + source);
+    return;
+  }
+  const spec = coreVendorImport(text);
+  if (spec || /\b(?:createAiSdkProvider|createLLMProviderFromAccount(?:Route)?)\b/.test(text) ||
+      [...text.matchAll(/node_modules\/[^\s'"()]+/g)].some(([source]) => bundledVendor(source))) {
+    throw new Error(file + ': vendor code in core: ' + (spec ?? 'bundled adapter'));
+  }
+}
+
+// Reuse only declared runtime dependencies, not the workspace node_modules tree.
+// Optional hosts (notably codex-acp) must not be needed to load the public API.
+async function stagePackage(archive, cwd, destination, manifest) {
+  const extracted = path.join(destination, 'consumer', 'node_modules', manifest.name);
+  await mkdir(extracted, { recursive: true });
+  await execFileAsync('tar', ['-xzf', archive, '--strip-components=1', '-C', extracted]);
+  if (manifest.name === 'memeloop') {
+    for (const file of await readdir(extracted, { recursive: true })) {
+      if (/\.(?:[cm]?js|d\.[cm]?ts)(?:\.map)?$/.test(file)) {
+        assertCoreArtifact(file, await readFile(path.join(extracted, file), 'utf8'));
+      }
+    }
+  }
+  for (const name of Object.keys(manifest.dependencies ?? {})) {
+    const source = [cwd, root].map(base => path.join(base, 'node_modules', name)).find(p => existsSync(p));
+    if (!source) throw new Error(manifest.name + ': missing installed dependency ' + name);
+    const target = path.join(extracted, 'node_modules', name);
+    await mkdir(path.dirname(target), { recursive: true });
+    await symlink(source, target, 'junction');
+  }
+}
+
+async function verifyAdapters(destination, manifests) {
+  const cwd = path.join(destination, 'consumer');
+  for (const condition of ['require', 'import']) {
+    const checks = [];
+    for (const [name, entries] of Object.entries(adapters)) {
+      for (const [key, functions] of Object.entries(entries)) {
+        if (!manifests.get(name).exports[key][condition]) continue;
+        checks.push([name + key.slice(1), functions]);
+      }
+    }
+    const code = 'const checks = ' + JSON.stringify(checks) + ';' +
+      'for (const [spec, names] of checks) {' +
+      'const api = ' + (condition === 'import' ? 'await import(spec)' : 'require(spec)') + ';' +
+      'for (const key of names) if (typeof api[key] !== "function") throw Error(spec + ": missing " + key); }';
+    await execFileAsync(process.execPath, ['--input-type=' + (condition === 'import' ? 'module' : 'commonjs'), '-e', code],
+      { cwd, timeout: 30_000, windowsHide: true });
+  }
+}
 
 function containsWorkspaceProtocol(value) {
   if (typeof value === 'string') return value.startsWith('workspace:');
@@ -75,6 +177,10 @@ async function inspectPackedPackage(packageDirectory, destination, manifests) {
     { maxBuffer: 4 * 1024 * 1024 },
   );
   const manifest = JSON.parse(manifestJson);
+  const source = JSON.parse(await readFile(path.join(cwd, 'package.json'), 'utf8'));
+  if (manifest.name !== source.name || manifest.version !== source.version) {
+    throw new Error(packageDirectory + ': packed identity differs from workspace');
+  }
   if (containsWorkspaceProtocol(manifest)) {
     throw new Error(`${manifest.name}: packed manifest contains an unpublishable workspace protocol`);
   }
@@ -101,6 +207,10 @@ async function inspectPackedPackage(packageDirectory, destination, manifests) {
   if (packageDirectory === 'packages/memeloop-tiddlywiki') {
     assertWikiEntries(manifest);
     await verifyPackedWiki(archive, cwd, destination);
+  }
+  if (adapters[manifest.name]) assertAdapterEntries(manifest);
+  if (manifest.name === 'memeloop' || adapters[manifest.name]) {
+    await stagePackage(archive, cwd, destination, manifest);
   }
   manifests.set(manifest.name, manifest);
   if (manifest.name === 'memeloop') {
@@ -142,16 +252,20 @@ async function verifyBuiltExports() {
   }
 }
 
-const destination = await mkdtemp(path.join(process.env.MEMELOOP_PACK_TMPDIR || tmpdir(), 'memeloop-packed-packages-'));
-try {
-  const inspected = [];
-  const manifests = new Map();
-  for (const packageDirectory of packageDirectories) {
-    inspected.push(await inspectPackedPackage(packageDirectory, destination, manifests));
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const destination = await mkdtemp(path.join(process.env.MEMELOOP_PACK_TMPDIR || tmpdir(), 'memeloop-packed-packages-'));
+  try {
+    const inspected = [];
+    const manifests = new Map();
+    for (const packageDirectory of packageDirectories) {
+      inspected.push(await inspectPackedPackage(packageDirectory, destination, manifests));
+    }
+    assertPackedCliDependencies(manifests);
+    assertAdapterDependencies(manifests);
+    await verifyAdapters(destination, manifests);
+    await verifyBuiltExports();
+    console.log(JSON.stringify({ ok: true, packages: inspected }, null, 2));
+  } finally {
+    await rm(destination, { recursive: true, force: true });
   }
-  assertPackedCliDependencies(manifests);
-  await verifyBuiltExports();
-  console.log(JSON.stringify({ ok: true, packages: inspected }, null, 2));
-} finally {
-  await rm(destination, { recursive: true, force: true });
 }

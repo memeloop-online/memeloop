@@ -2,7 +2,11 @@
 
 Start with the [guide](../website/i18n/en/docusaurus-plugin-content-docs/current/index.md) · [中文使用指南](../website/docs/index.md). The guides describe tasks; this directory explains the contracts a host or contributor must preserve. For a particular release, check its exported types and installed tools. The default branch can describe changes not yet on npm.
 
-The examples target the [Core 0.7.0 changes](../CHANGELOG.md) and matching host packages, not necessarily the versions currently on npm. When upgrading, check stored tool IDs, arguments and permissions against the [tool migration table](WORKFLOWS.md#update-existing-tool-calls). In particular, a background receipt is not a completed result.
+These guides target this checkout: `memeloop@0.10.0`, `@memeloop/ai-sdk@0.1.0`, `@memeloop/acp@0.1.0`, `memeloop-cli@0.9.0` and `@memeloop/tiddlywiki@0.4.0`. Check registry availability separately.
+
+[Adapters](https://memeloop-online.github.io/memeloop/en/adapters) · [Package reference](https://memeloop-online.github.io/memeloop/en/reference) · [Developer guides](https://memeloop-online.github.io/memeloop/en/developer)
+
+See the [changelog](../CHANGELOG.md) for earlier versions. When upgrading, check stored tool IDs, arguments and permissions against the [tool migration table](WORKFLOWS.md#update-existing-tool-calls). In particular, a background receipt is not a completed result.
 
 | Question                                                        | Maintain the answer here                                                                                                                                                                                                 |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

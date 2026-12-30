@@ -1,6 +1,6 @@
 {
   "name": "memeloop",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "MemeLoop runtime for programmable agent workflows, Personas, tools, storage and cross-device sync.",
   "license": "MIT",
   "type": "module",
@@ -29,7 +29,6 @@
   "dependencies": {
     "@types/json-schema": "^7.0.15",
     "acorn": "^8.16.0",
-    "ai": "^7.0.37",
     "ajv": "^8.20.0",
     "croner": "9.1.0",
     "json5": "^2.2.3",
@@ -38,86 +37,12 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@ai-sdk/anthropic": "^4.0.19",
-    "@ai-sdk/azure": "^4.0.0",
-    "@ai-sdk/cohere": "^4.0.0",
-    "@ai-sdk/deepseek": "^3.0.13",
-    "@ai-sdk/google": "^4.0.0",
-    "@ai-sdk/google-vertex": "^5.0.0",
-    "@ai-sdk/groq": "^4.0.0",
-    "@ai-sdk/mistral": "^4.0.0",
-    "@ai-sdk/openai": "^4.0.20",
-    "@ai-sdk/openai-compatible": "^3.0.14",
-    "@ai-sdk/perplexity": "^4.0.0",
-    "@ai-sdk/togetherai": "^3.0.0",
-    "@ai-sdk/xai": "^4.0.0",
     "@inrupt/solid-client": "^2.0.0",
     "@types/semver": "^7.7.1",
     "@vitest/coverage-v8": "^2.0.0",
-    "ollama-ai-provider-v2": "^4.0.1",
     "tsup": "^8.0.0",
     "typescript": "^5.6.0",
     "vitest": "^2.0.0"
-  },
-  "peerDependencies": {
-    "@ai-sdk/anthropic": "^4.0.19",
-    "@ai-sdk/azure": "^4.0.0",
-    "@ai-sdk/cohere": "^4.0.0",
-    "@ai-sdk/deepseek": "^3.0.13",
-    "@ai-sdk/google": "^4.0.0",
-    "@ai-sdk/google-vertex": "^5.0.0",
-    "@ai-sdk/groq": "^4.0.0",
-    "@ai-sdk/mistral": "^4.0.0",
-    "@ai-sdk/openai": "^4.0.20",
-    "@ai-sdk/openai-compatible": "^3.0.14",
-    "@ai-sdk/perplexity": "^4.0.0",
-    "@ai-sdk/togetherai": "^3.0.0",
-    "@ai-sdk/xai": "^4.0.0",
-    "ollama-ai-provider-v2": "^4.0.1"
-  },
-  "peerDependenciesMeta": {
-    "@ai-sdk/anthropic": {
-      "optional": true
-    },
-    "@ai-sdk/azure": {
-      "optional": true
-    },
-    "@ai-sdk/cohere": {
-      "optional": true
-    },
-    "@ai-sdk/deepseek": {
-      "optional": true
-    },
-    "@ai-sdk/google": {
-      "optional": true
-    },
-    "@ai-sdk/google-vertex": {
-      "optional": true
-    },
-    "@ai-sdk/groq": {
-      "optional": true
-    },
-    "@ai-sdk/mistral": {
-      "optional": true
-    },
-    "@ai-sdk/openai": {
-      "optional": true
-    },
-    "@ai-sdk/openai-compatible": {
-      "optional": true
-    },
-    "@ai-sdk/perplexity": {
-      "optional": true
-    },
-    "@ai-sdk/togetherai": {
-      "optional": true
-    },
-    "@ai-sdk/xai": {
-      "optional": true
-    },
-    "ollama-ai-provider-v2": {
-      "optional": true
-    }
   },
   "exports": {
     ".": {
@@ -196,11 +121,6 @@
       "types": "./dist/mobile.d.ts",
       "import": "./dist/mobile.js",
       "require": "./dist/mobile.cjs"
-    },
-    "./mobile/providers": {
-      "types": "./dist/mobile-providers.d.ts",
-      "import": "./dist/mobile-providers.js",
-      "require": "./dist/mobile-providers.cjs"
     },
     "./node": {
       "types": "./dist/index.d.ts",

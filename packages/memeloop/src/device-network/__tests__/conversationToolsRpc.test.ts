@@ -11,7 +11,7 @@ describe('paired script schema lookup', () => {
   it('grants only summaries, reads one schema on demand and calls another tool directly', async () => {
     const bridge = createConversationToolChildBridge();
     const description = 'Read a page. '.repeat(40);
-    const source = { type: 'ai-tool', origin: 'shadow', pluginTitle: '$:/plugins/author/calendar', tiddlerTitle: 'Lookup.js' } as const;
+    const source = { type: 'ai-tool', origin: 'shadow', pluginTitle: '$:/plugins/author/calendar', tiddlerTitle: 'Lookup.js', language: 'fr' } as const;
     const readSchema = vi.fn(() => parameters);
     const call = vi.fn(async () => 'ok');
     const tools: ScriptTools = {
@@ -56,7 +56,9 @@ describe('paired script schema lookup', () => {
       expect(readSchema).not.toHaveBeenCalled();
       return handler({ remotePeerId: 'executor', method: methods.execute, parameters: { ...execute, children } });
     });
-    expect(response).toMatchObject({ result: [[{ name: 'read', source }], { name: 'read', description, parameters, source }, 'ok'] });
+    expect(response).toMatchObject({
+      result: [{ items: [{ name: 'read', source }], total: 1, missed: 1, missedByLanguage: { und: 1 } }, { name: 'read', description, parameters, source }, 'ok'],
+    });
     expect(readSchema).toHaveBeenCalledOnce();
     expect(childRpc.mock.calls.map(([request]) => request.parameters)).toMatchObject([{ operation: 'lookup', name: 'read' }, { name: 'write', args: {} }]);
     expect(call).toHaveBeenCalledOnce();
@@ -126,12 +128,16 @@ describe('paired script schema lookup', () => {
       sendRpc,
       execute: async ({ tools }) => runScript({ tools, script: `export default ({tools}) => tools.describe('read')` }),
     });
-    const request = (entry: { name: string; parameters?: unknown }) =>
+    const request = (entry: { name: string; parameters?: unknown; source?: unknown }) =>
       handler({
         remotePeerId: 'executor',
         method: methods.execute,
         parameters: { ...execute, children: { capabilityId: 'grant', catalog: [entry] } },
       });
+    for (const language of [42, '  ', null]) {
+      const source = { type: 'ai-tool', origin: 'local', tiddlerTitle: 'Read.js', language };
+      await expect(request({ name: 'read', source })).rejects.toThrow('invalid_rpc_params');
+    }
     await expect(request({ name: 'read', parameters })).resolves.toMatchObject({ result: { name: 'read', parameters } });
     expect(sendRpc).not.toHaveBeenCalled();
     await expect(request({ name: 'read' })).rejects.toThrow('rpc_handler_failed');

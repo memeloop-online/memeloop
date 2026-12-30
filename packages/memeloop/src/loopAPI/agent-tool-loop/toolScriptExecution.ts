@@ -8,7 +8,7 @@ import type { PortableLlmToolDefinition } from '../../llm/request.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { runScript, type ScriptTools } from '../../scripts.js';
 import { createHooksWithPlugins, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
-import { canonicalizeToolResult } from '../../tools/structuredToolResult.js';
+import { canonicalizeScriptResult } from '../../tools/structuredToolResult.js';
 import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
 import { scriptToolParent, scriptToolSource } from '../../tools/toolScript/discovery.js';
 import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
@@ -291,7 +291,7 @@ export function createToolScriptExecutor(options: {
       }
       const { source } = runToolScriptSchema.parse(call.parameters);
       const result = await runScript({ script: source, signal: invocation.signal, createWorker: context.createScriptWorker, tools });
-      const canonical = canonicalizeToolResult({ result });
+      const canonical = canonicalizeScriptResult(result);
       const attachments = returnedAttachments(canonical.payload ?? canonical.summary, scriptAttachments);
       return {
         text: canonical.summary,

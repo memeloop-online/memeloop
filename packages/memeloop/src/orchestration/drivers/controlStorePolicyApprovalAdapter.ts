@@ -1,3 +1,4 @@
+import { listControlStoreSnapshot } from '../controlStore.js';
 import type { ControlStore, ControlStoreActor } from '../controlStore.js';
 import { OrchestrationError } from '../errors.js';
 import {
@@ -278,16 +279,19 @@ export function createControlStorePolicyApprovalAdapter(
   async function rejectStaleFence(
     request: DriverRequestEnvelope,
   ): Promise<void> {
-    const decisions = await options.store.list<PolicyDecisionSpec, PolicyDecisionStatus>({
+    const decisions = await listControlStoreSnapshot<PolicyDecisionSpec, PolicyDecisionStatus>(options.store, {
       apiVersion: POLICY_DECISION_API_VERSION,
       kind: POLICY_DECISION_KIND,
     });
-    const maximum = (decisions.items as PolicyDecisionResource[])
-      .filter((item) => item.spec.subjectRef.uid === request.resource.uid)
-      .reduce(
-        (value, item) => Math.max(value, item.spec.fencingEpoch),
-        0,
-      );
+    let maximum = 0;
+    for (const decision of decisions) {
+      const uid = decision?.spec?.subjectRef?.uid;
+      const epoch = decision?.spec?.fencingEpoch;
+      if (typeof uid !== 'string' || !uid.trim() || !Number.isSafeInteger(epoch) || epoch < 1) {
+        invalid('managed policy decision has invalid fencing data');
+      }
+      if (uid === request.resource.uid) maximum = Math.max(maximum, epoch);
+    }
     if ((request.fencingEpoch as number) < maximum) {
       throw new OrchestrationError({
         code: 'STALE_EPOCH',

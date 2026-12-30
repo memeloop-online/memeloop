@@ -14,6 +14,7 @@ import type {
   OrchestrationWatchEvent,
   OrchestrationWatchOptions,
 } from './client.js';
+import { OrchestrationError } from './errors.js';
 
 export type ControlStoreVerb =
   | 'create'
@@ -211,4 +212,35 @@ export function controlStoreApplyMatches(
       canonicalControlStoreValue(current.metadata[field]) ===
         canonicalControlStoreValue(desired);
   });
+}
+
+/** Internal complete lookups must never combine revisions or accept a partial result. */
+export async function listControlStoreSnapshot<TSpec = Record<string, unknown>, TStatus = OrchestrationResourceStatus>(
+  store: Pick<ControlStore, 'list'>,
+  query: OrchestrationResourceQuery,
+): Promise<Array<OrchestrationResource<TSpec, TStatus>>> {
+  const items: Array<OrchestrationResource<TSpec, TStatus>> = [];
+  const seen = new Set<string>();
+  let page = await store.list<TSpec, TStatus>(query);
+  const resourceVersion = page?.resourceVersion;
+  for (;;) {
+    if (
+      typeof resourceVersion !== 'string' || !resourceVersion.trim() ||
+      page?.resourceVersion !== resourceVersion || !Array.isArray(page.items)
+    ) {
+      throw new OrchestrationError({ code: 'INVALID', message: 'invalid or inconsistent control store snapshot', retryable: false });
+    }
+    for (const item of page.items) items.push(item);
+    const { continueToken } = page;
+    if (continueToken === undefined) return items;
+    if (typeof continueToken !== 'string' || !continueToken.trim() || seen.has(continueToken)) {
+      throw new OrchestrationError({ code: 'INVALID', message: 'invalid or repeated control store continuation token', retryable: false });
+    }
+    seen.add(continueToken);
+    page = await store.list<TSpec, TStatus>(query, {
+      continueToken,
+      resourceVersion,
+      resourceVersionMatch: 'exact',
+    });
+  }
 }

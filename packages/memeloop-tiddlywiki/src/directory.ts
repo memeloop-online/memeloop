@@ -1,6 +1,6 @@
 import { createWikiModules, type WikiModuleTool } from './modules.js';
 import { assertWikiOperationInput, isWikiOperation, type WikiOperation } from './operations.js';
-import { assertWikiPromptInput, promptTool, type WikiPromptTool, wikiPromptToolName } from './promptTools.js';
+import { parsePromptInput, promptTool, type WikiPromptTool, wikiPromptToolName } from './promptTools.js';
 import { revisionOf } from './revision.js';
 import { asWikiInstance, type WikiInstance, wikiLanguage, type WikiTiddler } from './types.js';
 
@@ -40,6 +40,40 @@ interface Item {
   tiddler: WikiTiddler;
   tool?: WikiModuleTool;
   prompt?: WikiPromptTool;
+}
+
+function introductionSummary(items: Item[]): string {
+  const entries = items.map(item => item.entry).filter(entry => entry.role === 'Describe');
+  const singleLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/gu, ' ');
+  const labels = new Map<string, string>();
+  const taken = new Set<string>();
+  const suffixes = new Map<string, string[]>();
+  const counts = new Map<string, number>();
+  for (const { origin, title, root } of entries) {
+    if (origin === 'local') {
+      taken.add(singleLine(title));
+    } else if (!suffixes.has(root)) {
+      const parts = singleLine(root).split('/');
+      const candidates = parts.map((_, index) => parts.slice(index).join('/')).reverse();
+      suffixes.set(root, candidates);
+      for (const name of candidates) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  for (const [root, candidates] of suffixes) {
+    let label = candidates.find(name => name.trim() && counts.get(name) === 1 && !taken.has(name)) ?? singleLine(root);
+    while (taken.has(label)) label = 'plugin:' + label;
+    labels.set(root, label);
+    taken.add(label);
+  }
+
+  const groups = new Map<string, string[]>();
+  for (const entry of entries) {
+    const label = entry.origin === 'local' ? singleLine(entry.title) : labels.get(entry.root)!;
+    const lines = groups.get(entry.language) ?? [];
+    lines.push('- ' + label + ': ' + singleLine(entry.introduction ?? ''));
+    groups.set(entry.language, lines);
+  }
+  return [...groups.keys()].sort().map(language => 'Wiki plugins (' + language + '):\n' + groups.get(language)!.sort().join('\n')).join('\n');
 }
 
 function readable(wiki: WikiInstance['wiki'], tiddler: WikiTiddler, trusted: boolean): string {
@@ -149,8 +183,7 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
 
   function collect() {
     const items = entriesFor(options, instance, modules.listTools());
-    const introductions = items.filter(({ entry }) => entry.role === 'Describe');
-    const summary = introductions.map(({ entry }) => `${entry.root} (${entry.language}) ${entry.title}: ${entry.introduction ?? ''}`).join('\n');
+    const summary = introductionSummary(items);
     const operations: WikiOperation[] = [];
     if (items.length) operations.push('wiki-catalog');
     if (trusted && items.some(({ entry }) => entry.role === 'DataSource')) operations.push('wiki-run-query');
@@ -224,10 +257,15 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
     const { prompt, tiddler, entry: { title } } = item;
     if (prompt?.operation !== operation) throw new Error('Wiki entry has the wrong role');
     const arguments_ = direct ? input : (input.variables ?? {}) as Input;
-    if (direct || prompt.declared) assertWikiPromptInput(prompt, arguments_, tiddler);
+    if (!direct && !prompt.declared && operation === 'wiki-run-query' && Object.hasOwn(input, 'variables')) {
+      throw new TypeError('Invalid wiki-run-query arguments: query has no declared variables');
+    }
+    const parsed = direct || prompt.declared
+      ? parsePromptInput(prompt, arguments_, tiddler, direct)
+      : { variables: arguments_, paging: input };
     const variables = Object.create(null) as Record<string, string>;
     if (prompt.declared) {
-      for (const [key, value] of Object.entries(arguments_)) variables[key] = typeof value === 'string' ? value : JSON.stringify(value);
+      for (const [key, value] of Object.entries(parsed.variables)) variables[key] = typeof value === 'string' ? value : JSON.stringify(value);
     } else {
       Object.assign(variables, input.variables);
     }
@@ -236,7 +274,7 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
       const widget = prompt.declared ? instance.rootWidget.makeFakeWidgetWithVariables(variables) : instance.rootWidget;
       // Node TW filters allocate arrays in their own realm. Return host arrays
       // to keep Core's strict portable-result checks intact.
-      return page(Array.from(wiki.filterTiddlers(filter, widget)), direct && prompt.declared ? {} : input);
+      return page(Array.from(wiki.filterTiddlers(filter, widget)), direct ? parsed.paging : input);
     }
     wiki.invokeActionString(stringArgument(tiddler.fields.text), null, variables, { parentWidget: instance.rootWidget });
     // TW dispatch has no return value. The action may have decided to make no changes.

@@ -6,13 +6,17 @@ title: 在应用中嵌入智能体
 
 如果应用已经在运行 TiddlyWiki，或想用 Node 创建一个真实的内存 Wiki，可以直接看[嵌入 Wiki](#wiki-host)。
 
+[适配器](./adapters.md) · [包与 API](./reference.md) · [开发指南](./developer/overview.md)
+
+版本以本仓库为准。若注册表中没有对应版本，请用匹配的本地包。
+
 ## 1. 先在本地跑通
 
 使用 Node.js 24 或更高版本。将 [`website/examples/embed.mjs`](https://github.com/memeloop-online/memeloop/blob/master/website/examples/embed.mjs) 复制到空目录。在这个目录中运行：
 
 ```sh
 npm init -y
-npm install memeloop@^0.8.0
+npm install memeloop@0.10.0
 node embed.mjs
 ```
 
@@ -91,10 +95,10 @@ console.log(first.state, page.items.map(m => m.role));
 
 ## 5. 可选：接入真实提供方
 
-下面的替换会把对话和工具结果发给上游，可能产生费用。仅在可信宿主中安装 `npm install @ai-sdk/openai@^4.0.20`，通过密钥管理器或宿主环境提供 `OPENAI_API_KEY`。用下面的代码替换从 `const route` 到本地 `provider` 定义结束的部分，保留注册和运行时代码：
+下面的替换会把对话和工具结果发给上游，可能产生费用。仅在可信宿主中安装 `npm install @memeloop/ai-sdk@0.1.0`，通过密钥管理器或宿主环境提供 `OPENAI_API_KEY`。用下面的代码替换从 `const route` 到本地 `provider` 定义结束的部分，保留注册和运行时代码：
 
 ```js
-import { createLLMProviderFromAccount } from 'memeloop/llm-providers';
+import { createLLMProviderFromAccount } from '@memeloop/ai-sdk';
 
 const apiKey = process.env.OPENAI_API_KEY;
 if (!apiKey) throw new Error('Missing OPENAI_API_KEY');
@@ -119,7 +123,7 @@ try {
 }
 ```
 
-这只是单次调用的接线示范，仍然使用短对话存储。开放给用户前请换成持久化实现，并限制模型请求预算和工具权限。更多参数见 [提供方工厂](pathname:///api/functions/llm-providers.createLLMProviderFromAccount.html) 和 [运行时接口](pathname:///api/interfaces/index.MemeLoopRuntime.html)。
+这只是单次调用的接线示范，仍然使用短对话存储。开放给用户前请换成持久化实现，并限制模型请求预算和工具权限。更多参数见 [提供方工厂](./adapters.md) 和 [运行时接口](pathname:///api/interfaces/index.MemeLoopRuntime.html)。
 
 ## 6. 嵌入 TiddlyWiki {#wiki-host}
 
@@ -128,7 +132,7 @@ try {
 这个独立测试不需要模型、Desktop 或库存示例。在第 1 步的空目录里安装两个包和 TW。接口详见 [Wiki 适配器 TypeScript API](pathname:///wiki-api/index.html)。
 
 ```sh
-npm install memeloop@^0.8.0 @memeloop/tiddlywiki@^0.2.1 tiddlywiki
+npm install memeloop@0.10.0 @memeloop/tiddlywiki@0.4.0 tiddlywiki@^5.3.8
 ```
 
 将以下代码保存为 `wiki-check.mjs`，运行 `node wiki-check.mjs`。`bootWiki` 在启动前载入普通条目。这里的查询和写入都由 TW 执行，没有模拟过滤器或动作。
@@ -220,7 +224,7 @@ export function startWikiRuntime(context, options, $tw, workspaceId) {
 
 ## 7. 网页连接后端 Wiki 智能体 {#session-bridge}
 
-下载 [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs)，在第 6 步的目录运行 `node wiki.mjs`。它用真实的 `Request` 和 `Response` 在进程内模拟同源路由，离线完成预约和追问。第一轮用 `tools.tree()` 展开日历插件，按动作声明的 `caption` 参数创建日程并查询验证；第二轮用 `tools.search('calendar')` 直接找到同一查询。两轮之间会修改插件说明，并断言模型收到的消息前缀与工具定义不变、脚本却能读到新说明。
+下载 [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs)，在第 6 步的目录运行 `node wiki.mjs`。它用真实的 `Request` 和 `Response` 在进程内模拟同源路由，离线完成预约和追问。第一轮用 `tools.tree()` 展开日历插件，按动作声明的 `caption` 参数创建日程并查询验证；第二轮用 `(await tools.search('calendar')).items` 直接找到同一查询。查询必填 `category`，用 `nextOffset` 分两页读完 32 条日程（25 + 7）。两轮之间会修改插件说明，并断言模型收到的消息前缀与工具定义不变、脚本却能读到新说明。
 
 后端持有 `runtime`，将下面的 `handle` 挂到同源 `/api/session`。`authorize` 是应用自己的函数，每次按登录身份和操作校验权限，返回服务端选定的 `{ conversationId, requestPeerId }` 或 `null`。不要从问题正文接受这些 ID。
 

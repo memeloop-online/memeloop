@@ -13,12 +13,16 @@ Command-line compute node for the MemeLoop network.
 
 For [subagents and artifact delivery](https://memeloop-online.github.io/memeloop/en/workflows), check the tools on the **executing node**. The CLI provides `artifact-submit` path import on trusted workers with SQLite storage. The file must pass the current conversation's file-read policy and stay inside that node's authorized workspace. Pairing a device or bootstrapping over SSH does not grant file access.
 
+[Adapters](https://memeloop-online.github.io/memeloop/en/adapters) · [Package reference](https://memeloop-online.github.io/memeloop/en/reference) · [Developer guides](https://memeloop-online.github.io/memeloop/en/developer)
+
 ## Install
 
+Use Node.js 24+. These commands target the workspace version; check your registry before installing.
+
 ```bash
-pnpm add -g memeloop-cli
+pnpm add -g memeloop-cli@0.9.0
 # or
-npm install -g memeloop-cli
+npm install -g memeloop-cli@0.9.0
 ```
 
 ## Usage
@@ -41,6 +45,18 @@ printf '%s\n' 'What is a compute node?' | memeloop chat --print
 `--print` and `--prompt` belong to `chat`, not the top-level command.
 Print mode waits for foreground commands and does not accept background work.
 If no provider is configured, it writes an error to stderr and exits nonzero.
+
+### Connect an ACP agent
+
+Run `memeloop acp` to serve a trusted client over stdio. To act as a client instead, install the separate Codex adapter in a trusted project (or provide native `codex-acp` on PATH):
+
+```sh
+npm install @agentclientprotocol/codex-acp@2.18.0
+memeloop acp run --agent codex --prompt "Explain this project" --json
+memeloop acp run --agent codex --resume SESSION_ID --prompt "Summarize"
+```
+
+`--json` belongs to `acp run`. Read stdout one JSON object per line: the session ID (`sessionId`), updates and the final result (`stopReason`). Replace `SESSION_ID` with that ID. For another ACP executable, pass its path to `--agent` and repeat `--arg` for its arguments. The CLI denies permission requests, but the agent can still use its own credentials and tools and incur costs.
 
 ### Bootstrap an SSH compute node
 

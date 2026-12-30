@@ -2,7 +2,9 @@
 
 MemeLoop is a TypeScript runtime for embedding agents in your app. Run JavaScript workflows without a model, or let a model call your tools, stream a reply and continue a saved conversation. Your app chooses the provider, stores the conversation and decides which operations to allow.
 
-[Guide](https://memeloop-online.github.io/memeloop/en/) · [中文指南](https://memeloop-online.github.io/memeloop/) · [Developer docs](docs/README.md) · [TypeScript API](https://memeloop-online.github.io/memeloop/api/index.html) · [npm](https://www.npmjs.com/package/memeloop)
+[Guide](https://memeloop-online.github.io/memeloop/en/) · [中文指南](https://memeloop-online.github.io/memeloop/) · [Adapters](https://memeloop-online.github.io/memeloop/en/adapters) · [Package reference](https://memeloop-online.github.io/memeloop/en/reference) · [Developer guides](https://memeloop-online.github.io/memeloop/en/developer) · [TypeScript API](https://memeloop-online.github.io/memeloop/api/index.html) · [npm](https://www.npmjs.com/package/memeloop)
+
+Versions below target this checkout, not a registry release guarantee. Use matching local packages if a version is not published.
 
 ## Run an embedded agent offline
 
@@ -14,7 +16,7 @@ Follow the [embedding tutorial](website/i18n/en/docusaurus-plugin-content-docs/c
 
 ## Run a script without a model
 
-When you know the steps, run `npm install memeloop`, save this as `total.mjs` and run `node total.mjs`:
+When you know the steps, run `npm install memeloop@0.10.0`, save this as `total.mjs` and run `node total.mjs`:
 
 ```js
 import { runScript } from "memeloop/scripts";
@@ -27,7 +29,9 @@ const total = await runScript({
 console.log(total); // 10
 ```
 
-Pass `tools: { list, call }` to expose host operations. The host's `ScriptTools.list()` supplies authorized definitions; `call(name, args, signal)` validates the request and forwards cancellation to the operation. Inside the script, use `await tools.tree()` for groups and counts, `await tools.tree(root)` or `await tools.search(query)` for short summaries, or `await tools.call(name, args)` directly for a known tool. Self-contained module source runs in a disposable worker. An imported function runs on the caller’s thread and must check `signal` itself. A worker is not a security sandbox.
+Pass `tools: { list, call }` to expose host operations. The host's `ScriptTools.list()` supplies authorized definitions; `call(name, args, signal)` validates the request and forwards cancellation to the operation. Inside the script, use `await tools.tree()` for groups and counts, `await tools.tree(root)` or `(await tools.search(query)).items` for short summaries, or `await tools.call(name, args)` directly for a known tool. Self-contained module source runs in a disposable worker. An imported function runs on the caller’s thread and must check `signal` itself. A worker is not a security sandbox.
+
+**Breaking change:** `tools.search` now always returns a JSON object `{ items, total, nextOffset?, missed, missedByLanguage }`, not an array. Use `(await tools.search(query)).items` before `find` or `map`.
 
 ## Customize a Persona
 
@@ -40,7 +44,10 @@ In a conversation, the default workflow can expose `run-tool-script` to the mode
 | Package                                          | Use it for                                                               |
 | ------------------------------------------------ | ------------------------------------------------------------------------ |
 | [memeloop](packages/memeloop)                    | Workflows, scripts, provider routing and conversation storage interfaces |
-| [memeloop-cli](packages/memeloop-cli)            | Running a Node.js host from the command line                             |
+| [@memeloop/ai-sdk](packages/memeloop-ai-sdk)     | Vendor models and account factories (0.1.0)                             |
+| [@memeloop/acp](packages/memeloop-acp)           | ACP client and agent over stdio (0.1.0)                                 |
+| [@memeloop/tiddlywiki](packages/memeloop-tiddlywiki) | Live Wiki integration (0.4.0)                                        |
+| [memeloop-cli](packages/memeloop-cli)            | Running a Node.js 24+ host from the command line (0.9.0)                             |
 | [@memeloop/react-ui](packages/memeloop-react-ui) | React and React Native chat and agent controls                           |
 | [@memeloop/protocol](packages/memeloop-protocol) | Portable orchestration clients                                           |
 | [@memeloop/libp2p](packages/memeloop-libp2p)     | Optional device networking and pairing                                   |

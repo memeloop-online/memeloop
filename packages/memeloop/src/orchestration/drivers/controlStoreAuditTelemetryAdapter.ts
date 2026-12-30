@@ -1,3 +1,4 @@
+import { listControlStoreSnapshot } from '../controlStore.js';
 import type { ControlLeaseGrant, ControlStore } from '../controlStore.js';
 import { OrchestrationError } from '../errors.js';
 import { AUDIT_RECORD_API_VERSION, AUDIT_RECORD_KIND, type AuditRecordResource, type AuditRecordSpec, createAuditRecordManifest } from '../resources.js';
@@ -143,11 +144,9 @@ export function createControlStoreAuditTelemetryAdapter(
   ) invalid('managed audit adapter options are invalid');
 
   async function listStream(): Promise<AuditRecordResource[]> {
-    const result = await options.store.list<AuditRecordSpec>({
-      apiVersion: AUDIT_RECORD_API_VERSION,
-      kind: AUDIT_RECORD_KIND,
-    });
-    return (result.items as AuditRecordResource[])
+    const query = { apiVersion: AUDIT_RECORD_API_VERSION, kind: AUDIT_RECORD_KIND };
+    const records = await listControlStoreSnapshot<AuditRecordSpec>(options.store, query);
+    return (records as AuditRecordResource[])
       .filter((item) => item.spec.stream === stream)
       .sort((left, right) => left.spec.sequence - right.spec.sequence);
   }

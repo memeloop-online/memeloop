@@ -6,10 +6,14 @@ An application chooses a conversation and an executor. The executor runs a workf
 | --- | --- |
 | Workflow execution, model requests, tool checks, canonical events and sync projections | [Core](../packages/memeloop/README.md) |
 | Node configuration, local workspace policy, SQLite, SSH bootstrap and process management | [CLI](../packages/memeloop-cli/README.md) |
+| Vendor model construction and account routing | [AI SDK adapter](../packages/memeloop-ai-sdk) |
+| ACP client and agent over stdio (not model inference) | [ACP adapter](../packages/memeloop-acp) |
 | Peer identity, pairing, grants, discovery and transport adapters | [libp2p](../packages/memeloop-libp2p/README.md) |
 | Session display, bounded timeline, Web and Native controls | [React UI](../packages/memeloop-react-ui/README.md) over Core's `AgentSessionController` |
 | Portable resource requests and watches | [Protocol](../packages/memeloop-protocol/README.md) and [Tauri bridge](../packages/memeloop-protocol-rust/README.md) |
 | Credentials, approval UI, durable stores, device choice and access to platform services | [Host integration](HOST_INTEGRATION.md) |
+
+[Adapters](https://memeloop-online.github.io/memeloop/en/adapters) · [Package reference](https://memeloop-online.github.io/memeloop/en/reference) · [Developer guides](https://memeloop-online.github.io/memeloop/en/developer)
 
 ## Trace one request
 

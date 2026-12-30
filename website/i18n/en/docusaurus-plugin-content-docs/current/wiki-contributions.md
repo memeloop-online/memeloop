@@ -62,7 +62,7 @@ The workflow exports `contributionPoints` and explicitly calls `ctx.hooks.call('
 
 **Prompts.** A reminder is distinct from the [Persona prompt tree](./workflows.md) and [plugin guides](./wiki.md). It goes into history. Preview does not run the end-of-turn hook. Do not repeat the reminder in every system prompt.
 
-With [script discovery](./workflows.md#wiki-script) active in the default workflow, the request preview lists only `run-tool-script` under `tools`. Even if `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Use `await tools.search('wiki')` to find tools, `await tools.describe('wiki-catalog')` for its parameters and any attached introductions, and `await tools.call('wiki-catalog', {})` to list groups. Pass a group's `next` to the same tool to expand it. Catalog changes do not rewrite the request prefix. Here `tools` is the script API. The hook's `tools` array above contains counts and cannot make calls.
+With [script discovery](./workflows.md#wiki-script) active in the default workflow, the request preview lists only `run-tool-script` under `tools`. Even if `capabilities.promptTemplate` includes `toolGuides`, that segment stays empty. Use `(await tools.search('wiki')).items` to find tools, `await tools.describe('wiki-catalog')` for its parameters and any attached introductions, and `await tools.call('wiki-catalog', {})` to list groups. Pass a group's `next` to the same tool to expand it. Catalog changes do not rewrite the request prefix. Here `tools` is the script API. The hook's `tools` array above contains counts and cannot make calls.
 
 In native mode, `['persona', 'toolGuides']` places authorized guides after the persona template and examples, before conversation history. Use `['toolGuides', 'persona']` to put the guides before examples, or `['persona']` to omit guides while retaining tool permissions. Include `persona` exactly once and each other segment at most once. System messages and compaction memory always come first. Guides remain attributed `user` quotations regardless of position.
 
@@ -88,7 +88,7 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
 
 ## Use a local Wiki on a CLI server
 
-Use `memeloop-cli@0.7.0` or a compatible version. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
+Use `memeloop-cli@0.9.0` on Node.js 24+. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
 
 ```yaml
 wikiPath: /srv/wikis

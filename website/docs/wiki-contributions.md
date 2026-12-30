@@ -62,7 +62,7 @@ exports.execute = function ({ tools }) {
 
 **提示词。** [身份提示词树](./workflows.md)和[插件指南](./wiki.md)与回合提醒是不同的输入。提醒写入历史，预览不会执行结束 Hook。不要把提醒再复制到每次请求的系统提示中。
 
-默认工作流启用[脚本发现](./workflows.md#wiki-script)时，预览请求的 `tools` 里只有 `run-tool-script`。即使 MJS 的 `capabilities.promptTemplate` 包含 `toolGuides`，该片段也为空。脚本调用 `await tools.search('wiki')` 找工具，`await tools.describe('wiki-catalog')` 取参数和附带的简介，`await tools.call('wiki-catalog', {})` 列分组。把某组的 `next` 传给同一工具即可展开。目录变动不会改写请求前缀。这里的 `tools` 是脚本 API；上面 Hook 的 `tools` 是计数数组，不能执行这些调用。
+默认工作流启用[脚本发现](./workflows.md#wiki-script)时，预览请求的 `tools` 里只有 `run-tool-script`。即使 MJS 的 `capabilities.promptTemplate` 包含 `toolGuides`，该片段也为空。脚本调用 `(await tools.search('wiki')).items` 找工具，`await tools.describe('wiki-catalog')` 取参数和附带的简介，`await tools.call('wiki-catalog', {})` 列分组。把某组的 `next` 传给同一工具即可展开。目录变动不会改写请求前缀。这里的 `tools` 是脚本 API；上面 Hook 的 `tools` 是计数数组，不能执行这些调用。
 
 原生模式下，`['persona', 'toolGuides']` 把获准的指南放在身份模板和示例之后、历史之前。用 `['toolGuides', 'persona']` 可把指南放在示例之前，`['persona']` 则省略指南，工具权限保持原样。`persona` 必须出现一次，每个片段最多一次。系统消息和压缩记忆始终在前，指南是带来源的 `user` 引用，无法借排序提升权限。
 
@@ -88,7 +88,7 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
 
 ## 在服务器 CLI 上使用本地 Wiki
 
-使用 `memeloop-cli@0.7.0` 或兼容版本。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
+使用 `memeloop-cli@0.9.0`（Node.js 24+）。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
 
 ```yaml
 wikiPath: /srv/wikis

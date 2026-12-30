@@ -377,7 +377,7 @@ describe('CLI script execution', () => {
     const results = await run(`export default async ({ tools }) => {
       const name = 'conversation-set-identity';
       const [call] = await Promise.allSettled([tools.call(name, {shortName: 'blocked'})]);
-      return { matches: await tools.search(name), status: call.status };
+      return { matches: (await tools.search(name)).items, status: call.status };
     }`);
     expect(results.find(row => row.toolCallId === 'script')).toMatchObject({ payload: { matches: [], status: 'rejected' } });
     expect((await storage.getConversationMeta(conversationId))?.shortName).toBeUndefined();
@@ -396,7 +396,7 @@ describe('CLI script execution', () => {
     // Return only facts about discovery, not the catalog, so even the second
     // provider request must be free of the workspace-specific names and schema.
     const results = await run(`export default async ({tools}) => {
-      const [brief] = await tools.search('owner');
+      const [brief] = (await tools.search('owner')).items;
       const details = await tools.describe(brief.name);
       return {briefOnly: !brief.parameters, fields: Object.keys(details.parameters.properties).length,
         hasGuide: details.description.length > brief.description.length};
@@ -427,7 +427,7 @@ describe('CLI script execution', () => {
       yield* original(request);
     });
     const results = await run(`export default async ({tools}) => {
-      const matches = await tools.search('internalProbe');
+      const matches = (await tools.search('internalProbe')).items;
       const attempts = await Promise.allSettled([tools.describe('internalProbe'), tools.call('internalProbe', {})]);
       return {matches, states: attempts.map(attempt => attempt.status)};
     }`);
@@ -624,7 +624,7 @@ describe('CLI script execution', () => {
     const results = await run(`export default async ({tools}) => {
       const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
       const names = groups.flat().map(tool => tool.name).sort();
-      const blocked = await tools.search('terminal-list');
+      const blocked = (await tools.search('terminal-list')).items;
       const calls = await Promise.allSettled([
         tools.describe('terminal-list'),
         tools.call('terminal-list', {}),

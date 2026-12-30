@@ -22,7 +22,13 @@ import { SQLiteAgentStorage } from '../../../storage/sqliteStorage.js';
 import { FileDeviceTrustStore } from '../../trustStore.js';
 
 const conversationId = 'demo-chat';
-const tool = { name: 'wiki_save', revision: 'demo:v1', description: 'Save a synthetic page', parameters: { type: 'object' } };
+const tool = {
+  name: 'wiki_save',
+  revision: 'demo:v1',
+  source: { type: 'ai-tool', origin: 'local', tiddlerTitle: 'Save.js', language: 'fr-CA' } as const,
+  description: 'Save a synthetic page',
+  parameters: { type: 'object' },
+};
 const lookupSchema = { type: 'object', properties: { title: { type: 'string' } }, required: ['title'], additionalProperties: false };
 const args = { title: 'Example' };
 const scriptCallId = 'save-1';
@@ -87,11 +93,12 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
           script: `export default async ({input, tools}) => {
             const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
             const names = groups.flat().map(tool => tool.name);
+            const hidden = await tools.search('disabledDemo');
             const blocked = await Promise.allSettled([tools.describe('disabledDemo'), tools.call('disabledDemo', input)]);
             if (blocked.some(result => result.status !== 'rejected')) throw new Error('Disabled tool exposed');
             const {parameters} = await tools.describe('lookupDemo');
             const answer = await tools.call('lookupDemo', input);
-            return {result: {names, parameters, answer}};
+            return {result: {names, parameters, answer, hidden}};
           }`,
         });
       }
@@ -112,7 +119,10 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
       }
       return receipts.get(key);
     });
-    const list = vi.fn<ConversationToolsRpcHost['list']>(async () => [tool]);
+    const list = vi.fn<ConversationToolsRpcHost['list']>(async () => [
+      tool,
+      { ...tool, name: 'wiki_save_copy', source: { ...tool.source, tiddlerTitle: 'Copy.js', language: 'de' } },
+    ]);
     const legacyMethods = transport.rpcMethods.filter(entry => entry.method === methods.list || entry.method === methods.execute);
     const owner: Libp2pDeviceNetworkService = new Libp2pDeviceNetworkService({
       ...transport,
@@ -136,9 +146,16 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
     const chat = vi.fn<ILLMProvider['chat']>(async function*(request) {
       if (request.messages.at(-1)?.role === 'user' && request.tools?.some(item => item.name === 'run-tool-script')) {
         const source = `export default async ({tools}) => {
-          const save = (await tools.search('wiki_save')).find(tool => tool.name === 'wiki_save');
+          const first = await tools.search('wiki_save', {limit: 1});
+          const [save] = first.items;
           if (!save) return 'No paired save tool';
-          const {parameters} = await tools.describe(save.name);
+          const {parameters, source} = await tools.describe(save.name);
+          const last = await tools.search('wiki_save', {offset: first.nextOffset, limit: 1});
+          if (first.total !== 2 || first.nextOffset !== 1 || last.nextOffset !== undefined || last.items[0]?.source.language !== 'de')
+            throw new Error('Invalid paired search page');
+          const absent = await tools.search('zzNoMatch');
+          if (save.source?.language !== 'fr-CA' || source?.language !== 'fr-CA' || absent.missedByLanguage['fr-CA'] !== 1 || absent.missedByLanguage.de !== 1)
+            throw new Error('Paired source language lost');
           if (parameters.type !== 'object') throw new Error('Missing paired tool schema');
           return tools.call(save.name, ${JSON.stringify(args)});
         }`;
@@ -286,7 +303,8 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
             expect(lookup).toHaveBeenCalledWith(args, expect.objectContaining({ conversationId, runId, parentCallId: toolCallId, toolCallId: `${toolCallId}:child:1` }));
             const result = page.items.find(message => message.role === 'tool' && !message.metadata?.parentCallId);
             const payload = JSON.parse(result!.content);
-            expect(payload).toEqual({ names: expect.arrayContaining(['lookupDemo']), parameters: lookupSchema, answer: { page: args.title } });
+            expect(payload.hidden).toEqual({ items: [], total: 0, missed: payload.names.length, missedByLanguage: { de: 1, und: payload.names.length - 1 } });
+            expect(payload).toMatchObject({ names: expect.arrayContaining(['lookupDemo', 'wiki_save_copy']), parameters: lookupSchema, answer: { page: args.title } });
             for (const name of ['privateDemo', 'disabledDemo', tool.name, 'run-tool-script']) expect(payload.names).not.toContain(name);
           } else {
             expect(lookup).not.toHaveBeenCalled();

@@ -2,11 +2,11 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { NoSuchToolError } from 'ai';
 import { describe, expect, it, vi } from 'vitest';
 
-import { configureLoopTestContext } from '../../__tests__/testLoopContext.js';
-import { createTestStorage } from '../../__tests__/testStorage.js';
-import { createAgentToolLoopRunner } from '../../loopAPI/agent-tool-loop/loop.js';
-import { createFetchLLMProvider } from '../fetchProvider.js';
-import type { PortableLlmRequest } from '../request.js';
+import { configureLoopTestContext } from '../../../memeloop/src/__tests__/testLoopContext.js';
+import { createTestStorage } from '../../../memeloop/src/__tests__/testStorage.js';
+import { createAgentToolLoopRunner } from '../../../memeloop/src/loopAPI/agent-tool-loop/loop.js';
+import { createAiSdkProvider } from '../provider.js';
+import type { PortableLlmRequest } from 'memeloop/llm-providers';
 import { SdkUndeclaredToolErrors, toPortableStreamParts } from '../sdkStreamTranslator.js';
 
 const gateway = { name: 'run-tool-script', inputSchema: { type: 'object', properties: { source: { type: 'string' } } } };
@@ -42,7 +42,7 @@ function mockProvider(name: string, args: string) {
       });
     },
   });
-  const provider = createFetchLLMProvider({
+  const provider = createAiSdkProvider({
     name: 'mock',
     apiMode: 'chat-completions',
     compatibleChat: true,

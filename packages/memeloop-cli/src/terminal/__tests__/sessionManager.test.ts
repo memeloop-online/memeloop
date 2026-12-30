@@ -4,6 +4,23 @@ import { describe, expect, it, vi } from 'vitest';
 import * as managed from '../managedProcess.js';
 import { TerminalSessionManager } from '../sessionManager.js';
 
+describe('TerminalSessionManager stdin', () => {
+  it.each(['await', 'interactive'] as const)('handles stdin in %s mode', async mode => {
+    const manager = new TerminalSessionManager();
+    const script = [
+      'setTimeout(() => process.exit(2), 3000);',
+      'const finish = text => process.stdout.write(text, () => process.exit(0));',
+      'process.stdin.once("end", () => finish("EOF"));',
+      'process.stdin.once("data", data => finish(data.toString().trim()));',
+    ].join(' ');
+    const { sessionId } = await manager.start({ command: process.execPath, args: ['-e', script], mode });
+    if (mode === 'interactive') await manager.respond(sessionId, 'reply');
+    const result = await manager.follow(sessionId, { untilExit: true, maxWaitMs: 5000 });
+    expect(result.exitCode).toBe(0);
+    expect(result.chunks.map(chunk => chunk.data).join('').trim()).toBe(mode === 'await' ? 'EOF' : 'reply');
+  }, 8000);
+});
+
 describe('TerminalSessionManager follow', () => {
   it('propagates failed stop verification to an existing waiter without publishing a terminal state', async () => {
     const manager = new TerminalSessionManager();

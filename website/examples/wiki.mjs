@@ -1,5 +1,5 @@
 // Node 24+, with memeloop, @memeloop/tiddlywiki and tiddlywiki installed: node wiki.mjs
-// Use a matching MemeLoop SDK with tools.tree and multilingual tools.search.
+// Use a matching MemeLoop SDK with tools.tree and paged tools.search and parameterized Wiki queries.
 // In a built checkout, from packages/memeloop-tiddlywiki: node --input-type=module < ../../website/examples/wiki.mjs
 // No network, API key, Wiki folder or HTTP listener. Only the model is scripted.
 import assert from 'node:assert/strict';
@@ -35,10 +35,13 @@ const add = {
   text: '<$action-setfield $tiddler="Event/0800" tags="Event" caption=<<caption>> time="08:00"/>',
 };
 const list = {
-  title: `${plugin}/List`, tags: [tag.DataSource], description: 'List calendar events.',
-  filter: '[tag[Event]sort[title]]',
+  title: `${plugin}/List`, tags: [tag.DataSource], description: 'List calendar events by category.',
+  parameters: JSON.stringify({ type: 'object', properties: { category: { type: 'string' } }, required: ['category'], additionalProperties: false }),
+  filter: '[tag<category>sort[title]]',
 };
-const instance = await bootWiki({ tiddlers: [{
+// Breakfast will bring the calendar to 32 events: two default pages (25 + 7).
+const seed = Array.from({ length: 31 }, (_, i) => ({ title: 'Event/Seed-' + i, tags: ['Event'] }));
+const instance = await bootWiki({ tiddlers: [...seed, {
   title: plugin, 'plugin-type': 'plugin', type: 'application/json',
   text: JSON.stringify({ tiddlers: Object.fromEntries([intro, add, list].map(entry => [entry.title, entry])) }),
 }] });
@@ -114,7 +117,7 @@ function calendarScript(write) {
       if (!wiki) throw Error('No authorized Wiki tools');
       hits = await tools.tree(wiki.root, { offset: 0, limit: 20 });
     } else {
-      hits = await tools.search('calendar', { offset: 0, limit: 10 });
+      hits = (await tools.search('calendar', { offset: 0, limit: 10 })).items;
     }
     const { description } = await tools.describe('wiki-catalog');
     const edition = description.match(/edition ([0-9]+)/)[1];
@@ -130,13 +133,19 @@ function calendarScript(write) {
       if (!receipt.invoked) throw Error('Action was not invoked');
     }
     const query = hits.find(item => item.source?.type === 'DataSource');
-    const page = await call(query.name, {});
-    return { edition, events: page.items };
+    const args = { category: 'Event' };
+    const first = await call(query.name, { ...args, offset: 0 });
+    if (first.total !== 32 || first.items.length !== 25 || first.nextOffset !== 25) throw Error('Unexpected first page');
+    const last = await call(query.name, { ...args, offset: first.nextOffset });
+    if (last.items.length !== 7 || last.nextOffset != null) throw Error('Unexpected last page');
+    const events = [...first.items, ...last.items];
+    if (!events.includes('Event/0800')) throw Error('Breakfast not found');
+    return { edition, count: new Set(events).size };
   }`;
 }
 
 const prompts = ['Schedule Breakfast at 08:00.', 'How many events are on the calendar now?'];
-const answers = ['Breakfast is scheduled for 08:00.', 'There is 1 event.'];
+const answers = ['Breakfast is scheduled for 08:00.', 'There are 32 events.'];
 const requests = [];
 let providerError;
 const provider = {
@@ -163,8 +172,8 @@ const provider = {
       assert.equal(result.toolName, 'run-tool-script');
       assert.equal(result.output.type, 'json');
       const report = result.output.value;
-      assert.deepEqual(report, { edition: String(turn + 1), events: ['Event/0800'] });
-      const text = turn === 0 ? 'Breakfast is scheduled for 08:00.' : `There is ${report.events.length} event.`;
+      assert.deepEqual(report, { edition: String(turn + 1), count: 32 });
+      const text = turn === 0 ? 'Breakfast is scheduled for 08:00.' : `There are ${report.count} events.`;
       yield { type: 'text-delta', id: 'answer', text: text.slice(0, 5) };
       yield { type: 'text-delta', id: 'answer', text: text.slice(5) };
       yield { type: 'finish', finishReason: 'stop' };
@@ -239,7 +248,7 @@ try {
     const event = instance.wiki.getTiddler('Event/0800');
     assert.equal(event.fields.caption, 'Breakfast');
     assert.equal(event.fields.time, '08:00');
-    assert.deepEqual(Array.from(instance.wiki.filterTiddlers(list.filter)), ['Event/0800']);
+    assert.equal(instance.wiki.filterTiddlers('[tag[Event]]').length, 32);
     console.log(result.answer);
   }
 
@@ -267,7 +276,7 @@ try {
   const results = page.items.flatMap(message => message.parts).filter(part => part.type === 'tool-result');
   assert.ok(results.every(part => !part.isError));
   const expected = prompts.flatMap((_, turn) => [
-    ...[...(turn === 0 ? [`wiki:action:${add.title}`] : []), `wiki:query:${list.title}`].map(name => [name, `calendar-${turn}`]),
+    ...[...(turn === 0 ? [`wiki:action:${add.title}`] : []), `wiki:query:${list.title}`, `wiki:query:${list.title}`].map(name => [name, `calendar-${turn}`]),
     ['run-tool-script', undefined],
   ]);
   assert.deepEqual(results.map(part => [part.toolName, part.parentCallId]), expected);

@@ -23,7 +23,20 @@ export type ScriptMessage =
 // A self-contained module can keep helpers before and after its default export.
 // Parsing the export avoids rewriting strings, comments or template literals.
 function moduleBody(source: string) {
-  const { body } = parse(source, { sourceType: 'module', ecmaVersion: 'latest', preserveParens: true });
+  let body;
+  try {
+    ({ body } = parse(source, { sourceType: 'module', ecmaVersion: 'latest', preserveParens: true }));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // Acorn columns are zero-based. Its messages may include source identifiers.
+    const { loc } = error as SyntaxError & { loc?: { line: number; column: number } };
+    const where = loc ? ` at line ${loc.line}, column ${loc.column + 1}` : '';
+    const reason = /^(Unexpected token|Unterminated string constant|Unterminated template|Unterminated comment)\b/.exec(error.message)?.[1] ?? 'Invalid JavaScript';
+    const hint = source.includes('`')
+      ? 'Use quoted strings for Markdown backticks; use String.raw for nested node -e escapes.'
+      : 'Check quotes and brackets; double backslashes for nested node -e escapes.';
+    throw new SyntaxError(`Tool script syntax error${where}: ${reason}. ${hint}`);
+  }
   const entry = body.find(node => node.type === 'ExportDefaultDeclaration');
   if (!entry) throw new SyntaxError('Expected a default script function');
   const function_ = entry.declaration;

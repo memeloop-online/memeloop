@@ -10,6 +10,8 @@ const shared: Options = {
   // dependencies that must retain the consuming host's singleton identity.
   external: [
     '@modelcontextprotocol/sdk',
+    '@memeloop/acp',
+    '@memeloop/ai-sdk',
     '@memeloop/libp2p',
     '@memeloop/tiddlywiki',
     '@napi-rs/keyring',

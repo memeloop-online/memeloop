@@ -113,6 +113,7 @@ import {
 } from 'memeloop';
 import { getApiKey } from '../auth/authStore.js';
 import type { NodeConfig } from '../config.js';
+import { createWikiProviderOwner, type WikiProviderOwner } from '../knowledge/wikiProviderOwner.js';
 import { type IWikiManager, TiddlyWikiWikiManager, type WikiHost } from '../knowledge/wikiManager.js';
 import {
   createAdmittedExternalDriverRegistry,
@@ -337,6 +338,8 @@ export interface NodeRuntimeOptions {
   wikiManager?: IWikiManager;
   /** Already authorized by the embedding host. Overrides manager-provided contributions. */
   wikiHost?: WikiHost;
+  /** Owner-only callback; neither pairing nor wikiAccess grants model use. */
+  wikiProviderOwner?: WikiProviderOwner;
   /** 覆盖 config.remoteAgentStreamTimeoutMs */
   remoteAgentStreamTimeoutMs?: number;
   /** 从 Wiki 加载带 MemeLoop AgentDefinition 标签的 tiddler（默认仅 default wiki） */
@@ -598,6 +601,7 @@ export interface NodeVolumeControllers {
 }
 
 export interface NodeRuntimeResult {
+  wikiConversationModels?: ReturnType<typeof createWikiProviderOwner>;
   backgroundTasks?: BackgroundTaskService;
   /**
    * Stop every controller/registrar started by this runtime and close stores
@@ -1232,10 +1236,15 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
   const wikiAccess = config.wikiAccess === 'trusted' ? 'trusted' : 'read';
   // Standalone Wiki calls keep their existing ToolOperation path. A daemon
   // cannot advertise them globally: its local runs get the same handlers per turn.
+  const wikiLifetime = new AbortController();
+  const loadWikiHost = () => options.wikiHost ?? wikiManager?.getWikiHost?.('default', wikiAccess);
+  const wikiConversationModels = workerTrustClass === 'trusted' && options.wikiProviderOwner && (options.wikiHost || wikiManager?.getWikiHost)
+    ? createWikiProviderOwner(loadWikiHost, options.wikiProviderOwner, wikiLifetime.signal)
+    : undefined;
   const registerLocalKnowledge = !!wikiManager?.getWikiHost && !pairedResolver && !options.wikiHost;
   const localWiki = workerTrustClass === 'trusted' && (options.wikiHost || wikiManager?.getWikiHost)
     ? createLocalWikiHost(
-      () => options.wikiHost ?? wikiManager?.getWikiHost?.('default', wikiAccess),
+      loadWikiHost,
       runStateStore,
       syncNodeId,
       !pairedResolver,
@@ -2707,7 +2716,10 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     closeControlStore: () => ownedControlStore?.close(),
     closeStorage: () => ownedStorage?.close(),
   });
-  const stop = (): Promise<void> => lifecycle.stop();
+  const stop = (): Promise<void> => {
+    wikiLifetime.abort();
+    return lifecycle.stop();
+  };
   return {
     stop,
     runtime,
@@ -2719,6 +2731,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     loadedPlugins,
     context,
     wikiManager,
+    wikiConversationModels,
     agentDefinitions,
     fileBaseDirResolved: fileBaseResolved,
     refreshWikiAgentDefinitions,

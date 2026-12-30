@@ -1,6 +1,6 @@
 {
   "name": "@memeloop/tiddlywiki",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Use live TiddlyWiki plugin guides, filters, actions, JavaScript tools and workflow hooks in MemeLoop.",
   "license": "MIT",
   "repository": {
@@ -12,10 +12,21 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "require": "./dist/index.js" },
-    "./node": { "types": "./dist/node.d.ts", "import": "./dist/node.js", "require": "./dist/node.js" }
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "import": "./dist/node.js",
+      "require": "./dist/node.js"
+    }
   },
-  "files": ["dist", "README.md"],
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "sideEffects": false,
   "scripts": {
     "build": "tsup src/index.ts src/node.ts --format esm --dts --clean --external memeloop --external tiddlywiki",
@@ -28,11 +39,13 @@
     "ajv": "^8.20.0"
   },
   "peerDependencies": {
-    "memeloop": "^0.9.0",
+    "memeloop": "workspace:^",
     "tiddlywiki": "^5.3.8"
   },
   "peerDependenciesMeta": {
-    "tiddlywiki": { "optional": true }
+    "tiddlywiki": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "memeloop": "workspace:*",
@@ -41,5 +54,7 @@
     "typescript": "^5.6.0",
     "vitest": "^2.0.0"
   },
-  "publishConfig": { "access": "public" }
+  "publishConfig": {
+    "access": "public"
+  }
 }

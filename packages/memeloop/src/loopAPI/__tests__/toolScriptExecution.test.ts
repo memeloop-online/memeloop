@@ -169,7 +169,7 @@ describe('tool script dispatch', () => {
 
   it('sends a stable single definition while a workspace guide and schemas stay local until explicitly returned', async () => {
     const test = setup(`
-      const [brief] = await tools.search('workspaceRead');
+      const [brief] = (await tools.search('workspaceRead')).items;
       const details = await tools.describe(brief.name);
       return {brief, guide: details.description, required: details.parameters.required};
     `);
@@ -199,7 +199,7 @@ describe('tool script dispatch', () => {
   it.each(['writeNote', 'write-note'])('rejects disabled script tool %s even if the model remembers its name', async name => {
     const test = setup(`
       const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
-      return Promise.all([groups.flat(), tools.search('write'), tools.call('${name}',{value:1}).catch(()=>'blocked')]);
+      return Promise.all([groups.flat(), tools.search('write').then(page => page.items), tools.call('${name}',{value:1}).catch(()=>'blocked')]);
     `);
     test.definition.toolPolicy!.disabledTools = ['writeNote'];
     test.definition.toolPolicy!.options!.writeNote = { approval: { mode: 'auto' } };

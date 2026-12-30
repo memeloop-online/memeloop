@@ -4,15 +4,31 @@ on:
   pull_request:
     paths:
       - 'website/**'
-      - 'packages/memeloop/**'
-      - 'packages/memeloop-tiddlywiki/**'
+      - 'docs/**'
+      - 'packages/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.pnpm.approved-builds.yaml'
+      - 'tsconfig*.json'
+      - 'scripts/**'
       - '.github/workflows/docs.yml'
   push:
     branches: [master]
     paths:
       - 'website/**'
-      - 'packages/memeloop/**'
-      - 'packages/memeloop-tiddlywiki/**'
+      - 'docs/**'
+      - 'packages/**'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - '.pnpm.approved-builds.yaml'
+      - 'tsconfig*.json'
+      - 'scripts/**'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
 
@@ -30,12 +46,29 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: website/package-lock.json
-      - run: pnpm install --filter memeloop-monorepo --filter @memeloop/tiddlywiki... --frozen-lockfile --ignore-scripts
-      - run: pnpm --filter memeloop run build
+      - run: >-
+          pnpm install --frozen-lockfile --ignore-scripts
+          --filter memeloop-monorepo --filter memeloop-cli...
+          --filter @memeloop/protocol... --filter @memeloop/react-ui...
+          --filter @memeloop/acp... --filter @memeloop/ai-sdk...
+      # Only dependency declarations are needed; TypeDoc reads public entries from source.
+      - run: pnpm --filter 'memeloop-cli^...' --workspace-concurrency=1 run build
         env:
           NODE_OPTIONS: "--max-old-space-size=4096"
       - run: npm ci --prefix website --ignore-scripts
       - run: npm run build --prefix website
+        env:
+          NODE_OPTIONS: "--max-old-space-size=6144"
+      - name: Verify published routes in both locales
+        working-directory: website/build
+        run: |
+          for locale in . en; do
+            test -s "$locale/developer/index.html"
+            for api in api cli-api wiki-api protocol-api libp2p-api react-ui-api ai-sdk-api acp-api; do
+              test -s "$locale/$api/index.html"
+              grep -Fq "/$api/index.html" "$locale/reference/index.html"
+            done
+          done
       - uses: actions/upload-pages-artifact@v3
         with:
           path: website/build

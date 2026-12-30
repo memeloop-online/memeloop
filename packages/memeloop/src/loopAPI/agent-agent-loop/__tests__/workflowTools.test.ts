@@ -151,7 +151,7 @@ describe('agent workflow tools', () => {
         expect(await tools.tree()).toEqual([{ root: 'agent', count: 1 }]);
         const summaries = await tools.tree('agent');
         expect(summaries).toEqual([{ name: 'agent-delegate', description: expect.any(String) }]);
-        expect(await tools.search('child')).toEqual(summaries);
+        expect((await tools.search('child')).items).toEqual(summaries);
         expect(await tools.describe('agent-delegate')).toMatchObject({ parameters: { required: ['profileId'] } });
         const result = await tools.call('agent-delegate', { profileId: 'reviewer', prompt: 'review', conversationId: 'review:1' });
         expect(result).toMatchObject({ conversationId: 'review:1', text: 'review complete' });
@@ -242,8 +242,8 @@ describe('agent workflow tools', () => {
         expect(await tools.tree()).toEqual([{ root: 'agent', count: 1 }]);
         const summaries = await tools.tree('agent');
         expect(summaries).toEqual([{ name: 'agent-delegate', description: expect.any(String) }]);
-        expect(await tools.search('CHILD PROFILE')).toEqual(summaries);
-        expect(await tools.search('parallel')).toEqual([]);
+        expect((await tools.search('CHILD PROFILE')).items).toEqual(summaries);
+        expect((await tools.search('parallel')).items).toEqual([]);
         expect(await tools.describe('agent-delegate')).toMatchObject({
           name: 'agent-delegate',
           parameters: { type: 'object', required: ['profileId'], additionalProperties: false },

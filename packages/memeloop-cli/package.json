@@ -1,6 +1,6 @@
 {
   "name": "memeloop-cli",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "MemeLoop Node SDK and CLI for standalone or quorum agent compute nodes.",
   "license": "MIT",
   "type": "module",
@@ -45,8 +45,8 @@
     "test:e2e": "vitest run src/deviceNetwork/__tests__/ordinaryPeerOrchestration.test.ts src/orchestration/__tests__/remoteOrchestrationHttpHandler.test.ts src/orchestration/__tests__/workerGatewayHttpHandler.test.ts src/runtime/__tests__/nodeRuntime.toolOperation.test.ts src/runtime/__tests__/nodeRuntime.workerGateway.test.ts src/runtime/__tests__/nodeRuntime.workloadExecution.test.ts"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^4.0.20",
-    "@ai-sdk/openai-compatible": "^3.0.14",
+    "@memeloop/acp": "workspace:^",
+    "@memeloop/ai-sdk": "workspace:^",
     "@memeloop/libp2p": "workspace:^",
     "@memeloop/tiddlywiki": "workspace:^",
     "@modelcontextprotocol/sdk": "^1.30.0",
