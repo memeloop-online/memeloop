@@ -54,7 +54,7 @@ describe('tool selection at the request and dispatch boundaries', () => {
           requests.push(request);
           if (requests.length === 1) {
             const source = `export default async ({tools}) => {
-              const names = (await tools.search('note')).map(tool => tool.name);
+              const names = (await tools.search('note')).items.map(tool => tool.name);
               if (!names.includes('readNote') || names.includes('writeNote') || names.includes('write-note')) throw new Error('incorrect catalog');
               for (const id of ['writeNote', 'write-note']) {
                 try { await tools.call(id, {}); } catch { continue; }

@@ -6,13 +6,17 @@ Add an inventory assistant to a product page. When someone asks “How many A1 a
 
 If your app already runs TiddlyWiki, or you want to boot a real in-memory Wiki in Node, skip to [Embed TiddlyWiki](#wiki-host).
 
+[Adapters](./adapters.md) · [Package reference](./reference.md) · [Developer guides](./developer/overview.md)
+
+Versions here target the repository checkout. If a version is missing from your registry, use the matching local package.
+
 ## 1. Run it locally
 
 Use Node.js 24 or later. Copy [`website/examples/embed.mjs`](https://github.com/memeloop-online/memeloop/blob/master/website/examples/embed.mjs) into an empty directory. In that directory run:
 
 ```sh
 npm init -y
-npm install memeloop@^0.8.0
+npm install memeloop@0.10.0
 node embed.mjs
 ```
 
@@ -91,10 +95,10 @@ Across a process boundary, the UI sends only the question and a conversation ref
 
 ## 5. Optional: connect a real provider
 
-This change sends conversation data and tool results upstream and may incur charges. In the trusted host only, run `npm install @ai-sdk/openai@^4.0.20` and supply `OPENAI_API_KEY` through the host environment or a secret manager. Replace the block from `const route` through the end of the local `provider` definition. Keep the registry and runtime setup:
+This change sends conversation data and tool results upstream and may incur charges. In the trusted host only, run `npm install @memeloop/ai-sdk@0.1.0` and supply `OPENAI_API_KEY` through the host environment or a secret manager. Replace the block from `const route` through the end of the local `provider` definition. Keep the registry and runtime setup:
 
 ```js
-import { createLLMProviderFromAccount } from 'memeloop/llm-providers';
+import { createLLMProviderFromAccount } from '@memeloop/ai-sdk';
 
 const apiKey = process.env.OPENAI_API_KEY;
 if (!apiKey) throw new Error('Missing OPENAI_API_KEY');
@@ -119,7 +123,7 @@ try {
 }
 ```
 
-This one-shot example still uses the short-session store. Before opening it to users, replace that store and limit model spending and tool permissions. See the [provider factory](pathname:///api/functions/llm-providers.createLLMProviderFromAccount.html) and [runtime interface](pathname:///api/interfaces/index.MemeLoopRuntime.html) for more options.
+This one-shot example still uses the short-session store. Before opening it to users, replace that store and limit model spending and tool permissions. See the [provider factory](./adapters.md) and [runtime interface](pathname:///api/interfaces/index.MemeLoopRuntime.html) for more options.
 
 ## 6. Embed TiddlyWiki {#wiki-host}
 
@@ -128,7 +132,7 @@ This one-shot example still uses the short-session store. Before opening it to u
 This standalone check needs no model, Desktop or inventory demo. Install the two packages and TW in the directory from step 1. See the [Wiki adapter TypeScript API](pathname:///wiki-api/index.html) for the full interface.
 
 ```sh
-npm install memeloop@^0.8.0 @memeloop/tiddlywiki@^0.2.1 tiddlywiki
+npm install memeloop@0.10.0 @memeloop/tiddlywiki@0.4.0 tiddlywiki@^5.3.8
 ```
 
 Save this as `wiki-check.mjs` and run `node wiki-check.mjs`. `bootWiki` preloads ordinary tiddlers before startup. TW itself runs the filter and the action.
@@ -220,7 +224,7 @@ Direct `execute` above is a test of tiddlers you created. For model requests, le
 
 ## 7. Connect a web page to the backend Wiki agent {#session-bridge}
 
-Download [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs) and run `node wiki.mjs` in the directory from step 6. Real `Request` and `Response` objects exercise a same-origin route in process, offline. The first turn uses `tools.tree()` to find the calendar plugin, creates an event using the action's declared `caption` argument and verifies it with a query. The follow-up finds the same query directly with `tools.search('calendar')`. Between turns the test edits a plugin guide. The script sees the new guide while the model request prefix and tool definitions stay unchanged.
+Download [wiki.mjs](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs) and run `node wiki.mjs` in the directory from step 6. Real `Request` and `Response` objects exercise a same-origin route in process, offline. The first turn uses `tools.tree()` to find the calendar plugin, creates an event using the action's declared `caption` argument and verifies it with a query. The follow-up finds the same query directly with `(await tools.search('calendar')).items`. The query requires `category` and follows `nextOffset` to read 32 events in two pages (25 + 7). Between turns the test edits a plugin guide. The script sees the new guide while the model request prefix and tool definitions stay unchanged.
 
 Keep `runtime` on the backend and mount `handle` on a same-origin `/api/session` route. Write `authorize` to authenticate each operation and return a server-selected `{ conversationId, requestPeerId }` or `null`. Never accept these IDs from the message.
 

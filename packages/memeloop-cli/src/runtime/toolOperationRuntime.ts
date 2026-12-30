@@ -16,6 +16,8 @@ import {
   isAgentWorkload,
   isToolExecutor,
   isToolOperation,
+  listControlStoreSnapshot,
+  resolveStoredToolOperation,
   OrchestrationError,
   TOOL_EXECUTOR_API_VERSION,
   TOOL_EXECUTOR_KIND,
@@ -360,15 +362,7 @@ export async function createToolOperationRuntime(
         authorizeRequest: (request) =>
           request.capabilityHandleRef === toolCapabilityHandle &&
           request.session?.id === toolSessionId,
-        async resolveOperation(resourceUid) {
-          const operations = await controlStore.list<
-            ToolOperationResource['spec'],
-            ToolOperationResource['status']
-          >({ kind: TOOL_OPERATION_KIND });
-          return operations.items.filter(isToolOperation).find(
-            (operation) => operation.metadata.uid === resourceUid,
-          );
-        },
+        resolveOperation: (uid, key) => resolveStoredToolOperation(controlStore, uid, key),
         authorizeOperation: authorizeHostToolOperation = async (operation, signal) => {
           const admission = evaluateToolAdmission(toolAdmission, operation);
           const approvalReason = admission.action === 'require-approval'
@@ -624,14 +618,14 @@ export async function createToolOperationRuntime(
       createToolOperationBindingController({
         actor: bindingActor,
         listExecutors: async () => {
-          const list = await controlStore.list<
+          const list = await listControlStoreSnapshot<
             ToolExecutorResource['spec'],
             ToolExecutorResource['status']
-          >({
+          >(controlStore, {
             apiVersion: TOOL_EXECUTOR_API_VERSION,
             kind: TOOL_EXECUTOR_KIND,
           });
-          return list.items.filter(isToolExecutor);
+          return list.filter(isToolExecutor);
         },
       }),
       {

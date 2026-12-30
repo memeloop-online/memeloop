@@ -1,7 +1,9 @@
 import { toolSchemaToJsonSchema } from '../../tools/schemaRegistry.js';
 import type { IToolRegistry } from '../../types.js';
 import type { ControllerReconcileRequest } from '../controllerRunner.js';
+import { type ControlStore, listControlStoreSnapshot } from '../controlStore.js';
 import { OrchestrationError } from '../errors.js';
+import { isToolOperation, TOOL_OPERATION_API_VERSION, TOOL_OPERATION_KIND } from '../resources.js';
 import type { ToolOperationApprovalEvidence, ToolOperationEffect, ToolOperationResource, ToolRiskLevel } from '../resources.js';
 
 import { canonicalDriverValue, type DriverRequestEnvelope } from './driverRequest.js';
@@ -81,7 +83,7 @@ export interface ManagedToolPolicyDecision {
 
 export interface ManagedToolExecutionRouteOptions {
   descriptors: ManagedToolDescriptor[];
-  resolveOperation(resourceUid: string): Promise<ToolOperationResource | undefined>;
+  resolveOperation(resourceUid: string, key?: OperationKey): Promise<ToolOperationResource | undefined>;
   authorizeOperation(
     operation: ToolOperationResource,
     signal?: AbortSignal,
@@ -133,8 +135,8 @@ export function createManagedToolExecutionRoute(
   if (!options.descriptors.length || !options.threatAssumptions.length) {
     invalid('managed tool route requires a non-empty catalog and threat assumptions');
   }
-  const pendingDecisions = new Map<string, ManagedToolPolicyDecision>();
-  const approvalEvidence = new Map<string, ToolOperationApprovalEvidence>();
+  const pendingDecisions = new Map<string, ManagedToolPolicyDecision & { key: OperationKey }>();
+  const authorized = new Map<string, ManagedToolPolicyDecision & { key: OperationKey }>();
   const state = createFakeToolManagementState();
   const engine = createFakeToolManagementDriver({
     state,
@@ -148,11 +150,11 @@ export function createManagedToolExecutionRoute(
       threatAssumptions: options.threatAssumptions,
     },
     async verifyPolicyDecision(input) {
-      const operation = await options.resolveOperation(input.resourceUid);
       const pending = pendingDecisions.get(input.resourceUid);
+      if (!pending) return false;
+      const operation = await options.resolveOperation(input.resourceUid, pending.key);
       if (
         !operation ||
-        !pending ||
         pending.handle !== input.handle ||
         pending.policyDigest !== input.policyDigest ||
         operation.spec.toolRef.name !== input.tool.name ||
@@ -161,14 +163,13 @@ export function createManagedToolExecutionRoute(
       ) {
         return false;
       }
-      if (pending.approval) {
-        approvalEvidence.set(input.resourceUid, pending.approval);
-      }
+      authorized.set(input.resourceUid, pending);
       return true;
     },
     async *executor(descriptor, _target, arguments_, signal, resourceUid) {
       if (!resourceUid) invalid('managed tool executor has no resource identity');
-      const operation = await options.resolveOperation(resourceUid);
+      const verified = authorized.get(resourceUid);
+      const operation = await options.resolveOperation(resourceUid, verified?.key);
       if (
         !operation ||
         operation.spec.toolRef.name !== descriptor.name ||
@@ -181,7 +182,7 @@ export function createManagedToolExecutionRoute(
           retryable: false,
         });
       }
-      const approval = approvalEvidence.get(resourceUid);
+      const approval = verified?.approval;
       const executed = await narrowDriver.execute(
         approval
           ? {
@@ -335,7 +336,8 @@ export function createManagedToolExecutionRoute(
         ),
       );
       const policy = await options.authorizeOperation(operation, executionOptions.signal);
-      pendingDecisions.set(operation.metadata.uid, policy);
+      const { name, namespace } = operation.metadata;
+      pendingDecisions.set(operation.metadata.uid, { ...policy, key: { name, namespace } });
       const authorization = await managementDriver
         .authorize(
           request(
@@ -403,10 +405,41 @@ export function createManagedToolExecutionRoute(
           },
         };
       } finally {
-        approvalEvidence.delete(operation.metadata.uid);
+        authorized.delete(operation.metadata.uid);
       }
     },
   };
 
   return { managementDriver, executionDriver };
+}
+
+type OperationKey = { name: string; namespace?: string };
+
+/** Re-read the live operation at both policy verification and dispatch. */
+export async function resolveStoredToolOperation(
+  controlStore: ControlStore,
+  resourceUid: string,
+  key?: OperationKey,
+): Promise<ToolOperationResource | undefined> {
+  if (key) {
+    const operation = await controlStore.get<ToolOperationResource['spec'], ToolOperationResource['status']>({
+      apiVersion: TOOL_OPERATION_API_VERSION,
+      kind: TOOL_OPERATION_KIND,
+      name: key.name,
+      namespace: key.namespace,
+      uid: resourceUid,
+    });
+    return operation && isToolOperation(operation) &&
+        operation.metadata.uid === resourceUid && operation.metadata.name === key.name &&
+        (operation.metadata.namespace ?? '') === (key.namespace ?? '')
+      ? operation
+      : undefined;
+  }
+  const operations = await listControlStoreSnapshot<
+    ToolOperationResource['spec'],
+    ToolOperationResource['status']
+  >(controlStore, { apiVersion: TOOL_OPERATION_API_VERSION, kind: TOOL_OPERATION_KIND });
+  return operations.filter(isToolOperation).find(
+    (operation) => operation.metadata.uid === resourceUid,
+  );
 }

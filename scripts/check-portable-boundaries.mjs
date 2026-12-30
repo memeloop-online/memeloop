@@ -2,6 +2,11 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
+import { isBuiltin } from 'node:module';
+import { pathToFileURL } from 'node:url';
+
+import ts from 'typescript';
+
 const ROOT = resolve(import.meta.dirname, '..');
 const SRC = join(ROOT, 'packages', 'memeloop', 'src');
 const CORE_PACKAGE_JSON = join(ROOT, 'packages', 'memeloop', 'package.json');
@@ -44,40 +49,108 @@ function scanDir(dir, allowedPatterns = []) {
   return results;
 }
 
+// Host adapters and their vendors cannot be dependencies of portable core,
+// even via a peer, type-only reference or a lazily loaded subpath.
+const vendor = /^(?:@memeloop\/(?:ai-sdk|acp)|@(?:ai-sdk|agentclientprotocol)\/[^/]+|ai|ollama-ai-provider[^/]*)(?:\/|$)/;
+
+export function coreVendorEdges(manifest) {
+  const edges = [];
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies', 'bundledDependencies', 'bundleDependencies']) {
+    const entries = manifest[field];
+    for (const [name, range] of Object.entries(entries ?? {})) {
+      const dependency = Array.isArray(entries) ? range : name;
+      const alias = /^npm:(@?[^@]+)@?/.exec(range)?.[1];
+      if (vendor.test(dependency) || vendor.test(alias)) edges.push(field + ': ' + dependency);
+    }
+  }
+  return edges;
+}
+
+function isRequireCall(expr) {
+  if (ts.isPropertyAccessExpression(expr)) {
+    if (expr.name.text === 'require' || expr.name.text === '__require') return true;
+    if (expr.name.text !== 'resolve') return false;
+    expr = expr.expression;
+  }
+  return ts.isIdentifier(expr) && (expr.text === 'require' || expr.text === '__require');
+}
+
+function moduleReferences(text, file = 'source.ts') {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const refs = [];
+  function visit(node) {
+    let arg;
+    let dynamic = false;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      arg = node.moduleSpecifier;
+    } else if (ts.isExternalModuleReference(node)) {
+      arg = node.expression;
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      arg = node.argument.literal;
+    } else if (ts.isCallExpression(node)) {
+      dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      if (dynamic || isRequireCall(node.expression)) arg = node.arguments[0];
+    }
+    if (arg) {
+      while (ts.isParenthesizedExpression(arg) || ts.isAsExpression(arg) || ts.isSatisfiesExpression(arg) || ts.isNonNullExpression(arg) || ts.isTypeAssertionExpression(arg)) {
+        arg = arg.expression;
+      }
+      if (ts.isStringLiteralLike(arg)) refs.push({ spec: arg.text, line: arg.getText(source) });
+      else if (dynamic) refs.push({ line: arg.getText(source) });
+    }
+    // Template text is data, but substitutions and nested arguments execute.
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return refs;
+}
+
+function isVendorImport(spec) {
+  return vendor.test(spec) || /(?:^|\/)memeloop-(?:acp|ai-sdk)\//.test(spec);
+}
+
+export function coreVendorImport(text) {
+  return moduleReferences(text).find(({ spec }) => spec && isVendorImport(spec))?.spec;
+}
+
+export function bundledVendor(source) {
+  const normalized = source.replaceAll('\\', '/');
+  return vendor.test(normalized.split('node_modules/').at(-1)) || /(?:^|\/)memeloop-(?:acp|ai-sdk)\//.test(normalized);
+}
+
 function scanFile(filePath) {
-  const violations = [];
   const content = readFileSync(filePath, 'utf-8');
   const rel = relative(ROOT, filePath).replaceAll('\\', '/');
+  return scanSource(content, rel, filePath.startsWith(SRC));
+}
+
+export function scanSource(content, rel = 'source.ts', core = true) {
+  const violations = [];
+  const allowDynamic = DYNAMIC_IMPORT_ALLOWLIST.some((p) => p.test(rel));
+  for (const { spec, line } of moduleReferences(content, rel)) {
+    if (spec === undefined) {
+      if (!allowDynamic) violations.push({ file: rel, line, reason: 'Non-literal dynamic import() — defeats admission control: ' + line });
+      continue;
+    }
+    if (core && isVendorImport(spec)) {
+      violations.push({ file: rel, line, reason: 'Host adapter/vendor import: ' + spec });
+    }
+    const base = spec.startsWith('node:') ? spec.slice(5) : spec;
+    if (isBuiltin(spec) || NODE_BUILTINS.has(base)) {
+      violations.push({ file: rel, line, reason: 'Node builtin import: ' + spec });
+    }
+    for (const { pattern, label } of BANNED_IMPORTS) {
+      if (pattern.test(spec)) {
+        violations.push({ file: rel, line, reason: 'Banned platform import: ' + spec + ' (matches ' + label + ')' });
+      }
+    }
+  }
   const lines = content.split('\n');
   const isProcessAllowed = PROCESS_ALLOWLIST.some((p) => p.test(rel));
 
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
     if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) continue;
-
-    const importMatch = trimmed.match(/(?:from|import)\s+['"]([^'"]+)['"]/);
-    if (importMatch) {
-      const spec = importMatch[1];
-      const base = spec.startsWith('node:') ? spec.slice(5) : spec;
-      if (NODE_BUILTINS.has(base)) {
-        violations.push({ file: rel, line: trimmed, reason: 'Node builtin import: ' + spec });
-      }
-      for (const { pattern, label } of BANNED_IMPORTS) {
-        if (pattern.test(spec)) {
-          violations.push({ file: rel, line: trimmed, reason: 'Banned platform import: ' + spec + ' (matches ' + label + ')' });
-        }
-      }
-    }
-
-    // Detect non-literal dynamic import() (defeats admission control)
-    const dynMatch = trimmed.match(/import\s*\(\s*([^)]+)\s*\)/);
-    if (dynMatch) {
-      const arg = dynMatch[1].trim();
-      const isAllowed = DYNAMIC_IMPORT_ALLOWLIST.some((p) => p.test(rel));
-      if (!isAllowed && !arg.startsWith("'") && !arg.startsWith('"') && !arg.startsWith('`')) {
-        violations.push({ file: rel, line: trimmed, reason: 'Non-literal dynamic import() — defeats admission control: ' + arg });
-      }
-    }
 
     // Detect raw process.env in portable core
     if (!isProcessAllowed && /\bprocess\.env\b/.test(trimmed)) {
@@ -116,13 +189,17 @@ function checkCorePackageDependencies() {
     /^@kubernetes\//,
     /^ollama-ai-provider/,
   ];
-  return Object.keys(installed)
+  const issues = Object.keys(installed)
     .filter((dependency) => forbidden.some((pattern) => pattern.test(dependency)))
     .map((dependency) => ({
       file: relative(ROOT, CORE_PACKAGE_JSON),
       line: dependency,
       reason: `Node transport/provider/backend dependency '${dependency}' must live in a host package or optional peer`,
     }));
+  for (const edge of coreVendorEdges(manifest)) {
+    issues.push({ file: relative(ROOT, CORE_PACKAGE_JSON), line: '', reason: 'Forbidden host adapter/vendor ' + edge });
+  }
+  return issues;
 }
 
 function checkReactUiScopeGuard() {
@@ -147,7 +224,7 @@ function checkReactUiScopeGuard() {
   const coreFiles = collectFiles(SRC);
   for (const file of coreFiles) {
     const content = readFileSync(file, 'utf-8');
-    if (/from\s+['"][^'"]*memeloop-react-ui/.test(content)) {
+    if (moduleReferences(content, file).some(({ spec }) => spec?.includes('memeloop-react-ui'))) {
       issues.push({ file: relative(ROOT, file), line: '', reason: 'Core imports memeloop-react-ui — violates scope guard' });
     }
   }
@@ -183,4 +260,4 @@ function main() {
     process.exit(1);
   }
 }
-main();
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) main();

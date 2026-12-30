@@ -1,0 +1,47 @@
+{
+  "name": "@memeloop/acp",
+  "version": "0.1.0",
+  "description": "Delegate to ACP agents or expose a conversation over ACP stdio",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/memeloop-online/memeloop.git",
+    "directory": "packages/memeloop-acp"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    "./client": {
+      "types": "./dist/client.d.ts",
+      "import": "./dist/client.js"
+    },
+    "./agent": {
+      "types": "./dist/agent.d.ts",
+      "import": "./dist/agent.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:unit": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.16.1"
+  },
+  "peerDependencies": {
+    "@agentclientprotocol/codex-acp": "^2.18.0"
+  },
+  "peerDependenciesMeta": {
+    "@agentclientprotocol/codex-acp": {
+      "optional": true
+    }
+  }
+}

@@ -90,7 +90,10 @@ describe('managed production Tool execution route', () => {
         descriptors,
         name: 'managed-test-tools',
         now,
-        resolveOperation: async (uid) => (uid === operation.metadata.uid ? operation : undefined),
+        resolveOperation: async (uid, key) => {
+          expect(key?.name).toBe(operation.metadata.name);
+          return uid === operation.metadata.uid ? operation : undefined;
+        },
         authorizeOperation: async () => ({
           handle: 'policy-decision:trusted',
           policyDigest: `sha256:${'b'.repeat(64)}`,

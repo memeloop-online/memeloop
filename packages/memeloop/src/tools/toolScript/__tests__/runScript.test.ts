@@ -7,23 +7,31 @@ describe('progressive tool discovery', () => {
   it('projects only public Wiki provenance and keeps plugin and local roots distinct', async () => {
     const pluginTitle = '$:/plugins/author/calendar';
     const root = `wiki:plugin:${pluginTitle}`;
-    const source = { type: 'ai-tool', origin: 'shadow', pluginTitle, tiddlerTitle: 'Total.js' } as const;
-    const actions = { type: 'Actions', origin: 'override', pluginTitle, tiddlerTitle: 'Add event' } as const;
+    const source = { type: 'ai-tool', origin: 'shadow', pluginTitle, tiddlerTitle: 'Total.js', language: 'en-US' } as const;
+    const actions = { type: 'Actions', origin: 'override', pluginTitle, tiddlerTitle: 'Add event', language: 'zh-CN' } as const;
     const query = { type: 'DataSource', origin: 'local', tiddlerTitle: 'List' } as const;
     const catalog = [
-      { name: 'total', source: { ...source, text: 'private' }, parameters: { type: 'object' } },
-      { name: 'wiki:action:Add event', source: actions }, { name: 'wiki:query:List', source: query },
+      { name: 'total', source: { ...source, language: 'en-us', text: 'private' }, parameters: { type: 'object' } },
+      { name: 'wiki:action:Add event', source: actions },
+      { name: 'wiki:query:List', source: query },
     ];
     const rows = [{ name: 'total', source }, catalog[1]];
     await expect(runScript({
       tools: { list: () => catalog, call: vi.fn() },
       script: `export default async ({tools}) => {
         const groups = await tools.tree();
-        return [groups, await tools.tree(groups[1].root), await tools.search('author/calendar'),
+        const first = await tools.search('author/calendar', {limit: 1});
+        return [groups, await tools.tree(groups[1].root), first,
+          await tools.search('author/calendar', {offset: first.nextOffset, limit: 1}),
           await tools.search('Total.js'), await tools.search('private'), await tools.describe('total')];
       }`,
     })).resolves.toEqual([
-      [{ root: 'wiki:local', count: 1 }, { root, count: 2 }], rows, rows, [rows[0]], [],
+      [{ root: 'wiki:local', count: 1 }, { root, count: 2 }],
+      rows,
+      { items: [rows[0]], total: 2, nextOffset: 1, missed: 1, missedByLanguage: { und: 1 } },
+      { items: [rows[1]], total: 2, missed: 1, missedByLanguage: { und: 1 } },
+      { items: [rows[0]], total: 1, missed: 2, missedByLanguage: { 'zh-CN': 1, und: 1 } },
+      { items: [], total: 0, missed: 3, missedByLanguage: { 'en-US': 1, 'zh-CN': 1, und: 1 } },
       { name: 'total', source, parameters: { type: 'object' } },
     ]);
   });
@@ -70,7 +78,9 @@ describe('progressive tool discovery', () => {
     const result = await runScript({
       tools: { list: () => [read, write], call },
       script: `export default async ({tools}) => Promise.all([
-        tools.tree(), tools.tree('wiki'), tools.search('  PAGE '), tools.search('WRITE'), tools.search('title'), tools.describe('wikiRead')
+        tools.tree(), tools.tree('wiki'),
+        ...['  PAGE ', 'WRITE', 'title'].map(async q => (await tools.search(q)).items),
+        tools.describe('wikiRead')
       ])`,
     });
     const brief = { name: read.name, description: `${description.replace('\n', ' ').slice(0, 157)}...` };
@@ -102,7 +112,7 @@ describe('progressive tool discovery', () => {
       script: `export default async ({tools}) => {
         if ('list' in tools) throw Error('flat discovery still exposed');
         return Promise.all(['太记截图', '太極快照', 'ＭＣＰ', 'SHell', '后台任务', 'タスクボード', '  ', 'tidgi ui snapshot']
-          .map(q => tools.search(q)));
+          .map(async q => (await tools.search(q)).items));
       }`,
     });
     expect(found).toEqual([
@@ -131,12 +141,12 @@ describe('progressive tool discovery', () => {
         expect(await tools.tree('file')).toHaveLength(20);
         expect(await tools.tree('file', { offset: 110, limit: 5 })).toEqual([{ name: 'file-read-209' }, { name: 'file-read-210' }]);
         expect(await tools.tree('unknown')).toEqual([]);
-        expect(await tools.search('file-read')).toHaveLength(10);
-        expect((await tools.search('file-read'))[0]).toEqual({ name: 'file-read' });
-        expect((await tools.search('read local files'))[0]).toEqual({ name: 'file-read' });
-        expect((await tools.search('读取本地文件'))[0]).toEqual({ name: 'file-read' });
-        expect(await tools.search('read remote files')).toEqual([]);
-        expect(await tools.search('读取文件', { offset: 1, limit: 1 })).toEqual([{ name: 'file-read-100' }]);
+        expect((await tools.search('file-read')).items).toHaveLength(10);
+        expect((await tools.search('file-read')).items[0]).toEqual({ name: 'file-read' });
+        expect((await tools.search('read local files')).items[0]).toEqual({ name: 'file-read' });
+        expect((await tools.search('读取本地文件')).items[0]).toEqual({ name: 'file-read' });
+        expect((await tools.search('read remote files')).items).toEqual([]);
+        expect((await tools.search('读取文件', { offset: 1, limit: 1 })).items).toEqual([{ name: 'file-read-100' }]);
         await expect(tools.tree('file', { limit: 101 })).rejects.toThrow('limit');
         await expect(tools.search('file', { offset: -1 })).rejects.toThrow('offset');
       },
@@ -169,7 +179,7 @@ describe('progressive tool discovery', () => {
         const [known] = await tools.tree('other');
         await tools.call(known.name);
         return Promise.all([
-          tools.tree(), tools.search('once'),
+          tools.tree(), tools.search('once').then(page => page.items),
           tools.describe(known.name).catch(error => error.message),
           tools.call(known.name).catch(error => error.message)
         ]);
@@ -187,7 +197,7 @@ describe('progressive tool discovery', () => {
       script: async ({ tools }) => {
         const brief = { name: 'read', description: 'Read a page' };
         expect(await tools.tree('other')).toEqual([brief]);
-        expect(await tools.search('PAGE')).toEqual([brief]);
+        expect((await tools.search('PAGE')).items).toEqual([brief]);
         const details = await tools.describe('read');
         expect(details).toEqual({ ...brief, parameters: tool.parameters });
         expect(details.parameters).not.toBe(tool.parameters);
@@ -246,6 +256,20 @@ describe('progressive tool discovery', () => {
 });
 
 describe('tool script module', () => {
+  it('reports one-based source coordinates and safe guidance before starting a worker', async () => {
+    const createWorker = vi.fn();
+    const line = '  const md = `a `privateMarker`;';
+    const script = ['export default () => {', line, '}'].join('\r\n');
+    await expect(runScript({ script, createWorker })).rejects.toMatchObject({
+      message: 'Tool script syntax error at line 2, column 18: Unexpected token. Use quoted strings for Markdown backticks; use String.raw for nested node -e escapes.',
+    });
+    const duplicate = 'const privateMarker = 1; const privateMarker = 2;';
+    await expect(runScript({ script: duplicate, createWorker })).rejects.toMatchObject({
+      message: expect.stringMatching(/^Tool script syntax error at line 1, column 32: Invalid JavaScript\. Check quotes/),
+    });
+    expect(createWorker).not.toHaveBeenCalled();
+  });
+
   it.each([
     '/* export default */ export default (async ({input}) => double(input)); function double(x) { return x * 2 }',
     'export default function run({input}) { return input ? run({input: 0}) : 42; }',

@@ -1,5 +1,5 @@
-import type { ScriptToolDefinition, ScriptToolPage, ScriptToolRoot, ScriptToolSummary } from '../../scripts.js';
-import { scriptToolSummary } from './discovery.js';
+import type { ScriptToolDefinition, ScriptToolPage, ScriptToolRoot, ScriptToolSearchResult, ScriptToolSummary } from '../../scripts.js';
+import { scriptToolSummary, sourceLanguage } from './discovery.js';
 
 // Search vocabulary, not grants or invocation aliases. Never advertise it to the provider.
 const vocabulary: Record<string, string> = {
@@ -120,10 +120,14 @@ export function treeBranch(tools: readonly ScriptToolDefinition[], root: string,
   return page(branch, options).map(scriptToolSummary);
 }
 
-export function searchCatalog(tools: readonly ScriptToolDefinition[], input: string, options?: ScriptToolPage): ScriptToolSummary[] {
+export function searchCatalog(tools: readonly ScriptToolDefinition[], input: string, options?: ScriptToolPage): ScriptToolSearchResult {
   if (typeof input !== 'string') throw new TypeError('Tool search query must be a string');
   const query = normalize(input);
-  if (!query) return [];
+  const missedByLanguage: Record<string, number> = Object.create(null) as Record<string, number>;
+  function miss(tool: ScriptToolDefinition): void {
+    const language = sourceLanguage(tool.source?.language);
+    missedByLanguage[language] = (missedByLanguage[language] ?? 0) + 1;
+  }
   const terms = queryParts(query);
   const hits: { tool: ScriptToolDefinition; score: number }[] = [];
   for (const tool of tools) {
@@ -152,7 +156,10 @@ export function searchCatalog(tools: readonly ScriptToolDefinition[], input: str
     const words = name.split(' ');
     const keywordTerms = new Set(keywords.split(' '));
     // A protocol mention in prose does not make a product tool an MCP discovery result.
-    if (terms.includes('mcp') && !words.includes('mcp') && !keywordTerms.has('mcp')) continue;
+    if (!query || (terms.includes('mcp') && !words.includes('mcp') && !keywordTerms.has('mcp'))) {
+      miss(tool);
+      continue;
+    }
     const score = terms.map((term): number => {
       const concept = concepts.get(term) ?? term;
       if (words.includes(term)) return 8;
@@ -161,11 +168,22 @@ export function searchCatalog(tools: readonly ScriptToolDefinition[], input: str
       if (description.includes(term)) return 1;
       return 0;
     });
-    if (score.includes(0) && !description.includes(query) && !keywords.includes(query)) continue;
+    if (score.includes(0) && !description.includes(query) && !keywords.includes(query)) {
+      miss(tool);
+      continue;
+    }
     const exact = tool.name.toLowerCase() === input.trim().toLowerCase() || source?.tiddlerTitle === input.trim();
     const rank = exact ? 4 : name === query ? 3 : name.startsWith(query) ? 2 : 1;
     hits.push({ tool, score: rank * 10 + score.reduce((sum, n) => sum + n, 0) / terms.length });
   }
   hits.sort((a, b) => b.score - a.score || compare(a.tool.name, b.tool.name));
-  return page(hits, options, 10).map(({ tool }) => scriptToolSummary(tool));
+  const items = page(hits, options, 10).map(({ tool }) => scriptToolSummary(tool));
+  const nextOffset = (options?.offset ?? 0) + items.length;
+  return {
+    items,
+    total: hits.length,
+    ...(nextOffset < hits.length ? { nextOffset } : {}),
+    missed: tools.length - hits.length,
+    missedByLanguage,
+  };
 }

@@ -53,7 +53,15 @@ export const wikiOperations = {
     description: 'Run a published Wiki DataSource filter by exact title. Returns a page of matching tiddler titles. Read individual notes with the host’s ordinary Wiki reader.',
     parameters: {
       type: 'object',
-      properties: { title, ...pagination },
+      properties: {
+        title,
+        variables: {
+          type: 'object',
+          description: 'For parameterized queries only. Pass plugin arguments here, including any declared offset or limit. Top-level offset and limit always control paging.',
+          propertyNames: { ...nonBlank, not: { enum: ['__proto__', 'constructor', 'prototype'] } },
+        },
+        ...pagination,
+      },
       required: ['title'],
       additionalProperties: false,
       examples: [{ title: 'Calendar/Find', limit: 10 }],

@@ -238,6 +238,59 @@ describe('ControlStore production Policy/Approval adapter', () => {
     ))).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
+  it('checks fencing across 101 decisions and fails closed on a damaged final page', async () => {
+    class PagedPolicyStore extends QuorumControlStore {
+      damage = false;
+
+      override async list<TSpec, TStatus>(
+        query: Parameters<QuorumControlStore['list']>[0],
+        options: import('../client.js').OrchestrationListOptions = {},
+      ) {
+        const result = await super.list<TSpec, TStatus>(query);
+        const offset = Number(options.continueToken ?? 0);
+        if (offset) {
+          expect(options.resourceVersionMatch).toBe('exact');
+          expect(options.resourceVersion).toBe(result.resourceVersion);
+        }
+        const end = offset + 50;
+        const items = result.items.sort((a, b) => (a as PolicyDecisionResource).spec.fencingEpoch - (b as PolicyDecisionResource).spec.fencingEpoch).slice(offset, end);
+        if (this.damage && offset === 100) {
+          Reflect.deleteProperty((items[0] as PolicyDecisionResource).spec, 'fencingEpoch');
+        }
+        return { ...result, items, ...(end < result.items.length ? { continueToken: String(end) } : {}) };
+      }
+    }
+    const store = new PagedPolicyStore({
+      memberId: 'paged',
+      voters: ['paged'],
+      authorizer: { authorize: createPolicyDecisionAuthorizer() },
+    });
+    const { driver } = createDriver(store);
+    const approve = (uid: string, epoch: number) =>
+      driver.requestApproval(request(
+        'policy.request-approval',
+        { policyDigest, subjectKind: 'tool-operation' as const, subjectDigest: operationDigest, reason: 'approval', ttlMs: 60_000 },
+        uid,
+        'controller',
+        epoch,
+        uid,
+      ));
+    for (let i = 0; i < 100; i++) await approve('other-' + String(i), 1);
+    const pending = await approve('target', 2);
+    const stale = () =>
+      driver.explainDecision(request(
+        'policy.explain-decision',
+        { decisionHandle: pending.decisionHandle },
+        'stale',
+        'controller',
+        1,
+        'target',
+      ));
+    await expect(stale()).rejects.toMatchObject({ code: 'STALE_EPOCH' });
+    store.damage = true;
+    await expect(stale()).rejects.toMatchObject({ code: 'INVALID' });
+  });
+
   it('treats an unresolved durable approval as denied after expiry', async () => {
     const store = new QuorumControlStore({
       memberId: 'policy-3',

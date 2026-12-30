@@ -1,7 +1,7 @@
 import { Ajv, type ValidateFunction } from 'ajv';
 import { wikiToolSource } from './promptTools.js';
 import { revisionOf } from './revision.js';
-import { asWikiInstance, type WikiInstance, wikiLanguage } from './types.js';
+import { asWikiInstance, type WikiInstance } from './types.js';
 
 const toolTag = '$:/tags/AI/Tool';
 const hookTag = '$:/tags/AI/Hook';
@@ -42,14 +42,14 @@ export function createWikiModules(instance: unknown, workspaceId: string) {
   const boot = new Map<string, { registration: object; type: string; source: string }>();
   for (const [title, registration] of Object.entries(modules.titles)) {
     const { moduleType: type, definition: source } = registration;
-    if ((type === 'ai-tool' || type === 'ai-hook') && typeof source === 'string' && !title.startsWith('.')) {
+    if ((type === 'ai-tool' || type === 'ai-hook' || type === 'ai-provider') && typeof source === 'string' && !title.startsWith('.')) {
       boot.set(title, { registration, type, source });
     }
   }
 
   // TW also resolves relative names, suffixes and host packages. Require an
   // exact, unchanged registration before handing a title to modules.execute.
-  function registered(title: string, type: 'ai-tool' | 'ai-hook') {
+  function registered(title: string, type: 'ai-tool' | 'ai-hook' | 'ai-provider') {
     const original = boot.get(title);
     if (!title || !original || original.type !== type || !Object.hasOwn(modules.titles, title)) return;
     const current = modules.titles[title];
@@ -85,7 +85,8 @@ export function createWikiModules(instance: unknown, workspaceId: string) {
     const name = field('name');
     const description = field('description');
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name) || !description) return;
-    const language = wikiLanguage(entry.getFieldString('language', ''));
+    const source = wikiToolSource(wiki, title, 'ai-tool', entry);
+    const { language } = source;
     try {
       const schema: unknown = JSON.parse(field('parameters'));
       if (!schema || typeof schema !== 'object' || Array.isArray(schema) || !('type' in schema) || schema.type !== 'object' || '$async' in schema) return;
@@ -98,7 +99,6 @@ export function createWikiModules(instance: unknown, workspaceId: string) {
         cached = { revision, validate };
         validators.set(title, cached);
       }
-      const source = wikiToolSource(wiki, title, 'ai-tool');
       return { descriptor: { title, name, description, language, parameters, revision, source }, validate: cached.validate };
     } catch {
       // A broken schema disables just its own tool, including during revalidation.
@@ -125,6 +125,21 @@ export function createWikiModules(instance: unknown, workspaceId: string) {
   }
 
   return {
+    providerRevision(title: string) {
+      const entry = registered(title, 'ai-provider');
+      return entry && revisionOf([workspaceId, origin(title), entry.fields.text]);
+    },
+
+    async transformProvider(title: string, revision: string, input: unknown, signal?: AbortSignal) {
+      const entry = registered(title, 'ai-provider');
+      if (!entry || revisionOf([workspaceId, origin(title), entry.fields.text]) !== revision) throw new Error('Wiki provider changed');
+      try {
+        return await invoke(title, structuredClone(input), signal);
+      } catch {
+        signal?.throwIfAborted();
+        throw new Error('Wiki provider transform failed');
+      }
+    },
     listTools(): WikiModuleTool[] {
       const tools: WikiModuleTool[] = [];
       for (const title of wiki.getTiddlersWithTag(toolTag)) {

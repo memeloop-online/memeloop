@@ -6,26 +6,8 @@ import {
   type ProviderAccountConfig,
   type ProviderModelRequestDefaults,
 } from 'memeloop';
-import { createLLMProviderFromAccount } from 'memeloop/llm-providers';
+import { createLLMProviderFromAccount, isKnownProviderType } from '@memeloop/ai-sdk';
 import { getApiKey } from '../auth/authStore.js';
-
-/** Provider types supported by the implementations bundled with the CLI. */
-const KNOWN_PROVIDER_TYPES = new Set([
-  'openai',
-  'anthropic',
-  'google',
-  'deepseek',
-  'groq',
-  'mistral',
-  'cohere',
-  'xai',
-  'togetherai',
-  'perplexity',
-  'azure',
-  'google-vertex',
-  'ollama',
-  'openai-compatible',
-]);
 
 export interface ResolvedConfiguredModel {
   apiMode: 'chat-completions' | 'responses';
@@ -33,10 +15,6 @@ export interface ResolvedConfiguredModel {
   modelName: string;
   requestDefaults?: Readonly<ProviderModelRequestDefaults>;
   catalogModel?: ModelCatalogModel;
-}
-
-function isModelFactory(value: unknown): value is (modelId: string) => unknown {
-  return typeof value === 'function';
 }
 
 export function resolveConfiguredModels(
@@ -95,52 +73,13 @@ export async function createConfiguredProvider(
   account: ProviderAccountConfig,
   apiKey = account.secretRef === undefined ? undefined : getApiKey(account.secretRef),
 ): Promise<ILLMProvider> {
-  if (!KNOWN_PROVIDER_TYPES.has(account.providerType)) {
+  if (account.providerType !== 'openai-compatible' && !isKnownProviderType(account.providerType)) {
     throw new Error(`unknown provider type '${account.providerType}'`);
   }
-  const models = resolveConfiguredModels(account);
-  if (models.length === 0) {
+  if (account.models.length === 0) {
     throw new Error(
       `provider '${account.providerId}' must configure at least one exact model route`,
     );
   }
-  const provider = await createLLMProviderFromAccount(account, { apiKey });
-
-  const modelFactory = (requested?: string): unknown => {
-    const selected = selectModel(models, requested);
-    const factory = provider.model;
-    if (selected === undefined || !isModelFactory(factory)) {
-      throw new Error(`provider '${account.providerId}' has no model factory`);
-    }
-    return factory(selected.id);
-  };
-
-  return {
-    name: account.providerId,
-    ...(models[0] ? { modelId: models[0].id } : {}),
-    model: modelFactory,
-    chat(request: unknown) {
-      assertPortableLlmRequest(request);
-      if (request.providerId !== account.providerId) {
-        throw new Error(
-          `provider '${account.providerId}' cannot handle '${request.providerId}'`,
-        );
-      }
-      const selected = selectModel(models, request.logicalModelId);
-      if (!selected) {
-        throw new Error(
-          `model '${request.logicalModelId}' is not configured for '${account.providerId}'`,
-        );
-      }
-      if (
-        request.apiMode !== selected.apiMode ||
-        request.wireModelId !== selected.modelName
-      ) {
-        throw new Error(
-          `request route does not match configured model '${request.logicalModelId}'`,
-        );
-      }
-      return provider.chat(applyConfiguredModelDefaults(account, request));
-    },
-  };
+  return createLLMProviderFromAccount(account, { apiKey });
 }

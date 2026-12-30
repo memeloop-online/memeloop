@@ -1156,7 +1156,7 @@ export async function createWorkloadRuntime(options: WorkloadRuntimeOptions): Pr
     const linuxProcessSandbox = options.workloadExecution?.processIsolation === false
       ? undefined
       : await prepareLinuxProcessSandbox();
-    if (options.workloadExecution?.processIsolation !== false && !linuxProcessSandbox) {
+    if (process.platform === 'linux' && options.workloadExecution?.processIsolation !== false && !linuxProcessSandbox) {
       logger.warn?.(
         'process RuntimeClasses are unavailable: Linux cgroup/namespace/seccomp preparation failed',
       );

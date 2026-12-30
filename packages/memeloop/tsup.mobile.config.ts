@@ -14,7 +14,6 @@ const mobileModuleImporter = fileURLToPath(
 export default defineConfig({
   entry: {
     mobile: 'src/mobile.ts',
-    'mobile-providers': 'src/mobile-providers.ts',
   },
   format: ['cjs', 'esm'],
   clean: false,
@@ -23,22 +22,6 @@ export default defineConfig({
   // Keep exported and diagnostic names intact while avoiding shipping source
   // formatting and generated section comments to resource-constrained hosts.
   minifyWhitespace: true,
-  external: [
-    '@ai-sdk/anthropic',
-    '@ai-sdk/azure',
-    '@ai-sdk/cohere',
-    '@ai-sdk/deepseek',
-    '@ai-sdk/google',
-    '@ai-sdk/google-vertex',
-    '@ai-sdk/groq',
-    '@ai-sdk/mistral',
-    '@ai-sdk/openai',
-    '@ai-sdk/openai-compatible',
-    '@ai-sdk/perplexity',
-    '@ai-sdk/togetherai',
-    '@ai-sdk/xai',
-    'ollama-ai-provider-v2',
-  ],
   esbuildPlugins: [{
     name: 'memeloop-mobile-script-module-importer',
     setup(build) {

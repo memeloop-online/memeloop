@@ -82,7 +82,7 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     const tools = await host.resolveConversationTools('one');
     const add = tools.find(tool => tool.source?.type === 'Actions')!;
     expect(add.name).toBe(`wiki:action:${title}`);
-    expect(add.source).toEqual({ type: 'Actions', pluginTitle: plugin, origin: 'shadow', tiddlerTitle: title });
+    expect(add.source).toEqual({ type: 'Actions', pluginTitle: plugin, origin: 'shadow', tiddlerTitle: title, language: 'zh-Hans' });
     expect(add.description).toContain('variables');
     expect(add.description).toContain('wiki-catalog');
     expect(add.description).toContain('source.tiddlerTitle');
@@ -104,10 +104,10 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     const list = () => host.resolveConversationTools(scope.conversationId);
     const tools = await list();
     const add = tools.find(tool => tool.source?.type === 'Actions')!;
-    expect(add.source).toEqual({ type: 'Actions', origin: 'shadow', pluginTitle: source, tiddlerTitle: action.title });
-    expect(tools.find(tool => tool.name === js.name)?.source).toEqual({ type: 'ai-tool', origin: 'shadow', pluginTitle: source, tiddlerTitle: js.title });
+    expect(add.source).toEqual({ type: 'Actions', origin: 'shadow', pluginTitle: source, tiddlerTitle: action.title, language: 'zh-Hans' });
+    expect(tools.find(tool => tool.name === js.name)?.source).toEqual({ type: 'ai-tool', origin: 'shadow', pluginTitle: source, tiddlerTitle: js.title, language: 'und' });
     expect(tools.find(tool => tool.name === `wiki:query:${source}/Unowned`)?.source)
-      .toEqual({ type: 'DataSource', origin: 'local', tiddlerTitle: `${source}/Unowned` });
+      .toEqual({ type: 'DataSource', origin: 'local', tiddlerTitle: `${source}/Unowned`, language: 'und' });
     const find = tools.find(tool => tool.source?.tiddlerTitle === query.title)!;
     await expect(find.execute({ limit: 1 }, scope)).resolves.toEqual({ items: ['A'], total: 2, nextOffset: 1 });
     await expect(find.execute({ filter: '[all[tiddlers]]' }, scope)).rejects.toThrow();
@@ -135,7 +135,14 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     const scope = { conversationId: 'chat' };
     const list = () => host.resolveConversationTools('chat');
     const tool = (await list()).find(item => item.source?.tiddlerTitle === query.title)!;
-    expect(tool.parameters).toEqual(parameters);
+    expect(tool.parameters).toEqual({
+      ...parameters,
+      properties: {
+        ...parameters.properties,
+        offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Start at 0 or pass nextOffset from the previous page of the same request.' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, default: 25, description: 'Maximum number of items per page.' },
+      },
+    });
     await expect(tool.execute({ category: 'Event' }, scope)).resolves.toEqual({ items: ['A', 'B'], total: 2 });
     await expect(tool.execute({ category: 'Event]] [all[tiddlers' }, scope)).resolves.toEqual({ items: [], total: 0 });
     await expect(tool.execute({ category: 'Event', progress: 1 }, scope)).rejects.toThrow('Invalid');

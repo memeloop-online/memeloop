@@ -131,7 +131,8 @@ function identifier(value: unknown): value is string {
 }
 
 function validSource(value: unknown): value is ScriptToolSource | undefined {
-  return value === undefined || (record(value) && hasOnlyKeys(value, ['type', 'origin', 'pluginTitle', 'tiddlerTitle']) &&
+  return value === undefined || (record(value) && hasOnlyKeys(value, ['type', 'origin', 'pluginTitle', 'tiddlerTitle', 'language']) &&
+    (value.language === undefined || (typeof value.language === 'string' && value.language.trim().length > 0)) &&
     typeof value.type === 'string' && ['Actions', 'DataSource', 'ai-tool', 'action', 'mjs'].includes(value.type) &&
     typeof value.tiddlerTitle === 'string' && value.tiddlerTitle.length > 0 &&
     (value.origin === 'local'

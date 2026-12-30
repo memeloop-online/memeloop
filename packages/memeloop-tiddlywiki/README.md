@@ -87,3 +87,7 @@ console.log(await reader.execute({ title: 'Calendar/Help' }, scope));
 Return the authorized reader alongside the published tools in your session resolver. `createWikiTools` validates inputs but does not grant access, select storage or implement reads and writes. `createWikiToolSchemas()` returns schemas only. Restrict `searchModes` (keyword by default) and `listOptions` to capabilities your host supports. Do not enable arbitrary filters on an untrusted Wiki.
 
 See the [offline example](https://github.com/memeloop-online/memeloop/blob/master/website/examples/wiki.mjs), [embedding guide](https://memeloop-online.github.io/memeloop/en/embed/#wiki-host), [中文指南](https://memeloop-online.github.io/memeloop/embed/#wiki-host) and [API reference](https://memeloop-online.github.io/memeloop/wiki-api/).
+
+## Wiki model providers
+
+Tag a non-draft tiddler with `$:/tags/AI/Provider`. Its text is JSON, not executable code. Keep credentials, headers and transport configuration in the owner account, never in the Wiki. A declaration advertises a model; it does not grant permission to use it.

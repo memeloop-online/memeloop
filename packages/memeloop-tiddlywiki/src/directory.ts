@@ -1,6 +1,6 @@
 import { createWikiModules, type WikiModuleTool } from './modules.js';
 import { assertWikiOperationInput, isWikiOperation, type WikiOperation } from './operations.js';
-import { assertWikiPromptInput, promptTool, type WikiPromptTool, wikiPromptToolName } from './promptTools.js';
+import { parsePromptInput, promptTool, type WikiPromptTool, wikiPromptToolName } from './promptTools.js';
 import { revisionOf } from './revision.js';
 import { asWikiInstance, type WikiInstance, wikiLanguage, type WikiTiddler } from './types.js';
 
@@ -224,10 +224,15 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
     const { prompt, tiddler, entry: { title } } = item;
     if (prompt?.operation !== operation) throw new Error('Wiki entry has the wrong role');
     const arguments_ = direct ? input : (input.variables ?? {}) as Input;
-    if (direct || prompt.declared) assertWikiPromptInput(prompt, arguments_, tiddler);
+    if (!direct && !prompt.declared && operation === 'wiki-run-query' && Object.hasOwn(input, 'variables')) {
+      throw new TypeError('Invalid wiki-run-query arguments: query has no declared variables');
+    }
+    const parsed = direct || prompt.declared
+      ? parsePromptInput(prompt, arguments_, tiddler, direct)
+      : { variables: arguments_, paging: input };
     const variables = Object.create(null) as Record<string, string>;
     if (prompt.declared) {
-      for (const [key, value] of Object.entries(arguments_)) variables[key] = typeof value === 'string' ? value : JSON.stringify(value);
+      for (const [key, value] of Object.entries(parsed.variables)) variables[key] = typeof value === 'string' ? value : JSON.stringify(value);
     } else {
       Object.assign(variables, input.variables);
     }
@@ -236,7 +241,7 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
       const widget = prompt.declared ? instance.rootWidget.makeFakeWidgetWithVariables(variables) : instance.rootWidget;
       // Node TW filters allocate arrays in their own realm. Return host arrays
       // to keep Core's strict portable-result checks intact.
-      return page(Array.from(wiki.filterTiddlers(filter, widget)), direct && prompt.declared ? {} : input);
+      return page(Array.from(wiki.filterTiddlers(filter, widget)), direct ? parsed.paging : input);
     }
     wiki.invokeActionString(stringArgument(tiddler.fields.text), null, variables, { parentWidget: instance.rootWidget });
     // TW dispatch has no return value. The action may have decided to make no changes.

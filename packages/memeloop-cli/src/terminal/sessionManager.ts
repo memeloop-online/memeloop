@@ -233,6 +233,8 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       managed.child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
         if (error.code !== 'EPIPE') this.logger?.warn?.('Terminal input error', error.code);
       });
+      // Await callers cannot respond while waiting for the child to exit.
+      if (options.mode === 'await') managed.child.stdin?.end();
     } catch (error) {
       closed = Promise.resolve({ exitCode: null, errorCode: errorCode(error) ?? 'SPAWN_FAILED' });
     }

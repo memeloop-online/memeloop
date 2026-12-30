@@ -1,6 +1,6 @@
 {
   "name": "@memeloop/protocol",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Portable remote orchestration protocol for browser, React Native, Electron renderer, and Tauri hosts.",
   "license": "MIT",
   "type": "module",

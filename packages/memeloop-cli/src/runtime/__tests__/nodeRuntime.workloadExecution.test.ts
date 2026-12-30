@@ -629,7 +629,9 @@ describe('createNodeRuntime workload execution end to end (Phase 4.2)', () => {
     }
   });
 
-  it('fails process-isolated scripts closed when the host disables its process driver', async () => {
+  const unavailableModes = process.platform === 'linux' ? ['disabled'] : ['disabled', 'unsupported'];
+  it.each(unavailableModes)('fails closed without a Linux preparation warning when process isolation is %s', async mode => {
+    const warnings: string[] = [];
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'memeloop-cli-no-process-driver-'));
     const runtime = await createNodeRuntime({
       dataDir,
@@ -637,9 +639,11 @@ describe('createNodeRuntime workload execution end to end (Phase 4.2)', () => {
       includeVscodeCli: false,
       localNodeId: 'node-a',
       config: { providers: [] },
-      workloadExecution: { processIsolation: false },
+      logger: { warn(message: unknown) { warnings.push(String(message)); } },
+      ...(mode === 'disabled' ? { workloadExecution: { processIsolation: false } } : {}),
     });
     try {
+      expect(warnings.join(' ')).not.toContain('Linux cgroup/namespace/seccomp preparation failed');
       const result = await createScriptDeploymentClient(runtime.context.scriptDeployment!).deploy({
         source: OK_SCRIPT,
         lifecycle: 'run-once',

@@ -10,6 +10,7 @@ export interface ScriptToolSource {
   origin: 'shadow' | 'override' | 'local';
   pluginTitle?: string;
   tiddlerTitle: string;
+  language?: string;
 }
 
 export interface ScriptToolSummary {
@@ -29,6 +30,14 @@ export interface ScriptToolDefinition extends ScriptToolSummary {
 export interface ScriptToolPage {
   offset?: number;
   limit?: number;
+}
+
+export interface ScriptToolSearchResult {
+  items: readonly ScriptToolSummary[];
+  total: number;
+  nextOffset?: number;
+  missed: number;
+  missedByLanguage: Readonly<Record<string, number>>;
 }
 
 export interface ScriptToolRoot {
@@ -59,7 +68,7 @@ export interface ScriptContext<Input> {
     /** Root counts, or one group of short summaries (default 20 per page). */
     tree: ScriptToolTree;
     /** Ranked matches by name, multilingual terms and description (default 10 per page). */
-    search(query: string, page?: ScriptToolPage): Promise<readonly ScriptToolSummary[]>;
+    search(query: string, page?: ScriptToolPage): Promise<ScriptToolSearchResult>;
     /** Full description and argument schema for one available tool. */
     describe(name: string): Promise<ScriptToolDefinition>;
     /** Known tools can be called directly without a discovery step. */

@@ -18,7 +18,6 @@
     "src/device-network-portable.ts",
     "src/orchestration-portable.ts",
     "src/mobile.ts",
-    "src/mobile-providers.ts",
     "src/llm-providers.ts",
     "src/model-catalog.ts",
     "src/tools-entry.ts",

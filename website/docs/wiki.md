@@ -10,6 +10,8 @@ sidebar_label: Wiki 可编程客户端
 - **界面看当前视图。** `tidgi-language-model` 从显示聊天的 Wiki 读取布局和插槽。React 管理会话、消息窗口和流式正文，TW-React 在其中挂载 Widget。
 - **执行看会话绑定。** Desktop 从会话保存的主 Wiki 工作区发现工作流、说明、工具和模型提供商。打开另一个 Wiki 标签页不会重定向调用。初次验证时让显示端和绑定工作区指向同一个 Wiki，并选择本机执行。
 
+应用接入使用 `@memeloop/tiddlywiki@0.4.0` 和 `memeloop@0.10.0`。厂商账号接入见[模型适配器](./adapters.md)。Desktop 功能取决于宿主版本。
+
 ## 跑通野餐看板
 
 1. 使用支持这些扩展的 TidGi Desktop、可用的模型和一个测试用文件夹 Wiki。安装 `tw-react` 和 `tidgi-language-model`。普通浏览器版 TW 可以显示看板，但没有 Desktop 的会话和授权服务。
@@ -171,13 +173,13 @@ TW 的 `shadowsource[]`（JS 中的 `getShadowSource()`）决定插件来源，�
 
 提案建议一开始就给出所有可见语言的简介及来源。MemeLoop 的**默认脚本模式**保留渐进披露：模型先看到 `run-tool-script`，`toolGuides` 为空。脚本中 `await tools.tree()` 只给工具分组和数量；`await tools.tree('wiki')` 按名称列出组内短摘要，默认 20 条。`await tools.describe(name)` 才给完整说明和宿主提供的 `parameters`。`wiki-catalog` 是宿主按权限提供的普通工具，没有它就不能靠写死名字访问 Wiki。原生模式下，模板中的 `toolGuides` 可把获准的简介作为 `user` 引用放入请求，不新建用户回合。
 
-`tools.search` 跨组查找**可调用工具**，默认按相关度返回 10 条短摘要。获准的 `Actions`、`DataSource` 和 JS 模块都可以直接搜到；普通笔记用 `wiki-search`。插件在 `tools.tree()` 里有独立的 `wiki:plugin:` 分组，直接把返回的 `root` 交给 `tools.tree(root)` 展开。`source.type` 表示贡献类型，`source.pluginTitle` 和 `source.tiddlerTitle` 分别是插件和贡献条目的完整标题。`name` 是调用标识，可能含转义，不要自己拼。
+`tools.search` 跨组查找**可调用工具**，默认在 `items` 中按相关度列出 10 条短摘要。获准的 `Actions`、`DataSource` 和 JS 模块都可以直接搜到；普通笔记用 `wiki-search`。插件在 `tools.tree()` 里有独立的 `wiki:plugin:` 分组，直接把返回的 `root` 交给 `tools.tree(root)` 展开。`source.type` 表示贡献类型，`source.pluginTitle` 和 `source.tiddlerTitle` 分别是插件和贡献条目的完整标题。`name` 是调用标识，可能含转义，不要自己拼。
 
 例如，[日历插件的动作](https://github.com/tiddly-gittly/tiddlywiki-calendar/blob/55d4564dcdcf9e5e3078297b34285e952040512e/src/tiddlywiki-calendar/agent/Actions.tid)在正文中说明了三个变量，没有声明 JSON Schema。下面的脚本适用于已加载该插件及其日期过滤器的测试 Wiki：
 
 ```js
 export default async function ({ tools }) {
-  const hits = await tools.search('新建日程');
+  const { items: hits } = await tools.search('新建日程');
   const entry = hits.find(t => t.source?.tiddlerTitle === '$:/plugins/linonetwo/tw-calendar/agent/Actions');
   if (!entry) return hits;
   const tool = await tools.describe(entry.name);
@@ -192,7 +194,7 @@ export default async function ({ tools }) {
 
 ```js
 export default async ({ tools }) => {
-  const matches = await tools.search('wiki 目录', { offset: 0, limit: 10 });
+  const { items: matches } = await tools.search('wiki 目录', { offset: 0, limit: 10 });
   const catalog = matches.find(tool => tool.name === 'wiki-catalog');
   if (!catalog) return matches;
   const { parameters } = await tools.describe(catalog.name);
@@ -207,7 +209,7 @@ export default async ({ tools }) => {
 };
 ```
 
-**`root` 选分组，`title` 选条目，`name` 调用 JS 工具。** 根页的每一项都有 `kind`（`plugin` 或 `local`）、`root`、`count`、`introductions` 和下一步参数 `next`。例如本地组的 `next` 是 `{ operation: 'browse', root: 'local' }`。只显示有可见条目的分组，不要根据条目标题猜插件名。
+**`root` 选分组，`title` 选条目，`name` 调用 JS 工具。** 根页的每一项都有 `type`（`plugin` 或 `local`）、`root`、`count`、`introductions` 和下一步参数 `next`。例如本地组的 `next` 是 `{ operation: 'browse', root: 'local' }`。只显示有可见条目的分组，不要根据条目标题猜插件名。
 
 | 目的 | `wiki-catalog` 的参数示例 |
 | --- | --- |
@@ -219,7 +221,9 @@ export default async ({ tools }) => {
 
 `search` 必须给非空 `query`，只有它接受 `fullText`。`read` 必须给准确的 `title`，不接受分页参数。两者都可省略 `root`；指定后只在该组查找。`browse`、`search` 和 `wiki-run-query` 每页默认 25 项，`limit` 为 1–100；保留原参数，把返回的 `nextOffset` 作为下一页的 `offset`。没有 `nextOffset` 即已读完。
 
-`missed` 和 `missedByLanguage` 在分页前统计未命中的条目，不含分组；语言缺失或无效记作 `und`。例如英文搜索未命中中文说明时，可换中文再搜。`text/plain` 原样读取，可信 WikiText 可转成纯文本；纯动作条目可能没有可读正文。
+**同一种语言，两个统计范围。** 用 `calendar` 分别搜索，`tools.search` 的 `missedByLanguage.en` 可能是 3，`wiki-catalog` 的却是 5。前者统计本轮获准且可搜索的工具，后者统计目录范围内的条目（含说明，不含分组）。两者都按来源语言统计，不按搜索词语言统计；未知语言归入 `und`。`total` 是所有命中数，`missed` 只算未命中项，其他页的命中不算漏项。
+
+`text/plain` 原样读取，可信 WikiText 可转成纯文本；纯动作条目可能没有可读正文。
 
 浏览、搜索、读取都不会运行已发布的查询或动作。只要说明足够且工具获准，就可以跳过 `read`，直接用 `await tools.call('wiki-run-query', { title: '$:/plugins/linonetwo/board/DataSource', offset: 0, limit: 10 })` 调用 TW 原生过滤器。结果是标题，不是 `board_list` 的卡片对象。可在 TW 高级搜索中验证看板的过滤器，修改状态前后都应返回三条：
 
@@ -228,6 +232,31 @@ export default async ({ tools }) => {
 ```
 
 对发布了动作 Widget 的条目，`wiki-run-action` 按完整标题调用原始 WikiText，`variables` 的值都必须是字符串。仅写一段如何使用工具的文字不会执行该工具。见[可验证写入的内存 Wiki 示例](./embed.md#wiki-host)。看板的 `board_set_status` 则是下面介绍的 Desktop 工具，有自己的参数、模板和授权。
+
+### 带参数的 DataSource 分页
+
+假设查询的 `parameters` 声明必填字符串 `category`，`filter` 为 `[tag<category>sort[title]]`。直接调用时按 `tools.describe` 的声明传参。下面的 `name` 是发现的查询工具名；如有 32 个匹配标题，默认第一页返回 25 个，`nextOffset` 为 25，第二页返回 7 个。
+
+```js
+async function listEvents(tools, name) {
+  const titles = [];
+  let offset = 0;
+  do {
+    const page = await tools.call(name, { category: 'Event', offset });
+    titles.push(...page.items);
+    offset = page.nextOffset;
+  } while (offset != null);
+  return titles;
+}
+```
+
+如果插件声明了 `offset` 或 `limit`，直接调用时同名字段是插件变量。要独立分页，改用 `wiki-run-query`，用 `source.tiddlerTitle` 作 `title`，把所有插件参数放入 `variables`。例如另一个查询还声明了字符串 `limit`，则可以这样取第二页（顶层参数只控制分页）：
+
+```js
+await tools.call('wiki-run-query', {
+  title, variables: { category: 'Event', limit: '50' }, offset: 25, limit: 25,
+});
+```
 
 ## Tool：谁运行代码，谁能写入
 

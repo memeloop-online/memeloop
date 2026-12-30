@@ -133,6 +133,7 @@ it('discovers and calls live plugin entries in a CLI turn with the documentation
     {
       title,
       caption: '安排会议',
+      language: 'zh-CN',
       description: 'Save the meeting',
       tags: ['$:/tags/AI/Prompt/Actions'],
       parameters: JSON.stringify({ type: 'object', properties: { subject: { type: 'string' } }, required: ['subject'], additionalProperties: false }),
@@ -167,14 +168,14 @@ it('discovers and calls live plugin entries in a CLI turn with the documentation
         toolCallId: 'discover',
         input: {
           source: `export default async ({tools}) => {
-            const [hit] = await tools.search("安排会议");
+            const [hit] = (await tools.search("安排会议")).items;
             const root = (await tools.tree()).find(r => r.root.includes(hit.source.pluginTitle));
             const branch = await tools.tree(root.root);
             const action = await tools.describe(hit.name);
             const query = branch.find(t => t.source.type === "DataSource");
-            const js = (await tools.search(hit.source.pluginTitle)).find(t => t.source.type === "ai-tool");
+            const js = (await tools.search(hit.source.pluginTitle)).items.find(t => t.source.type === "ai-tool");
             await tools.call(action.name, {subject:"Budget"});
-            return [root.count, action.parameters.required, action.source.tiddlerTitle, (await tools.call(query.name)).items,
+            return [root.count, hit.source.language, action.parameters.required, action.source.tiddlerTitle, (await tools.call(query.name)).items,
               (await tools.describe(js.name)).source.tiddlerTitle, await tools.call(js.name)];
           }`,
         },
@@ -201,6 +202,7 @@ it('discovers and calls live plugin entries in a CLI turn with the documentation
   expect(JSON.stringify(first[0])).not.toContain(plugin);
   const result = JSON.stringify(next[0].messages.filter(message => message.role === 'tool'));
   expect(result).toContain(title);
+  expect(result).toContain('zh-CN');
   expect(result).toContain('Meeting');
   expect(result).toContain(`${plugin}/total.js`);
   expect(result).not.toContain('wiki-catalog');

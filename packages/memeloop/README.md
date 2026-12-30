@@ -4,12 +4,16 @@ Embed JavaScript workflows, model routing, tool calls and conversation sync in a
 host application. Core defines the storage and networking interfaces. The CLI
 provides a SQLite implementation; `@memeloop/libp2p` is a separate transport.
 
+[Adapters](https://memeloop-online.github.io/memeloop/en/adapters) · [Package reference](https://memeloop-online.github.io/memeloop/en/reference) · [Developer guides](https://memeloop-online.github.io/memeloop/en/developer)
+
 ## Install
 
+Use the matching workspace package if this version is not in your registry.
+
 ```bash
-pnpm add memeloop
+pnpm add memeloop@0.10.0
 # or
-npm install memeloop
+npm install memeloop@0.10.0
 ```
 
 ## Customize a Persona
@@ -73,7 +77,9 @@ an attachment in the current conversation. Neither is implied by delegation.
 See [workflow examples](https://memeloop-online.github.io/memeloop/en/workflows) ·
 [工作流示例](https://memeloop-online.github.io/memeloop/workflows) for tool selection,
 named prompt trees, native disclosure and attachment access.
-For model routing use `createLLMProviderFromAccountRoute` from `memeloop/llm-providers`.
+For vendor accounts, install `@memeloop/ai-sdk@0.1.0` in the host. Import
+`createLLMProviderFromAccount` (all routes) or `createLLMProviderFromAccountRoute`
+(one route) from `@memeloop/ai-sdk`. See the [inventory example](https://memeloop-online.github.io/memeloop/en/embed).
 
 ## Run JavaScript directly
 
@@ -95,7 +101,7 @@ in the caller and cooperates with cancellation through `({ input, tools, signal 
 - `memeloop` – core runtime
 - `memeloop/loop-api` – workflow primitives and script context types
 - `memeloop/scripts` – standalone JavaScript execution and worker types
-- `memeloop/llm-providers` – unified LLM provider factory
+- `memeloop/llm-providers` – provider contracts and the generic `createFetchLLMProvider` HTTP adapter
 
 ## Composer actions
 

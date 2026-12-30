@@ -8,11 +8,28 @@ export function scriptToolParent(source?: ScriptToolSource): string | undefined 
   return undefined;
 }
 
+export function sourceLanguage(language?: string): string {
+  if (!language) return 'und';
+  try {
+    return Intl.getCanonicalLocales(language.trim())[0] ?? 'und';
+  } catch {
+    return 'und';
+  }
+}
+
 /** Project before crossing either the Worker or paired-device boundary. */
 export function scriptToolSource(source?: ScriptToolSource) {
   if (!source) return {};
-  const { type, origin, pluginTitle, tiddlerTitle } = source;
-  return { source: { type, origin, ...(pluginTitle === undefined ? {} : { pluginTitle }), tiddlerTitle } };
+  const { type, origin, pluginTitle, tiddlerTitle, language } = source;
+  return {
+    source: {
+      type,
+      origin,
+      ...(pluginTitle === undefined ? {} : { pluginTitle }),
+      tiddlerTitle,
+      ...(language === undefined ? {} : { language: sourceLanguage(language) }),
+    },
+  };
 }
 
 export function scriptToolSummary({ name, description, source }: ScriptToolDefinition): ScriptToolSummary {

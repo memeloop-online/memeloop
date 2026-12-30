@@ -78,8 +78,10 @@ Check discovery in the calling context. Sharing a child tool does not give model
 
 Both [core](../packages/memeloop/src/loopAPI/agent-tool-loop/directRunner.ts) and [orchestration](../packages/memeloop/src/loopAPI/agent-agent-loop/loop.ts) workflows bind `ctx.tools`. Use `await ctx.tools.tree()` to see available groups. The workflow and the model script share these asynchronous methods, each scoped to its own catalog:
 
+**Breaking change:** `tools.search` now always returns a JSON object `{ items, total, nextOffset?, missed, missedByLanguage }`, not an array. Use `(await tools.search(query)).items` before `find` or `map`.
+
 - `await tools.tree()` returns `{ root, count }[]`. Use a returned root, e.g. `await tools.tree('file', { offset: 0, limit: 20 })`, for short summaries sorted by name (default 20).
-- `await tools.search(query, { offset, limit })` returns short summaries ranked by relevance (default 10). Unicode search normalizes case and width and recognizes English and Simplified or Traditional Chinese keywords. An empty query returns `[]`.
+- `await tools.search(query, { offset, limit })` lists short summaries in `items` ranked by relevance (default 10). Unicode search normalizes case and width and recognizes English and Simplified or Traditional Chinese keywords. Pass `nextOffset` as the next `offset` until omitted. `missed` counts authorized searchable tools that did not match, excluding hits on other pages. `missedByLanguage` groups misses by source language (`und` if unknown). An empty query gives `items: []` and `total: 0`.
 - Both pages use optional zero-based `offset` and integer `limit` from 1 to 100. Summaries contain `name` and an optional short `description`. Use `await tools.describe(name)` for the full description and available `parameters`, or `await tools.call(name, args)` directly when you know the signature.
 
 Only the host-side [`ScriptTools`](../packages/memeloop/src/scripts.ts) adapter implements synchronous `list()`. This workflow MJS example assumes `agent-delegate` is available and passes the first child's text to the second:

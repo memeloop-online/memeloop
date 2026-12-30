@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createLLMProviderFromAccount, createLLMProviderFromAccountRoute, type LLMProviderId } from '../../llm-providers.js';
-import { createFetchLLMProvider, resolveFetchLLMCallSettings } from '../fetchProvider.js';
-import type { ProviderAccountConfig } from '../providerAccount.js';
+import { createLLMProviderFromAccount, createLLMProviderFromAccountRoute, type LLMProviderId } from '../index.js';
+import { createAiSdkProvider } from '../provider.js';
+import { resolveAiSdkCallSettings } from '../callSettings.js';
+import type { ProviderAccountConfig } from 'memeloop/llm-providers';
 
 const providerCases: Array<{
   id: LLMProviderId;
@@ -179,7 +180,7 @@ describe('AI SDK 7 provider compatibility', () => {
   });
 
   it('fails before transport when an embedding host supplies an incompatible model', async () => {
-    const provider = createFetchLLMProvider({
+    const provider = createAiSdkProvider({
       name: 'incompatible-provider',
       apiMode: 'chat-completions',
       createModel: () =>
@@ -202,7 +203,7 @@ describe('AI SDK 7 provider compatibility', () => {
 
   it('maps host request settings to AI SDK settings with explicit values taking precedence', () => {
     const providerOptions = { openai: { reasoningEffort: 'high' } };
-    expect(resolveFetchLLMCallSettings({
+    expect(resolveAiSdkCallSettings({
       providerId: 'openai',
       logicalModelId: 'gpt-5.4',
       wireModelId: 'gpt-5.4',
@@ -219,4 +220,22 @@ describe('AI SDK 7 provider compatibility', () => {
       providerOptions,
     });
   });
+});
+
+it('keeps vendor factories out of the portable entry and adapter internals private', async () => {
+  expect(Object.keys(await import('../provider.js'))).toEqual(['createAiSdkProvider']);
+  expect(await import('../index.js')).not.toHaveProperty('createAiSdkProvider');
+});
+
+it('preserves cancellation and rejects unsupported max reasoning before transport', () => {
+  const signal = new AbortController().signal;
+  const request = {
+    providerId: 'team', logicalModelId: 'alias', wireModelId: 'model',
+    apiMode: 'chat-completions' as const, messages: [], signal,
+  };
+  const settings = resolveAiSdkCallSettings({ ...request, reasoningEffort: 'high' }, 'anthropic.messages');
+  expect(settings.signal).toBe(signal);
+  expect(settings.reasoningEffort).toBe('high');
+  expect(() => resolveAiSdkCallSettings({ ...request, reasoningEffort: 'max' }, 'anthropic.messages'))
+    .toThrow(/max reasoning requires an OpenAI model route/);
 });

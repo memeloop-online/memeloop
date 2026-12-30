@@ -9,8 +9,6 @@ export default defineConfig({
     'device-network': 'src/device-network-entry.ts',
     'device-network-portable': 'src/device-network-portable.ts',
     'orchestration-portable': 'src/orchestration-portable.ts',
-    // Unified LLM-provider factory entry. Concrete SDKs are optional peers,
-    // so a host installs only the providers it actually configures.
     'llm-providers': 'src/llm-providers.ts',
     'model-catalog': 'src/model-catalog.ts',
     tools: 'src/tools-entry.ts',
@@ -26,23 +24,6 @@ export default defineConfig({
   // which makes browser/mobile declarations claim Node-only runtime values.
   dts: false,
   sourcemap: true,
-  // Keep optional provider SDKs external to the library build.
-  external: [
-    '@ai-sdk/anthropic',
-    '@ai-sdk/azure',
-    '@ai-sdk/cohere',
-    '@ai-sdk/deepseek',
-    '@ai-sdk/google',
-    '@ai-sdk/google-vertex',
-    '@ai-sdk/groq',
-    '@ai-sdk/mistral',
-    '@ai-sdk/openai',
-    '@ai-sdk/openai-compatible',
-    '@ai-sdk/perplexity',
-    '@ai-sdk/togetherai',
-    '@ai-sdk/xai',
-    'ollama-ai-provider-v2',
-  ],
   outExtension({ format }) {
     if (format === 'cjs') {
       return { js: '.cjs' };

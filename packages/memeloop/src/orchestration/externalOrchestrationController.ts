@@ -1,4 +1,5 @@
 import { safeErrorMessageFromUnknown } from '../safeError.js';
+import { listControlStoreSnapshot } from './controlStore.js';
 
 import type { OrchestrationResource, OrchestrationResourceReference, OrchestrationResourceStatus } from './client.js';
 import type { ControlStore, ControlStoreActor } from './controlStore.js';
@@ -604,8 +605,8 @@ export function createExternalOrchestrationController(
           { apiVersion, kind },
           { signal: watchAbort.signal },
         )[Symbol.asyncIterator]();
-        const existing = await whileRunning(() => store.list({ apiVersion, kind }));
-        for (const resource of existing.items) maybeStart(resource);
+        const existing = await whileRunning(() => listControlStoreSnapshot(store, { apiVersion, kind }));
+        for (const resource of existing) maybeStart(resource);
         while (!stopped) {
           const next = await iterator.next();
           if (next.done) break;

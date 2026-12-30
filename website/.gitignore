@@ -2,4 +2,8 @@ node_modules/
 .docusaurus/
 build/
 static/api/
-static/wiki-api/
+static/*-api/
+docs/developer/
+docs/reference.md
+i18n/en/docusaurus-plugin-content-docs/current/developer/
+i18n/en/docusaurus-plugin-content-docs/current/reference.md

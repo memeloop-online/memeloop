@@ -9,6 +9,7 @@
  *   memeloop start    Launch node daemon / 启动节点守护进程
  */
 
+import { registerAcp } from './acp/command.js';
 import { Command } from 'commander';
 import { Cron } from 'croner';
 import type { Server } from 'node:http';
@@ -144,6 +145,7 @@ function createConnectionGrantResolver(input: {
 
 const program = new Command();
 program.enablePositionalOptions();
+registerAcp(program);
 
 program
   .name('memeloop')
@@ -795,6 +797,7 @@ program
       };
       const modelHandler = createDeviceModelStreamHandler({
         ...localModelSharing,
+        conversation: nodeRuntime.wikiConversationModels,
         resolveLocal: async selection => {
           const registry = nodeRuntime.context.modelProviderRegistry;
           if (
@@ -807,7 +810,7 @@ program
         },
       });
       trustStore.onRevoke = peerId => {
-        if (sharedPeers.delete(peerId)) modelHandler.revoke(peerId);
+        if (sharedPeers.delete(peerId) || nodeRuntime.wikiConversationModels) modelHandler.revoke(peerId);
       };
       const interactive = Boolean(options.interactivePairing && process.stdin.isTTY);
       const interactiveSharing = interactive && workerMode.mode === 'ordinary'
@@ -822,7 +825,7 @@ program
         }
         : undefined;
       const deviceNetwork: ReturnType<typeof createCliDeviceNetworkService> = createCliDeviceNetworkService({
-        ...(sharedPeers.size || interactiveSharing ? { modelHandler } : {}),
+        ...(sharedPeers.size || interactiveSharing || nodeRuntime.wikiConversationModels ? { modelHandler } : {}),
         identity,
         capabilities,
         trustStore,
@@ -1013,7 +1016,7 @@ program
   });
 
 const arguments_ = process.argv.slice(2);
-if (arguments_.length === 0 || arguments_[0] === 'chat') {
+if (arguments_.length === 0 || arguments_[0] === 'chat' || arguments_[0] === 'acp') {
   try {
     await program.parseAsync(arguments_.length ? arguments_ : ['chat'], { from: 'user' });
   } catch (error) {

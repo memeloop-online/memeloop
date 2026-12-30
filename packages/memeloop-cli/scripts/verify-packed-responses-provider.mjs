@@ -56,6 +56,14 @@ try {
     libp2pTarball = path.join(temporaryDirectory, libp2pArchive);
     cliTarball = path.join(temporaryDirectory, cliArchive);
   }
+  const adapterTarballs = ['ai-sdk', 'acp', 'tiddlywiki'].map(name => {
+    const supplied = process.env['MEMELOOP_' + name.toUpperCase().replace('-', '_') + '_TARBALL'];
+    if (supplied) return path.resolve(supplied);
+    const cwd = path.resolve(packageDirectory, '../memeloop-' + name);
+    const { version } = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'));
+    run('pnpm', ['pack', '--pack-destination', temporaryDirectory], { cwd });
+    return path.join(temporaryDirectory, 'memeloop-' + name + '-' + version + '.tgz');
+  });
   const installDirectory = path.join(temporaryDirectory, 'install');
   fs.mkdirSync(installDirectory);
   fs.writeFileSync(
@@ -71,6 +79,7 @@ try {
       '--no-package-lock',
       coreTarball,
       libp2pTarball,
+      ...adapterTarballs,
       cliTarball,
     ],
     { cwd: installDirectory },
@@ -112,7 +121,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createNodeRuntime, loadConfig } from 'memeloop-cli';
-import { createLLMProviderFromAccountRoute } from 'memeloop/llm-providers';
+import { createLLMProviderFromAccountRoute } from '@memeloop/ai-sdk';
 
 const coreManifest = JSON.parse(fs.readFileSync(new URL('./node_modules/memeloop/package.json', import.meta.url), 'utf8'));
 assert.equal(coreManifest.version, ${JSON.stringify(corePackageVersion)}, 'the clean install must use the packed Core archive');

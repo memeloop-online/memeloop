@@ -1,6 +1,6 @@
 import { CONVERSATION_EVENT_LIMITS } from '../conversation/events.js';
 import type { AttachmentReference, DetailReference } from '../conversation/index.js';
-import { CanonicalJsonError, canonicalJsonString } from '../encoding/canonicalJson.js';
+import { CanonicalJsonError, canonicalJsonString, canonicalScriptResultString } from '../encoding/canonicalJson.js';
 
 /**
  * Tools may attach this key to their return object so `agentToolLoop` persists
@@ -87,7 +87,15 @@ export function truncateToolSummary(summary: string, max = MAX_TOOL_RESULT_SUMMA
  * No plugin getter, proxy coercion, `toJSON`, iterator, or `toString` runs.
  */
 export function canonicalizeToolResult(raw: unknown): CanonicalizedToolResult {
-  const detached = detachBoundedJson(raw);
+  return interpretToolResult(detachBoundedJson(raw));
+}
+
+/** A script with no return value produces JSON null. Keep the usual envelope budget. */
+export function canonicalizeScriptResult(result: unknown): CanonicalizedToolResult {
+  return interpretToolResult(detachBoundedJson({ result: result ?? null }, canonicalScriptResultString));
+}
+
+function interpretToolResult(detached: unknown): CanonicalizedToolResult {
   if (isPlainRecord(detached)) {
     if (typeof detached.error === 'string' && detached.error.length > 0) {
       return { summary: truncateToolSummary(detached.error), isError: true };
@@ -123,10 +131,10 @@ function canonicalizedValue(value: unknown, includePayload: boolean): Canonicali
   };
 }
 
-function detachBoundedJson(value: unknown): unknown {
+function detachBoundedJson(value: unknown, encode: typeof canonicalScriptResultString = canonicalJsonString): unknown {
   let canonical: string;
   try {
-    canonical = canonicalJsonString(value, TOOL_RESULT_CANONICAL_LIMITS);
+    canonical = encode(value, TOOL_RESULT_CANONICAL_LIMITS);
   } catch (error) {
     if (
       error instanceof CanonicalJsonError && (

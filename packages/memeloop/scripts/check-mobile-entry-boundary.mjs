@@ -8,13 +8,13 @@ const packageDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url
 const distDirectory = path.join(packageDirectory, 'dist');
 const manifest = JSON.parse(readFileSync(path.join(packageDirectory, 'package.json'), 'utf8'));
 const mobileExport = manifest.exports?.['./mobile'];
-const providerExport = manifest.exports?.['./mobile/providers'];
+const providerExport = manifest.exports?.['./llm-providers'];
 
 if (!mobileExport?.require || !mobileExport?.import || !mobileExport?.types) {
   throw new Error('memeloop/mobile must expose import, require, and types targets');
 }
 if (!providerExport?.require || !providerExport?.import || !providerExport?.types) {
-  throw new Error('memeloop/mobile/providers must expose import, require, and types targets');
+  throw new Error('memeloop/llm-providers must expose import, require, and types targets');
 }
 
 for (const target of [...Object.values(mobileExport), ...Object.values(providerExport)]) {
@@ -27,7 +27,7 @@ const requireSmoke = spawnSync(process.execPath, ['--eval', `
   if ('createFetchLLMProvider' in portable) throw new Error('provider leaked into portable mobile entry');
   if ('ModelCatalogManager' in portable) throw new Error('catalog leaked into portable mobile entry');
   const providers = require(${JSON.stringify(path.resolve(packageDirectory, providerExport.require))});
-  if (typeof providers.createFetchLLMProvider !== 'function') throw new Error('missing mobile provider factory');
+  if (typeof providers.createFetchLLMProvider !== 'function') throw new Error('missing fetch provider factory');
 `], { cwd: packageDirectory, encoding: 'utf8' });
 if (requireSmoke.status !== 0) {
   throw new Error(`mobile CommonJS smoke failed:\n${requireSmoke.stderr || requireSmoke.stdout}`);

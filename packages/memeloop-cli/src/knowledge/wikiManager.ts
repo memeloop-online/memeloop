@@ -4,7 +4,7 @@
  * force consumers to install TiddlyWiki's incomplete ambient type bundle.
  * Wiki folder must exist and contain tiddlywiki.info (e.g. created with `npx tiddlywiki <path> --init`).
  */
-import type { WikiContributions, WikiInstance } from '@memeloop/tiddlywiki';
+import type { WikiContributions, WikiInstance, WikiProviderHost } from '@memeloop/tiddlywiki';
 import { type AgentDefinition, type MemeLoopLogger, validateAgentDefinition } from 'memeloop';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +24,7 @@ export interface TiddlerFields {
 /** Wiki tiddlers tagged with this are parsed as JSON {@link AgentDefinition}. */
 export const MEMELOOP_AGENT_DEFINITION_TAG = '$:/tags/MemeLoop/AgentDefinition';
 
-export type WikiHost = WikiContributions;
+export type WikiHost = WikiContributions & { providers?: WikiProviderHost };
 type WikiAccess = NonNullable<NodeConfig['wikiAccess']>;
 
 export interface IWikiManager {
@@ -125,6 +125,7 @@ export class TiddlyWikiWikiManager implements IWikiManager {
           return isActive() ? [...knowledge, ...contributions] : [];
         },
         resolveWorkflowHookHandlers: host.resolveWorkflowHookHandlers,
+        providers: host.providers,
       } satisfies WikiHost;
     });
   }

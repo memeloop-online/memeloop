@@ -1,7 +1,8 @@
 import { createDeviceIdentity, Libp2pDeviceNetworkService } from '@memeloop/libp2p';
 import { AGENT_DEVICE_RPC_METHODS, createAgentDeviceRpcClient, createAgentRuntimeDeviceRpcHandler, LocalTrustDeviceAuthorizer } from 'memeloop';
 import { createDeviceModelStreamHandler, resolvePeerModelRoute } from 'memeloop/device-network';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { TiddlyWikiWikiManager } from '../../knowledge/wikiManager.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -15,8 +16,20 @@ it('executes the Wiki owner’s turn over a real pairing without sharing any acc
   const mock = await startMockOpenAI([{ response: 'only from the Wiki', stream: true }]);
   const ownerId = await createDeviceIdentity('desktop', 'Wiki');
   const executorId = await createDeviceIdentity('cli', 'executor');
-  const providerId = `wiki-local-${'a'.repeat(64)}`;
   const model = { modelId: 'alias', wireModelId: 'gpt-test', apiMode: 'chat-completions' as const };
+  const root = join(dataDir, 'default');
+  mkdirSync(root);
+  mkdirSync(join(dataDir, 'owner'));
+  writeFileSync(join(root, 'tiddlywiki.info'), '{}');
+  const wikiManager = new TiddlyWikiWikiManager(dataDir);
+  await wikiManager.setTiddler('default', {
+    title: 'Writer', tags: ['$:/tags/AI/Provider'],
+    text: JSON.stringify({ plugin: 'example', id: 'writer', name: 'Writer', baseUrl: mock.baseUrl,
+      models: [{ ...model, reasoning: true, limit: { context: 32768 } }] }),
+  });
+  const host = await wikiManager.getWikiHost('default');
+  const [approved] = host!.providers!.list();
+  const { providerId } = approved.account;
   const definitionId = 'memeloop:general-assistant';
   const conversationId = 'wiki-conversation';
   const modelConfig = { ownerPeerId: ownerId.peerId, providerId, modelId: model.modelId, parameters: { reasoningEffort: 'high' as const } };
@@ -24,6 +37,31 @@ it('executes the Wiki owner’s turn over a real pairing without sharing any acc
   const resolveLocal = vi.fn();
   const checked: string[] = [];
   const listen = { addresses: ['/ip4/127.0.0.1/tcp/0/ws'] };
+  const ownerNode = await createNodeRuntime({
+    dataDir: join(dataDir, 'owner'), wikiManager, localNodeId: ownerId.peerId,
+    llmProvider: { name: 'unused', chat: vi.fn() },
+    wikiProviderOwner: {
+      isPaired: id => id === executorId.peerId && !!owner.getTrustedDevice(id),
+      revisionFor: input => input.conversationId === conversationId && input.providerId === providerId && input.modelId === model.modelId
+        ? approved.revision : undefined,
+      async authorize(descriptor, input) {
+        expect(descriptor.revision).toBe(approved.revision);
+        expect(input).toMatchObject({ remotePeerId: executorId.peerId, conversationId, providerId, modelId: model.modelId });
+        if (input.runId) {
+          const client = createAgentDeviceRpcClient({ peerId: executorId.peerId, sendRpc: owner.sendRpc.bind(owner) });
+          const { status } = await client.getRunStatus({ runId: input.runId }, { signal: input.signal });
+          expect(status).toMatchObject({ conversationId, definitionId, runId: input.runId, state: 'running', requestPeerId: ownerId.peerId });
+          checked.push(input.runId);
+        }
+        const provider = await createConfiguredProvider(descriptor.account, 'test-owner-only');
+        return {
+          revision: approved.revision, provider,
+          account: { ...descriptor.account, providerId: 'owner' },
+          isCurrent: () => !!owner.getTrustedDevice(executorId.peerId),
+        };
+      },
+    },
+  });
   const owner: Libp2pDeviceNetworkService = new Libp2pDeviceNetworkService({
     identity: ownerId,
     enableMdns: false,
@@ -32,25 +70,7 @@ it('executes the Wiki owner’s turn over a real pairing without sharing any acc
       isSharedWith: () => false,
       listAccounts,
       resolveLocal,
-      conversation: {
-        isPaired: id => id === executorId.peerId && !!owner.getTrustedDevice(id),
-        async resolve(input) {
-          expect(input).toMatchObject({ remotePeerId: executorId.peerId, conversationId, providerId, modelId: model.modelId });
-          if (input.runId) {
-            const client = createAgentDeviceRpcClient({ peerId: input.remotePeerId, sendRpc: owner.sendRpc.bind(owner) });
-            const { status } = await client.getRunStatus({ runId: input.runId }, { signal: input.signal });
-            expect(status).toMatchObject({ conversationId, definitionId, runId: input.runId, state: 'running', requestPeerId: ownerId.peerId });
-            checked.push(input.runId);
-          }
-          const provider = await createConfiguredProvider({
-            providerId,
-            providerType: 'openai-compatible',
-            baseUrl: mock.baseUrl,
-            models: [model],
-          }, 'test-owner-only');
-          return { ...model, providerId, provider, parameters: {} };
-        },
-      },
+      conversation: ownerNode.wikiConversationModels,
     }),
   });
   let rpcHandler: ReturnType<typeof createAgentRuntimeDeviceRpcHandler> | undefined;
@@ -120,6 +140,7 @@ it('executes the Wiki owner’s turn over a real pairing without sharing any acc
   } finally {
     await executor.stop();
     await owner.stop();
+    await ownerNode.stop();
     await node?.stop();
     await mock.stop();
     rmSync(dataDir, { recursive: true, force: true });

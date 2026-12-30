@@ -2,6 +2,24 @@
 
 Use one `MemeLoopRuntime` per ownership domain. The host's `WorkflowContext` supplies storage, a model provider registry, a permission-aware tool service and any required device or workspace adapters. Keep credentials in the trusted host. Start with the [inventory walkthrough](../website/i18n/en/docusaurus-plugin-content-docs/current/embed.md) for a runnable, deliberately ephemeral example.
 
+## Choose a provider
+
+Core 0.10.0 accepts an `ILLMProvider`. For host-defined HTTP, import `createFetchLLMProvider` from `memeloop/llm-providers` and supply `encode` and `decode`. For vendor accounts, install `@memeloop/ai-sdk@0.1.0` in the trusted host. Given a configured `account`, one of its exact `models` entries and a host-resolved key, register the route before creating the runtime:
+
+```js
+import { ProviderRegistry } from "memeloop";
+import { createLLMProviderFromAccountRoute } from "@memeloop/ai-sdk";
+
+const [route] = account.models;
+const provider = await createLLMProviderFromAccountRoute({ account, route, apiKey });
+const modelProviderRegistry = new ProviderRegistry();
+modelProviderRegistry.register({ kind: "host", ownerId: "shop" }, provider, { models: [route] });
+```
+
+Pass `modelProviderRegistry` in the context and select `provider.name` and `route.modelId` in `defaultModelConfig`. ACP connects agent sessions, not model routes.
+
+[Adapters](https://memeloop-online.github.io/memeloop/en/adapters) · [Package reference](https://memeloop-online.github.io/memeloop/en/reference) · [Developer guides](https://memeloop-online.github.io/memeloop/en/developer)
+
 ## Resolve the current definition
 
 Return an `AgentDefinition` from `storage.getAgentDefinition(id)`. It extends the [portable Persona](WORKFLOWS.md#what-belongs-in-a-persona) directly. Apply conversation overrides for the target conversation only. Keep named trees independent, preserve explicit empty arrays and keep text inputs separate from saved workflow settings. Apply host exclusions even when the session requests a tool or a user approves a call. See the [field layout](WORKFLOWS.md#store-the-definition-and-expose-only-the-persona).

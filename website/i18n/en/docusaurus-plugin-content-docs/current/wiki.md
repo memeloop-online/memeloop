@@ -10,6 +10,8 @@ Start with three fictional picnic tasks. Ask the assistant to list them, complet
 - **The view owns the UI.** `tidgi-language-model` reads layouts and slots from the Wiki displaying chat. React manages the conversation, windowed history and streaming text. TW-React mounts widgets inside that view.
 - **The conversation selects the workspace.** Desktop discovers workflows, instructions, tools and providers in the primary Wiki saved for the conversation. Opening another Wiki tab does not redirect calls. For this walkthrough, display and select the same Wiki and choose local execution.
 
+For app integration, pair `@memeloop/tiddlywiki@0.4.0` with `memeloop@0.10.0`. See [model adapters](./adapters.md) for vendor accounts. Desktop features depend on the host build.
+
 ## Try the picnic board
 
 1. Use a TidGi Desktop build with Wiki extension support, a configured model and a disposable folder Wiki. Install `tw-react` and `tidgi-language-model`. A standalone browser Wiki can display the board but lacks Desktop's conversation and consent services.
@@ -171,13 +173,13 @@ TW's `shadowsource[]` (`getShadowSource()` in JS) identifies the plugin. A title
 
 The proposal recommends including all visible introductions with their sources and languages up front. MemeLoop's **default script mode** uses progressive disclosure: the model initially sees `run-tool-script` and the `toolGuides` segment is empty. Inside a script, `await tools.tree()` returns tool groups and counts. `await tools.tree('wiki')` lists short summaries in that group by name, 20 by default. `await tools.describe(name)` returns the full description and host-supplied `parameters`. `wiki-catalog` is an ordinary tool exposed by the host when authorized. Knowing its name does not grant access. In native mode, `toolGuides` can quote authorized introductions in a `user`-role node without creating a new user turn.
 
-`tools.search` ranks **callable tools** across groups, returning 10 short summaries by default. Authorized `Actions`, `DataSource` and JS modules are directly searchable. Use `wiki-search` for ordinary notes. Each plugin has a `wiki:plugin:` group in `tools.tree()`; pass its returned `root` to `tools.tree(root)`. `source.type` identifies the contribution, while `source.pluginTitle` and `source.tiddlerTitle` are the full plugin and entry titles. Pass the returned `name` unchanged; it can contain escapes.
+`tools.search` ranks **callable tools** across groups, listing 10 short summaries in `items` by default. Authorized `Actions`, `DataSource` and JS modules are directly searchable. Use `wiki-search` for ordinary notes. Each plugin has a `wiki:plugin:` group in `tools.tree()`; pass its returned `root` to `tools.tree(root)`. `source.type` identifies the contribution, while `source.pluginTitle` and `source.tiddlerTitle` are the full plugin and entry titles. Pass the returned `name` unchanged; it can contain escapes.
 
 The [calendar action](https://github.com/tiddly-gittly/tiddlywiki-calendar/blob/55d4564dcdcf9e5e3078297b34285e952040512e/src/tiddlywiki-calendar/agent/Actions.tid) documents three variables in its body without a JSON Schema. Run this in a test Wiki with the plugin and its date filter loaded:
 
 ```js
 export default async function ({ tools }) {
-  const hits = await tools.search('新建日程');
+  const { items: hits } = await tools.search('新建日程');
   const entry = hits.find(t => t.source?.tiddlerTitle === '$:/plugins/linonetwo/tw-calendar/agent/Actions');
   if (!entry) return hits;
   const tool = await tools.describe(entry.name);
@@ -192,7 +194,7 @@ export default async function ({ tools }) {
 
 ```js
 export default async ({ tools }) => {
-  const matches = await tools.search('wiki 目录', { offset: 0, limit: 10 });
+  const { items: matches } = await tools.search('wiki 目录', { offset: 0, limit: 10 });
   const catalog = matches.find(tool => tool.name === 'wiki-catalog');
   if (!catalog) return matches;
   const { parameters } = await tools.describe(catalog.name);
@@ -207,7 +209,7 @@ export default async ({ tools }) => {
 };
 ```
 
-**`root` selects a group, `title` identifies an entry, and `name` calls a JS tool.** Each group has a `kind` (`plugin` or `local`), `root`, `count`, `introductions` and ready-to-use `next` arguments. For example, the local group's `next` is `{ operation: 'browse', root: 'local' }`. Only groups with visible entries appear. Don't infer a plugin from a title prefix.
+**`root` selects a group, `title` identifies an entry, and `name` calls a JS tool.** Each group has a `type` (`plugin` or `local`), `root`, `count`, `introductions` and ready-to-use `next` arguments. For example, the local group's `next` is `{ operation: 'browse', root: 'local' }`. Only groups with visible entries appear. Don't infer a plugin from a title prefix.
 
 | Goal | Example arguments to `wiki-catalog` |
 | --- | --- |
@@ -219,7 +221,9 @@ export default async ({ tools }) => {
 
 `search` requires a nonblank `query` and is the only operation that accepts `fullText`. `read` requires an exact `title` and rejects pagination. Both accept an optional `root` to restrict the lookup to that group. `browse`, `search` and `wiki-run-query` default to 25 items per page (`limit`: 1–100). Keep the other arguments and pass `nextOffset` as `offset` until no `nextOffset` remains.
 
-`missed` and `missedByLanguage` count nonmatching entries before pagination, excluding groups. Missing or invalid language codes count as `und`. If an English term misses Chinese entries, try a Chinese term. `text/plain` passes through unchanged; trusted WikiText can render to plain text. A widget-only action may have no readable text.
+**Same language, different scopes.** For `calendar`, `missedByLanguage.en` might be 3 in `tools.search` and 5 in `wiki-catalog`. The former counts authorized searchable tools for this turn; the latter counts entries in the catalog scope, including documentation but not groups. Both use the source language, not the query language, with `und` for unknown languages. `total` counts all matches. `missed` counts only nonmatches, never hits on other pages.
+
+`text/plain` passes through unchanged; trusted WikiText can render to plain text. A widget-only action may have no readable text.
 
 Browsing, searching and reading do not execute the published queries or actions. When the description is sufficient and the tool is authorized, skip `read` and run the native TW filter with `await tools.call('wiki-run-query', { title: '$:/plugins/linonetwo/board/DataSource', offset: 0, limit: 10 })`. It returns titles, not the card objects from `board_list`. Paste the board filter into TW's advanced filter search. It should return three titles before and after a status change:
 
@@ -228,6 +232,31 @@ Browsing, searching and reading do not execute the published queries or actions.
 ```
 
 For an entry containing action widgets, `wiki-run-action` invokes the original WikiText by full title. Every value in `variables` must be a string. Prose about a tool does not invoke that tool. See the [in-memory Wiki example with a verified write](./embed.md#wiki-host). The board's `board_set_status` is a Desktop tool with its own parameters, templates and approval, as shown below.
+
+### Paging a parameterized DataSource
+
+Suppose `parameters` requires a string `category` and `filter` is `[tag<category>sort[title]]`. Pass the arguments shown by `tools.describe` directly to the discovered query tool (`name`). With 32 matching titles the default first page has 25 and `nextOffset: 25`; the second has 7.
+
+```js
+async function listEvents(tools, name) {
+  const titles = [];
+  let offset = 0;
+  do {
+    const page = await tools.call(name, { category: 'Event', offset });
+    titles.push(...page.items);
+    offset = page.nextOffset;
+  } while (offset != null);
+  return titles;
+}
+```
+
+If a plugin declares `offset` or `limit`, that name is a plugin variable on direct calls. To page independently, use `wiki-run-query` with `source.tiddlerTitle` as `title` and all plugin arguments in `variables`. For another query that also declares a string `limit`, request page two like this (only the top-level controls page the results):
+
+```js
+await tools.call('wiki-run-query', {
+  title, variables: { category: 'Event', limit: '50' }, offset: 25, limit: 25,
+});
+```
 
 ## Tool: where code runs and what it can change
 

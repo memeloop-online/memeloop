@@ -1,5 +1,4 @@
-import { assertPortableLlmJsonValue } from './request.js';
-import { assertPortableLlmStreamPart, type PortableLlmStreamPart, PortableLlmStreamProtocolError } from './response.js';
+import { assertPortableLlmJsonValue, assertPortableLlmStreamPart, type PortableLlmStreamPart, PortableLlmStreamProtocolError } from 'memeloop/llm-providers';
 
 /**
  * AI SDK v7 emits an invalid dynamic call followed by a synthetic error for

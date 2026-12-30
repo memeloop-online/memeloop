@@ -1,5 +1,6 @@
 import type { ConversationTool, WorkflowContext } from 'memeloop';
 import { createWikiDirectory, type WikiDirectoryOptions } from './directory.js';
+import { createWikiProviderHost, type WikiProviderHost } from './providers.js';
 import { createWikiModules } from './modules.js';
 import { isWikiOperation, wikiOperations } from './operations.js';
 
@@ -12,7 +13,7 @@ export interface WikiHostOptions extends WikiDirectoryOptions {
 
 export type WikiContributions = Required<Pick<WorkflowContext, 'resolveConversationTools' | 'resolveWorkflowHookHandlers'>>;
 
-export function createWikiHost(options: WikiHostOptions): WikiContributions {
+export function createWikiHost(options: WikiHostOptions): WikiContributions & { providers: WikiProviderHost } {
   options = { ...options };
   if (!options.workspaceId.trim()) throw new TypeError('Missing Wiki workspace ID');
   const modules = createWikiModules(options.instance, options.workspaceId);
@@ -23,6 +24,7 @@ export function createWikiHost(options: WikiHostOptions): WikiContributions {
     if (!allowed(id, run)) throw new Error('Wiki unavailable');
   };
   return {
+    providers: createWikiProviderHost(options, modules),
     async resolveConversationTools(id, run) {
       if (!allowed(id, run)) return [];
       const { revision, operations, summary, promptTools } = directory.snapshot();
