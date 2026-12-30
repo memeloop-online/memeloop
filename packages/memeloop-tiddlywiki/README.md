@@ -53,6 +53,8 @@ export default async ({ tools }) => {
 
 An Actions or DataSource tiddler may declare `parameters` as a JSON object schema, just like a JS tool. Pass that object **directly**, e.g. `{ caption: 'Breakfast' }` for a declared `caption`. Keys become TW variables, with non-string values encoded as JSON. A malformed schema leaves documentation only. Without a schema, Actions accept `{ variables: { caption: 'Breakfast' } }` using documented string variables, and DataSources accept `{ limit, offset }`. If the variables are documented only in the body, use `await tools.call('wiki-catalog', { operation: 'read', title: hit.source.tiddlerTitle })`. Only the published WikiText or filter runs. `invoked: true` confirms dispatch, not a state change.
 
+The quoted guide groups visible Describe entries by canonical language (for example, `Wiki plugins (zh-Hans):` followed by `- contacts: …`). Local entries keep their titles. Plugin labels use the shortest unambiguous root suffix, adding an author or namespace only for collisions. Each introduction gets one line. These labels are for display only: use the catalog’s exact `root` and `title` for navigation and the published tool name for calls.
+
 `wiki-catalog` is optional for calling tools. Keep it for introductions, readable documentation and full-text searches. `await tools.describe('wiki-catalog')` includes the attached guide, if present.
 
 | Call inside `export default async ({ tools }) => { … }` | Result |

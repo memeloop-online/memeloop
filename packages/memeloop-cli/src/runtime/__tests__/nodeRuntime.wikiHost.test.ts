@@ -123,7 +123,7 @@ it('uses the embedded host and its conversation policy without opening a second 
   const resolve = node.context.resolveConversationTools!;
   expect(resolve.executionRoute).toBe('local-host');
   expect(await resolve('other')).toEqual([]);
-  expect(await resolve('chat')).toMatchObject([{ name: 'wiki-catalog', guide: expect.stringContaining('From the host') }]);
+  expect(await resolve('chat')).toMatchObject([{ name: 'wiki-catalog', guide: 'Wiki plugins (und):\n- Embedded: From the host' }]);
 });
 
 it('discovers and calls live plugin entries in a CLI turn with the documentation gateway disabled', async () => {

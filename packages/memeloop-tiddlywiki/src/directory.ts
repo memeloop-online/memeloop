@@ -42,6 +42,40 @@ interface Item {
   prompt?: WikiPromptTool;
 }
 
+function introductionSummary(items: Item[]): string {
+  const entries = items.map(item => item.entry).filter(entry => entry.role === 'Describe');
+  const singleLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/gu, ' ');
+  const labels = new Map<string, string>();
+  const taken = new Set<string>();
+  const suffixes = new Map<string, string[]>();
+  const counts = new Map<string, number>();
+  for (const { origin, title, root } of entries) {
+    if (origin === 'local') {
+      taken.add(singleLine(title));
+    } else if (!suffixes.has(root)) {
+      const parts = singleLine(root).split('/');
+      const candidates = parts.map((_, index) => parts.slice(index).join('/')).reverse();
+      suffixes.set(root, candidates);
+      for (const name of candidates) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  for (const [root, candidates] of suffixes) {
+    let label = candidates.find(name => name.trim() && counts.get(name) === 1 && !taken.has(name)) ?? singleLine(root);
+    while (taken.has(label)) label = 'plugin:' + label;
+    labels.set(root, label);
+    taken.add(label);
+  }
+
+  const groups = new Map<string, string[]>();
+  for (const entry of entries) {
+    const label = entry.origin === 'local' ? singleLine(entry.title) : labels.get(entry.root)!;
+    const lines = groups.get(entry.language) ?? [];
+    lines.push('- ' + label + ': ' + singleLine(entry.introduction ?? ''));
+    groups.set(entry.language, lines);
+  }
+  return [...groups.keys()].sort().map(language => 'Wiki plugins (' + language + '):\n' + groups.get(language)!.sort().join('\n')).join('\n');
+}
+
 function readable(wiki: WikiInstance['wiki'], tiddler: WikiTiddler, trusted: boolean): string {
   const { title, type, text } = tiddler.fields;
   if (typeof text !== 'string') return '';
@@ -149,8 +183,7 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
 
   function collect() {
     const items = entriesFor(options, instance, modules.listTools());
-    const introductions = items.filter(({ entry }) => entry.role === 'Describe');
-    const summary = introductions.map(({ entry }) => `${entry.root} (${entry.language}) ${entry.title}: ${entry.introduction ?? ''}`).join('\n');
+    const summary = introductionSummary(items);
     const operations: WikiOperation[] = [];
     if (items.length) operations.push('wiki-catalog');
     if (trusted && items.some(({ entry }) => entry.role === 'DataSource')) operations.push('wiki-run-query');

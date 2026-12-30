@@ -304,7 +304,7 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
   });
   it('uses the actual shadow source, keeps local orphans, excludes drafts and exposes a single branch level', async () => {
     const { snapshot, guide } = await setup();
-    expect(snapshot.summary).toBe(`${source} (en) Introduction: Plan meetings.`);
+    expect(snapshot.summary).toBe('Wiki plugins (en):\n- calendar: Plan meetings.');
     expect(guide({})).toEqual(guide({ operation: 'browse' }));
     expect(guide({})).toMatchObject({
       total: 2,
@@ -421,4 +421,60 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     expect(() => directory.execute('wiki-run-action', { title: query.title }, snapshot.revision)).toThrow();
     expect(() => directory.execute('wiki-run-action', { title: action.title, variables: { amount: 2 } }, snapshot.revision)).toThrow();
   });
+});
+
+function describePlugin(root: string, text: string, language = 'zh-Hans', extra = false) {
+  const title = root + '/agent/Describe';
+  const guide = { title, tags: [tag.Describe], language, text };
+  const other = { ...guide, title: root + '/extra', text: 'Extra' };
+  return { title: root, 'plugin-type': 'plugin', type: 'application/json', text: JSON.stringify({ tiddlers: { [title]: guide, ...(extra && { [other.title]: other }) } }) };
+}
+
+it('compacts six real plugin shadows without shortening catalog identities', async () => {
+  const samples = [
+    ['activity-log-tools', '按习惯和日期统计打卡次数、活跃天数和连续天数。'],
+    ['contacts', '按姓名或姓名片段查找通讯录中的联系人。'],
+    ['markdown-transformer', '将 Markdown 条目转换为太微 WikiText，可以预览结果或就地转换原条目。'],
+    ['super-tag', '超级标签把多个标签的字段定义合成一张表单，可查询某个条目的字段含义、类型和可选值。'],
+    ['tw-calendar', '查看日历，参考过去的作息和活动安排新日程。'],
+    ['wmo', 'WMO 提供太微标准字段和官网专用字段的定义、译名与说明，可供超级标签和动态表格复用。'],
+  ];
+  const plugins = samples.map(([name, text]) => describePlugin('$:/plugins/linonetwo/' + name, text, 'zh-hans'));
+  const instance = await bootWiki({ tiddlers: [...plugins].reverse() });
+  const directory = createWikiDirectory({ instance, workspaceId: 'demo' });
+  const { summary, revision } = directory.snapshot();
+  expect(summary).toBe(['Wiki plugins (zh-Hans):', ...samples.map(([name, text]) => '- ' + name + ': ' + text)].join('\n'));
+  const previous = plugins.map(({ title: root }, index) => {
+    const title = root + '/agent/Describe';
+    expect(instance.wiki.getShadowSource(title)).toBe(root);
+    const text = samples[index][1];
+    expect(directory.execute('wiki-catalog', { operation: 'read', root, title }, revision)).toMatchObject({ root, title, text });
+    return root + ' (zh-Hans) ' + title + ': ' + text;
+  }).join('\n');
+  expect([JSON.stringify(previous).length, JSON.stringify(summary).length]).toEqual([760, 320]);
+});
+
+it('qualifies only visible collisions and keeps each description on one line', async () => {
+  const instance = await bootWiki({
+    tiddlers: [
+      describePlugin('$:/plugins/a/contacts', 'First\r\n- second', 'EN', true),
+      describePlugin('$:/plugins/b/contacts', 'Other', 'en'),
+      describePlugin('$:/plugins/a/calendar', '日期'),
+      { ...intro, title: 'calendar', text: 'Local' },
+    ],
+  });
+  const options = { instance, workspaceId: 'demo' };
+  expect(createWikiDirectory(options).snapshot().summary).toBe([
+    'Wiki plugins (en):',
+    '- a/contacts: Extra',
+    '- a/contacts: First - second',
+    '- b/contacts: Other',
+    '- calendar: Local',
+    'Wiki plugins (zh-Hans):',
+    '- a/calendar: 日期',
+  ].join('\n'));
+  const visible = (title: string) => title.startsWith('$:/plugins/a/') && title.endsWith('/Describe');
+  expect(createWikiDirectory({ ...options, visible }).snapshot().summary).toBe(
+    'Wiki plugins (en):\n- contacts: First - second\nWiki plugins (zh-Hans):\n- calendar: 日期',
+  );
 });
