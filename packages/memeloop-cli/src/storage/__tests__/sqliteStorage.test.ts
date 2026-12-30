@@ -1140,6 +1140,35 @@ describe('SQLiteAgentStorage', () => {
     expect(timeline.items.at(-1)).not.toHaveProperty('turnIndex');
   });
 
+  it('uses one filtered index lookahead instead of rechecking both edges on initial reads', async () => {
+    const storage = new SQLiteAgentStorage();
+    try {
+      await persistMessages(storage, [1, 2, 3].map(index => createMessage({
+        conversationId: 'edges',
+        messageId: `edge-${index}`,
+        timestamp: index,
+        lamportClock: index,
+      })));
+      const db = (storage as unknown as { db: Database.Database }).db;
+      const prepare = vi.spyOn(db, 'prepare');
+      const options = { limit: 1, maxBytes: 65536, afterCoveredVersion: { 'node-1': 1 } };
+      for (const method of ['getMessagePage', 'getFullContentMessagePage'] as const) {
+        expect(await storage[method]('edges', options)).toMatchObject({
+          items: [{ messageId: 'edge-3' }], hasMoreBefore: true, hasMoreAfter: false,
+        });
+        expect(await storage[method]('edges', { ...options, direction: 'forward' })).toMatchObject({
+          items: [{ messageId: 'edge-2' }], hasMoreBefore: false, hasMoreAfter: true,
+        });
+        expect(await storage[method]('edges', { ...options, limit: 2 })).toMatchObject({
+          hasMoreBefore: false, hasMoreAfter: false,
+        });
+      }
+      expect(prepare.mock.calls.map(([sql]) => sql).join('\n')).not.toMatch(/SELECT 1 FROM messages\s+WHERE/iu);
+    } finally {
+      storage.close();
+    }
+  });
+
   it('scopes turn-detail rows, navigation probes and cursor membership to the requested turn', async () => {
     const storage = new SQLiteAgentStorage();
     await initializeConversation(storage, 'turn-pages');

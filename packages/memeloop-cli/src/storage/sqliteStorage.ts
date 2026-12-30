@@ -2213,17 +2213,20 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         ORDER BY messages.timestamp ${direction}, messages.lamportClock ${direction},
                  messages.originNodeId ${direction}, messages.messageId ${direction}
         LIMIT ?
-      `).all(...parameters, limit) as Array<{ messageId: string; canonicalBytes: number }>;
+      `).all(...parameters, suppliedCursor ? limit : limit + 1) as Array<{ messageId: string; canonicalBytes: number }>;
       const selectedIds: string[] = [];
       let selectedBytes = 0;
-      let byteStopped = false;
+      // Without a cursor we start at an edge. One extra index row answers
+      // both navigation questions without repeating the visibility filters.
+      let moreInDirection = indexRows.length > limit;
+      if (moreInDirection) indexRows.pop();
       for (const row of indexRows) {
         // Interactive rows are projected to a bounded lightweight prefix;
         // canonicalBytes describes the durable payload and may be larger than
         // the transport budget without making the row unreadable.
         const projectedBytes = Math.min(row.canonicalBytes, options.maxBytes);
         if (selectedBytes + projectedBytes > options.maxBytes) {
-          byteStopped = true;
+          moreInDirection = true;
           break;
         }
         selectedIds.push(row.messageId);
@@ -2247,7 +2250,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
           conversationId,
           revision,
           items,
-          hasMoreBefore: (!readingForward && byteStopped) || (startCursor
+          hasMoreBefore: (!readingForward && moreInDirection) || (suppliedCursor && startCursor
             ? this.messageExistsBeyond(
               conversationId,
               startCursor,
@@ -2256,7 +2259,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
               options.turnId,
             )
             : options.after !== undefined),
-          hasMoreAfter: (readingForward && byteStopped) || (endCursor
+          hasMoreAfter: (readingForward && moreInDirection) || (suppliedCursor && endCursor
             ? this.messageExistsBeyond(
               conversationId,
               endCursor,
@@ -2286,7 +2289,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
             reason: 'message_page_item_oversize',
           });
         }
-        byteStopped = true;
+        moreInDirection = true;
         items = readingForward ? items.slice(0, -1) : items.slice(1);
       }
     });
@@ -2380,17 +2383,18 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         ORDER BY messages.timestamp ${direction}, messages.lamportClock ${direction},
                  messages.originNodeId ${direction}, messages.messageId ${direction}
         LIMIT ?
-      `).all(...parameters, options.limit);
+      `).all(...parameters, suppliedCursor ? options.limit : options.limit + 1);
 
       const selectedIds: string[] = [];
       let selectedBytes = 0;
-      let byteStopped = false;
+      let moreInDirection = indexRows.length > options.limit;
+      if (moreInDirection) indexRows.pop();
       for (const row of indexRows) {
         if (row.canonicalBytes > options.maxBytes && selectedIds.length === 0) {
           throw new Error('conversation_full_content_message_page_exceeds_byte_budget');
         }
         if (selectedBytes + row.canonicalBytes > options.maxBytes) {
-          byteStopped = true;
+          moreInDirection = true;
           break;
         }
         selectedIds.push(row.messageId);
@@ -2416,7 +2420,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
           conversationId,
           revision,
           items,
-          hasMoreBefore: (!readingForward && byteStopped) || (startCursor
+          hasMoreBefore: (!readingForward && moreInDirection) || (suppliedCursor && startCursor
             ? this.messageExistsBeyond(
               conversationId,
               startCursor,
@@ -2424,7 +2428,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
               options.afterCoveredVersion,
             )
             : options.after !== undefined),
-          hasMoreAfter: (readingForward && byteStopped) || (endCursor
+          hasMoreAfter: (readingForward && moreInDirection) || (suppliedCursor && endCursor
             ? this.messageExistsBeyond(
               conversationId,
               endCursor,
@@ -2449,7 +2453,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
             });
           }
         }
-        byteStopped = true;
+        moreInDirection = true;
         items = readingForward ? items.slice(0, -1) : items.slice(1);
       }
     });
