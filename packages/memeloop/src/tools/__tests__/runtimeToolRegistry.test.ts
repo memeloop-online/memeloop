@@ -44,3 +44,17 @@ describe('runtime script capabilities', () => {
     expect(registry.canCallFromScript('wiki-operation')).toBe(false);
   });
 });
+
+it('binds metadata and script grants to the current local registration only', () => {
+  const host = { registerTool: vi.fn(), getTool: () => undefined, listTools: () => [] };
+  const registry = new RuntimeToolRegistry(host, new Map(), new ToolSchemaRegistry());
+  const tool = { name: 'echo', description: 'Old', parameters: {}, execute: () => 1 };
+  const dispose = registry.registerOwnedTool(tool);
+  registry.setToolScriptAccess('echo', true);
+  registry.replaceTool({ ...tool, description: 'New' });
+  expect(dispose()).toBe(false);
+  expect(registry.canCallFromScript('echo')).toBe(false);
+  expect(registry.getToolMetadata('echo')?.description).toBe('New');
+  registry.dispose();
+  expect(registry.getToolMetadata('echo')).toBeUndefined();
+});

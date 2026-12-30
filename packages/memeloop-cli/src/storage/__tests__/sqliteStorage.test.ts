@@ -1140,6 +1140,35 @@ describe('SQLiteAgentStorage', () => {
     expect(timeline.items.at(-1)).not.toHaveProperty('turnIndex');
   });
 
+  it('uses one filtered index lookahead instead of rechecking both edges on initial reads', async () => {
+    const storage = new SQLiteAgentStorage();
+    try {
+      await persistMessages(storage, [1, 2, 3].map(index => createMessage({
+        conversationId: 'edges',
+        messageId: `edge-${index}`,
+        timestamp: index,
+        lamportClock: index,
+      })));
+      const db = (storage as unknown as { db: Database.Database }).db;
+      const prepare = vi.spyOn(db, 'prepare');
+      const options = { limit: 1, maxBytes: 65536, afterCoveredVersion: { 'node-1': 1 } };
+      for (const method of ['getMessagePage', 'getFullContentMessagePage'] as const) {
+        expect(await storage[method]('edges', options)).toMatchObject({
+          items: [{ messageId: 'edge-3' }], hasMoreBefore: true, hasMoreAfter: false,
+        });
+        expect(await storage[method]('edges', { ...options, direction: 'forward' })).toMatchObject({
+          items: [{ messageId: 'edge-2' }], hasMoreBefore: false, hasMoreAfter: true,
+        });
+        expect(await storage[method]('edges', { ...options, limit: 2 })).toMatchObject({
+          hasMoreBefore: false, hasMoreAfter: false,
+        });
+      }
+      expect(prepare.mock.calls.map(([sql]) => sql).join('\n')).not.toMatch(/SELECT 1 FROM messages\s+WHERE/iu);
+    } finally {
+      storage.close();
+    }
+  });
+
   it('scopes turn-detail rows, navigation probes and cursor membership to the requested turn', async () => {
     const storage = new SQLiteAgentStorage();
     await initializeConversation(storage, 'turn-pages');
@@ -1400,7 +1429,7 @@ describe('SQLiteAgentStorage', () => {
       ));
   });
 
-  it('keeps Unicode previews byte-identical across incremental projection and set rebuild', async () => {
+  it('keeps Unicode previews byte-identical when a reply arrives before its turn root', async () => {
     const storage = new SQLiteAgentStorage();
     await initializeConversation(storage, 'preview-parity');
     const messages = [
@@ -1461,17 +1490,19 @@ describe('SQLiteAgentStorage', () => {
 
     const internal = storage as unknown as {
       db: Database.Database;
-      rebuildTimelineProjectionV2(conversationId: string): void;
       timelinePreview(content: unknown): string;
     };
     expect(() => internal.timelinePreview({ content: 'not-a-string' }))
       .toThrow('timeline preview content must be a string');
-    internal.db.transaction(() => {
-      internal.rebuildTimelineProjectionV2('preview-parity');
-    })();
-    const rebuilt = await storage.getConversationTimelinePage('preview-parity', options);
+    const replica = new SQLiteAgentStorage();
+    await initializeConversation(replica, 'preview-parity');
+    await replica.insertEventsIfAbsent([events[1]]);
+    const previous = await replica.getConversationTimelinePage('preview-parity', options);
+    if (previous.reset) throw new Error('unexpected timeline reset');
+    await replica.insertEventsIfAbsent([events[0]]);
+    const rebuilt = await replica.getConversationTimelinePage('preview-parity', options);
     if (rebuilt.reset) throw new Error('unexpected timeline reset');
-    expect(rebuilt.revision).not.toBe(incremental.revision);
+    expect(rebuilt.revision).not.toBe(previous.revision);
     expect(rebuilt).toEqual(buildConversationTimelinePage(
       events,
       'preview-parity',
@@ -1481,12 +1512,13 @@ describe('SQLiteAgentStorage', () => {
     expect({ ...rebuilt, revision: incremental.revision })
       .toEqual(incremental);
     expect(
-      await storage.getConversationTimelinePage('preview-parity', {
+      await replica.getConversationTimelinePage('preview-parity', {
         ...options,
-        beforeCursor: incremental.endCursor,
-        expectedRevision: incremental.revision,
+        beforeCursor: previous.endCursor,
+        expectedRevision: previous.revision,
       }),
     ).toEqual({ reset: true, revision: rebuilt.revision });
+    replica.close();
 
     const prepare = vi.spyOn(internal.db, 'prepare');
     await expect(storage.getConversationTimelinePage('preview-parity', {
@@ -2344,6 +2376,22 @@ describe('SQLiteAgentStorage', () => {
       ]);
     } finally {
       reopened.close();
+    }
+  });
+
+  it('budgets compaction by canonical message bytes, not the larger stored event envelope', async () => {
+    const storage = new SQLiteAgentStorage();
+    try {
+      const message = createMessage({ messageId: 'message-"一"', content: 'résumé\n🧭' });
+      await persistMessages(storage, [message]);
+      const maxBytes = Buffer.byteLength(canonicalJsonString(message));
+      const options = { afterCoveredVersion: {}, maxMessages: 1, maxBytes };
+      await expect(storage.getCompactionCandidatePage(message.conversationId, options))
+        .resolves.toMatchObject({ messages: [message], hasMore: false });
+      await expect(storage.getCompactionCandidatePage(message.conversationId, { ...options, maxBytes: maxBytes - 1 }))
+        .rejects.toMatchObject({ code: 'EXHAUSTED' });
+    } finally {
+      storage.close();
     }
   });
 

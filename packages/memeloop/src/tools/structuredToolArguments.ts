@@ -15,11 +15,6 @@ export const TOOL_ARGUMENT_CANONICAL_LIMITS: Readonly<CanonicalJsonLimits> = Obj
   maxBytes: MAX_TOOL_ARGUMENT_CANONICAL_BYTES,
 });
 
-const TOOL_CALL_CANONICAL_LIMITS: Readonly<CanonicalJsonLimits> = Object.freeze({
-  ...TOOL_ARGUMENT_CANONICAL_LIMITS,
-  maxBytes: MAX_TOOL_ARGUMENT_CANONICAL_BYTES + 1_024,
-});
-
 // Source is a single module. Keep structural checks and digest the entire program.
 export function toolPayloadLimits(toolId: string, limits: CanonicalJsonLimits): CanonicalJsonLimits {
   if (toolId !== RUN_TOOL_SCRIPT_ID) return limits;
@@ -84,13 +79,9 @@ export function canonicalizeToolCallIdentity(
 ): CanonicalToolCallIdentity {
   if (!isBoundedToolId(toolId)) throw new ToolArgumentNormalizationError('invalid_tool_id');
   const normalized = canonicalizeToolArguments(value, toolId);
-  const callCanonical = boundedCanonical(
-    {
-      parameters: normalized.parameters,
-      toolId,
-    },
-    toolPayloadLimits(toolId, TOOL_CALL_CANONICAL_LIMITS),
-  );
+  // Both fields are already bounded. Preserve canonical key order without
+  // traversing the arguments again or charging them for the outer object.
+  const callCanonical = `{"parameters":${normalized.canonical},"toolId":${JSON.stringify(toolId)}}`;
   return {
     ...normalized,
     toolId,

@@ -26,6 +26,51 @@ const providerCases: Array<{
 describe('AI SDK 7 provider compatibility', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['chat-completions', 'responses'] as const)('uses the configured Azure endpoint for %s', async apiMode => {
+    const fetch = vi.fn(async (_url: RequestInfo | URL) => Response.json(
+      apiMode === 'responses'
+        ? { id: 'resp_1', created_at: 1, model: 'deployment', output: [], status: 'completed', usage: { input_tokens: 1, output_tokens: 0 } }
+        : { choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] },
+    ));
+    vi.stubGlobal('fetch', fetch);
+    const baseUrl = 'https://azure.example.invalid/openai/v1';
+    const provider = await createLLMProviderFromAccount({
+      providerId: 'team',
+      providerType: 'azure',
+      baseUrl,
+      models: [{ modelId: 'alias', wireModelId: 'deployment', apiMode }],
+    }, { apiKey: 'fixture' });
+    await provider.chat({
+      providerId: 'team', logicalModelId: 'alias', wireModelId: 'deployment', apiMode,
+      messages: [{ role: 'user', content: 'Hello' }], stream: false,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(new Request(fetch.mock.calls[0][0]).url).toBe(`${baseUrl}/${apiMode === 'responses' ? 'responses' : 'chat/completions'}`);
+  });
+
+  it('uses the Vertex account endpoint and API key without requiring project credentials', async () => {
+    const fetch = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({
+      candidates: [{ content: { role: 'model', parts: [{ text: 'OK' }] }, finishReason: 'STOP' }],
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const baseUrl = 'https://vertex.example.invalid/v1';
+    const provider = await createLLMProviderFromAccount({
+      providerId: 'team',
+      providerType: 'google-vertex',
+      baseUrl,
+      models: [{ modelId: 'alias', wireModelId: 'gemini-2.5-flash', apiMode: 'chat-completions' }],
+    }, { apiKey: 'fixture' });
+    await provider.chat({
+      providerId: 'team', logicalModelId: 'alias', wireModelId: 'gemini-2.5-flash', apiMode: 'chat-completions',
+      messages: [{ role: 'user', content: 'Hello' }], stream: false,
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    const request = new Request(...fetch.mock.calls[0]);
+    expect(request.url).toBe(`${baseUrl}/models/gemini-2.5-flash:generateContent`);
+    expect(request.headers.get('x-goog-api-key')).toBe('fixture');
   });
 
   it.each(providerCases)('constructs a current LanguageModel for $id', async ({ id }) => {

@@ -11,6 +11,14 @@ export default [
   },
   ...tidgiConfig,
   {
+    // SDK v1's wildcard types target adds ".d.ts" even to explicit ".js" imports.
+    // Resolve the Node adapter against the same ESM targets that Node actually loads.
+    files: ['packages/memeloop-mcp/src/node.ts'],
+    settings: {
+      'import/resolver': { typescript: { conditionNames: ['import', 'node', 'default'] } },
+    },
+  },
+  {
     languageOptions: {
       parserOptions: {
         projectService: {

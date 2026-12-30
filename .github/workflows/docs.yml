@@ -50,7 +50,7 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
           --filter memeloop-monorepo --filter memeloop-cli...
           --filter @memeloop/protocol... --filter @memeloop/react-ui...
-          --filter @memeloop/acp... --filter @memeloop/ai-sdk...
+          --filter @memeloop/mcp... --filter @memeloop/acp... --filter @memeloop/ai-sdk...
       # Only dependency declarations are needed; TypeDoc reads public entries from source.
       - run: pnpm --filter 'memeloop-cli^...' --workspace-concurrency=1 run build
         env:
@@ -64,7 +64,7 @@ jobs:
         run: |
           for locale in . en; do
             test -s "$locale/developer/index.html"
-            for api in api cli-api wiki-api protocol-api libp2p-api react-ui-api ai-sdk-api acp-api; do
+            for api in api cli-api wiki-api protocol-api libp2p-api react-ui-api ai-sdk-api acp-api mcp-api; do
               test -s "$locale/$api/index.html"
               grep -Fq "/$api/index.html" "$locale/reference/index.html"
             done

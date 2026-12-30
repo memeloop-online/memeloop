@@ -5,7 +5,6 @@
 
 import * as crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import type { MemeLoopLogger } from 'memeloop';
 
@@ -109,6 +108,7 @@ interface SessionState {
   backgroundTaskId?: string;
   chunks: TerminalOutputChunk[];
   nextSeq: number;
+  followers: Set<() => void>;
   cleanupInteractive?: () => void;
 }
 
@@ -172,7 +172,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
 
   constructor(options?: { maxChunksPerSession?: number; logger?: Pick<MemeLoopLogger, 'warn'> }) {
     super();
-    this.maxChunksPerSession = Math.max(2000, options?.maxChunksPerSession ?? 4000);
+    this.maxChunksPerSession = Math.max(1, Math.floor(options?.maxChunksPerSession ?? 4000));
     this.logger = options?.logger;
   }
 
@@ -183,7 +183,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
     const cwd = options.cwd ?? process.cwd();
     const arguments_ = options.args ?? [];
     const environment = { ...process.env, ...options.env };
-    const maxRolling = Math.max(4096, options.maxRollingChars ?? 100_000);
+    const maxRolling = Math.max(1, Math.floor(options.maxRollingChars ?? 100_000));
 
     const sink = await options.prepare?.(sessionId);
     options.signal?.throwIfAborted();
@@ -208,6 +208,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       backgroundTaskId: options.backgroundTaskId,
       chunks: [],
       nextSeq: 1,
+      followers: new Set(),
     };
     this.sessions.set(sessionId, state);
     let closed: Promise<ProcessExit>;
@@ -350,6 +351,7 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
     state.exitCode = result.exitCode;
     state.signal = result.signal;
     state.errorCode = result.errorCode;
+    for (const wake of state.followers) wake();
     for (const listener of this.sessionCompleteListeners) {
       this.notify(listener, state.sessionId, this.toInfo(state), receipt.truncatedOutput);
     }
@@ -390,14 +392,16 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
       });
     }
     for (const listener of this.outputListeners) this.notify(listener, chunk);
+    for (const wake of state.followers) wake();
 
     if (state.idleTimer) {
       clearTimeout(state.idleTimer);
       state.idleTimer = undefined;
     }
 
-    state.buffer = appendRollingTail(state.buffer, text, state.maxRollingChars);
     state.rollingOutput = appendRollingTail(state.rollingOutput, text, state.maxRollingChars);
+    if (!state.idleTimeoutMs && !state.promptPatterns?.length) return;
+    state.buffer = appendRollingTail(state.buffer, text, state.maxRollingChars);
     if (state.status === 'running' && state.promptPatterns?.length) {
       for (const { name, regex } of state.promptPatterns) {
         if (regex.test(state.buffer)) {
@@ -444,7 +448,9 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
   getChunksSince(sessionId: string, fromSeq = 1): TerminalOutputChunk[] {
     const s = this.sessions.get(sessionId);
     if (!s) return [];
-    return s.chunks.filter((c) => c.seq >= fromSeq);
+    // Retention only removes a prefix, so the remaining sequence numbers are contiguous.
+    const firstSeq = s.nextSeq - s.chunks.length;
+    return s.chunks.slice(Math.max(0, Math.ceil(fromSeq) - firstSeq));
   }
 
   private truncateOutput(s: string, max: number): string {
@@ -543,30 +549,38 @@ export class TerminalSessionManager extends EventEmitter implements ITerminalSes
     const maxWaitMs = options?.maxWaitMs ?? 30_000;
     const maxUntil = maxWaitMs > 0 ? Date.now() + maxWaitMs : Number.POSITIVE_INFINITY;
 
-    while (true) {
-      options?.signal?.throwIfAborted();
-      const state = this.sessions.get(sessionId);
-      if (!state) {
-        throw new Error(`Session not found: ${sessionId}`);
-      }
-
-      const chunks = state.chunks.filter((chunk) => chunk.seq >= fromSeq);
-      const done = state.status !== 'running' && state.status !== 'stopping';
-      const timedOut = Date.now() >= maxUntil;
-      const shouldReturn = untilExit ? done || timedOut : done || chunks.length > 0 || timedOut;
-      if (shouldReturn) {
-        return {
-          sessionId,
-          status: state.status,
-          exitCode: state.exitCode,
-          nextSeq: state.nextSeq,
-          done,
-          chunks,
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    const state = this.sessions.get(sessionId);
+    if (!state) throw new Error(`Session not found: ${sessionId}`);
+    const done = () => state.status !== 'running' && state.status !== 'stopping';
+    const ready = () => done() || (!untilExit && state.nextSeq - 1 >= fromSeq);
+    while (!ready() && Date.now() < maxUntil) {
+      await new Promise<void>(resolve => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', finish);
+          state.followers.delete(wake);
+          resolve();
         };
-      }
-
-      await delay(Math.min(200, Math.max(1, maxUntil - Date.now())), undefined, { signal: options?.signal });
+        const wake = () => {
+          if (ready()) finish();
+        };
+        state.followers.add(wake);
+        signal?.addEventListener('abort', finish, { once: true });
+        if (Number.isFinite(maxUntil)) timer = setTimeout(finish, Math.min(2_147_483_647, maxUntil - Date.now()));
+      });
+      signal?.throwIfAborted();
     }
+    return {
+      sessionId,
+      status: state.status,
+      exitCode: state.exitCode,
+      nextSeq: state.nextSeq,
+      done: done(),
+      chunks: this.getChunksSince(sessionId, fromSeq),
+    };
   }
 
   onOutput(listener: (chunk: TerminalOutputChunk) => void): () => void {

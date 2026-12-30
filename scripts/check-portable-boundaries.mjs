@@ -51,7 +51,7 @@ function scanDir(dir, allowedPatterns = []) {
 
 // Host adapters and their vendors cannot be dependencies of portable core,
 // even via a peer, type-only reference or a lazily loaded subpath.
-const vendor = /^(?:@memeloop\/(?:ai-sdk|acp)|@(?:ai-sdk|agentclientprotocol)\/[^/]+|ai|ollama-ai-provider[^/]*)(?:\/|$)/;
+const vendor = /^(?:@memeloop\/(?:ai-sdk|acp|mcp)|@(?:ai-sdk|agentclientprotocol|modelcontextprotocol)\/[^/]+|ai|ollama-ai-provider[^/]*)(?:\/|$)/;
 
 export function coreVendorEdges(manifest) {
   const edges = [];
@@ -106,7 +106,7 @@ function moduleReferences(text, file = 'source.ts') {
 }
 
 function isVendorImport(spec) {
-  return vendor.test(spec) || /(?:^|\/)memeloop-(?:acp|ai-sdk)\//.test(spec);
+  return vendor.test(spec) || /(?:^|\/)memeloop-(?:acp|ai-sdk|mcp)\//.test(spec);
 }
 
 export function coreVendorImport(text) {
@@ -115,7 +115,7 @@ export function coreVendorImport(text) {
 
 export function bundledVendor(source) {
   const normalized = source.replaceAll('\\', '/');
-  return vendor.test(normalized.split('node_modules/').at(-1)) || /(?:^|\/)memeloop-(?:acp|ai-sdk)\//.test(normalized);
+  return vendor.test(normalized.split('node_modules/').at(-1)) || /(?:^|\/)memeloop-(?:acp|ai-sdk|mcp)\//.test(normalized);
 }
 
 function scanFile(filePath) {

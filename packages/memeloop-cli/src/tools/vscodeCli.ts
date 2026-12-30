@@ -13,6 +13,7 @@ const VSCODE_RUN_CLI_ID = 'vscode-run-cli';
 const VSCODE_LIST_EXT_ID = 'vscode-list-extensions';
 
 const vscodePathSchema = {
+  description: 'Open a file or folder in VS Code.',
   type: 'object',
   properties: {
     path: { type: 'string', minLength: 1, description: 'File or folder to open in the existing VS Code window' },
@@ -24,6 +25,7 @@ const vscodePathSchema = {
 export const vscodeToolSchemas = {
   [VSCODE_OPEN_ID]: vscodePathSchema,
   [VSCODE_RUN_CLI_ID]: {
+    description: 'Run the VS Code CLI with literal arguments.',
     type: 'object',
     properties: {
       args: {
@@ -38,6 +40,7 @@ export const vscodeToolSchemas = {
     additionalProperties: false,
   },
   [VSCODE_LIST_EXT_ID]: {
+    description: 'List installed VS Code extensions.',
     type: 'object',
     properties: {},
     additionalProperties: false,

@@ -130,7 +130,8 @@ export function createIndexedDatabaseResourceCache(
         transaction.objectStore(storeName).get(key),
       ) as StoredResource | undefined;
       await done;
-      return record ? structuredClone(record.resource) : null;
+      // IndexedDB already returns a detached snapshot on every read.
+      return record?.resource ?? null;
     },
     async list(query): Promise<OrchestrationResourceList> {
       const database_ = await database();
@@ -142,8 +143,7 @@ export function createIndexedDatabaseResourceCache(
       await done;
       const items = records
         .map((record) => record.resource)
-        .filter((resource) => matchesQuery(resource, query))
-        .map((resource) => structuredClone(resource));
+        .filter((resource) => matchesQuery(resource, query));
       return {
         items,
         resourceVersion: cacheResourceVersion(items),
@@ -164,7 +164,7 @@ export function createIndexedDatabaseResourceCache(
         {
           key,
           kind: resource.kind,
-          resource: structuredClone(resource),
+          resource,
         } satisfies StoredResource,
       );
       await done;

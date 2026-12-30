@@ -8,12 +8,12 @@ function workspace(dir) {
   return JSON.parse(readFileSync(new URL('../../packages/' + dir + '/package.json', import.meta.url), 'utf8'));
 }
 
-test('ACP subpaths are ESM; SDK ships both formats', () => {
-  for (const dir of ['memeloop-acp', 'memeloop-ai-sdk']) {
+test('ACP and MCP entries are ESM; SDK ships both formats', () => {
+  for (const dir of ['memeloop-mcp', 'memeloop-acp', 'memeloop-ai-sdk']) {
     const manifest = workspace(dir);
     assertAdapterEntries(manifest);
     for (const key of Object.keys(manifest.exports)) {
-      for (const condition of ['types', 'import', ...(dir === 'memeloop-acp' ? [] : ['require'])]) {
+      for (const condition of ['types', 'import', ...(dir !== 'memeloop-ai-sdk' ? [] : ['require'])]) {
         const copy = structuredClone(manifest);
         delete copy.exports[key][condition];
         assert.throws(() => assertAdapterEntries(copy), /targets/);
@@ -43,6 +43,8 @@ test('CLI runtime and SDK peer ranges follow packed versions, not local links', 
 
 test('core rejects optional, peer, alias and bundled host adapters', () => {
   for (const manifest of [
+    { dependencies: { '@memeloop/mcp': '*' } },
+    { dependencies: { '@modelcontextprotocol/sdk': '*' } },
     { optionalDependencies: { '@memeloop/acp': '*' } },
     { peerDependencies: { '@memeloop/ai-sdk': '*' } },
     { dependencies: { adapter: 'npm:ai@7' } },
@@ -53,6 +55,7 @@ test('core rejects optional, peer, alias and bundled host adapters', () => {
 
 test('core checks chunks, declarations and source maps without banning catalog text', () => {
   for (const code of [
+    'import("@memeloop/mcp/node")', 'require("@modelcontextprotocol/sdk/client")',
     'export * from "@memeloop/acp/client"', 'import("@ai-sdk/openai")',
     'require("@memeloop/ai-sdk/provider")', 'type Model = import("ai").LanguageModel',
     '// ../../node_modules/ollama-ai-provider-v2/dist/index.js',

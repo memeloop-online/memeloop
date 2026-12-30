@@ -9,7 +9,6 @@ const shared: Options = {
   // Only external: packages with native bindings, dynamic requires, or
   // dependencies that must retain the consuming host's singleton identity.
   external: [
-    '@modelcontextprotocol/sdk',
     '@memeloop/acp',
     '@memeloop/ai-sdk',
     '@memeloop/libp2p',

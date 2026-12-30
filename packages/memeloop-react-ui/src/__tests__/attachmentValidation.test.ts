@@ -43,6 +43,25 @@ describe('attachment hostile input validation', () => {
     expectCode(() => validateWikiTiddlerAttachment({ workspaceName: 'Wiki', tiddlerTitle: 'Title' }, [], false, { [key]: value }), 'attachment-invalid-policy');
   });
 
+  it('counts one dropped file once even when the browser advertises several formats', () => {
+    const file = { name: 'note.txt' };
+    const transferWithTypes = (types: string[]) => ({
+      files: [file],
+      types,
+      getData: (type: string) => type === 'Files' ? '' : 'note',
+    } as unknown as DataTransfer);
+    const transfer = transferWithTypes(['Files', 'text/plain', 'text/html']);
+    expect(snapshotDroppedAttachments(transfer, { maxSelectedCount: 1 })).toEqual({
+      files: [file],
+      stringData: { Files: '', 'text/plain': 'note', 'text/html': 'note' },
+    });
+    expectCode(() => snapshotDroppedAttachments(transfer, { maxDropFormats: 2 }), 'attachment-count-exceeded');
+    expectCode(() => snapshotDroppedAttachments(transfer, { maxSelectedCount: 1, maxDropPayloadBytes: 15 }), 'attachment-drop-payload-too-large');
+    const many = transferWithTypes(Array.from({ length: 17 }, (_, index) => `application/x-${index}`));
+    expect(snapshotDroppedAttachments(many, { maxSelectedCount: 17 }).files).toEqual([file]);
+    expect(snapshotDroppedAttachments(many, { maxSelectedCount: 1, maxDropFormats: 17 }).files).toEqual([file]);
+  });
+
   it('uses a frozen null-prototype record for hostile drag MIME type keys', () => {
     const snapshot = snapshotDroppedAttachments({
       files: [],

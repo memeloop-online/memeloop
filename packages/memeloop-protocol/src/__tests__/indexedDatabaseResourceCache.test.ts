@@ -21,6 +21,20 @@ function resource(name: string, revision: string, labels?: Record<string, string
 }
 
 describe('IndexedDB resource cache', () => {
+  it('isolates nested data across individual reads and list snapshots', async () => {
+    const cache = createIndexedDatabaseResourceCache({ indexedDB: new IDBFactory() });
+    const item = resource('one', '7');
+    const ref = { apiVersion: item.apiVersion, kind: item.kind, namespace: 'games', name: 'one' };
+    await cache.put(item);
+    const copy = await cache.get(ref);
+    copy!.metadata.name = 'changed-on-get';
+    const { items } = await cache.list({ kind: item.kind });
+    expect(items[0]).toEqual(item);
+    items[0].metadata.name = 'changed-on-list';
+    await expect(cache.get(ref)).resolves.toEqual(item);
+    cache.close();
+  });
+
   it('stores isolated snapshots and queries namespace and labels', async () => {
     const cache = createIndexedDatabaseResourceCache({
       indexedDB: new IDBFactory(),

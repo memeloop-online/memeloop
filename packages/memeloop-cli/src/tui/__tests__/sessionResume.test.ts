@@ -90,7 +90,8 @@ describe('session resume TUI integration', () => {
       text: 'Resumed: Long conversation (100000 messages)',
     });
     expect(listConversationsPage).toHaveBeenCalledWith({
-      limit: 50,
+      limit: 1,
+      query: { isUserInitiated: true },
       maxBytes: 256 * 1024,
     }, { signal: undefined });
     expect(getMessagePage).toHaveBeenCalledWith('session-100k', {

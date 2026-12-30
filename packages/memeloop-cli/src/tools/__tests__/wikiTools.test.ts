@@ -23,8 +23,7 @@ function managerFixture() {
   } satisfies IWikiManager;
 }
 
-function setup(access: 'read' | 'trusted') {
-  const manager = managerFixture();
+function setup(access: 'read' | 'trusted', manager = managerFixture()) {
   const registry = new ToolRegistry();
   const dispose = registerWikiTools(registry, manager, 'bound', access);
   const call = (name: string, input: Record<string, unknown> = {}) => {
@@ -61,13 +60,28 @@ describe('ordinary CLI Wiki tools', () => {
     });
   });
 
+  it('routes explicit reads and trusted writes without enumerating the directory on every call', async () => {
+    const workspaces = [{ workspaceId: 'bound', title: 'Home' }, { workspaceId: 'other', title: 'Notes' }];
+    const manager = { ...managerFixture(), listWorkspaces: vi.fn(() => workspaces) };
+    const { call } = setup('read', manager);
+    await expect(call('wiki-list-workspaces')).resolves.toEqual({ workspaces });
+    await call('wiki-read', { title: 'A/1', workspaceId: 'other' });
+    expect(manager.getTiddler).toHaveBeenCalledWith('other', 'A/1');
+    const trusted = setup('trusted', manager);
+    await trusted.call('wiki-put', { workspaceId: 'other', title: 'New', text: 'ok' });
+    expect(manager.setTiddler).toHaveBeenCalledWith('other', expect.objectContaining({ title: 'New' }));
+    expect(manager.listWorkspaces).toHaveBeenCalledOnce();
+    expect(manager.setTiddler).toHaveBeenCalledOnce();
+  });
+
   it('keeps host-selected workspace and query semantics, and rejects unknown branches', async () => {
     const { manager, call } = setup('read');
     await expect(call('wiki-search', { query: 'test', limit: 1 })).resolves.toMatchObject({ workspaceId: 'bound', count: 1 });
     expect(manager.search).toHaveBeenCalledWith('bound', 'test');
     await expect(call('wiki-read', { title: 'A/1', workspaceId: 'bound' })).resolves.toMatchObject({ found: true, tiddler: { text: 'see [[B]]' } });
     await expect(call('wiki-read', { title: 'missing' })).resolves.toMatchObject({ found: false });
-    await expect(call('wiki-read', { title: 'A/1', workspaceId: 'other' })).rejects.toThrow('Wiki unavailable');
+    await call('wiki-read', { title: 'A/1', workspaceId: 'other' });
+    expect(manager.getTiddler).toHaveBeenCalledWith('other', 'A/1');
     await expect(call('wiki-read', { title: 'A/1', wikiId: 'other' })).rejects.toThrow();
     await expect(call('wiki-search', { mode: 'filter', filter: '[all[]]' })).rejects.toThrow();
     await expect(call('wiki-list', { filter: '[all[]]' })).rejects.toThrow();
@@ -89,8 +103,8 @@ describe('ordinary CLI Wiki tools', () => {
     expect(registry.getToolEffect('wiki-patch')).toBe('update');
     await expect(call('wiki-put', { title: 'B', tags: ['changed'] })).rejects.toThrow();
     await expect(call('wiki-put', { title: 'B', text: 'note', fields: { text: '' } })).rejects.toThrow();
-    await expect(call('wiki-patch', { title: 'B', workspaceId: 'elsewhere', oldString: 'x', newString: '' })).rejects.toThrow();
-    expect(manager.patchTiddler).not.toHaveBeenCalled();
+    await call('wiki-patch', { title: 'B', workspaceId: 'elsewhere', oldString: 'x', newString: '' });
+    expect(manager.patchTiddler).toHaveBeenCalledWith('elsewhere', 'B', 'x', '');
     expect(manager.setTiddler).not.toHaveBeenCalled();
     await call('wiki-put', { title: 'B', text: '', fields: { type: 'text/plain' }, tags: [] });
     expect(manager.setTiddler).toHaveBeenCalledWith('bound', { title: 'B', text: '', type: 'text/plain', tags: [], modified: expect.any(Date) });

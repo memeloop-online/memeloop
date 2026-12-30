@@ -93,6 +93,7 @@ export { resolveAgentRunErrorPresentation } from './agentRunErrorPresentation.js
 export type { AgentRunErrorLocalizedText, AgentRunErrorPresentation, AgentRunErrorPresentationOptions } from './agentRunErrorPresentation.js';
 export {
   DEFAULT_MAX_ATTACHMENT_FILE_BYTES,
+  DEFAULT_MAX_DROP_FORMATS,
   DEFAULT_MAX_DROP_PAYLOAD_BYTES,
   DEFAULT_MAX_SELECTED_ATTACHMENTS,
   DEFAULT_MAX_TIDDLER_TITLE_BYTES,

@@ -34,7 +34,7 @@ import { assertDeviceRpcRequest, DEVICE_MODEL_PROTOCOL } from 'memeloop/device-n
 import { defaultListen, emptyCapabilities } from './network/deviceDefaults.js';
 import { privateKeyFromIdentity } from './network/deviceIdentity.js';
 import { dialPeerRoutes, dialRoutes } from './network/dialPeerRoutes.js';
-import { deviceAgentVersion, isPrivateLanIPv4, lanWebSocketAddresses, parseDeviceAgentVersion } from './network/lanDiscovery.js';
+import { deviceAgentVersion, isPrivateLanIPv4, lanDisplayName, lanWebSocketAddresses, parseDeviceAgentVersion } from './network/lanDiscovery.js';
 import { strictPairingMultiaddrs, strictPeerBoundMultiaddrs } from './network/networkAddresses.js';
 import type { Libp2pDeviceNetworkServiceOptions } from './network/networkTypes.js';
 import { refreshPairedRelays, revokePairedRelay } from './network/pairedRelay.js';
@@ -585,7 +585,7 @@ export class PortableLibp2pDeviceNetworkService implements DeviceNetworkService 
     if (!current && this.discoveredDevices.size >= 128) return false;
     this.discoveredDevices.set(peerId, {
       peerId,
-      displayName: record?.deviceName ?? (online ? current?.displayName : undefined) ?? displayName.slice(0, 80),
+      displayName: record?.deviceName ?? (online ? current?.displayName : undefined) ?? lanDisplayName(displayName),
       platform: record?.platform ?? current?.platform ?? 'desktop',
       trustMode: record?.trustMode ?? 'local-pairing',
       trusted: record !== undefined && record.revokedAt === undefined,

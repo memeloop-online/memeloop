@@ -55,6 +55,18 @@ describe('wikiManager', () => {
     tmpDirs.length = 0;
   });
 
+  it('discovers only direct Wiki folders without booting or following junctions', () => {
+    const manager = new TiddlyWikiWikiManager(basePath);
+    const folder = path.join(basePath, 'notes');
+    fs.mkdirSync(folder);
+    fs.mkdirSync(path.join(basePath, 'empty'));
+    fs.symlinkSync(folder, path.join(basePath, 'alias'), 'junction');
+    expect(manager.listWorkspaces()).toEqual([]);
+    fs.writeFileSync(path.join(folder, 'tiddlywiki.info'), '{}');
+    expect(manager.listWorkspaces()).toEqual([{ workspaceId: 'notes', title: 'notes' }]);
+    expect(bootWiki).not.toHaveBeenCalled();
+  });
+
   it('does not boot an incidental directory without a Wiki', async () => {
     fs.mkdirSync(path.join(basePath, 'default'));
     const manager = new TiddlyWikiWikiManager(basePath);
@@ -136,6 +148,8 @@ describe('wikiManager', () => {
   });
 
   it('does not mutate an instance evicted while it was loading', async () => {
+    fs.mkdirSync(path.join(basePath, 'default'));
+    fs.writeFileSync(path.join(basePath, 'default', 'tiddlywiki.info'), '{}');
     const mock = makeMockTiddlyWiki({ getTiddlerMap: {}, filterTiddlersImpl: () => [] });
     bootWiki.mockResolvedValue(mock.instance);
     const manager = new TiddlyWikiWikiManager(basePath);

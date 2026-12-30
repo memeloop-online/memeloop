@@ -24,11 +24,8 @@ function summary({ title = '', type = 'text/vnd.tiddlywiki', tags = [] }: Tiddle
 }
 
 function cliWikiTools(manager: IWikiManager, defaultId: string, access?: 'read' | 'trusted') {
-  // Explicit CLI access is bound to a single workspace. Storage-only embedders own their policy.
   function workspace(input: { workspaceId?: string }) {
-    const id = input.workspaceId ?? defaultId;
-    if (access !== undefined && id !== defaultId) throw new Error('Wiki unavailable');
-    return id;
+    return input.workspaceId ?? defaultId;
   }
   const handlers: WikiToolHandlers = {
     async 'wiki-search'(input) {
@@ -69,7 +66,9 @@ function cliWikiTools(manager: IWikiManager, defaultId: string, access?: 'read' 
         .slice(0, input.limit ?? 20);
       return { workspaceId, count: tiddlers.length, tiddlers };
     },
-    'wiki-list-workspaces': () => ({ workspaces: [{ workspaceId: defaultId, title: defaultId }] }),
+    'wiki-list-workspaces': () => ({
+      workspaces: manager.listWorkspaces?.() ?? [{ workspaceId: defaultId, title: defaultId }],
+    }),
   };
   if (access === undefined || access === 'trusted') {
     handlers['wiki-put'] = async input => {

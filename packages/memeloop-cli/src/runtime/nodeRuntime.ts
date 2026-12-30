@@ -851,6 +851,11 @@ async function rollbackNodeRuntimeStartup<TPromptPlugin>(
   ]);
 }
 
+type DefaultToolRuntimeOptions = Omit<NodeRuntimeOptions, 'toolRegistry' | 'configureTools'> & {
+  toolRegistry?: undefined;
+  configureTools?: (registry: ToolRegistry) => void;
+};
+
 /**
  * Build MemeLoopRuntime + storage + LLM + IToolRegistry with optional injection for embedders (SDK).
  *
@@ -859,7 +864,9 @@ async function rollbackNodeRuntimeStartup<TPromptPlugin>(
  * **Embed (e.g. TidGi-Desktop):** pass `storage` + `llmProvider` + optional `toolRegistry` / `configureTools` /
  * `builtinToolContext` / `wikiManager`; `config` and `dataDir` may be omitted.
  */
-export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<NodeRuntimeResult> {
+export function createNodeRuntime(options: DefaultToolRuntimeOptions): Promise<Omit<NodeRuntimeResult, 'toolRegistry'> & { toolRegistry: ToolRegistry }>;
+export function createNodeRuntime(options: NodeRuntimeOptions): Promise<NodeRuntimeResult>;
+export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToolRuntimeOptions): Promise<NodeRuntimeResult> {
   const workerGatewaySessionTtlMs = normalizeWorkerGatewaySessionTtlMs(
     options.workerGateway?.sessionTtlMs,
   );
@@ -1071,7 +1078,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     new Map<string, PromptConcatTool>();
 
   if (options.configureTools) {
-    options.configureTools(toolRegistry);
+    if (options.toolRegistry) options.configureTools(toolRegistry);
+    else if (toolRegistry instanceof ToolRegistry) options.configureTools(toolRegistry);
   }
 
   const conversationCancellation = options.conversationCancellation ?? new Set<string>();
@@ -1094,29 +1102,10 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     },
     waitForTerminalSession: options.agentToolLoop?.waitForTerminalSession ??
       (terminalManager
-        ? (sessionId) =>
-          new Promise((resolve, reject) => {
-            const finish = (info: import('../terminal/types.js').TerminalSessionInfo) => {
-              resolve({
-                exitCode: info.exitCode,
-                truncatedOutput: terminalManager.getOutputText(sessionId, { tailChars: 12_000 }),
-              });
-            };
-            const current = terminalManager.get(sessionId);
-            if (!current) {
-              reject(new Error(`Terminal session not found: ${sessionId}`));
-              return;
-            }
-            if (current.status !== 'running') {
-              finish(current);
-              return;
-            }
-            const off = terminalManager.onSessionComplete((sid, info) => {
-              if (sid !== sessionId) return;
-              off();
-              finish(info);
-            });
-          })
+        ? async sessionId => {
+          const { exitCode } = await terminalManager.waitForCompletion(sessionId);
+          return { exitCode, truncatedOutput: terminalManager.getOutputText(sessionId, { tailChars: 12_000 }) };
+        }
         : undefined),
   };
 
@@ -1329,7 +1318,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
       deliver: event => runtime.deliverBackgroundEvent(event),
       readReceipt: createTerminalReceiptReader(storage),
       restart: async task => {
-        if (!terminalManager || !task.restart || options.toolExecution?.admission || !toolRegistry.canCallFromScript?.('terminal-start')) return;
+        // A bound attempt can only be settled by its receipt, never restarted.
+        if (!terminalManager || task.resourceId || !task.restart || options.toolExecution?.admission || !toolRegistry.canCallFromScript?.('terminal-start')) return;
         const meta = await storage.getConversationMeta(task.conversationId);
         if (!meta || upgradeToolExclusions(meta.disabledTools).includes('terminal-start') || (meta.lifecycle && meta.lifecycle.state !== 'active')) return;
         return createTerminalRestartWork(terminalManager, { storage, nodeId: syncNodeId }, task);

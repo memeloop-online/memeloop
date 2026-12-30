@@ -18,6 +18,13 @@ describe('LAN discovery boundaries', () => {
     expect(() => lanWebSocketAddresses(identity.peerId, [])).toThrow();
   });
 
+  it('bounds Identify names by Unicode code point in both directions', async () => {
+    const name = 'x'.repeat(79) + '📱';
+    const identity = await createDeviceIdentity('mobile', name + 'extra');
+    expect(parseDeviceAgentVersion(deviceAgentVersion(identity))?.displayName).toBe(name);
+    expect(parseDeviceAgentVersion('memeloop/1/mobile/' + encodeURIComponent('📱'.repeat(81)))?.displayName).toBe('📱'.repeat(80));
+  });
+
   it('uses bounded Identify display metadata without interpreting trust fields', async () => {
     const identity = await createDeviceIdentity('mobile', '我的手机 / Phone');
     expect(parseDeviceAgentVersion(deviceAgentVersion(identity))).toEqual({ platform: 'mobile', displayName: '我的手机 / Phone' });

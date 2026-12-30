@@ -137,7 +137,7 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
       },
       configureTools(tools) {
         tools.registerTool('audit_write', write, z.object({}).strict(), 'update');
-        tools.setToolScriptAccess!('audit_write', true);
+        tools.setToolScriptAccess('audit_write', true);
       },
       toolExecution: {
         admission: { defaultAction: 'allow', rules: [{ toolPattern: 'audit_write', action: 'require-approval' }] },

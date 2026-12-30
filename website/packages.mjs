@@ -13,6 +13,7 @@ export const packages = [
   ['memeloop-libp2p', 'libp2p-api', '设备网络', 'Device network'],
   ['memeloop-react-ui', 'react-ui-api', '界面组件', 'UI components'],
   ['memeloop-ai-sdk', 'ai-sdk-api', 'AI SDK 适配器', 'AI SDK adapters'],
+  ['memeloop-mcp', 'mcp-api', 'MCP 集成', 'MCP integration'],
   ['memeloop-acp', 'acp-api', 'ACP 集成', 'ACP integration'],
 ].map(([directory, output, zh, en]) => {
   const root = resolve(site, '../packages', directory);

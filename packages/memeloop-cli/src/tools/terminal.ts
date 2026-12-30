@@ -309,13 +309,20 @@ const sessionSchema = {
   required: ['sessionId'],
   additionalProperties: false,
 } as const;
-export const terminalListSchema = { type: 'object', properties: {}, additionalProperties: false } as const;
+export const terminalListSchema = {
+  description: 'List terminal sessions for the current conversation.',
+  type: 'object',
+  properties: {},
+  additionalProperties: false,
+} as const;
 export const terminalRespondSchema = {
+  description: 'Send a line of input to a terminal session.',
   ...sessionSchema,
   properties: { sessionId, input: { type: 'string', description: 'Line to send to stdin' } },
   required: ['sessionId', 'input'],
 } as const;
 export const terminalFollowSchema = {
+  description: 'Wait for terminal session events from a sequence number.',
   ...sessionSchema,
   properties: {
     sessionId,
@@ -324,12 +331,17 @@ export const terminalFollowSchema = {
     maxWaitMs: { type: 'integer', minimum: 0, description: 'Observer timeout, not a command deadline (default 30000, 0 unlimited)' },
   },
 } as const;
-export const terminalCancelSchema = sessionSchema;
+export const terminalCancelSchema = {
+  ...sessionSchema,
+  description: 'Cancel a terminal session and its associated background task, if any.',
+} as const;
 export const terminalSignalSchema = {
+  description: 'Send a signal to a terminal session.',
   ...sessionSchema,
   properties: { sessionId, signal: { type: 'string', enum: ['SIGINT', 'SIGTERM', 'SIGKILL'] } },
 } as const;
 export const terminalGetOutputSchema = {
+  description: 'Read captured output from a terminal session.',
   ...sessionSchema,
   properties: {
     sessionId,

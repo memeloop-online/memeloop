@@ -74,9 +74,10 @@ The compatibility tools `wiki-run-query` (`{ title }`) and `wiki-run-action` (`{
 
 ```js
 const [reader] = createWikiTools({
+  workspaceSelection: 'single',
   handlers: {
-    'wiki-read': ({ title, workspaceId = 'calendar' }, invocation) => {
-      if (invocation?.conversationId !== 'demo' || workspaceId !== 'calendar' || title !== 'Calendar/Help') {
+    'wiki-read': ({ title }, invocation) => {
+      if (invocation?.conversationId !== 'demo' || title !== 'Calendar/Help') {
         throw new Error('Not allowed');
       }
       return instance.wiki.getTiddler(title).getFieldString('text', '');
@@ -85,6 +86,8 @@ const [reader] = createWikiTools({
 });
 console.log(await reader.execute({ title: 'Calendar/Help' }, scope));
 ```
+
+Both `createWikiTools` and `createWikiToolSchemas` default to `workspaceSelection: 'selectable'`. Omission uses the host default; handlers must resolve explicit IDs against authorized existing workspaces for reads and writes, never as paths. CLI `read` and `trusted` control operations, not workspace selection. For strict single-project hosts only, with `'single'`, schemas omit the top-level `workspaceId` and tools reject it before calling handlers. The host binds the workspace through `instance` above. No workspace listing is provided unless you implement `wiki-list-workspaces`.
 
 Return the authorized reader alongside the published tools in your session resolver. `createWikiTools` validates inputs but does not grant access, select storage or implement reads and writes. `createWikiToolSchemas()` returns schemas only. Restrict `searchModes` (keyword by default) and `listOptions` to capabilities your host supports. Do not enable arbitrary filters on an untrusted Wiki.
 

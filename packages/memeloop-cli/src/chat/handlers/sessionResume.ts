@@ -14,12 +14,11 @@ export async function resumeSession(context: ChatHookContext): Promise<void> {
   if (!context.options.continueLast && !context.options.resumeSessionId) return;
   if (!context.runtime) return;
 
-  const { listSessions } = await import('../../sessions.js');
-
   let sessionId = context.options.resumeSessionId?.trim();
   let statusText: string | undefined;
   if (!sessionId) {
-    const sessions = await listSessions(context.runtime);
+    const { listSessions } = await import('../../sessions.js');
+    const sessions = await listSessions(context.runtime, { latestUserSessionOnly: true });
     if (sessions && !sessions.reset && sessions.sessions.length > 0) {
       const selected = sessions.sessions[0];
       sessionId = selected.conversationId;

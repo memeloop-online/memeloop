@@ -193,3 +193,6 @@ export { type AskQuestionConfig, durableAskQuestionSchema } from './tools/builti
 export * from './tools/index.js';
 
 export { lightweightToolListProjectionSql } from './storage/toolListProjection.js';
+
+export * from './tools/toolRegistration.js';
+export { RuntimeToolRegistry } from './tools/runtimeToolRegistry.js';

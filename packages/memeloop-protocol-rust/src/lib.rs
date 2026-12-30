@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub const REMOTE_ORCHESTRATION_PROTOCOL: &str = "memeloop.resource.v2";
 
@@ -119,7 +119,7 @@ type WatchIterator = Box<dyn Iterator<Item = RemoteOrchestrationResponse> + Send
 /// The consuming Tauri app owns authentication and the policy-scoped backend.
 pub struct TauriOrchestrationBridge<B: OrchestrationCommandBackend> {
     backend: B,
-    watches: Mutex<HashMap<String, WatchIterator>>,
+    watches: Mutex<HashMap<String, Arc<Mutex<WatchIterator>>>>,
     watch_sequence: AtomicU64,
 }
 
@@ -165,7 +165,7 @@ impl<B: OrchestrationCommandBackend> TauriOrchestrationBridge<B> {
         self.watches
             .lock()
             .map_err(|_| protocol_error("INTERNAL", "watch registry lock was poisoned"))?
-            .insert(watch_id.clone(), iterator);
+            .insert(watch_id.clone(), Arc::new(Mutex::new(iterator)));
         Ok(TauriWatchOpenResult { watch_id })
     }
 
@@ -173,16 +173,21 @@ impl<B: OrchestrationCommandBackend> TauriOrchestrationBridge<B> {
         &self,
         watch_id: &str,
     ) -> Result<TauriWatchNextResult, OrchestrationErrorData> {
-        let mut watches = self
+        // A backend may wait for an event in next(). Serialize only readers
+        // of this watch, never unrelated watches or registry operations.
+        let watch = self
             .watches
             .lock()
-            .map_err(|_| protocol_error("INTERNAL", "watch registry lock was poisoned"))?;
-        let response = watches
-            .get_mut(watch_id)
-            .ok_or_else(|| protocol_error("NOT_FOUND", "watch does not exist"))?
+            .map_err(|_| protocol_error("INTERNAL", "watch registry lock was poisoned"))?
+            .get(watch_id)
+            .cloned()
+            .ok_or_else(|| protocol_error("NOT_FOUND", "watch does not exist"))?;
+        let response = watch
+            .lock()
+            .map_err(|_| protocol_error("INTERNAL", "watch iterator lock was poisoned"))?
             .next();
         if response.is_none() {
-            watches.remove(watch_id);
+            self.watch_close(watch_id)?;
         }
         Ok(TauriWatchNextResult {
             done: response.is_none(),

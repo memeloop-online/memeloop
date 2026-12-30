@@ -113,12 +113,13 @@ export function compactionInstruction({ keepIndex } = {}) {
 
 /** @param {string} workspaceId @param {boolean} continuing */
 function memoryPrompt(workspaceId, continuing) {
+  const binding = workspaceId ? 'workspaceId, ' : '';
   return [
     continuing ? 'Continue the Wiki handoff NOW. Do not repeat discovery.' : 'Context reset is approaching. Prioritize Wiki handoff over other work NOW.',
-    'Use run-tool-script with workspaceId ' + JSON.stringify(workspaceId) + ' only. Batch calls in one script where possible; keep results small.',
-    continuing ? '' : 'Start with tools.call("wiki-search", {workspaceId, query, limit: 3}). Read existing notes before editing; do not stop at tool discovery.',
-    'Use wiki-put {workspaceId, title, text, tags} for new or changed topics. Keep small interlinked notes and a short entry with [[links]] to the goal, constraints, decisions, evidence and next actions. No transcript or single summary.',
-    'When ready, even if no changes were needed, read back the entry: const raw = await tools.call("wiki-read", {workspaceId, title}); const text = (typeof raw === "string" ? JSON.parse(raw) : raw).tiddler.text; Check its content and links, then return only {resumeFrom: title} in that same script. Never guess or switch Wikis.',
+    'Use run-tool-script with ' + (workspaceId ? 'workspaceId ' + JSON.stringify(workspaceId) : 'the host Wiki') + ' only. Batch calls in one script where possible; keep results small.',
+    continuing ? '' : 'Start with tools.call("wiki-search", {' + binding + 'query, limit: 3}). Read existing notes before editing; do not stop at tool discovery.',
+    'Use wiki-put {' + binding + 'title, text, tags} for new or changed topics. Keep small interlinked notes and a short entry with [[links]] to the goal, constraints, decisions, evidence and next actions. No transcript or single summary.',
+    'When ready, even if no changes were needed, read back the entry: const raw = await tools.call("wiki-read", {' + binding + 'title}); const text = (typeof raw === "string" ? JSON.parse(raw) : raw).tiddler.text; Check its content and links, then return only {resumeFrom: title} in that same script. Never guess or switch Wikis.',
   ].filter(Boolean).join('\n');
 }
 
@@ -177,7 +178,7 @@ export function createCompactionPolicy(settings = {}, hooks) {
     },
     overflow: summarize,
     onToolResult(part) {
-      if (!prompted || !workspaceId) return;
+      if (!prompted) return;
       verified = undefined;
       const lastRead = read;
       read = undefined;
@@ -198,7 +199,7 @@ export function createCompactionPolicy(settings = {}, hooks) {
       }
       if (!part.parentCallId || !part.toolName.startsWith('wiki-')) return;
       const result = resultObject(part);
-      if (result?.workspaceId !== workspaceId || result.ok === false) return;
+      if (!result || result.ok === false || (workspaceId && result.workspaceId !== workspaceId)) return;
       let step;
       if (part.toolName === 'wiki-search' && Array.isArray(result.tiddlers)) {
         step = 'search';
@@ -217,7 +218,7 @@ export function createCompactionPolicy(settings = {}, hooks) {
         pending.set(part.parentCallId, steps.add(step));
       }
     },
-    async decide({ used, budget, hasTool, fits, prompt }) {
+    async decide({ used, budget, hasTool, toolInputSchema, fits, prompt }) {
       const advanced = progressed;
       progressed = false;
       pending.clear();
@@ -225,9 +226,19 @@ export function createCompactionPolicy(settings = {}, hooks) {
       const entry = verified;
       verified = undefined;
       if (budget === undefined) return;
-      const available = workspaceId && !handedOff && ['wiki-search', 'wiki-read', 'wiki-put', 'run-tool-script'].every(hasTool);
+      const wikiTools = ['wiki-search', 'wiki-read', 'wiki-put'];
+      const available = settings.noteHandoff === true && !handedOff && hasTool('run-tool-script') && wikiTools.every(name => {
+        if (!hasTool(name)) return false;
+        const schema = toolInputSchema?.(name);
+        const fields = schema?.properties;
+        const strict = schema?.type === 'object' && schema.additionalProperties === false;
+        if (!strict) return Boolean(workspaceId);
+        if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return false;
+        return workspaceId ? 'workspaceId' in fields : !('workspaceId' in fields) &&
+          !(Array.isArray(schema.required) && schema.required.includes('workspaceId'));
+      });
       if (entry && available) {
-        const reference = JSON.stringify({ workspaceId, title: entry });
+        const reference = JSON.stringify(workspaceId ? { workspaceId, title: entry } : { title: entry });
         const afterReset = prompt('afterContextReset');
         prompted = false;
         // Recovery reads may cross the warning band again in this same turn.

@@ -190,8 +190,6 @@ const ADDITIVE_LOCAL_TABLES = new Set(['message_display_details', 'conversation_
 type CanonicalTableName = keyof typeof CANONICAL_SQLITE_TABLE_COLUMNS;
 
 export interface SQLiteSchemaHooks {
-  rebuildAllTimelineOrdinalsV2(): void;
-  rebuildTimelineProjectionV2(conversationId: string): void;
   migrateAttachmentBlobs?(): void;
 }
 
@@ -280,7 +278,7 @@ function assertCanonicalImBindingsTable(database: Database.Database): void {
 function assertOrCreateCanonicalTimelineEntriesTable(
   database: Database.Database,
   allowCreate: boolean,
-): boolean {
+): void {
   const table = database.prepare<[string], { sql: string | null }>(
     `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`,
   ).get('conversation_timeline_entries_v2');
@@ -328,7 +326,6 @@ function assertOrCreateCanonicalTimelineEntriesTable(
       )
     `).run();
   }
-  return !compatible;
 }
 
 function createAttachmentTables(database: Database.Database): void {
@@ -351,7 +348,7 @@ function createAttachmentTables(database: Database.Database): void {
   `);
 }
 
-export function initializeCanonicalSchema(database: Database.Database, hooks: SQLiteSchemaHooks): void {
+export function initializeCanonicalSchema(database: Database.Database, hooks: SQLiteSchemaHooks = {}): void {
   const fresh = isFreshCanonicalDatabase(database);
   if (!fresh && assertCanonicalSchema(database) === 1) {
     database.transaction(() => {
@@ -433,6 +430,10 @@ export function initializeCanonicalSchema(database: Database.Database, hooks: SQ
   database.prepare(`
     CREATE INDEX IF NOT EXISTS idx_conversation_events_sync_cursor
     ON conversation_events(conversationId, originNodeId, originSequence, eventId)
+  `).run();
+  database.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_conversation_events_clock
+    ON conversation_events(conversationId, lamportClock)
   `).run();
   database.prepare(`
     CREATE INDEX IF NOT EXISTS idx_conversation_events_kind_turn
@@ -576,8 +577,7 @@ export function initializeCanonicalSchema(database: Database.Database, hooks: SQ
       totalEntries INTEGER NOT NULL DEFAULT 0
     )
   `).run();
-  const rebuildTimelineProjection = assertOrCreateCanonicalTimelineEntriesTable(database, fresh);
-  if (fresh) hooks.rebuildAllTimelineOrdinalsV2();
+  assertOrCreateCanonicalTimelineEntriesTable(database, fresh);
   database.prepare(`
     CREATE INDEX IF NOT EXISTS idx_timeline_entries_v2_cursor
     ON conversation_timeline_entries_v2(
@@ -596,14 +596,6 @@ export function initializeCanonicalSchema(database: Database.Database, hooks: SQ
     CREATE INDEX IF NOT EXISTS idx_timeline_entries_v2_ordinal
     ON conversation_timeline_entries_v2(conversationId, entryOrdinal)
   `).run();
-  if (rebuildTimelineProjection) {
-    const conversations = database.prepare<[], { conversationId: string }>(`
-      SELECT DISTINCT conversationId FROM conversation_events
-      UNION
-      SELECT DISTINCT conversationId FROM messages
-    `).all();
-    for (const row of conversations) hooks.rebuildTimelineProjectionV2(row.conversationId);
-  }
   database.prepare(`
     CREATE TABLE IF NOT EXISTS conversation_list_state_v2 (
       id INTEGER PRIMARY KEY CHECK (id = 1),

@@ -17,7 +17,7 @@ export const screenshotToolSchema = z.strictObject({
   viewportWidth: dimension.optional().describe('Viewport width in pixels (default 1920)'),
   viewportHeight: dimension.optional().describe('Viewport height in pixels (default 1080)'),
   timeoutMs: z.number().int().min(1).max(120_000).optional(),
-});
+}).describe('Capture a screenshot of a web page or a selected element.');
 export type ScreenshotParameters = z.infer<typeof screenshotToolSchema>;
 
 export interface ScreenshotResult {

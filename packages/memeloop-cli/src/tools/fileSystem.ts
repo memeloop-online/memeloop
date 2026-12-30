@@ -107,6 +107,7 @@ export const fileToolSchemas = {
     additionalProperties: false,
   },
   [FILE_LIST_ID]: {
+    description: 'List files and folders in a directory.',
     type: 'object',
     properties: {
       path: pathProperty,
@@ -144,6 +145,7 @@ export const fileToolSchemas = {
     additionalProperties: false,
   },
   [FILE_TAIL_ID]: {
+    description: 'Read the last lines of a text file.',
     type: 'object',
     properties: {
       path: pathProperty,

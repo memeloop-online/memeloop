@@ -190,9 +190,6 @@ importers:
       '@memeloop/tiddlywiki':
         specifier: workspace:^
         version: link:../memeloop-tiddlywiki
-      '@modelcontextprotocol/sdk':
-        specifier: ^1.30.0
-        version: 1.30.0(zod@4.4.3)
       '@types/node':
         specifier: ^22.0.0
         version: 22.19.15
@@ -346,6 +343,12 @@ importers:
       vitest:
         specifier: ^2.0.0
         version: 2.1.9(@types/node@22.19.15)(jsdom@26.1.0)(lightningcss@1.32.0)(terser@5.48.0)
+
+  packages/memeloop-mcp:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.30.0
+        version: 1.30.0(zod@4.4.3)
 
   packages/memeloop-protocol:
     dependencies:

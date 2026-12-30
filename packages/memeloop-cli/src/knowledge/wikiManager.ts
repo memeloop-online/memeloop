@@ -28,6 +28,8 @@ export type WikiHost = WikiContributions & { providers?: WikiProviderHost };
 type WikiAccess = NonNullable<NodeConfig['wikiAccess']>;
 
 export interface IWikiManager {
+  /** Discovery only. The manager resolves individual IDs when reading or writing. */
+  listWorkspaces?(): readonly { workspaceId: string; title: string }[];
   /** Optional for embedders that provide only storage or supply their own runtime host. */
   getWikiHost?(wikiId: string, access: WikiAccess): Promise<WikiHost | undefined>;
   getTiddler(wikiId: string, title: string): Promise<TiddlerFields | null>;
@@ -52,7 +54,7 @@ type TiddlyWikiInstance = WikiInstance & {
 };
 
 function isWikiFolder(directory: string): boolean {
-  return fs.statSync(path.join(directory, 'tiddlywiki.info'), { throwIfNoEntry: false })?.isFile() === true;
+  return fs.lstatSync(path.join(directory, 'tiddlywiki.info'), { throwIfNoEntry: false })?.isFile() === true;
 }
 
 function tiddlerToFields(tiddler: { fields: TiddlerFields }, title: string): TiddlerFields {
@@ -81,6 +83,13 @@ export class TiddlyWikiWikiManager implements IWikiManager {
     this.logger = options?.logger;
   }
 
+  listWorkspaces() {
+    if (!fs.existsSync(this.basePath)) return [];
+    return fs.readdirSync(this.basePath, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && isWikiFolder(path.join(this.basePath, entry.name)))
+      .map(({ name }) => ({ workspaceId: name, title: name }));
+  }
+
   private wikiPath(wikiId: string): string {
     const resolved = path.resolve(this.basePath, wikiId);
     const base = path.resolve(this.basePath);
@@ -91,10 +100,11 @@ export class TiddlyWikiWikiManager implements IWikiManager {
     return resolved;
   }
 
-  private getWiki(wikiId: string): CachedWiki {
+  private getWiki(wikiId: string): CachedWiki | undefined {
     let entry = this.cache.get(wikiId);
     if (!entry) {
       const wikiPath = this.wikiPath(wikiId);
+      if (path.basename(wikiPath) !== wikiId || !fs.lstatSync(wikiPath, { throwIfNoEntry: false })?.isDirectory() || !isWikiFolder(wikiPath)) return undefined;
       const instance = import('@memeloop/tiddlywiki/node').then(({ bootWiki }) => bootWiki({ path: wikiPath }) as Promise<TiddlyWikiInstance>);
       entry = { instance, hosts: {} };
       this.cache.set(wikiId, entry);
@@ -104,14 +114,15 @@ export class TiddlyWikiWikiManager implements IWikiManager {
 
   private async withWiki<T>(wikiId: string, use: (instance: TiddlyWikiInstance) => T): Promise<T> {
     const entry = this.getWiki(wikiId);
+    if (!entry) throw new Error('Wiki unavailable');
     const instance = await entry.instance;
     if (this.cache.get(wikiId) !== entry) throw new Error('Wiki unavailable');
     return use(instance);
   }
 
   async getWikiHost(wikiId: string, access: WikiAccess = 'read'): Promise<WikiHost | undefined> {
-    if (!this.cache.has(wikiId) && !isWikiFolder(this.wikiPath(wikiId))) return undefined;
     const entry = this.getWiki(wikiId);
+    if (!entry) return undefined;
     const mode = access === 'trusted' ? 'trusted' : 'read';
     return entry.hosts[mode] ??= entry.instance.then(async instance => {
       const { createWikiHost } = await import('@memeloop/tiddlywiki');
@@ -202,7 +213,7 @@ export class TiddlyWikiWikiManager implements IWikiManager {
   }
 
   async listAgentDefinitionsFromWiki(wikiId: string): Promise<AgentDefinition[]> {
-    if (!this.cache.has(wikiId) && !isWikiFolder(this.wikiPath(wikiId))) return [];
+    if (!this.getWiki(wikiId)) return [];
     const all = await this.listTiddlers(wikiId);
     const out: AgentDefinition[] = [];
     for (const t of all) {

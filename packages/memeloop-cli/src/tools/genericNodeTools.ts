@@ -33,13 +33,13 @@ export const gitSchema = z.object({
   args: z.array(z.string()).optional(),
   cwd: z.string().optional(),
   timeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
-}).strict();
+}).strict().describe('Run a supported Git subcommand in a working directory.');
 
 export const webFetchSchema = z.object({
   url: z.url(),
   format: z.enum(['text', 'markdown', 'html']).optional(),
   timeoutMs: z.number().int().min(100).max(120_000).optional(),
-}).strict();
+}).strict().describe('Fetch a web page as text, Markdown, or HTML.');
 
 export function registerGenericNodeTools(registry: OwnedToolRegistry): () => void {
   const cleanups: Array<() => boolean> = [];

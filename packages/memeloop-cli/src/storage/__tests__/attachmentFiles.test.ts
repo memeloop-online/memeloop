@@ -32,7 +32,7 @@ afterEach(() => {
 function legacyDatabase() {
   const db = new Database(filename);
   db.transaction(() => {
-    initializeCanonicalSchema(db, { rebuildAllTimelineOrdinalsV2() {}, rebuildTimelineProjectionV2() {} });
+    initializeCanonicalSchema(db);
     db.exec(`
       DROP TABLE attachment_sync_chunks;
       CREATE TABLE attachment_sync_chunks (

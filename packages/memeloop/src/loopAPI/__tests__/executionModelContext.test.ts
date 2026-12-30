@@ -304,6 +304,19 @@ describe('workflow-selected compaction', () => {
   const policy = createDefaultCompactionPolicy({ threshold: 0.01 });
   const options = { conversationId: CONVERSATION_ID, signal: new AbortController().signal, stream: true, policy };
 
+  it('estimates an unchanged request only once when the workflow keeps the history', async () => {
+    const { context } = contextFixture(3);
+    const loaded = await loadWorkflowModelContext(context, options);
+    loaded.route = { ...loaded.route, limit: { context: 5000 } };
+    const estimate = vi.spyOn(await import('../agent-tool-loop/modelRequestBudget.js'), 'estimateRequestTokens');
+    try {
+      await prepareWorkflowModelRequest(context, loaded, { ...options, policy: { decide: () => undefined } });
+      expect(estimate).toHaveBeenCalledOnce();
+    } finally {
+      estimate.mockRestore();
+    }
+  });
+
   it('keeps 33 small turns without paying for a summary merely because a page ended', async () => {
     const { context, chat, storage } = contextFixture(66);
     const loaded = await loadWorkflowModelContext(context, options);
@@ -421,7 +434,7 @@ describe('workflow-selected compaction', () => {
     expect(storage.appendLocalEvent).toHaveBeenCalledOnce();
   });
 
-  it('runs the real script worker and a Wiki hook in the ordinary turn, then resumes from the verified entry without a summary request', async () => {
+  it.each([false, true])('runs the real script worker and a Wiki hook in the ordinary turn, then resumes from the verified entry without a summary request (fixed=%s)', async fixed => {
     const { context, storage, chat } = contextFixture(6);
     const active = definition();
     active.contributions!.promptTrees = {
@@ -436,19 +449,22 @@ describe('workflow-selected compaction', () => {
       ['wiki-read', 'wiki-search', 'wiki-put'].map(name => ({
         name,
         description: name,
-        parameters: { type: 'object' },
+        parameters: { type: 'object', additionalProperties: false, properties: {
+          title: { type: 'string' }, text: { type: 'string' }, ...(fixed ? {} : { workspaceId: { type: 'string' } }),
+        } },
         async execute({ workspaceId, title, text }) {
           if (name === 'wiki-put') notes.set(String(title), String(text));
-          return { workspaceId, tiddler: { title, text: notes.get(String(title)) } };
+          return { ...(fixed ? {} : { workspaceId }), tiddler: { title, text: notes.get(String(title)) } };
         },
       }));
     const invoke = vi.fn((input: unknown) => ({ ...input as object, prompts: ['Check the board first.'] }));
     context.resolveWorkflowHookHandlers = async () => [{ point: 'agent.beforeContextReset@1', id: 'board', invoke }];
+    const binding = fixed ? '' : "workspaceId: 'dedicated', ";
     const source = `export default async function({tools}) {
-      const workspaceId = 'dedicated', title = 'Current';
-      await tools.call('wiki-put', {workspaceId, title: 'Tests', text: 'Three passed'});
-      await tools.call('wiki-put', {workspaceId, title, text: 'See [[Tests]]'});
-      await tools.call('wiki-read', {workspaceId, title});
+      const title = 'Current';
+      await tools.call('wiki-put', {${binding}title: 'Tests', text: 'Three passed'});
+      await tools.call('wiki-put', {${binding}title, text: 'See [[Tests]]'});
+      await tools.call('wiki-read', {${binding}title});
       return {resumeFrom: title};
     }`;
     chat.mockImplementationOnce(async function*() {
@@ -463,17 +479,19 @@ describe('workflow-selected compaction', () => {
       conversationId: CONVERSATION_ID,
       runId: 'work',
       message: 'Continue the project.',
-      workflowSettings: { threshold: 0.0001, noteHandoff: true, knowledgeWorkspaceId: 'dedicated' },
+      workflowSettings: { threshold: 0.0001, noteHandoff: true, ...(fixed ? {} : { knowledgeWorkspaceId: 'dedicated' }) },
     });
     for await (const _step of run) { /* drain */ }
     expect(invoke).toHaveBeenCalledOnce();
     expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check the board first.');
     expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check milestones.');
     expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toMatch(/DISABLED|Verify the tests/);
+    expect(JSON.stringify(chat.mock.calls[0][0].messages.at(-1)?.content).includes('workspaceId')).toBe(!fixed);
     expect(notes.get('Current')).toBe('See [[Tests]]');
     expect(chat).toHaveBeenCalledTimes(3);
     expect(JSON.stringify(chat.mock.calls[1][0].messages)).toContain('Context reset.');
     const resumed = chat.mock.calls[1][0].messages;
+    expect(JSON.stringify(resumed).includes('workspaceId')).toBe(!fixed);
     expect(resumed.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('Resume the original task') });
     expect(JSON.stringify(resumed).split('Verify the tests.')).toHaveLength(2);
     expect(resumed.slice(0, -1).every(message => message.role === 'system')).toBe(true);

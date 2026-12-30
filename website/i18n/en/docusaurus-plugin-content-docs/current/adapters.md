@@ -41,6 +41,71 @@ memeloop acp run --agent codex --resume SESSION_ID --prompt "Summarize"
 
 The CLI denies permission requests by default. This is not a sandbox: the agent can still use its own account and tools and incur costs.
 
+## Bind host tools
+
+These APIs are in the workspace source, pending release. `mcpServers` never starts servers automatically. The host approves the executable, arguments and absolute workspace `cwd`, binds the session and enforces permissions. Discovery does not register tools. Review the server and schema before mapping only `lookup` to a local ID.
+
+```js
+import { connectStdio } from "@memeloop/mcp/node";
+import { createMcpToolSource } from "@memeloop/mcp";
+import { ToolRegistry } from "memeloop-cli/runtime";
+
+async function withCatalog(source, signal, run) {
+  const tools = await source.listTools({ signal });
+  const lookup = tools.find(t => t.name === "lookup");
+  if (!lookup) throw new Error("Missing lookup");
+
+  const name = "catalog-lookup";
+  const registry = new ToolRegistry({ allowlist: [name], blocklist: [] });
+  const remove = registry.registerOwnedTool({
+    name, description: "Look up a catalog entry",
+    parameters: lookup.parameters, effect: lookup.effect,
+    execute: (input, ctx) => lookup.execute(input, { signal: ctx?.signal ?? signal }),
+  });
+  try {
+    registry.setToolScriptAccess(name, false);
+    return await run(registry, signal);
+  } finally {
+    remove();
+  }
+}
+
+export async function withServer({ command, args, cwd }, signal, run) {
+  signal.throwIfAborted();
+  const source = await connectStdio({ command, args, cwd });
+  try {
+    return await withCatalog(source, signal, run);
+  } finally {
+    await source.dispose();
+  }
+}
+
+export function withClient(client, signal, run) {
+  return withCatalog(createMcpToolSource({ client }), signal, run);
+}
+```
+
+Pass an `AbortSignal` and a host callback `run(registry, signal)` that waits for all calls to finish. Abort the controller to cancel discovery or execution; a per-call signal takes precedence. `withServer` owns the connection. `withClient` borrows an already connected client; its owner closes it.
+
+Permissions use local IDs. `allowlist: undefined` adds no restriction; `allowlist: []` denies all. `blocklist` always wins. Only enable `setToolScriptAccess(name, true)` after separate review; it cannot override a denial.
+
+The example permits direct host calls only. To use `tools.call("catalog-lookup", input)` from the default workflow, also allow `run-tool-script`. Reapprove script access after replacing a tool. When using the default registry, `createNodeRuntime` also accepts `registry.registerTool(descriptor)` in its `configureTools` callback to install the description, parameters and implementation together.
+
+`tools.call("wiki-read", { title: "Progress" })` reads the default Wiki. Passing `{ workspaceId: "notes", title: "Progress" }` reads `notes` without changing the default for later calls. Use `tools.call("wiki-list-workspaces", {})` to discover IDs. CLI `read` and `trusted` control operations, not selection.
+
+Use `single` only for applications that expose just one project. Bind `readAuthorizedTitle` to that project. The tool then neither advertises nor accepts `workspaceId`. Choosing a default Wiki does not require this option.
+
+```js
+import { createWikiTools } from "@memeloop/tiddlywiki";
+
+export function wikiReaders(readAuthorizedTitle) {
+  return createWikiTools({
+    workspaceSelection: "single",
+    handlers: { "wiki-read": ({ title }) => readAuthorizedTitle(title) },
+  });
+}
+```
+
 ## Connect a live Wiki
 
 In the bound primary Wiki, tag a strict JSON declaration with `$:/tags/AI/Provider`. Follow the [Wiki route and account binding example](./wiki.md) for the plugin, ID and endpoint. Here is one item in `models`:
