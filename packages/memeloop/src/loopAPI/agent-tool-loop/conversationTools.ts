@@ -13,6 +13,7 @@ interface BoundTool {
   definition: PortableLlmToolDefinition;
   source?: ConversationTool['source'];
   guide?: string;
+  searchContext?: string;
   execute: ConversationTool['execute'];
   readonly hostRoute?: { runId?: string };
   /** Lazily compiled against this exact turn's schema, not a tool name across turns. */
@@ -131,6 +132,7 @@ export async function bindConversationTools<T extends ScopedContext>(
       definition: { name, description, inputSchema: structuredClone(parameters) as PortableLlmToolDefinition['inputSchema'] },
       ...scriptToolSource(tool.source),
       ...(tool.guide === undefined ? {} : { guide: tool.guide }),
+      ...(tool.searchContext === undefined ? {} : { searchContext: tool.searchContext }),
       ...(route === 'paired-rpc' || route === 'local-host' ? { hostRoute: { runId } } : {}),
       async execute(input, invocation) {
         // A provider may reuse an ID in a later model round. It is not a

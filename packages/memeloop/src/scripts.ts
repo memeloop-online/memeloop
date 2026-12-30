@@ -20,6 +20,7 @@ export interface ScriptToolSummary {
 }
 
 export interface ScriptToolDefinition extends ScriptToolSummary {
+  searchContext?: string;
   /** Optional host-side group and localized search terms. Neither grants access nor creates aliases. */
   root?: string;
   keywords?: readonly string[];

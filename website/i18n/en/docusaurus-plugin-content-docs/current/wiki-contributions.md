@@ -183,3 +183,21 @@ Desktop, Mobile and CLI follow the same rules. Browser UI lives with its page. T
 - When choosing a portable MJS from the bound Wiki, authorize and send just that self-contained workflow's source and version for the turn. It uses tools via `ctx`. Scripts requiring `$tw`, DOM, local paths or platform modules stay on a compatible host. An admitted workflow finishes its turn; recheck the source for the next turn.
 
 Other plugin code stays in its Wiki. For a Windows screenshot handler, MWC sends the declared input to Windows, which runs the handler and returns the result. To work with MWC files use the executor's file tools. Bind platform operations through tools, rather than adding `portable`, `client` or “current device” as execution targets. Omit package pushes, remote installation, cross-device script caches and offline replay.
+
+## Action receipts
+
+`invoked: true` from `wiki-run-action` confirms dispatch only. Send one synchronous native TW message inside the branch that ran:
+
+```text
+<$action-createtiddler $basetitle="Note" text="Hello">
+  <$action-sendmessage $message="tm-ai-action-result" status="success" message="Saved" createdTitle=<<createTiddler-title>>/>
+</$action-createtiddler>
+```
+
+A failure branch can instead send `<$action-sendmessage $message="tm-ai-action-result" status="failure" message="Missing input"/>`. `outcome` is self-reported `success` or `failure`, with optional `message` (up to 1024 UTF-16 units) and `createdTitle` (nonblank, up to 256 units). Missing, duplicate, malformed or oversized reports yield `unknown`. `title` still names the action. Read back `createdTitle` and check the fields, or query by business key if absent, before retrying.
+
+## Tiered search and CLI handoff
+
+Start with `tools.search(query)` for tool names and descriptions. Search entry metadata with `wiki-catalog` (`operation: "search"`), then add `fullText: true` for readable docs, not JS source. Read each page’s `.items`. If `nextOffset` is present, pass it as `offset` with the same query and filters. For `tools.search`, pass pagination options as the second argument.
+
+For automatic CLI handoff, bind a filesystem Wiki with read/write access, enable `noteHandoff: true` and set `knowledgeWorkspaceId` to its ID. If required tools are unavailable or no entry is saved, normal context compaction applies. CLI Wiki calls return structured results: inspect `.tiddlers` from `wiki-recent` for recently modified titles and verify them with `wiki-read`. Connect notes with `[[links]]`; no new tags are needed.

@@ -12,7 +12,7 @@ const pagination = {
 export const wikiOperations = {
   'wiki-catalog': {
     description:
-      'Explore published Wiki instructions, data sources, actions and JS tools without running them. Start with {} to list groups, then pass a returned root to browse its entries.',
+      'Explore published Wiki instructions, data sources, actions and JS tools without running them. For knowledge-only plugins, use this catalog to search and read entries; they have no standalone tools. Start with {} to list groups, then pass a returned root to browse its entries.',
     parameters: {
       type: 'object',
       properties: {
@@ -68,7 +68,7 @@ export const wikiOperations = {
     },
   },
   'wiki-run-action': {
-    description: 'Invoke a published Wiki Actions entry by exact title. Pass named string variables per its description. Can change the wiki; verify the outcome separately.',
+    description: 'Invoke a published Wiki Actions entry by exact title. Pass named string variables per its description. Can change the wiki. invoked means dispatch only; outcome is self-reported or unknown. Read back to verify.',
     parameters: {
       type: 'object',
       properties: {

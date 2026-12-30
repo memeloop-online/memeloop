@@ -129,6 +129,8 @@ export function searchCatalog(tools: readonly ScriptToolDefinition[], input: str
     missedByLanguage[language] = (missedByLanguage[language] ?? 0) + 1;
   }
   const terms = queryParts(query);
+  const allowContext = (query.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0) >= 2 ||
+    (query.match(/\p{Script=Latin}/gu)?.length ?? 0) >= 3;
   const hits: { tool: ScriptToolDefinition; score: number }[] = [];
   for (const tool of tools) {
     const name = normalize(tool.name);
@@ -169,7 +171,11 @@ export function searchCatalog(tools: readonly ScriptToolDefinition[], input: str
       return 0;
     });
     if (score.includes(0) && !description.includes(query) && !keywords.includes(query)) {
-      miss(tool);
+      if (allowContext && tool.searchContext && normalize(tool.searchContext).includes(query)) {
+        hits.push({ tool, score: 0 });
+      } else {
+        miss(tool);
+      }
       continue;
     }
     const exact = tool.name.toLowerCase() === input.trim().toLowerCase() || source?.tiddlerTitle === input.trim();

@@ -326,8 +326,8 @@ it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a 
             const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
             const names = groups.flat().map(tool => tool.name);
             const page = await tools.call('wiki-catalog', { operation: 'read', title: 'Guide' });
-            const search = JSON.parse(await tools.call('wiki-search', { query: 'Unpublished' }));
-            const note = JSON.parse(await tools.call('wiki-read', { title: search.tiddlers[0].title }));
+            const search = await tools.call('wiki-search', { query: 'Unpublished' });
+            const note = await tools.call('wiki-read', { title: search.tiddlers[0].title });
             return { names, page, note: note.tiddler };
           }`,
         },

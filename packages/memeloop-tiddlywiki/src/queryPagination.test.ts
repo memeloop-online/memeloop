@@ -99,6 +99,6 @@ it('keeps colliding variables and offers independent paging by title; Actions st
   const action = get('wiki:action:Act');
   expect(action.parameters).toEqual(schema);
   await expect(action.execute({ ...variables, offset: 25 }, scope)).rejects.toThrow('Invalid');
-  await expect(action.execute(variables, scope)).resolves.toEqual({ invoked: true, title: 'Act' });
+  await expect(action.execute(variables, scope)).resolves.toEqual({ invoked: true, outcome: 'unknown', title: 'Act' });
   expect(instance.wiki.getTiddler('Saved')?.fields.value).toBe('Event');
 }, 30_000);

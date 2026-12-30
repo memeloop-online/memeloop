@@ -1,9 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
 import { runScript, type ScriptTools } from '../../../scripts.js';
 import { toolSchemaToJsonSchema } from '../../schemaRegistry.js';
+import { searchCatalog } from '../catalog.js';
 import { runToolScriptSchema } from '../schema.js';
 
 describe('progressive tool discovery', () => {
+  it('ranks direct hits before private context and pages stable ties', () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({
+      name: 'entry-' + (11 - i).toString().padStart(2, '0'),
+      searchContext: 'private ORBIT-map 星图 mcp',
+    }));
+    const tools = [...rows, { name: 'zzz', description: 'orbit map' }];
+    const first = searchCatalog(tools, 'orbit map');
+    expect(first).toMatchObject({ total: 13, nextOffset: 10, missed: 0 });
+    expect(first.items).toHaveLength(10);
+    const last = searchCatalog(tools, 'orbit map', { offset: first.nextOffset });
+    expect(last.items).toHaveLength(3);
+    expect(last.nextOffset).toBeUndefined();
+    expect([...first.items, ...last.items]).toEqual([tools[12], ...rows.map(({ name }) => ({ name })).reverse()]);
+    expect(searchCatalog(rows, '星图').total).toBe(12);
+    for (const query of ['星', 'or', 'mcp', 'map orbit']) expect(searchCatalog(rows, query).total).toBe(0);
+  });
+
   it('projects only public Wiki provenance and keeps plugin and local roots distinct', async () => {
     const pluginTitle = '$:/plugins/author/calendar';
     const root = `wiki:plugin:${pluginTitle}`;

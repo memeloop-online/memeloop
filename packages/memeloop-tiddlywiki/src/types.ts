@@ -15,6 +15,10 @@ export interface WikiInstance {
     getTiddlersWithTag(tag: string): string[];
     renderTiddler(outputType: string, title: string): string;
     filterTiddlers(filter: string, widget?: unknown): string[];
+    makeWidget(parser: null, options: { parentWidget: unknown }): {
+      addEventListener(type: string, handler: (event: { paramObject?: unknown }) => boolean): void;
+      removeEventListener(type: string, handler: (event: { paramObject?: unknown }) => boolean): void;
+    };
     invokeActionString(text: string, event: null, variables: Record<string, string>, options: { parentWidget: unknown }): void;
     getChangeCount(title: string): number;
     addTiddler(tiddler: unknown): void;

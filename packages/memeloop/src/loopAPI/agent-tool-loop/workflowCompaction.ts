@@ -29,7 +29,7 @@ export interface ContextSlice {
 type Render = (slice: ContextSlice) => Promise<string>;
 type ContextDecision =
   | { type: 'append'; text: string; slot?: string }
-  | { type: 'replace'; target: number; render: Render }
+  | { type: 'replace'; target: number; resumePrompt?: string; render: Render }
   | undefined;
 
 /** Installed on turn state by the workflow, not inferred from a send-mode ID. */
@@ -180,6 +180,16 @@ export async function loadWorkflowModelContext(
   return { ...loaded, messages: [summary, ...loaded.messages.slice(cut)] };
 }
 
+function resetBoundary(messages: PreparedAgentExecutionModelRequest['messages']): number {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role === 'tool' && message.parts.some(part => part.type === 'tool-result' && part.parentCallId === undefined)) {
+      return index + 1;
+    }
+  }
+  return -1;
+}
+
 function isUserRoot(message: ChatMessage): boolean {
   return message.role === 'user' && message.turnId === message.messageId && message.metadata?.conversationInbox === undefined;
 }
@@ -230,6 +240,9 @@ function chooseBoundary(
   return lastCut;
 }
 
+// Keep the same transient user prefix across tool steps of this workflow only.
+const resumeByPolicy = new WeakMap<WorkflowCompactionPolicy, { summaryId: string; text: string }>();
+
 /** Only the active iteration may call a provider or write a handoff. */
 export async function prepareWorkflowModelRequest(
   context: WorkflowContext,
@@ -240,6 +253,11 @@ export async function prepareWorkflowModelRequest(
   const { policy, conversationId, signal } = options;
   const { prepared, messages } = compiled;
   const budget = modelInputBudget(prepared.route, context.agentToolLoop?.autoCompact?.maxTokens);
+  const resume = policy && resumeByPolicy.get(policy);
+  if (resume && messages[0]?.messageId === resume.summaryId) {
+    const first = prepared.request.messages.findIndex(message => message.role !== 'system');
+    appendPrompt(compiled, resume.text, undefined, first < 0 ? undefined : first);
+  }
   if (!policy || options.compactFirst) return checkBudget(compiled, budget);
   const used = estimateRequestTokens(prepared.request);
   const decision = await policy.decide({
@@ -252,14 +270,12 @@ export async function prepareWorkflowModelRequest(
   signal.throwIfAborted();
   if (!decision) return checkBudget(compiled, budget);
   if (decision.type === 'append') {
-    // A workflow reminder is part of this request, not a synthetic user turn.
-    prepared.request = { ...prepared.request, messages: [...prepared.request.messages, { role: 'user', content: decision.text }] };
-    prepared.provenance.push({ source: 'prompt', ...(decision.slot && { promptPath: [{ id: 'promptTrees' }, { id: decision.slot }] }) });
+    appendPrompt(compiled, decision.text, decision.slot);
     return checkBudget(compiled, budget);
   }
-  const cut = chooseBoundary(compiled, used - (budget ?? used) * decision.target);
+  const cut = decision.target === 0 ? resetBoundary(messages) : chooseBoundary(compiled, used - (budget ?? used) * decision.target);
   if (cut < 0) return checkBudget(compiled, budget);
-  const activeRoot = messages.find(message => isUserRoot(message) && message.messageId === messages[cut].turnId);
+  const activeRoot = decision.target === 0 ? undefined : messages.find(message => isUserRoot(message) && message.messageId === messages[cut].turnId);
   const prefix = uncoveredPrefix(messages, cut);
   const firstRetained = messages[cut];
   const root = activeRoot && activeRoot !== firstRetained ? [activeRoot] : [];
@@ -268,7 +284,7 @@ export async function prepareWorkflowModelRequest(
     const minimum = await prepareLoadedAgentExecutionModelRequest(context, { ...loaded, messages: retained }, options);
     checkBudget(minimum, budget);
   }
-  const keepIndex = prepared.provenance.findIndex(entry => entry.messageId === firstRetained.messageId);
+  const keepIndex = firstRetained ? prepared.provenance.findIndex(entry => entry.messageId === firstRetained.messageId) : undefined;
   const projected = new Set(prepared.provenance.map(entry => entry.messageId));
   const summary = await compactModelContextPrefix(
     {
@@ -282,7 +298,7 @@ export async function prepareWorkflowModelRequest(
           loaded,
           selected,
           summarySignal,
-          keepIndex > 0 && selected.every(message => projected.has(message.messageId)) ? prepared : undefined,
+          keepIndex !== undefined && keepIndex > 0 && selected.every(message => projected.has(message.messageId)) ? prepared : undefined,
           keepIndex,
         )),
     },
@@ -290,5 +306,18 @@ export async function prepareWorkflowModelRequest(
     firstRetained,
   );
   const next = { ...loaded, messages: [summary, ...retained] };
-  return checkBudget(await prepareLoadedAgentExecutionModelRequest(context, next, options), budget);
+  const reset = await prepareLoadedAgentExecutionModelRequest(context, next, options);
+  if (decision.target === 0 && decision.resumePrompt && reset.prepared.request.messages.every(message => message.role === 'system')) {
+    resumeByPolicy.set(policy, { summaryId: summary.messageId, text: decision.resumePrompt });
+    appendPrompt(reset, decision.resumePrompt);
+  }
+  return checkBudget(reset, budget);
+}
+
+function appendPrompt({ prepared }: PreparedAgentExecutionModelRequest, text: string, slot?: string, index = prepared.request.messages.length) {
+  // A workflow reminder is part of this request, not a synthetic user turn.
+  const messages = [...prepared.request.messages];
+  messages.splice(index, 0, { role: 'user', content: text });
+  prepared.request = { ...prepared.request, messages };
+  prepared.provenance.splice(index, 0, { source: 'prompt', ...(slot && { promptPath: [{ id: 'promptTrees' }, { id: slot }] }) });
 }

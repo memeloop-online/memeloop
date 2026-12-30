@@ -183,3 +183,21 @@ Git 可以合并不同文件的改动，却可能在同一卡片上产生冲突�
 - 从绑定的 Wiki 选中一份可移植 MJS 时，执行节点在授权后仅接收本轮选中的、自包含的工作流源码与版本。它通过 `ctx` 使用工具。引用 `$tw`、DOM、本机路径或平台专用模块的脚本留在兼容宿主。选中的整份工作流运行至本轮结束，下一轮再检查来源。
 
 插件其他代码留在原 Wiki。尤其是 Windows 截屏处理函数：MWC 只发送约定的输入，Windows 运行函数并返回结果。若目标是操作 MWC 的文件，应调用执行节点的文件工具。设备专属操作通过工具绑定实际设备，避免把 `portable`、`client` 或“当前设备”列成执行位置。首版省去插件包推送、远程自动安装、跨设备脚本缓存以及离线回放。
+
+## 动作回执
+
+`wiki-run-action` 的 `invoked: true` 仅表示已调用。用 TW 原生消息在实际执行的分支内同步报告一次：
+
+```text
+<$action-createtiddler $basetitle="Note" text="Hello">
+  <$action-sendmessage $message="tm-ai-action-result" status="success" message="Saved" createdTitle=<<createTiddler-title>>/>
+</$action-createtiddler>
+```
+
+失败分支可改发 `<$action-sendmessage $message="tm-ai-action-result" status="failure" message="Missing input"/>`。`outcome` 为动作自报的 `success` 或 `failure`；可选 `message`（最多 1024 个 UTF-16 单元）和 `createdTitle`（非空，最多 256 个单元）。未报告、重复、格式错误或超限时为 `unknown`。`title` 仍是动作名。按 `createdTitle` 回读并核对字段；没有标题时按业务键查询，重试前先确认是否已写入。
+
+## 分层检索与 CLI 交接
+
+先用 `tools.search(query)` 查工具名和说明，再用 `wiki-catalog` 的 `operation: "search"` 查条目元数据；需要时加 `fullText: true` 搜可读文档（不搜 JS 源码）。读取每页 `.items`，若有 `nextOffset`，将它作为下一次的 `offset`，保持查询条件不变。工具搜索的分页选项放在第二个参数中。
+
+CLI 自动交接需绑定可读写的文件系统 Wiki，启用 `noteHandoff: true` 并将 `knowledgeWorkspaceId` 设为该 Wiki 的 ID。缺少必要工具或未保存入口时回退到常规上下文压缩。CLI 的 Wiki 调用返回结构化结果：用 `wiki-recent` 的 `.tiddlers` 找最近修改的标题，再用 `wiki-read` 核对。用 `[[链接]]` 串联笔记，无需新增标签。
