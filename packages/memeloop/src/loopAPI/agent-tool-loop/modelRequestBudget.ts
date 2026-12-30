@@ -7,17 +7,17 @@ const encoder = new TextEncoder();
 
 /** Token estimates describe one outgoing request, never cumulative billed usage. */
 export function estimateMessageTokens(message: PortableLlmMessage): number {
-  const text = JSON.stringify(message, (_key, value: unknown) => value instanceof Uint8Array ? undefined : value);
-  let bytes = encoder.encode(text).byteLength;
-  if (Array.isArray(message.content)) {
-    for (const part of message.content) {
-      // Do not stringify image bytes as millions of numeric keys. Exact vision
-      // tokens depend on the provider's scaling and tiling policy.
-      if (part.type === 'image') bytes += 3_584;
-      else if (part.type === 'file' && part.data.type === 'bytes') bytes += part.data.bytes.byteLength;
-    }
-  }
-  return Math.ceil(bytes / 3.5);
+  let mediaBytes = 0;
+  // Strip bytes before stringify: Node Buffers expand to arrays via toJSON
+  // before a replacer can recognize them as Uint8Arrays.
+  const content = typeof message.content === 'string' ? message.content : message.content.map(part => {
+    if (part.type !== 'image' && part.type !== 'file') return part;
+    if (part.type === 'image') mediaBytes += 3_584;
+    if (part.data.type !== 'bytes') return part;
+    if (part.type === 'file') mediaBytes += part.data.bytes.byteLength;
+    return { ...part, data: { type: 'bytes' } };
+  });
+  return Math.ceil((encoder.encode(JSON.stringify({ role: message.role, content })).byteLength + mediaBytes) / 3.5);
 }
 
 export function estimateRequestTokens(request: PortableLlmRequest): number {
@@ -49,8 +49,9 @@ export function fitOversizedToolResults(
   provenance: readonly PromptPreviewEntryProvenance[],
   history: readonly ChatMessage[],
   budget: number,
+  used = estimateRequestTokens(request),
 ): PortableLlmRequest {
-  if (estimateRequestTokens(request) <= budget) return request;
+  if (used <= budget) return request;
   const sources = new Map(history.map(item => [item.messageId, item]));
   const messages = request.messages.map((message, index): PortableLlmMessage => {
     if (message.role !== 'tool') return message;

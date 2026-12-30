@@ -97,6 +97,7 @@ export type {
 export { normalizeMemeLoopChatError } from './coreTypes.js';
 
 export {
+  DEFAULT_MAX_DROP_FORMATS,
   DEFAULT_MAX_DROP_PAYLOAD_BYTES,
   DEFAULT_MAX_SELECTED_ATTACHMENTS,
   DEFAULT_MAX_TIDDLER_TITLE_BYTES,

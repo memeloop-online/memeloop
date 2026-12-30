@@ -19,9 +19,14 @@ export function lanWebSocketAddresses(peerId: string, addresses: readonly string
   return validated;
 }
 
+/** Keep the prefix bounded without splitting a surrogate pair before URI encoding. */
+export function lanDisplayName(name: string): string {
+  return /^.{0,80}/su.exec(name)![0];
+}
+
 /** Standard Identify agentVersion carries only public display metadata, never trust. */
 export function deviceAgentVersion(identity: LocalDeviceIdentity): string {
-  return 'memeloop/1/' + identity.platform + '/' + encodeURIComponent(identity.deviceName.slice(0, 80));
+  return 'memeloop/1/' + identity.platform + '/' + encodeURIComponent(lanDisplayName(identity.deviceName));
 }
 
 export function parseDeviceAgentVersion(value?: string): Pick<Device, 'displayName' | 'platform'> | undefined {
@@ -31,7 +36,7 @@ export function parseDeviceAgentVersion(value?: string): Pick<Device, 'displayNa
   try {
     // Strip untrusted display control characters received over Identify.
     // eslint-disable-next-line no-control-regex
-    const displayName = decodeURIComponent(match[2]).replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 80).trim();
+    const displayName = lanDisplayName(decodeURIComponent(match[2]).replace(/[\u0000-\u001f\u007f]/gu, '')).trim();
     if (!displayName) return undefined;
     return { displayName, platform: match[1] as Device['platform'] };
   } catch {

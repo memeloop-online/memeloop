@@ -96,6 +96,15 @@ export async function* streamLlm(
     return;
   }
   signal?.throwIfAborted();
+  // A string is a complete one-shot response, not an exhausted partial stream.
+  if (typeof resolved === 'string') {
+    const part = { type: 'text-delta' as const, id: 'text', text: resolved };
+    assertPortableLlmStreamPart(part);
+    yield part;
+    signal?.throwIfAborted();
+    yield { type: 'finish', finishReason: 'stop' };
+    return;
+  }
   assertPortableLlmStreamPart(resolved);
   yield resolved;
 }

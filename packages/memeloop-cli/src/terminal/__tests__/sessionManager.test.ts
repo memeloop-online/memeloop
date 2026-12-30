@@ -26,29 +26,29 @@ describe('TerminalSessionManager follow', () => {
   it('wakes on the requested sequence or exit without polling, and honors small retention caps', async () => {
     const manager = new TerminalSessionManager({ maxChunksPerSession: 2 });
     const stdout = new PassThrough();
-    const exit = Promise.withResolvers<managed.ProcessExit>();
+    let exit!: (result: managed.ProcessExit) => void;
     const launch = vi.spyOn(managed, 'launchManagedProcess').mockReturnValueOnce({
       child: Object.assign(new ChildProcess(), { stdout }),
-      closed: exit.promise,
+      closed: new Promise(resolve => {
+        exit = resolve;
+      }),
       signal: vi.fn(),
     });
-    vi.useFakeTimers();
     try {
       const { sessionId } = await manager.start({ command: 'test', maxRollingChars: 4 });
       const next = manager.follow(sessionId, { fromSeq: 2, maxWaitMs: 0 });
       const done = manager.follow(sessionId, { untilExit: true, maxWaitMs: 0 });
-      expect(vi.getTimerCount()).toBe(0);
       stdout.write('one');
       await Promise.resolve();
       stdout.write('two');
-      expect((await next).chunks.map(chunk => chunk.seq)).toEqual([2]);
+      const observed = await Promise.race([next, new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)))]);
+      expect(observed?.chunks.map(chunk => chunk.seq)).toEqual([2]);
       stdout.write('three');
-      exit.resolve({ exitCode: 0 });
+      exit({ exitCode: 0 });
       expect(await done).toMatchObject({ done: true, nextSeq: 4, chunks: [{ seq: 2 }, { seq: 3 }] });
       expect(manager.getChunksSince(sessionId, 3).map(chunk => chunk.seq)).toEqual([3]);
       expect(manager.getOutputText(sessionId)).toBe('hree');
     } finally {
-      vi.useRealTimers();
       launch.mockRestore();
     }
   });

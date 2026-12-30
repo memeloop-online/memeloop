@@ -573,12 +573,38 @@ describe('createAgentToolLoopRunner', () => {
     expect(round).toBe(2);
   });
 
+  it('ignores malformed fallback tags when the provider supplies native calls', async () => {
+    let round = 0;
+    const { context } = createContextWithProvider({
+      name: 'mixed',
+      async *chat() {
+        if (round++ === 0) {
+          yield textDelta(`<tool_use name="${'x'.repeat(513)}">{}</tool_use>`);
+          yield { type: 'tool-call' as const, toolCallId: 'native', toolName: 'echo', input: { text: 'hi' } };
+        } else {
+          yield textDelta('done');
+        }
+      },
+    });
+    context.agentToolLoop = { textToolCallProtocolEnabled: true };
+    const execute = vi.fn(async () => ({ result: 'ok' }));
+    context.tools.getTool = vi.fn().mockReturnValue(execute);
+    context.tools.listTools = () => ['echo'];
+    for await (const _ of createAgentToolLoopRunner(context)({ conversationId: 'native-first', message: 'go' })) {
+      // Drain the loop.
+    }
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+
   it('does not reject valid parallel calls when their combined arguments exceed the progress guard node budget', async () => {
     let round = 0;
     const { context } = createContextWithProvider({
       name: 'batch',
       async *chat() {
-        if (round++ > 0) return yield textDelta('done');
+        if (round++ > 0) {
+          yield textDelta('done');
+          return;
+        }
         for (let index = 0; index < 3; index++) {
           yield {
             type: 'tool-call' as const,

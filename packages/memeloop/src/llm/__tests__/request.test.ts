@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { applyProviderModelRouteDefaults } from '../prepareModelRequest.js';
 import { assertPortableLlmRequest, PORTABLE_LLM_REQUEST_LIMITS, type PortableLlmRequest } from '../request.js';
 
 function request(overrides: Partial<PortableLlmRequest> = {}): PortableLlmRequest {
@@ -14,6 +15,19 @@ function request(overrides: Partial<PortableLlmRequest> = {}): PortableLlmReques
 }
 
 describe('portable LLM request contract', () => {
+  it('validates a request once when no route defaults or provider options apply', () => {
+    const schema = { type: 'object' };
+    const input = request({ tools: [{ name: 'lookup', inputSchema: schema }] });
+    const stringify = vi.spyOn(JSON, 'stringify');
+    try {
+      applyProviderModelRouteDefaults({}, input);
+      expect(stringify.mock.calls.filter(([value]) => value === schema)).toHaveLength(1);
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(() => applyProviderModelRouteDefaults({}, request({ temperature: 3 }))).toThrow('temperature');
+  });
+
   it('reuses the canonical Unicode provider-id grammar', () => {
     for (const providerId of ['TestProvider', '0provider', '提供方']) {
       expect(() => {

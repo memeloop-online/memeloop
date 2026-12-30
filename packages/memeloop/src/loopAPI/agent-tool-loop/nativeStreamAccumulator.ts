@@ -75,15 +75,14 @@ class BoundedUtf8Chunks {
 
   /** Returns true only when the bounded UI projection changed. */
   public append(value: string): boolean {
+    if (this.truncated || value.length === 0) return false;
     const remaining = this.maximumBytes - this.bytes;
     if (remaining <= 0) {
-      if (value.length === 0 || this.truncated) return false;
       this.truncated = true;
       return true;
     }
     const encoded = textEncoder.encode(value);
     if (encoded.byteLength <= remaining) {
-      if (value.length === 0) return false;
       this.chunks.push(value);
       this.bytes += encoded.byteLength;
       this.dirty = true;
@@ -237,23 +236,20 @@ export class NativeModelStreamAccumulator {
           }
           this.toolInputs.delete(part.toolCallId);
         }
-        this.consumeBytes(
-          utf8Bytes(part.toolCallId) + utf8Bytes(part.toolName) + jsonByteLength(part.input),
-        );
+        const callBytes = utf8Bytes(part.toolCallId) + utf8Bytes(part.toolName) + jsonByteLength(part.input);
+        this.consumeBytes(callBytes);
         this.callIds.add(part.toolCallId);
         this.calls.push({
           toolCallId: part.toolCallId,
           toolName: part.toolName,
           input: part.input,
         });
-        const transientBytes = utf8Bytes(part.toolCallId) + utf8Bytes(part.toolName) +
-          jsonByteLength(part.input);
         if (
           this.transientCalls.length < NATIVE_MODEL_TRANSIENT_STREAM_LIMITS.toolCalls &&
-          this.transientCallBytes + transientBytes <=
+          this.transientCallBytes + callBytes <=
             NATIVE_MODEL_TRANSIENT_STREAM_LIMITS.toolCallBytes
         ) {
-          this.transientCallBytes += transientBytes;
+          this.transientCallBytes += callBytes;
           this.transientCalls.push({
             toolCallId: part.toolCallId,
             toolName: part.toolName,

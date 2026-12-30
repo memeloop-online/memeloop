@@ -117,12 +117,12 @@ async function loadProviderFactory(
     }
     case 'azure': {
       const { createAzure } = await import('@ai-sdk/azure');
-      const sdk = createAzure({ apiKey });
-      return (modelId) => sdk(modelId);
+      const sdk = createAzure({ apiKey, baseURL: baseUrl });
+      return (modelId) => apiMode === 'responses' ? sdk.responses(modelId) : sdk.chat(modelId);
     }
     case 'google-vertex': {
       const { createVertex } = await import('@ai-sdk/google-vertex');
-      const sdk = createVertex();
+      const sdk = createVertex({ apiKey, baseURL: baseUrl });
       return (modelId) => sdk(modelId);
     }
     case 'ollama': {

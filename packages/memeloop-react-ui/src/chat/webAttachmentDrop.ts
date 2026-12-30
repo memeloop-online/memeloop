@@ -1,4 +1,5 @@
 import {
+  DEFAULT_MAX_DROP_FORMATS,
   DEFAULT_MAX_DROP_PAYLOAD_BYTES,
   DEFAULT_MAX_SELECTED_ATTACHMENTS,
   type MemeLoopAttachmentPolicy,
@@ -23,19 +24,22 @@ export function snapshotDroppedAttachments(
 ): DroppedAttachmentSnapshot {
   const maximumCount = resolveAttachmentPolicyLimit(policy.maxSelectedCount, DEFAULT_MAX_SELECTED_ATTACHMENTS);
   const fileCount = dataTransfer.files.length;
-  if (!Number.isSafeInteger(fileCount) || fileCount < 0 || fileCount > 1 || fileCount > maximumCount) {
-    throw new MemeLoopAttachmentValidationError('attachment-count-exceeded', { maximum: Math.min(1, maximumCount) });
+  if (!Number.isSafeInteger(fileCount) || fileCount < 0 || fileCount > 1) {
+    throw new MemeLoopAttachmentValidationError('attachment-count-exceeded', { maximum: 1 });
   }
   const files = Array.from(dataTransfer.files);
   const maximumPayloadBytes = resolveAttachmentPolicyLimit(policy.maxDropPayloadBytes, DEFAULT_MAX_DROP_PAYLOAD_BYTES);
   let payloadBytes = 0;
   const stringData = Object.create(null) as Record<string, string>;
-  const typeCount = dataTransfer.types.length;
-  if (!Number.isSafeInteger(typeCount) || typeCount < 0 || typeCount > maximumCount) {
-    throw new MemeLoopAttachmentValidationError('attachment-count-exceeded', { maximum: maximumCount });
+  // Preserve larger legacy allowances without shrinking the format budget for single-selection hosts.
+  const maximumFormats = resolveAttachmentPolicyLimit(policy.maxDropFormats, Math.max(DEFAULT_MAX_DROP_FORMATS, maximumCount));
+  const types = dataTransfer.types;
+  const typeCount = types.length;
+  if (!Number.isSafeInteger(typeCount) || typeCount < 0 || typeCount > maximumFormats) {
+    throw new MemeLoopAttachmentValidationError('attachment-count-exceeded', { maximum: maximumFormats });
   }
-  const types = Array.from(dataTransfer.types);
-  for (const type of types) {
+  for (let index = 0; index < typeCount; index += 1) {
+    const type = types[index];
     const value = dataTransfer.getData(type);
     payloadBytes += utf8Length(type) + utf8Length(value);
     if (payloadBytes > maximumPayloadBytes) {

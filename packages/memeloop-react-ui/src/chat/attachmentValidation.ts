@@ -29,6 +29,8 @@ export interface MemeLoopAttachmentPolicy {
   allowedFileTypes?: readonly string[];
   maxWorkspaceNameBytes?: number;
   maxTiddlerTitleBytes?: number;
+  /** Number of browser data formats to read per drop, independent of selection size. */
+  maxDropFormats?: number;
   maxDropPayloadBytes?: number;
 }
 
@@ -41,6 +43,7 @@ export const DEFAULT_MAX_SELECTED_ATTACHMENTS = 16;
 export const DEFAULT_MAX_ATTACHMENT_FILE_BYTES = 32 * 1024 * 1024;
 export const DEFAULT_MAX_WORKSPACE_NAME_BYTES = 1_024;
 export const DEFAULT_MAX_TIDDLER_TITLE_BYTES = 4_096;
+export const DEFAULT_MAX_DROP_FORMATS = 16;
 export const DEFAULT_MAX_DROP_PAYLOAD_BYTES = 256 * 1024;
 
 function hasControlCharacters(value: string): boolean {

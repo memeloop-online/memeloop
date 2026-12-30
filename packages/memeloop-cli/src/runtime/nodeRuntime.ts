@@ -1102,29 +1102,10 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     },
     waitForTerminalSession: options.agentToolLoop?.waitForTerminalSession ??
       (terminalManager
-        ? (sessionId) =>
-          new Promise((resolve, reject) => {
-            const finish = (info: import('../terminal/types.js').TerminalSessionInfo) => {
-              resolve({
-                exitCode: info.exitCode,
-                truncatedOutput: terminalManager.getOutputText(sessionId, { tailChars: 12_000 }),
-              });
-            };
-            const current = terminalManager.get(sessionId);
-            if (!current) {
-              reject(new Error(`Terminal session not found: ${sessionId}`));
-              return;
-            }
-            if (current.status !== 'running') {
-              finish(current);
-              return;
-            }
-            const off = terminalManager.onSessionComplete((sid, info) => {
-              if (sid !== sessionId) return;
-              off();
-              finish(info);
-            });
-          })
+        ? async sessionId => {
+          const { exitCode } = await terminalManager.waitForCompletion(sessionId);
+          return { exitCode, truncatedOutput: terminalManager.getOutputText(sessionId, { tailChars: 12_000 }) };
+        }
         : undefined),
   };
 
@@ -1337,7 +1318,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
       deliver: event => runtime.deliverBackgroundEvent(event),
       readReceipt: createTerminalReceiptReader(storage),
       restart: async task => {
-        if (!terminalManager || !task.restart || options.toolExecution?.admission || !toolRegistry.canCallFromScript?.('terminal-start')) return;
+        // A bound attempt can only be settled by its receipt, never restarted.
+        if (!terminalManager || task.resourceId || !task.restart || options.toolExecution?.admission || !toolRegistry.canCallFromScript?.('terminal-start')) return;
         const meta = await storage.getConversationMeta(task.conversationId);
         if (!meta || upgradeToolExclusions(meta.disabledTools).includes('terminal-start') || (meta.lifecycle && meta.lifecycle.state !== 'active')) return;
         return createTerminalRestartWork(terminalManager, { storage, nodeId: syncNodeId }, task);

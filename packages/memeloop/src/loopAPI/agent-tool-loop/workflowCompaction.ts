@@ -114,10 +114,11 @@ export async function compactBeforeEdit(
   }, prefix);
 }
 
-function checkBudget(compiled: PreparedAgentExecutionModelRequest, budget?: number): PreparedAgentExecutionModelRequest {
+function checkBudget(compiled: PreparedAgentExecutionModelRequest, budget?: number, used?: number): PreparedAgentExecutionModelRequest {
   const { prepared, messages } = compiled;
-  if (budget === undefined || estimateRequestTokens(prepared.request) <= budget) return compiled;
-  const request = fitOversizedToolResults(prepared.request, prepared.provenance, messages, budget);
+  if (budget === undefined) return compiled;
+  const request = fitOversizedToolResults(prepared.request, prepared.provenance, messages, budget, used);
+  if (request === prepared.request) return compiled;
   if (estimateRequestTokens(request) > budget) throw new BoundedModelContextError('CONTEXT_BUDGET_EXCEEDED');
   return { ...compiled, prepared: { ...prepared, request } };
 }
@@ -274,13 +275,13 @@ export async function prepareWorkflowModelRequest(
     fits: text => budget === undefined || used + estimateMessageTokens({ role: 'user', content: text }) <= budget,
   });
   signal.throwIfAborted();
-  if (!decision) return checkBudget(compiled, budget);
+  if (!decision) return checkBudget(compiled, budget, used);
   if (decision.type === 'append') {
     appendPrompt(compiled, decision.text, decision.slot);
     return checkBudget(compiled, budget);
   }
   const cut = decision.target === 0 ? resetBoundary(messages) : chooseBoundary(compiled, used - (budget ?? used) * decision.target);
-  if (cut < 0) return checkBudget(compiled, budget);
+  if (cut < 0) return checkBudget(compiled, budget, used);
   const activeRoot = decision.target === 0 ? undefined : messages.find(message => isUserRoot(message) && message.messageId === messages[cut].turnId);
   const prefix = uncoveredPrefix(messages, cut);
   const firstRetained = messages[cut];

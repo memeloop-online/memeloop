@@ -23,6 +23,7 @@ describe('NativeModelStreamAccumulator', () => {
       )
     }考`;
     accumulator.apply({ type: 'text-delta', id: 'text', text });
+    accumulator.apply({ type: 'text-delta', id: 'text', text: '!' });
     accumulator.apply({ type: 'reasoning-delta', id: 'reasoning', text: reasoning });
 
     const snapshot = accumulator.transientSnapshot();
@@ -33,12 +34,13 @@ describe('NativeModelStreamAccumulator', () => {
       NATIVE_MODEL_TRANSIENT_STREAM_LIMITS.reasoningBytes,
     );
     expect(snapshot.assistantText.endsWith('\ud83d')).toBe(false);
+    expect(text.startsWith(snapshot.assistantText)).toBe(true);
     expect(snapshot.textTruncated).toBe(true);
     expect(snapshot.reasoningTruncated).toBe(true);
 
     accumulator.apply({ type: 'finish', finishReason: 'stop' });
     expect(accumulator.finalize()).toMatchObject({
-      assistantText: text,
+      assistantText: `${text}!`,
       assistantReasoning: reasoning,
     });
   });

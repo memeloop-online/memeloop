@@ -15,6 +15,8 @@ export interface SessionInfo {
 }
 
 export interface SessionListOptions {
+  /** Continue the latest chat, not a terminal log or another internal conversation. */
+  latestUserSessionOnly?: boolean;
   beforeCursor?: string;
   afterCursor?: string;
   expectedRevision?: string;
@@ -77,8 +79,10 @@ export async function listSessions(
 
   try {
     options.signal?.throwIfAborted();
+    const limit = options.latestUserSessionOnly ? 1 : INTERACTIVE_PAGE_LIMIT;
     const page = await storage.listConversationsPage({
-      limit: INTERACTIVE_PAGE_LIMIT,
+      limit,
+      ...(options.latestUserSessionOnly ? { query: { isUserInitiated: true } } : {}),
       maxBytes: INTERACTIVE_PAGE_MAX_BYTES,
       ...(options.beforeCursor === undefined ? {} : { beforeCursor: options.beforeCursor }),
       ...(options.afterCursor === undefined ? {} : { afterCursor: options.afterCursor }),
@@ -88,7 +92,7 @@ export async function listSessions(
     }, { signal: options.signal });
     options.signal?.throwIfAborted();
     if (page.reset) return page;
-    if (page.items.length > INTERACTIVE_PAGE_LIMIT || encodedBytes(page) > INTERACTIVE_PAGE_MAX_BYTES) {
+    if (page.items.length > limit || encodedBytes(page) > INTERACTIVE_PAGE_MAX_BYTES) {
       throw new Error('invalid bounded conversation directory page');
     }
     return {

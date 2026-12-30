@@ -1,6 +1,6 @@
 {
   "name": "@memeloop/ai-sdk",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Vercel AI SDK adapters for MemeLoop portable providers.",
   "license": "MIT",
   "repository": {

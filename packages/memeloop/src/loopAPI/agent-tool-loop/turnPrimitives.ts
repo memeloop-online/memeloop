@@ -20,7 +20,7 @@ import { NativeModelStreamAccumulator, type NativeModelTransientStreamSnapshot }
 import { persistToolResult, runRegistryToolCalls } from './toolCallRunner.js';
 import { createToolProgressGuardState, evaluateToolProgressGuard, fingerprintToolCalls, observeToolProgress } from './toolProgressGuard.js';
 import { createToolScriptExecutor } from './toolScriptExecution.js';
-import { gateToolCallsWithPreToolUse, normalizePendingToolCalls } from './toolUseGate.js';
+import { gateToolCallsWithPreToolUse, normalizePendingToolCalls, type PendingToolCall } from './toolUseGate.js';
 import { loadWorkflowModelContext, prepareWorkflowModelRequest } from './workflowCompaction.js';
 
 function checkpointFailure(cause: unknown, retryable: boolean): AgentRunFailure {
@@ -258,7 +258,7 @@ async function evaluateBatchProgress(
   context: WorkflowContext,
   input: AgentLoopInput,
   state: AgentToolLoopState,
-  calls: Array<ToolCallingMatch & { found: true }>,
+  calls: readonly PendingToolCall[],
   hookContext: DefineToolWorkflowContext,
 ): Promise<{ blocked: false } | { blocked: true; message: string }> {
   if (calls.length === 0) return { blocked: false };
@@ -270,7 +270,10 @@ async function evaluateBatchProgress(
       signal: input.signal,
     });
   }
-  return evaluateToolProgressGuard(state.toolProgressGuard, calls, {
+  // Fingerprint the ordered, normalized inputs without imposing the guard's
+  // aggregate JSON limits on an entire batch of independently valid calls.
+  const identities = calls.map(call => ({ toolId: call.toolId, parameters: call.parameterDigest }));
+  return evaluateToolProgressGuard(state.toolProgressGuard, identities, {
     decide: state.toolProgress,
     exactRepeatThreshold: context.agentToolLoop?.doomLoopThreshold,
     sameToolWithoutProgressThreshold: context.agentToolLoop?.doomLoopSameToolThreshold,
@@ -724,7 +727,7 @@ export async function* runAgentToolLoopIteration(
   // Text tool tags are an explicit provider protocol. Never infer or parse
   // them unless the host opted in; native provider-issued calls remain the
   // preferred source when both forms are present.
-  const textToolCalls = options.textToolCallProtocolEnabled === true
+  const textToolCalls = nativeCalls.length === 0 && options.textToolCallProtocolEnabled === true
     ? matchAllToolCallings(assistantText)
     : { calls: [], parallel: false };
   const parsedTextCalls = textToolCalls.calls.map((call, callIndex) => ({

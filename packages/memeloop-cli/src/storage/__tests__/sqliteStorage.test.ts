@@ -2350,6 +2350,22 @@ describe('SQLiteAgentStorage', () => {
     }
   });
 
+  it('budgets compaction by canonical message bytes, not the larger stored event envelope', async () => {
+    const storage = new SQLiteAgentStorage();
+    try {
+      const message = createMessage({ messageId: 'message-"一"', content: 'résumé\n🧭' });
+      await persistMessages(storage, [message]);
+      const maxBytes = Buffer.byteLength(canonicalJsonString(message));
+      const options = { afterCoveredVersion: {}, maxMessages: 1, maxBytes };
+      await expect(storage.getCompactionCandidatePage(message.conversationId, options))
+        .resolves.toMatchObject({ messages: [message], hasMore: false });
+      await expect(storage.getCompactionCandidatePage(message.conversationId, { ...options, maxBytes: maxBytes - 1 }))
+        .rejects.toMatchObject({ code: 'EXHAUSTED' });
+    } finally {
+      storage.close();
+    }
+  });
+
   it('pages compaction candidates across controls and tombstones with exact origin counts', async () => {
     const storage = new SQLiteAgentStorage();
     await initializeConversation(storage, 'coverage');

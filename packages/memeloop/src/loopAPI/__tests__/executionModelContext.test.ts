@@ -304,6 +304,19 @@ describe('workflow-selected compaction', () => {
   const policy = createDefaultCompactionPolicy({ threshold: 0.01 });
   const options = { conversationId: CONVERSATION_ID, signal: new AbortController().signal, stream: true, policy };
 
+  it('estimates an unchanged request only once when the workflow keeps the history', async () => {
+    const { context } = contextFixture(3);
+    const loaded = await loadWorkflowModelContext(context, options);
+    loaded.route = { ...loaded.route, limit: { context: 5000 } };
+    const estimate = vi.spyOn(await import('../agent-tool-loop/modelRequestBudget.js'), 'estimateRequestTokens');
+    try {
+      await prepareWorkflowModelRequest(context, loaded, { ...options, policy: { decide: () => undefined } });
+      expect(estimate).toHaveBeenCalledOnce();
+    } finally {
+      estimate.mockRestore();
+    }
+  });
+
   it('keeps 33 small turns without paying for a summary merely because a page ended', async () => {
     const { context, chat, storage } = contextFixture(66);
     const loaded = await loadWorkflowModelContext(context, options);

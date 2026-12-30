@@ -159,6 +159,7 @@ export function applyProviderModelRouteDefaults(
 ): PortableLlmRequest {
   assertPortableLlmRequest(request);
   const defaults = route.requestDefaults;
+  if (defaults === undefined && request.providerOptions === undefined) return { ...request };
   const providerOptions = mergeProviderOptions(
     defaults?.providerOptions,
     request.providerOptions,

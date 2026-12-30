@@ -37,7 +37,6 @@ import {
   MAX_CONVERSATION_MESSAGE_WINDOW_BYTES,
   MAX_MESSAGE_PAGE_SIZE,
   messageCursor,
-  messageToConversationEvent,
   normalizeAgentRunError,
   normalizeCanonicalConversationEvent,
   normalizeCanonicalConversationEvents,
@@ -327,12 +326,6 @@ function canonicalJson(value: unknown): string {
       retryable: false,
     });
   }
-}
-
-function canonicalMessageJson(message: ChatMessage): string {
-  const event = normalizeCanonicalConversationEvent(messageToConversationEvent(message));
-  if (event.kind !== 'message') throw new Error('canonical message normalized to non-message event');
-  return canonicalJson(conversationEventToMessage(event));
 }
 
 function parseStoredConversationEvent(serialized: string): ConversationEvent {
@@ -1725,9 +1718,11 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     }
     const maximumScannedEvents = 256;
     parameters.push(maximumScannedEvents + 1);
+    // maxBytes covers the projected message. Allow the duplicate quoted eventId
+    // and fixed JSON wrapper in the SQL prefilter; enforce exact bytes below.
     const rows = this.db.prepare(`
       SELECT CASE WHEN event.kind <> 'message'
-                       OR length(CAST(event.eventJson AS BLOB)) <= ?
+                       OR length(CAST(event.eventJson AS BLOB)) <= ? + length(CAST(json_quote(event.eventId) AS BLOB)) + 64
                   THEN event.eventJson ELSE NULL END AS eventJson,
              length(CAST(event.eventJson AS BLOB)) AS eventBytes,
              event.kind, event.originNodeId, event.originSequence,
@@ -1746,7 +1741,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         ${cutoffPredicate}
       ORDER BY event.originNodeId, event.originSequence, event.eventId
       LIMIT ?
-    `).all(...parameters) as Array<{
+    `).iterate(...parameters) as Iterable<{
       eventJson: string | null;
       eventBytes: number;
       kind: string;
@@ -1760,7 +1755,12 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     const newlyCoveredUserTurnCountByOrigin: Record<string, number> = {};
     let bytes = 0;
     let stopped = false;
-    for (const row of rows.slice(0, maximumScannedEvents)) {
+    let scanned = 0;
+    for (const row of rows) {
+      if (++scanned > maximumScannedEvents) {
+        stopped = true;
+        break;
+      }
       if (row.eventBytes > MAX_CONVERSATION_EVENT_BYTES) {
         throw new OrchestrationError({
           code: 'INVALID',
@@ -1786,7 +1786,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       const event = parseStoredConversationEvent(row.eventJson);
       if (event.kind === 'message' && row.tombstoned === 0) {
         const message = conversationEventToMessage(event);
-        const messageBytes = Buffer.byteLength(canonicalMessageJson(message), 'utf8');
+        // parseStoredConversationEvent already normalized and validated this event.
+        const messageBytes = Buffer.byteLength(canonicalJson(message), 'utf8');
         if (messageBytes > options.maxBytes && messages.length === 0) {
           throw new OrchestrationError({
             code: 'EXHAUSTED',
@@ -1816,7 +1817,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       nextCoveredVersion,
       newlyCoveredMessageCountByOrigin,
       newlyCoveredUserTurnCountByOrigin,
-      hasMore: stopped || rows.length > maximumScannedEvents,
+      hasMore: stopped,
     };
     callOptions.signal?.throwIfAborted();
     return page;
@@ -2455,7 +2456,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
 
     const page = transaction();
     callOptions.signal?.throwIfAborted();
-    assertConversationFullContentMessagePage(page, conversationId, options);
+    // Non-reset pages already passed this assertion in the byte-trimming loop.
+    if (page.reset) assertConversationFullContentMessagePage(page, conversationId, options);
     return page;
   }
 
