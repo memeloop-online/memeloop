@@ -93,20 +93,23 @@ function contextFixture(messageCount = 6) {
     callOptions?: ConversationReadCallOptions,
   ): Promise<CompactionCandidatePage> => {
     callOptions?.signal?.throwIfAborted();
-    const covered = options.afterCoveredVersion['node-source'] ?? 0;
     const before = options.beforeDisplayCursor?.timestamp ?? Number.POSITIVE_INFINITY;
-    const eligible = source.filter(item => item.originSequence > covered && item.timestamp < before);
+    const eligible = storage.state.messages.filter(item =>
+      item.originSequence > (options.afterCoveredVersion[item.originNodeId] ?? 0) && item.timestamp < before
+    );
     const messages = eligible.slice(0, options.maxMessages);
-    const last = messages.at(-1);
-    const newlyCoveredMessageCountByOrigin: Record<string, number> = last
-      ? { 'node-source': messages.length }
-      : {};
-    const newlyCoveredUserTurnCountByOrigin: Record<string, number> = last
-      ? { 'node-source': messages.filter(item => item.role === 'user').length }
-      : {};
+    const nextCoveredVersion = { ...options.afterCoveredVersion };
+    const newlyCoveredMessageCountByOrigin: Record<string, number> = {};
+    const newlyCoveredUserTurnCountByOrigin: Record<string, number> = {};
+    for (const item of messages) {
+      const id = item.originNodeId;
+      nextCoveredVersion[id] = item.originSequence;
+      newlyCoveredMessageCountByOrigin[id] = (newlyCoveredMessageCountByOrigin[id] ?? 0) + 1;
+      newlyCoveredUserTurnCountByOrigin[id] = (newlyCoveredUserTurnCountByOrigin[id] ?? 0) + Number(item.role === 'user');
+    }
     return {
       messages,
-      nextCoveredVersion: last ? { 'node-source': last.originSequence } : { ...options.afterCoveredVersion },
+      nextCoveredVersion,
       newlyCoveredMessageCountByOrigin,
       newlyCoveredUserTurnCountByOrigin,
       hasMore: eligible.length > messages.length,
@@ -411,8 +414,8 @@ describe('workflow-selected compaction', () => {
     const result = await prepareWorkflowModelRequest(context, loaded, { ...options, policy: handoff });
     expect(chat).not.toHaveBeenCalled();
     expect(result.messages[0].content).toContain('{"workspaceId":"dedicated","title":"Active"}');
-    expect(result.messages.slice(1).map(item => item.messageId)).toEqual(['message-121', 'message-124', 'message-125', 'message-126']);
-    expect(result.prepared.request.messages.slice(-4).map(item => item.role)).toEqual(['user', 'assistant', 'tool', 'user']);
+    expect(result.messages.slice(1).map(item => item.messageId)).toEqual(['message-126']);
+    expect(result.prepared.request.messages.at(-1)?.role).toBe('user');
     const restored = await loadWorkflowModelContext(context, options);
     expect(restored.messages.map(item => item.messageId)).toEqual(result.messages.map(item => item.messageId));
     expect(storage.appendLocalEvent).toHaveBeenCalledOnce();
@@ -452,6 +455,10 @@ describe('workflow-selected compaction', () => {
       yield { type: 'tool-call' as const, toolCallId: 'script', toolName: 'run-tool-script', input: { source } };
       yield { type: 'finish' as const, finishReason: 'tool-calls' };
     });
+    chat.mockImplementationOnce(async function*() {
+      yield { type: 'tool-call' as const, toolCallId: 'resume', toolName: 'run-tool-script', input: { source: 'export default async function() { return 1; }' } };
+      yield { type: 'finish' as const, finishReason: 'tool-calls' };
+    });
     const run = createAgentToolLoopRunner(context)({
       conversationId: CONVERSATION_ID,
       runId: 'work',
@@ -464,10 +471,42 @@ describe('workflow-selected compaction', () => {
     expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check milestones.');
     expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toMatch(/DISABLED|Verify the tests/);
     expect(notes.get('Current')).toBe('See [[Tests]]');
-    expect(chat).toHaveBeenCalledTimes(2);
+    expect(chat).toHaveBeenCalledTimes(3);
     expect(JSON.stringify(chat.mock.calls[1][0].messages)).toContain('Context reset.');
-    expect(JSON.stringify(chat.mock.calls[1][0].messages)).toContain('Verify the tests.');
+    const resumed = chat.mock.calls[1][0].messages;
+    expect(resumed.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('Resume the original task') });
+    expect(JSON.stringify(resumed).split('Verify the tests.')).toHaveLength(2);
+    expect(resumed.slice(0, -1).every(message => message.role === 'system')).toBe(true);
+    expect(chat.mock.calls[2][0].messages.slice(0, resumed.length)).toEqual(resumed);
     expect(storage.state.events.filter(event => event.kind === 'compaction')).toHaveLength(1);
+  });
+
+  it.each([false, true])('replaces the first completed tool batch without replaying the task (supplement=%s)', async supplement => {
+    const { context, storage } = contextFixture(supplement ? 4 : 3);
+    const history = storage.state.messages;
+    history[0].content = 'old-task-body '.repeat(1000);
+    history[0].parts = [{ type: 'text', text: history[0].content }];
+    toolTurn(history.slice(0, 3), 'completed');
+    if (supplement) {
+      const item = history[3];
+      item.role = 'user';
+      item.turnId = item.messageId;
+      item.metadata = { supplementToRunId: 'active' };
+      item.content = 'unseen supplement';
+      item.parts = [{ type: 'text', text: item.content }];
+    }
+    const loaded = await loadWorkflowModelContext(context, options);
+    const render = vi.fn(async () => 'Context reset. See [[Current]].');
+    const result = await prepareWorkflowModelRequest(context, loaded, {
+      ...options,
+      policy: { decide: () => ({ type: 'replace', target: 0, render }) },
+    });
+    expect(render).toHaveBeenCalledTimes(1);
+    const request = JSON.stringify(result.prepared.request.messages);
+    expect(request).toContain('Context reset. See [[Current]].');
+    expect(request).not.toContain('old-task-body');
+    expect(result.messages.slice(1).map(item => item.messageId)).toEqual(supplement ? ['message-4'] : []);
+    if (supplement) expect(request).toContain('unseen supplement');
   });
 
   it('keeps the original active task and a complete last tool batch across reload', async () => {

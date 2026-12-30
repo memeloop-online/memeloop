@@ -26,6 +26,7 @@ export interface ConversationToolDescriptor {
   description: string;
   source?: ScriptToolSource;
   guide?: string;
+  searchContext?: string;
   parameters: Record<string, unknown>;
   revision: string;
 }
@@ -210,7 +211,8 @@ function descriptors(value: unknown): ConversationToolDescriptor[] {
       !record(item) || !identifier(item.name) || !identifier(item.revision) ||
       typeof item.description !== 'string' || !record(item.parameters) ||
       (item.guide !== undefined && typeof item.guide !== 'string') ||
-      !validSource(item.source) || !hasOnlyKeys(item, ['name', 'description', 'parameters', 'revision', 'guide', 'source']) || names.has(item.name)
+      (item.searchContext !== undefined && typeof item.searchContext !== 'string') ||
+      !validSource(item.source) || !hasOnlyKeys(item, ['name', 'description', 'parameters', 'revision', 'guide', 'searchContext', 'source']) || names.has(item.name)
     ) throw new Error('invalid_conversation_tool_catalog');
     names.add(item.name);
     return {
@@ -220,6 +222,7 @@ function descriptors(value: unknown): ConversationToolDescriptor[] {
       revision: item.revision,
       ...scriptToolSource(item.source),
       ...(item.guide === undefined ? {} : { guide: item.guide }),
+      ...(item.searchContext === undefined ? {} : { searchContext: item.searchContext }),
     };
   });
 }

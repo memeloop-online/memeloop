@@ -167,7 +167,32 @@ function page<T>(rows: T[], { limit = 25, offset = 0 }: { limit?: number; offset
   return { items: rows.slice(offset, next), total: rows.length, ...(next < rows.length && { nextOffset: next }) };
 }
 
+function searchContexts(items: Item[], trusted: boolean) {
+  const guides = new Map<string, WikiEntry[]>();
+  const callableRoots = new Set<string>();
+  const byTitle = new Map<string, string>();
+  for (const { entry } of items) {
+    if (entry.role !== 'Describe' || !entry.introduction?.trim()) continue;
+    const group = guides.get(entry.root) ?? [];
+    group.push(entry);
+    guides.set(entry.root, group);
+  }
+  for (const { entry, prompt, tool } of items) {
+    if (!trusted || (!prompt && !tool)) continue;
+    callableRoots.add(entry.root);
+    const context = guides.get(entry.root)?.filter(({ language }) =>
+      language === 'und' || entry.language === 'und' || language === entry.language,
+    ).map(guide => guide.introduction).join('\n');
+    if (context) byTitle.set(entry.title, context);
+  }
+  const catalog = Array.from(guides).flatMap(([root, entries]) =>
+    callableRoots.has(root) ? [] : entries.map(entry => entry.introduction),
+  ).join('\n');
+  return { byTitle, catalog };
+}
+
 export interface WikiDirectorySnapshot {
+  contexts: ReturnType<typeof searchContexts>;
   summary: string;
   revision: string;
   operations: WikiOperation[];
@@ -196,7 +221,7 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
       ]),
     ]);
     const promptTools = items.flatMap(({ prompt }) => prompt ? [prompt] : []);
-    return { items, snapshot: { summary, revision, operations, promptTools } };
+    return { items, snapshot: { summary, revision, operations, promptTools, contexts: searchContexts(items, trusted) } };
   }
 
   function inspect(items: Item[], input: Input) {
@@ -276,9 +301,32 @@ export function createWikiDirectory(options: WikiDirectoryOptions, modules = cre
       // to keep Core's strict portable-result checks intact.
       return page(Array.from(wiki.filterTiddlers(filter, widget)), direct ? parsed.paging : input);
     }
-    wiki.invokeActionString(stringArgument(tiddler.fields.text), null, variables, { parentWidget: instance.rootWidget });
-    // TW dispatch has no return value. The action may have decided to make no changes.
-    return { title, invoked: true };
+    const parentWidget = wiki.makeWidget(null, { parentWidget: instance.rootWidget });
+    let received = false;
+    let receipt: { outcome: 'success' | 'failure'; message?: string; createdTitle?: string } | undefined;
+    const onResult = ({ paramObject }: { paramObject?: unknown }): boolean => {
+      // Discard the whole report on duplicates, even if one looked valid.
+      receipt = undefined;
+      if (received) return false;
+      received = true;
+      if (!paramObject || typeof paramObject !== 'object' || Array.isArray(paramObject)) return false;
+      if (Object.keys(paramObject).some(key => !['status', 'message', 'createdTitle'].includes(key))) return false;
+      const { status, message, createdTitle } = paramObject as Record<string, unknown>;
+      if (status !== 'success' && status !== 'failure') return false;
+      if (message !== undefined && (typeof message !== 'string' || message.length > 1024)) return false;
+      if (createdTitle !== undefined && (typeof createdTitle !== 'string' || createdTitle.length > 256 || !createdTitle.trim())) return false;
+      receipt = { outcome: status };
+      if (message !== undefined) receipt.message = message;
+      if (createdTitle !== undefined) receipt.createdTitle = createdTitle;
+      return false;
+    };
+    parentWidget.addEventListener('tm-ai-action-result', onResult);
+    try {
+      wiki.invokeActionString(stringArgument(tiddler.fields.text), null, variables, { parentWidget });
+    } finally {
+      parentWidget.removeEventListener('tm-ai-action-result', onResult);
+    }
+    return { title, invoked: true, ...(receipt ?? { outcome: 'unknown' }) };
   }
 
   return { snapshot: (): WikiDirectorySnapshot => collect().snapshot, execute };

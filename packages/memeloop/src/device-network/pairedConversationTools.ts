@@ -71,11 +71,12 @@ export function createPairedConversationToolsResolver(
     const client = createConversationToolsRpcClient({ peerId, sendRpc: (...input) => peers.sendRpc(...input) });
     const { tools, childCalls } = await client.discover({ conversationId, runId }, !!peers.withChildScope);
     if (!tools.length || await runningOwner(conversationId, runId) !== peerId) return [];
-    return tools.map(({ name, description, guide, parameters, revision, source }) => ({
+    return tools.map(({ name, description, guide, searchContext, parameters, revision, source }) => ({
       name,
       description,
       ...(source && { source }),
       ...(guide === undefined ? {} : { guide }),
+      ...(searchContext === undefined ? {} : { searchContext }),
       parameters,
       async execute(arguments_, invocation) {
         invocation.signal?.throwIfAborted();

@@ -85,6 +85,8 @@ export interface ConversationTool {
   source?: ScriptToolSource;
   /** Optional workspace reference material. The host controls its role and placement. */
   guide?: string;
+  /** Private catalog matching text; never included in model definitions. */
+  searchContext?: string;
   /** Portable JSON Schema for the arguments object. */
   parameters: Record<string, unknown>;
   execute(parameters: Record<string, unknown>, invocation: ToolInvocationContext): Promise<unknown>;

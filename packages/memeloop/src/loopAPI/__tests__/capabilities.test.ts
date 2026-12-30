@@ -118,6 +118,52 @@ describe('selected MJS workflow capabilities', () => {
     expect(await custom.decide({ ...facts, used: 50 })).toMatchObject({ type: 'replace', target: 0.35 });
   });
 
+  describe('Wiki handoff grace', () => {
+    const facts = { used: 86, budget: 100, hasTool: () => true, fits: () => true, prompt: () => '' };
+
+    async function start() {
+      const policy = createDefaultCompactionPolicy({ noteHandoff: true, knowledgeWorkspaceId: 'project' });
+      expect(await policy.decide(facts)).toMatchObject({ type: 'append' });
+      let batch = 0;
+      return (toolName: string, payload: object, claim = {}) => {
+        const toolCallId = String(++batch);
+        policy.onToolResult!({
+          type: 'tool-result', toolName, parentCallId: toolCallId,
+          result: JSON.stringify({ workspaceId: 'project', ...payload }),
+        });
+        policy.onToolResult!({ type: 'tool-result', toolName: 'run-tool-script', toolCallId, result: JSON.stringify(claim) });
+        return policy.decide(facts);
+      };
+    }
+
+    it('allows separate search and write batches before a verified read', async () => {
+      const step = await start();
+      expect(await step('wiki-search', { tiddlers: [] })).toMatchObject({ type: 'append' });
+      expect(await step('wiki-put', { ok: true, title: 'Entry' })).toMatchObject({ type: 'append' });
+      expect(await step('wiki-read', { tiddler: { title: 'Entry', text: '[[Work]]' } }, { resumeFrom: 'Entry' }))
+        .toMatchObject({ type: 'replace', target: 0, render: expect.any(Function) });
+    });
+
+    it('does not grant grace for another Wiki', async () => {
+      const step = await start();
+      expect(await step('wiki-search', { workspaceId: 'other', tiddlers: [] })).toMatchObject({ type: 'replace', target: 0.6 });
+    });
+
+    it('does not renew grace for repeated searches', async () => {
+      const step = await start();
+      expect(await step('wiki-search', { tiddlers: [] })).toMatchObject({ type: 'append' });
+      expect(await step('wiki-search', { tiddlers: [] })).toMatchObject({ type: 'replace', target: 0.6 });
+    });
+
+    it('caps grace at four batches even for distinct writes', async () => {
+      const step = await start();
+      for (let i = 0; i < 4; i++) {
+        expect(await step('wiki-put', { ok: true, title: String(i) })).toMatchObject({ type: 'append' });
+      }
+      expect(await step('wiki-put', { ok: true, title: 'Extra' })).toMatchObject({ type: 'replace', target: 0.6 });
+    });
+  });
+
   it.each(['wrong Wiki', 'mismatched title', 'other script', 'missing', 'failed', 'claim alone'])('rejects unverified reset: %s', async reason => {
     const policy = createDefaultCompactionPolicy({ noteHandoff: true, knowledgeWorkspaceId: 'project' });
     const facts = { used: 85, budget: 100, hasTool: () => true, fits: () => true, prompt: () => '' };

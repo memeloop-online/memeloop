@@ -27,10 +27,15 @@ export function createWikiHost(options: WikiHostOptions): WikiContributions & { 
     providers: createWikiProviderHost(options, modules),
     async resolveConversationTools(id, run) {
       if (!allowed(id, run)) return [];
-      const { revision, operations, summary, promptTools } = directory.snapshot();
+      const { revision, operations, summary, promptTools, contexts } = directory.snapshot();
+      const contextFor = (title: string) => {
+        const searchContext = contexts.byTitle.get(title);
+        return searchContext ? { searchContext } : {};
+      };
       const tools: ConversationTool[] = operations.map(name => ({
         name,
         ...wikiOperations[name],
+        ...(name === 'wiki-catalog' && contexts.catalog && { searchContext: contexts.catalog }),
         ...(name === 'wiki-catalog' && summary && { guide: summary }),
         async execute(input, invocation) {
           requireAccess(id, run, invocation.signal);
@@ -45,6 +50,7 @@ export function createWikiHost(options: WikiHostOptions): WikiContributions & { 
           if (isWikiOperation(name) || !visible()) continue;
           tools.push({
             name,
+            ...contextFor(title),
             description,
             parameters,
             source,
@@ -58,6 +64,7 @@ export function createWikiHost(options: WikiHostOptions): WikiContributions & { 
         for (const { name, source, description, parameters, operation } of promptTools) {
           tools.push({
             name,
+            ...contextFor(source.tiddlerTitle),
             source,
             description,
             parameters,

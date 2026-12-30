@@ -29,7 +29,7 @@ function setup(access: 'read' | 'trusted') {
   const dispose = registerWikiTools(registry, manager, 'bound', access);
   const call = (name: string, input: Record<string, unknown> = {}) => {
     const handler = registry.getTool(name) as (data: Record<string, unknown>) => Promise<unknown>;
-    return handler(input);
+    return handler(input).then(value => (value as { result: unknown }).result);
   };
   return { manager, registry, dispose, call };
 }
@@ -52,6 +52,13 @@ describe('ordinary CLI Wiki tools', () => {
     expect(isCliWikiToolName('wiki-catalog')).toBe(false);
     expect(isCliWikiToolName('wiki-run-action')).toBe(false);
     expect(isCliWikiToolName('wiki-delete')).toBe(false);
+  });
+
+  it('exposes scoped reads as structured script results with JSON dates', async () => {
+    const read = wikiConversationTools(managerFixture(), 'bound', 'read', () => true).find(t => t.name === 'wiki-read')!;
+    await expect(read.execute({ title: 'A/2' }, { conversationId: 'chat' })).resolves.toMatchObject({
+      result: { found: true, tiddler: { text: 'see [[B]]', modified: expect.any(String) } },
+    });
   });
 
   it('keeps host-selected workspace and query semantics, and rejects unknown branches', async () => {
@@ -86,6 +93,6 @@ describe('ordinary CLI Wiki tools', () => {
     expect(manager.patchTiddler).not.toHaveBeenCalled();
     expect(manager.setTiddler).not.toHaveBeenCalled();
     await call('wiki-put', { title: 'B', text: '', fields: { type: 'text/plain' }, tags: [] });
-    expect(manager.setTiddler).toHaveBeenCalledWith('bound', { title: 'B', text: '', type: 'text/plain', tags: [] });
+    expect(manager.setTiddler).toHaveBeenCalledWith('bound', { title: 'B', text: '', type: 'text/plain', tags: [], modified: expect.any(Date) });
   });
 });

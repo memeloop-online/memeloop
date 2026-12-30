@@ -155,7 +155,10 @@ export function createToolScriptExecutor(options: {
       const tools: ScriptTools = {
         list: () =>
           catalog.filter(tool => (!scoped || tool.name !== call.toolId) && canCall(tool.name))
-            .map(({ name, description }) => ({ name, description, ...scriptToolSource(extensions?.get(name)?.source) })),
+            .map(({ name, description }) => ({
+              name, description, searchContext: extensions?.get(name)?.searchContext,
+              ...scriptToolSource(extensions?.get(name)?.source),
+            })),
         get: name => {
           const tool = active.get(name);
           if (!tool || (scoped && name === call.toolId) || !canCall(name)) return undefined;

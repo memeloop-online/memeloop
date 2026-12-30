@@ -75,7 +75,7 @@ function cliWikiTools(manager: IWikiManager, defaultId: string, access?: 'read' 
     handlers['wiki-put'] = async input => {
       const workspaceId = workspace(input);
       const { title, text, tags, fields } = input;
-      await manager.setTiddler(workspaceId, { type: 'text/vnd.tiddlywiki', ...fields, title, text, ...(tags && { tags }) });
+      await manager.setTiddler(workspaceId, { type: 'text/vnd.tiddlywiki', modified: new Date(), ...fields, title, text, ...(tags && { tags }) });
       return { ok: true, workspaceId, title };
     };
     if (manager.patchTiddler) {
@@ -98,6 +98,12 @@ function cliWikiTools(manager: IWikiManager, defaultId: string, access?: 'read' 
   return createWikiTools({ handlers, listOptions: ['tag', 'type', 'prefix', 'limit', 'offset', 'fields'] });
 }
 
+// The loop retains a structured script payload only for explicit result envelopes.
+// Normalize TiddlyWiki Date fields to ISO strings before strict JSON validation.
+function wikiResult(value: unknown) {
+  return { result: JSON.parse(JSON.stringify(value)) as unknown };
+}
+
 /** A paired node must contribute these only to the active local run. */
 export function wikiConversationTools(
   manager: IWikiManager,
@@ -111,7 +117,7 @@ export function wikiConversationTools(
     parameters: tool.parameters,
     async execute(input, invocation) {
       if (!isActive()) throw new Error('Wiki unavailable');
-      return tool.execute(input, invocation);
+      return wikiResult(await tool.execute(input, invocation));
     },
   }));
 }
@@ -127,7 +133,7 @@ export function registerWikiTools(
     for (const tool of cliWikiTools(manager, defaultWorkspaceId, access)) {
       const { name, parameters, description } = tool;
       if (!isCliWikiToolName(name)) throw new Error(`Missing CLI Wiki effect for ${name}`);
-      cleanups.push(registry.registerOwnedTool(name, (input, invocation) => tool.execute(input, invocation), { ...parameters, description }, effects[name]));
+      cleanups.push(registry.registerOwnedTool(name, async (input, invocation) => wikiResult(await tool.execute(input, invocation)), { ...parameters, description }, effects[name]));
     }
   } catch (error) {
     disposeOwnedToolRegistrations(cleanups);

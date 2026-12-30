@@ -61,7 +61,7 @@ it('binds the live default Wiki, separates access and revokes both tools and hoo
   ]);
   const directory = available.find(tool => tool.name === 'wiki-catalog')!;
   const get = available.find(tool => tool.name === 'wiki-read')!;
-  await expect(get.execute({ title: 'Guide' }, invocation)).resolves.toMatchObject({ tiddler: { text: 'Only in memory' } });
+  await expect(get.execute({ title: 'Guide' }, invocation)).resolves.toMatchObject({ result: { tiddler: { text: 'Only in memory' } } });
   await expect(get.execute({ title: 'Guide', workspaceId: 'other' }, invocation)).rejects.toThrow('Wiki unavailable');
   expect(await read.resolveWorkflowHookHandlers(hooks)).toEqual([]);
   const input = { operation: 'read', title: 'Guide' };
@@ -93,13 +93,16 @@ it('lists installed plugins and changes only the unique matched text in the boun
   const tools = await host.resolveConversationTools('chat');
   const call = (name: string, input: Record<string, unknown>) => tools.find(tool => tool.name === name)!.execute(input, { conversationId: 'chat' });
   expect(tools.some(tool => tool.name === 'wiki-delete')).toBe(false);
-  const { plugins } = await call('wiki-list-plugins', {}) as { plugins: { title: string }[] };
+  const { result: { plugins } } = await call('wiki-list-plugins', {}) as { result: { plugins: { title: string }[] } };
   expect(plugins).toContainEqual({ title: '$:/plugins/demo/installed', version: '1.2.3' });
   expect(plugins.some(plugin => plugin.title === 'CustomPlugin')).toBe(true);
   expect(plugins.some(plugin => plugin.title === '$:/plugins/demo/not-a-plugin')).toBe(false);
   const title = 'Skill';
   const fields = { type: 'text/plain', owner: 'Local' };
   await call('wiki-put', { title, text: 'aaa only end', tags: ['Two words'], fields });
+  await expect(call('wiki-recent', { daysAgo: 1 })).resolves.toMatchObject({
+    result: { tiddlers: expect.arrayContaining([expect.objectContaining({ title, modified: expect.any(String) })]) },
+  });
   await expect(call('wiki-put', { title })).rejects.toThrow();
   await expect(call('wiki-put', { title, text: 'cleared', workspaceId: 'other' })).rejects.toThrow('Wiki unavailable');
   for (const oldString of ['aa', 'absent']) {
@@ -107,7 +110,7 @@ it('lists installed plugins and changes only the unique matched text in the boun
   }
   await call('wiki-patch', { title, oldString: 'only', newString: '$&' });
   await expect(call('wiki-read', { title })).resolves.toMatchObject({
-    tiddler: { ...fields, title, text: 'aaa $& end', tags: ['Two words'] },
+    result: { tiddler: { ...fields, title, text: 'aaa $& end', tags: ['Two words'] } },
   });
   manager.clearWikiCache();
   await expect(call('wiki-patch', { title, oldString: 'end', newString: '' })).rejects.toThrow('Wiki unavailable');

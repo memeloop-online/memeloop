@@ -33,7 +33,7 @@ const js = {
   parameters: '{"type":"object"}',
   text: 'exports.execute = () => "private module body";',
 };
-async function setup() {
+async function setup(actionText = action.text) {
   const instance = await bootWiki({
     tiddlers: [
       { title: 'Topic', text: 'meetings' },
@@ -45,7 +45,7 @@ async function setup() {
         title: source,
         'plugin-type': 'plugin',
         type: 'application/json',
-        text: JSON.stringify({ tiddlers: Object.fromEntries([intro, query, action, js].map(item => [item.title, item])) }),
+        text: JSON.stringify({ tiddlers: Object.fromEntries([intro, query, { ...action, text: actionText }, js].map(item => [item.title, item])) }),
       },
     ],
   });
@@ -67,7 +67,7 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     for (const tool of actions) {
       expect(new TextEncoder().encode(tool.name).length).toBeLessThanOrEqual(512);
       expect(tool.name.trim()).toBe(tool.name);
-      await expect(tool.execute({}, { conversationId: 'one' })).resolves.toEqual({ invoked: true, title: tool.source?.tiddlerTitle });
+      await expect(tool.execute({}, { conversationId: 'one' })).resolves.toEqual({ invoked: true, outcome: 'unknown', title: tool.source?.tiddlerTitle });
     }
   });
 
@@ -405,6 +405,30 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
       .toMatchObject({ total: 1, items: [{ title: 'Standalone' }] });
   });
 
+  it('reports the actual title from each native create action', async () => {
+    const { wiki, directory, snapshot } = await setup(
+      '<$action-createtiddler $basetitle="Receipt" text="saved"><$action-sendmessage $message="tm-ai-action-result" status="success" createdTitle=<<createTiddler-title>>/></$action-createtiddler>',
+    );
+    const run = () => directory.execute('wiki-run-action', { title: action.title }, snapshot.revision) as { createdTitle: string };
+    const first = run();
+    const second = run();
+    expect(first).toMatchObject({ outcome: 'success', createdTitle: 'Receipt' });
+    expect(second.createdTitle).not.toBe(first.createdTitle);
+    expect(wiki.getTiddler(second.createdTitle)?.fields.text).toBe('saved');
+  });
+
+  it('isolates failure, no-op and invalid reports between calls', async () => {
+    const report = '<$action-sendmessage $message="tm-ai-action-result" status=<<result>> message=<<reason>>/>';
+    const { directory, snapshot } = await setup(
+      '<$list filter="[<result>!is[blank]]">' + report + '<$list filter="[<result>match[success]]">' + report + '</$list></$list>',
+    );
+    const run = (result: string, reason = 'blocked') => directory.execute('wiki-run-action', { title: action.title, variables: { result, reason } }, snapshot.revision);
+    expect(run('failure')).toMatchObject({ invoked: true, outcome: 'failure', message: 'blocked' });
+    for (const response of [run(''), run('bad'), run('success'), run('failure', 'x'.repeat(1025))]) {
+      expect(response).toEqual({ invoked: true, title: action.title, outcome: 'unknown' });
+    }
+  });
+
   it('reads without invoking a query or action, and runs by title with original variables', async () => {
     const { wiki, guide, directory, snapshot } = await setup();
     const invoke = vi.spyOn(wiki, 'invokeActionString');
@@ -416,7 +440,7 @@ describe('live Wiki catalog', { timeout: 30_000 }, () => {
     expect(wiki.getTiddler('Scheduled')).toBeUndefined();
     expect(directory.execute('wiki-run-query', { title: query.title, limit: 1 }, snapshot.revision)).toEqual({ items: ['A'], total: 2, nextOffset: 1 });
     const variables = { caption: 'Breakfast <$action-log/>', startDate: '2026-05-07T08:00:00+08:00' };
-    expect(directory.execute('wiki-run-action', { title: action.title, variables }, snapshot.revision)).toEqual({ invoked: true, title: action.title });
+    expect(directory.execute('wiki-run-action', { title: action.title, variables }, snapshot.revision)).toEqual({ invoked: true, outcome: 'unknown', title: action.title });
     expect(wiki.getTiddler('Scheduled')?.fields).toMatchObject(variables);
     expect(() => directory.execute('wiki-run-action', { title: query.title }, snapshot.revision)).toThrow();
     expect(() => directory.execute('wiki-run-action', { title: action.title, variables: { amount: 2 } }, snapshot.revision)).toThrow();
@@ -430,15 +454,44 @@ function describePlugin(root: string, text: string, language = 'zh-Hans', extra 
   return { title: root, 'plugin-type': 'plugin', type: 'application/json', text: JSON.stringify({ tiddlers: { [title]: guide, ...(extra && { [other.title]: other }) } }) };
 }
 
+const samples = [
+  ['activity-log-tools', '按习惯和日期统计打卡次数、活跃天数和连续天数。'],
+  ['contacts', '按姓名或姓名片段查找通讯录中的联系人。'],
+  ['markdown-transformer', '将 Markdown 条目转换为太微 WikiText，可以预览结果或就地转换原条目。'],
+  ['super-tag', '超级标签把多个标签的字段定义合成一张表单，可查询某个条目的字段含义、类型和可选值。'],
+  ['tw-calendar', '查看日历，参考过去的作息和活动安排新日程。'],
+  ['wmo', 'WMO 提供太微标准字段和官网专用字段的定义、译名与说明，可供超级标签和动态表格复用。'],
+];
+
+it('routes six sample plugin introductions to visible tools or the knowledge catalog', async () => {
+  const plugins = samples.map(([name, text], index) => {
+    const root = '$:/plugins/linonetwo/' + name;
+    const plugin = describePlugin(root, text);
+    if (name === 'wmo') return plugin;
+    const data = JSON.parse(plugin.text);
+    const title = root + (index === 0 ? '/find.js' : '/prompt');
+    data.tiddlers[title] = { ...(index === 0 ? js : index === 4 ? action : query), title, language: index === 0 ? '' : 'zh-Hans' };
+    data.tiddlers[root + '/foreign'] = { ...intro, title: root + '/foreign', text: 'English only' };
+    data.tiddlers[root + '/neutral'] = { ...intro, title: root + '/neutral', language: '', text: 'Neutral' };
+    return { ...plugin, text: JSON.stringify(data) };
+  });
+  const instance = await bootWiki({ tiddlers: plugins });
+  const options = { instance, workspaceId: 'demo', access: 'trusted' as const };
+  const tools = await createWikiHost(options).resolveConversationTools('demo');
+  expect(tools.filter(tool => tool.source)).toHaveLength(5);
+  for (const [index, plugin] of plugins.entries()) {
+    const tool = tools.find(candidate => index === 5 ? candidate.name === 'wiki-catalog' : candidate.source?.pluginTitle === plugin.title);
+    const expected = [samples[index][1]];
+    if (index === 0) expected.push('English only');
+    if (index !== 5) expected.push('Neutral');
+    expect(tool).toMatchObject({ searchContext: expected.join('\n') });
+  }
+  const hidden = await createWikiHost({ ...options, visible: (_, role) => role !== 'Describe' && role !== 'Actions' }).resolveConversationTools('demo');
+  expect(hidden.filter(tool => tool.source)).toHaveLength(4);
+  for (const tool of hidden) expect(tool).not.toHaveProperty('searchContext');
+});
+
 it('compacts six real plugin shadows without shortening catalog identities', async () => {
-  const samples = [
-    ['activity-log-tools', '按习惯和日期统计打卡次数、活跃天数和连续天数。'],
-    ['contacts', '按姓名或姓名片段查找通讯录中的联系人。'],
-    ['markdown-transformer', '将 Markdown 条目转换为太微 WikiText，可以预览结果或就地转换原条目。'],
-    ['super-tag', '超级标签把多个标签的字段定义合成一张表单，可查询某个条目的字段含义、类型和可选值。'],
-    ['tw-calendar', '查看日历，参考过去的作息和活动安排新日程。'],
-    ['wmo', 'WMO 提供太微标准字段和官网专用字段的定义、译名与说明，可供超级标签和动态表格复用。'],
-  ];
   const plugins = samples.map(([name, text]) => describePlugin('$:/plugins/linonetwo/' + name, text, 'zh-hans'));
   const instance = await bootWiki({ tiddlers: [...plugins].reverse() });
   const directory = createWikiDirectory({ instance, workspaceId: 'demo' });

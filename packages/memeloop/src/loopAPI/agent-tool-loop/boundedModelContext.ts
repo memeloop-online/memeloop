@@ -248,7 +248,13 @@ export async function loadBoundedModelContext(
   // A long active turn can extend across the checkpoint. Rehydrate its user
   // root without replaying the already-covered tool batches between them.
   const first = uncoveredRecent[0];
-  if (keepToolBatches && first && first.messageId !== first.turnId && storage.getMessageById) {
+  // Only batches already present at the cut need their original user root.
+  // After a full reset the workflow supplies its bounded resume prompt instead.
+  const latestSummary = semanticSummaries.at(-1);
+  const retainedBatch = first && (!latestSummary || compareMessageCursor(
+    messageCursor(first), messageCursor(compactionSummaryToMessage(latestSummary)),
+  ) < 0);
+  if (keepToolBatches && retainedBatch && first.messageId !== first.turnId && storage.getMessageById) {
     const root = await storage.getMessageById(conversationId, first.turnId);
     signal.throwIfAborted();
     if (root && root.role === 'user' && root.messageId === first.turnId && root.conversationId === conversationId) {
