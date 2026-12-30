@@ -1,3 +1,4 @@
+import { LocalToolRegistrations } from './toolRegistration.js';
 import type { ToolOperationEffect } from '../orchestration/resources.js';
 import type { IToolRegistry } from '../types.js';
 import type { ToolSchemaRegistry } from './schemaRegistry.js';
@@ -10,53 +11,12 @@ import type { PromptConcatTool } from './types.js';
  * shadow a host tool with the same canonical id. Host capabilities remain a
  * read-only fallback and are never mutated or disposed by the runtime.
  */
-export class RuntimeToolRegistry implements IToolRegistry {
-  private readonly tools = new Map<string, unknown>();
-  private readonly parameterSchemas = new Map<string, unknown>();
-  private readonly effects = new Map<string, ToolOperationEffect>();
-  private readonly scriptTools = new Set<string>();
-  private readonly owners = new Map<string, symbol>();
-
+export class RuntimeToolRegistry extends LocalToolRegistrations implements IToolRegistry {
   constructor(
     private readonly host: IToolRegistry,
     private readonly promptPlugins: Map<string, PromptConcatTool>,
     private readonly schemaCatalog: ToolSchemaRegistry,
-  ) {}
-
-  registerTool(
-    id: string,
-    implementation: unknown,
-    parameterSchema?: unknown,
-    effect: ToolOperationEffect = 'execute',
-  ): void {
-    this.assertRegistration(id, implementation);
-    this.setLocalTool(id, implementation, parameterSchema, effect);
-    this.owners.delete(id);
-  }
-
-  registerOwnedTool(
-    id: string,
-    implementation: unknown,
-    parameterSchema?: unknown,
-    effect: ToolOperationEffect = 'execute',
-  ): () => boolean {
-    this.assertRegistration(id, implementation);
-    const owner = Symbol(id);
-    this.setLocalTool(id, implementation, parameterSchema, effect);
-    this.owners.set(id, owner);
-    return () => {
-      if (this.owners.get(id) !== owner) return false;
-      return this.unregisterTool(id);
-    };
-  }
-
-  unregisterTool(id: string): boolean {
-    this.owners.delete(id);
-    this.scriptTools.delete(id);
-    this.parameterSchemas.delete(id);
-    this.effects.delete(id);
-    return this.tools.delete(id);
-  }
+  ) { super(); }
 
   hasTool(id: string): boolean {
     return this.tools.has(id) || (
@@ -81,7 +41,7 @@ export class RuntimeToolRegistry implements IToolRegistry {
   }
 
   getTool(id: string): unknown {
-    return this.tools.has(id) ? this.tools.get(id) : this.host.getTool(id);
+    return this.tools.has(id) ? this.tools.get(id)?.execute : this.host.getTool(id);
   }
 
   listTools(): string[] {
@@ -89,17 +49,20 @@ export class RuntimeToolRegistry implements IToolRegistry {
   }
 
   getToolParameterSchema(id: string): unknown {
-    return this.parameterSchemas.has(id)
-      ? this.parameterSchemas.get(id)
+    return this.tools.has(id)
+      ? this.tools.get(id)?.schema
       : this.host.getToolParameterSchema?.(id);
   }
 
   getToolMetadata(id: string) {
-    return this.schemaCatalog.getToolMetadata(id) ?? this.host.getToolMetadata?.(id);
+    const entry = this.tools.get(id);
+    if (!entry) return this.host.getToolMetadata?.(id);
+    return (!entry.named && !entry.replaced && entry.schema !== undefined && entry.schema === this.schemaCatalog.getToolParameterSchema(id)
+      ? this.schemaCatalog.getToolMetadata(id) : undefined) ?? entry.metadata;
   }
 
   getToolEffect(id: string): ToolOperationEffect | undefined {
-    return this.effects.get(id) ?? this.host.getToolEffect?.(id);
+    return this.tools.get(id)?.effect ?? this.host.getToolEffect?.(id);
   }
 
   getPromptPlugins(): Map<string, PromptConcatTool> {
@@ -109,28 +72,5 @@ export class RuntimeToolRegistry implements IToolRegistry {
   dispose(): void {
     this.scriptTools.clear();
     this.tools.clear();
-    this.parameterSchemas.clear();
-    this.effects.clear();
-    this.owners.clear();
-  }
-
-  private assertRegistration(id: string, implementation: unknown): void {
-    if (typeof implementation !== 'function') {
-      throw new TypeError(`Tool implementation must be callable: ${id}`);
-    }
-    if (this.tools.has(id)) throw new Error(`Tool already registered in runtime: ${id}`);
-  }
-
-  private setLocalTool(
-    id: string,
-    implementation: unknown,
-    parameterSchema: unknown,
-    effect: ToolOperationEffect,
-  ): void {
-    this.scriptTools.delete(id);
-    this.tools.set(id, implementation);
-    this.effects.set(id, effect);
-    if (parameterSchema === undefined) this.parameterSchemas.delete(id);
-    else this.parameterSchemas.set(id, parameterSchema);
   }
 }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { TiddlyWikiWikiManager } from '../wikiManager.js';
 
-function createWiki() {
+function createWiki(withSibling = false) {
   const base = mkdtempSync(join(tmpdir(), 'cli-wiki-host-'));
   onTestFinished(() => {
     rmSync(base, { recursive: true, force: true });
@@ -38,6 +38,10 @@ function createWiki() {
     },
   ];
   writeFileSync(join(root, 'tiddlers', 'entries.json'), JSON.stringify(entries));
+  if (withSibling) {
+    mkdirSync(join(base, 'notes'));
+    writeFileSync(join(base, 'notes', 'tiddlywiki.info'), '{}');
+  }
   return new TiddlyWikiWikiManager(base);
 }
 
@@ -114,4 +118,19 @@ it('lists installed plugins and changes only the unique matched text in the boun
   });
   manager.clearWikiCache();
   await expect(call('wiki-patch', { title, oldString: 'end', newString: '' })).rejects.toThrow('Wiki unavailable');
+});
+
+it('keeps explicit writes separate from default reads across access modes', async () => {
+  const manager = createWiki(true);
+  const trusted = (await manager.getWikiHost('default', 'trusted'))!;
+  const read = (await manager.getWikiHost('default', 'read'))!;
+  const writers = await trusted.resolveConversationTools('chat');
+  const readers = await read.resolveConversationTools('chat');
+  const invocation = { conversationId: 'chat' };
+  const note = { workspaceId: 'notes', title: 'Guide' };
+  await writers.find(t => t.name === 'wiki-put')!.execute({ ...note, text: 'Separate' }, invocation);
+  const get = readers.find(t => t.name === 'wiki-read')!;
+  await expect(get.execute(note, invocation)).resolves.toMatchObject({ result: { tiddler: { text: 'Separate' } } });
+  await expect(get.execute({ title: note.title }, invocation)).resolves.toMatchObject({ result: { tiddler: { text: 'From disk' } } });
+  manager.clearWikiCache();
 });

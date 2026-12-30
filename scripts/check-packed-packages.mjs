@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
 const root = path.resolve(import.meta.dirname, '..');
 const packageDirectories = [
   'packages/memeloop',
+  'packages/memeloop-mcp',
   'packages/memeloop-acp',
   'packages/memeloop-ai-sdk',
   'packages/memeloop-tiddlywiki',
@@ -23,6 +24,10 @@ const packageDirectories = [
 ];
 
 const adapters = {
+  '@memeloop/mcp': {
+    '.': ['createMcpToolSource', 'McpToolError'],
+    './node': ['connectStdio'],
+  },
   '@memeloop/acp': {
     './client': ['connectAgent', 'codexAgent'],
     './agent': ['serveAgent'],
@@ -39,7 +44,7 @@ export function assertAdapterEntries(manifest) {
   const paths = Object.keys(adapters[name]);
   for (const condition of ['types', 'import', 'require']) {
     const targets = paths.map(key => exports?.[key]?.[condition]);
-    if (condition === 'require' && name === '@memeloop/acp' && targets.every(t => !t)) continue;
+    if (condition === 'require' && ['@memeloop/acp', '@memeloop/mcp'].includes(name) && targets.every(t => !t)) continue;
     const pattern = condition === 'types' ? /^\.\/dist\/.+\.d\.m?ts$/ :
       condition === 'require' ? /^\.\/dist\/.+\.[cm]?js$/ : /^\.\/dist\/.+\.m?js$/;
     if (!targets.every(t => pattern.test(t)) || new Set(targets).size !== paths.length) {
@@ -50,7 +55,7 @@ export function assertAdapterEntries(manifest) {
 
 export function assertAdapterDependencies(manifests) {
   const cli = manifests.get('memeloop-cli');
-  for (const name of Object.keys(adapters)) {
+  for (const name of ['@memeloop/acp', '@memeloop/ai-sdk']) {
     const version = manifests.get(name)?.version;
     if (!version || cli?.dependencies?.[name] !== '^' + version) {
       throw new Error('memeloop-cli: expected runtime dependency on packed ' + name);

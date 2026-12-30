@@ -1,11 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { canonicalJsonBytes } from '../../encoding/canonicalJson.js';
+import { sha256HexSync } from '../../encoding/sha256.js';
 import {
   canonicalizePreToolUseHookResult,
   canonicalizePreToolUseModification,
   canonicalizeToolArguments,
   canonicalizeToolCallIdentity,
   MAX_TOOL_ARGUMENT_CANONICAL_BYTES,
+  MAX_TOOL_ARGUMENT_DEPTH,
+  MAX_TOOL_ARGUMENT_NODES,
   ToolArgumentNormalizationError,
 } from '../structuredToolArguments.js';
 
@@ -26,6 +30,17 @@ describe('structured tool arguments', () => {
     } finally {
       localeCompare.mockRestore();
     }
+  });
+
+  it('does not charge the call envelope against argument limits or change canonical digest bytes', () => {
+    let deep: unknown = true;
+    for (let depth = 1; depth < MAX_TOOL_ARGUMENT_DEPTH; depth++) deep = [deep];
+    const toolId = 'lookup"\\雪';
+    for (const parameters of [{ deep }, { items: Array(MAX_TOOL_ARGUMENT_NODES - 3).fill(0) }]) {
+      expect(canonicalizeToolCallIdentity(toolId, parameters).callDigest)
+        .toBe(sha256HexSync(canonicalJsonBytes({ parameters, toolId })));
+    }
+    expect(() => canonicalizeToolCallIdentity(toolId, { deep: [deep] })).toThrow('tool_arguments_result_too_large');
   });
 
   it('accepts exact max bytes and rejects max plus one', () => {

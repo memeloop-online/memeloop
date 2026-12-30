@@ -10,6 +10,8 @@ import { type ConversationToolsRpcHost, createConversationToolsRpcHandler } from
 import { createPairedConversationToolsResolver } from '../../device-network/pairedConversationTools.js';
 import type { PortableLlmRequest } from '../../llm/request.js';
 import { createMemeLoopRuntime } from '../../runtime.js';
+import { RuntimeToolRegistry } from '../../tools/runtimeToolRegistry.js';
+import { ToolSchemaRegistry } from '../../tools/schemaRegistry.js';
 import { ToolApprovalBroker } from '../../tools/approval.js';
 import { defineTool } from '../../tools/defineTool.js';
 import type { PromptConcatTool } from '../../tools/types.js';
@@ -687,4 +689,19 @@ describe('tool script dispatch', () => {
     if (!source.includes('notActive')) expect(results[0].parentCallId).toBe('script-parent');
     expect(results.at(-1)?.toolCallId).toBe('script-parent');
   });
+});
+
+it('discovers and invokes an opted-in named registration', async () => {
+  const test = setup(`
+    const [brief] = (await tools.search('readNote')).items;
+    const detail = await tools.describe('readNote');
+    return [brief.description, detail.description, await tools.call('readNote', {value: 7})];
+  `);
+  const registry = new RuntimeToolRegistry(test.context.tools, new Map(), new ToolSchemaRegistry());
+  registry.registerTool({ name: 'readNote', description: 'Descriptor note', parameters: { type: 'object' }, execute: test.read });
+  registry.setToolScriptAccess('readNote', true);
+  test.context.tools = registry;
+  await run(test.context);
+  expect(test.read).toHaveBeenCalledOnce();
+  expect(JSON.stringify(test.tails).match(/Descriptor note/g)).toHaveLength(2);
 });

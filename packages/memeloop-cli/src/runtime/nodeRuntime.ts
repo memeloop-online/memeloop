@@ -851,6 +851,11 @@ async function rollbackNodeRuntimeStartup<TPromptPlugin>(
   ]);
 }
 
+type DefaultToolRuntimeOptions = Omit<NodeRuntimeOptions, 'toolRegistry' | 'configureTools'> & {
+  toolRegistry?: undefined;
+  configureTools?: (registry: ToolRegistry) => void;
+};
+
 /**
  * Build MemeLoopRuntime + storage + LLM + IToolRegistry with optional injection for embedders (SDK).
  *
@@ -859,7 +864,9 @@ async function rollbackNodeRuntimeStartup<TPromptPlugin>(
  * **Embed (e.g. TidGi-Desktop):** pass `storage` + `llmProvider` + optional `toolRegistry` / `configureTools` /
  * `builtinToolContext` / `wikiManager`; `config` and `dataDir` may be omitted.
  */
-export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<NodeRuntimeResult> {
+export function createNodeRuntime(options: DefaultToolRuntimeOptions): Promise<Omit<NodeRuntimeResult, 'toolRegistry'> & { toolRegistry: ToolRegistry }>;
+export function createNodeRuntime(options: NodeRuntimeOptions): Promise<NodeRuntimeResult>;
+export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToolRuntimeOptions): Promise<NodeRuntimeResult> {
   const workerGatewaySessionTtlMs = normalizeWorkerGatewaySessionTtlMs(
     options.workerGateway?.sessionTtlMs,
   );
@@ -1071,7 +1078,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions): Promise<No
     new Map<string, PromptConcatTool>();
 
   if (options.configureTools) {
-    options.configureTools(toolRegistry);
+    if (options.toolRegistry) options.configureTools(toolRegistry);
+    else if (toolRegistry instanceof ToolRegistry) options.configureTools(toolRegistry);
   }
 
   const conversationCancellation = options.conversationCancellation ?? new Set<string>();

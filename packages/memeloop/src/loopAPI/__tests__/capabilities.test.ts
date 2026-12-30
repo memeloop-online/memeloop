@@ -118,6 +118,18 @@ describe('selected MJS workflow capabilities', () => {
     expect(await custom.decide({ ...facts, used: 50 })).toMatchObject({ type: 'replace', target: 0.35 });
   });
 
+  it.each(['explicit', 'mixed', 'readonly', 'open', 'unknown'])('falls back to summary for %s Wiki binding', async mode => {
+    const policy = createDefaultCompactionPolicy({ noteHandoff: true, ...(mode === 'explicit' ? { knowledgeWorkspaceId: 'chosen' } : {}) });
+    expect(await policy.decide({
+      used: 85, budget: 100, fits: () => true, prompt: () => '',
+      hasTool: name => mode !== 'readonly' || name !== 'wiki-put',
+      toolInputSchema: name => mode === 'unknown' ? undefined : {
+        type: 'object', additionalProperties: mode === 'open',
+        properties: mode === 'mixed' && name === 'wiki-search' ? { workspaceId: {} } : {},
+      },
+    })).toMatchObject({ type: 'replace', target: 0.6 });
+  });
+
   describe('Wiki handoff grace', () => {
     const facts = { used: 86, budget: 100, hasTool: () => true, fits: () => true, prompt: () => '' };
 

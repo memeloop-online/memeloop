@@ -97,6 +97,8 @@ wikiAccess: read
 
 This example reads `/srv/wikis/default/tiddlywiki.info`. An unconfigured CLI does not create a background Wiki. Only load Wikis from trusted sources: `read` does not sandbox TW startup code.
 
+For ordinary CLI notes, omit `workspaceId` to use `default`. Use `wiki-list-workspaces` to discover available IDs, then pass one to read or (with `trusted`) write there. IDs are not paths. The CLI discovers direct, non-linked Wiki folders containing `tiddlywiki.info` under the configured root. Keep only trusted, shareable Wikis there. Selecting a note workspace does not switch the plugin catalog.
+
 - `read`: `wiki-catalog` appears when there are visible contributions. For local sessions the CLI also supplies ordinary tools such as `wiki-search` (keyword), `wiki-read`, `wiki-list`, `wiki-backlinks`, `wiki-recent` and `wiki-list-workspaces`. A skill is an ordinary note: `await tools.call('wiki-read', { title: 'Skills/Notes' })`.
 - `trusted`: published entries can also supply `wiki-run-query`, `wiki-run-action`, JS tools and workflow hooks. The CLI supports `wiki-put`, plus `wiki-patch` and `wiki-list-plugins` when implemented. Check discovery and permissions for the current turn. [Other embedded hosts](./embed.md#wiki-tools) supply their own ordinary note tools.
 

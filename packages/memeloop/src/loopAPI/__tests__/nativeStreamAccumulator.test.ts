@@ -5,6 +5,15 @@ import { streamLlm } from '../agent-tool-loop/llmStream.js';
 import { NATIVE_MODEL_TRANSIENT_STREAM_LIMITS, NativeModelStreamAccumulator } from '../agent-tool-loop/nativeStreamAccumulator.js';
 
 describe('NativeModelStreamAccumulator', () => {
+  it('accepts a complete string response from a non-streaming provider', async () => {
+    const accumulator = new NativeModelStreamAccumulator();
+    const provider = { name: 'test', chat: async () => 'complete answer' };
+    for await (const part of streamLlm(provider, {
+      providerId: 'test', logicalModelId: 'test', wireModelId: 'test', apiMode: 'responses', messages: [], stream: true,
+    })) accumulator.apply(part);
+    expect(accumulator.finalize().assistantText).toBe('complete answer');
+  });
+
   it('exposes bounded Unicode-safe text and reasoning snapshots without changing the durable result', () => {
     const accumulator = new NativeModelStreamAccumulator();
     const text = `${'a'.repeat(NATIVE_MODEL_TRANSIENT_STREAM_LIMITS.textBytes - 3)}🙂tail`;

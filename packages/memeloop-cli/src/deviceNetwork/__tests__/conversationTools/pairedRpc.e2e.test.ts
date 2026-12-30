@@ -201,10 +201,10 @@ describe('paired Wiki tools over loopback Noise RPC', () => {
       },
       configureTools(registry) {
         registry.registerTool('lookupDemo', lookup, lookupSchema);
-        registry.setToolScriptAccess!('lookupDemo', true);
+        registry.setToolScriptAccess('lookupDemo', true);
         registry.registerTool('privateDemo', vi.fn());
         registry.registerTool('disabledDemo', vi.fn());
-        registry.setToolScriptAccess!('disabledDemo', true);
+        registry.setToolScriptAccess('disabledDemo', true);
       },
       pairedConversationTools: bridge,
     });

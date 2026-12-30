@@ -1400,7 +1400,7 @@ describe('SQLiteAgentStorage', () => {
       ));
   });
 
-  it('keeps Unicode previews byte-identical across incremental projection and set rebuild', async () => {
+  it('keeps Unicode previews byte-identical when a reply arrives before its turn root', async () => {
     const storage = new SQLiteAgentStorage();
     await initializeConversation(storage, 'preview-parity');
     const messages = [
@@ -1461,17 +1461,19 @@ describe('SQLiteAgentStorage', () => {
 
     const internal = storage as unknown as {
       db: Database.Database;
-      rebuildTimelineProjectionV2(conversationId: string): void;
       timelinePreview(content: unknown): string;
     };
     expect(() => internal.timelinePreview({ content: 'not-a-string' }))
       .toThrow('timeline preview content must be a string');
-    internal.db.transaction(() => {
-      internal.rebuildTimelineProjectionV2('preview-parity');
-    })();
-    const rebuilt = await storage.getConversationTimelinePage('preview-parity', options);
+    const replica = new SQLiteAgentStorage();
+    await initializeConversation(replica, 'preview-parity');
+    await replica.insertEventsIfAbsent([events[1]]);
+    const previous = await replica.getConversationTimelinePage('preview-parity', options);
+    if (previous.reset) throw new Error('unexpected timeline reset');
+    await replica.insertEventsIfAbsent([events[0]]);
+    const rebuilt = await replica.getConversationTimelinePage('preview-parity', options);
     if (rebuilt.reset) throw new Error('unexpected timeline reset');
-    expect(rebuilt.revision).not.toBe(incremental.revision);
+    expect(rebuilt.revision).not.toBe(previous.revision);
     expect(rebuilt).toEqual(buildConversationTimelinePage(
       events,
       'preview-parity',
@@ -1481,12 +1483,13 @@ describe('SQLiteAgentStorage', () => {
     expect({ ...rebuilt, revision: incremental.revision })
       .toEqual(incremental);
     expect(
-      await storage.getConversationTimelinePage('preview-parity', {
+      await replica.getConversationTimelinePage('preview-parity', {
         ...options,
-        beforeCursor: incremental.endCursor,
-        expectedRevision: incremental.revision,
+        beforeCursor: previous.endCursor,
+        expectedRevision: previous.revision,
       }),
     ).toEqual({ reset: true, revision: rebuilt.revision });
+    replica.close();
 
     const prepare = vi.spyOn(internal.db, 'prepare');
     await expect(storage.getConversationTimelinePage('preview-parity', {

@@ -38,6 +38,8 @@ export type WikiToolHandlers = {
   [Name in WikiToolName]?: (input: WikiToolInputs[Name], invocation?: ToolInvocationContext) => unknown;
 };
 export interface WikiToolSchemaOptions {
+  /** Defaults to selectable. In single mode the host binds the workspace. */
+  workspaceSelection?: 'single' | 'selectable';
   /** Defaults to keyword only. Do not enable arbitrary filters on an untrusted Wiki. */
   searchModes?: readonly WikiSearchMode[];
   /** Defaults to all list options. Pass only the subset supported by this host. */
@@ -74,23 +76,25 @@ const string = { type: 'string' };
 const nonempty = { ...string, minLength: 1 };
 const title = { ...nonempty, pattern: '\\S', description: 'Exact tiddler title.' };
 const positive = { type: 'integer', minimum: 1 };
-const limit = { ...positive, maximum: 100 };
 const workspaceId = { ...nonempty, description: 'Omit to use the host-selected workspace.' };
 const listProperties = {
   tag: nonempty,
   type: nonempty,
   prefix: string,
   filter: nonempty,
-  limit,
+  limit: positive,
   offset: { type: 'integer', minimum: 0 },
   fields: { type: 'array', items: nonempty, minItems: 1, uniqueItems: true },
 } satisfies Record<WikiListOption, unknown>;
 
-function object(properties: Record<string, unknown>, required: string[] = []) {
-  return { type: 'object', properties: { workspaceId, ...properties }, required, additionalProperties: false };
+function workspaceObject(selection: WikiToolSchemaOptions['workspaceSelection']) {
+  return function object(properties: Record<string, unknown>, required: string[] = []) {
+    const fields = selection === 'single' ? properties : { workspaceId, ...properties };
+    return { type: 'object', properties: fields, required, additionalProperties: false };
+  };
 }
 
-function searchSchema(modes: readonly WikiSearchMode[]) {
+function searchSchema(object: ReturnType<typeof workspaceObject>, modes: readonly WikiSearchMode[]) {
   const enabled = [...new Set(modes)];
   if (!enabled.length) throw new TypeError('At least one Wiki search mode is required');
   const keyword = enabled.includes('keyword');
@@ -99,7 +103,7 @@ function searchSchema(modes: readonly WikiSearchMode[]) {
     ...(enabled.some(mode => mode !== 'filter') && { query: nonempty }),
     ...(enabled.includes('filter') && { filter: nonempty }),
     ...(enabled.includes('vector') && { threshold: { type: 'number', minimum: 0, maximum: 1, default: 0.7 } }),
-    limit: { ...limit, default: 10 },
+    limit: { ...positive, default: 10 },
   };
   if (enabled.length === 1) return object(properties, keyword ? ['query'] : ['mode', enabled[0] === 'filter' ? 'filter' : 'query']);
   return {
@@ -117,17 +121,18 @@ function searchSchema(modes: readonly WikiSearchMode[]) {
 
 /** Schema catalog only. Use createWikiTools to expose just the host's implemented capabilities. */
 export function createWikiToolSchemas(options: WikiToolSchemaOptions = {}): Record<WikiToolName, Record<string, unknown>> {
+  const object = workspaceObject(options.workspaceSelection);
   const list = options.listOptions
     ? Object.fromEntries(options.listOptions.map(key => [key, listProperties[key]]))
     : listProperties;
   const schemas = {
-    'wiki-search': searchSchema(options.searchModes ?? ['keyword']),
+    'wiki-search': searchSchema(object, options.searchModes ?? ['keyword']),
     'wiki-read': object({ title }, ['title']),
     'wiki-list': object(list),
     'wiki-put': object({
       title,
       text: string,
-      tags: { type: 'array', items: nonempty, maxItems: 100 },
+      tags: { type: 'array', items: nonempty },
       fields: {
         type: 'object',
         description: 'Additional string fields, e.g. type. Use the dedicated title, text and tags parameters.',
@@ -137,8 +142,8 @@ export function createWikiToolSchemas(options: WikiToolSchemaOptions = {}): Reco
     }, ['title', 'text']),
     'wiki-patch': object({ title, oldString: nonempty, newString: string }, ['title', 'oldString', 'newString']),
     'wiki-delete': object({ title }, ['title']),
-    'wiki-backlinks': object({ title, limit }, ['title']),
-    'wiki-recent': object({ limit, daysAgo: positive }),
+    'wiki-backlinks': object({ title, limit: positive }, ['title']),
+    'wiki-recent': object({ limit: positive, daysAgo: positive }),
     'wiki-tree': object({ root: nonempty, depth: positive }, ['root']),
     'wiki-list-plugins': object({}),
     'wiki-list-workspaces': { type: 'object', properties: {}, additionalProperties: false },

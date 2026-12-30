@@ -573,6 +573,32 @@ describe('createAgentToolLoopRunner', () => {
     expect(round).toBe(2);
   });
 
+  it('does not reject valid parallel calls when their combined arguments exceed the progress guard node budget', async () => {
+    let round = 0;
+    const { context } = createContextWithProvider({
+      name: 'batch',
+      async *chat() {
+        if (round++ > 0) return yield textDelta('done');
+        for (let index = 0; index < 3; index++) {
+          yield {
+            type: 'tool-call' as const,
+            toolCallId: `call-${index}`,
+            toolName: 'echo',
+            input: { values: Array(3400).fill(index) },
+          };
+        }
+      },
+    });
+    const execute = vi.fn(async () => ({ result: 'ok' }));
+    context.tools.getTool = vi.fn().mockReturnValue(execute);
+    context.tools.listTools = () => ['echo'];
+    for await (const _ of createAgentToolLoopRunner(context)({ conversationId: 'native-batch', message: 'go' })) {
+      // Drain the loop.
+    }
+    expect(execute).toHaveBeenCalledTimes(3);
+    expect(round).toBe(2);
+  });
+
   it('persists a stable detached tool error for oversized native arguments without execution', async () => {
     let round = 0;
     const oversized = 'x'.repeat(MAX_TOOL_ARGUMENT_CANONICAL_BYTES + 1);

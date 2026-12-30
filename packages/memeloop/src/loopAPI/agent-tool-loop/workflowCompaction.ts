@@ -41,6 +41,7 @@ export interface WorkflowCompactionPolicy {
     used: number;
     budget?: number;
     hasTool(name: string): boolean;
+    toolInputSchema?(name: string): Readonly<Record<string, unknown>> | undefined;
     fits(text: string): boolean;
     prompt(slot: string): string;
   }) => ContextDecision | Promise<ContextDecision>;
@@ -260,11 +261,16 @@ export async function prepareWorkflowModelRequest(
   }
   if (!policy || options.compactFirst) return checkBudget(compiled, budget);
   const used = estimateRequestTokens(prepared.request);
+  const permittedTool = (name: string) => prepared.executionTools.find(tool => tool.name === name && prepared.acceptsCall(name));
   const decision = await policy.decide({
     used,
     budget,
     prompt: promptReader(loaded),
-    hasTool: name => prepared.executionTools.some(tool => tool.name === name) && prepared.acceptsCall(name),
+    hasTool: name => Boolean(permittedTool(name)),
+    toolInputSchema: name => {
+      const schema = permittedTool(name)?.inputSchema;
+      return schema && structuredClone(schema);
+    },
     fits: text => budget === undefined || used + estimateMessageTokens({ role: 'user', content: text }) <= budget,
   });
   signal.throwIfAborted();

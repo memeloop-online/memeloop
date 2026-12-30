@@ -16,7 +16,6 @@ import {
   assertPendingAgentUserMessageWithinLimits,
   boundConversationMessageProjectionForList,
   boundConversationTimelineMessageEntry,
-  canonicalConversationEventBytes,
   CanonicalJsonError,
   canonicalJsonString,
   conversationBranchIdentity,
@@ -220,29 +219,45 @@ interface TimelineEntryRow {
   compactedTurnCount: number | null;
 }
 
-const REBUILD_TIMELINE_ORDINALS_V2_SQL = `
+// -1 is transaction-local. The ordinal index finds the first pending entry;
+// the chronological index then bounds both updates to the affected suffix.
+const TIMELINE_SUFFIX = `(timestamp, lamportClock, originNodeId, entryId) >=
+  (@timestamp, @lamportClock, @originNodeId, @entryId)`;
+const RANK_TIMELINE_SUFFIX = `
   WITH ranked AS (
-    SELECT entryId,
-      ROW_NUMBER() OVER (
-        PARTITION BY conversationId
-        ORDER BY timestamp, lamportClock, originNodeId, entryId
-      ) - 1 AS entryOrdinal,
-      COALESCE(SUM(CASE
-        WHEN kind = 'message' AND role = 'user' AND messageId = turnId THEN 1
-        ELSE 0
-      END) OVER (
-        PARTITION BY conversationId
-        ORDER BY timestamp, lamportClock, originNodeId, entryId
-        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-      ), 0) AS turnOrdinal
+    SELECT entryId, @totalEntries - ROW_NUMBER() OVER backwards AS position,
+      @totalTurns - SUM(CASE WHEN role = 'user' AND messageId = turnId THEN 1 ELSE 0 END)
+        OVER backwards AS turn
     FROM conversation_timeline_entries_v2
-    WHERE ? IS NULL OR conversationId = ?
+    WHERE conversationId = @conversationId AND ${TIMELINE_SUFFIX}
+    WINDOW backwards AS (
+      ORDER BY timestamp DESC, lamportClock DESC, originNodeId DESC, entryId DESC
+      ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+    )
   )
   UPDATE conversation_timeline_entries_v2 AS entry
-  SET entryOrdinal = ranked.entryOrdinal,
-      turnOrdinal = ranked.turnOrdinal
-  FROM ranked
-  WHERE entry.entryId = ranked.entryId
+  SET entryOrdinal = ranked.position,
+      turnOrdinal = CASE
+        WHEN entry.kind = 'compaction' OR (entry.role = 'user' AND entry.messageId = entry.turnId)
+          THEN ranked.turn
+        ELSE (SELECT root.turnOrdinal FROM conversation_timeline_entries_v2 AS root
+          WHERE root.entryId = entry.turnId AND root.conversationId = entry.conversationId
+            AND root.role = 'user' AND root.turnId = root.messageId)
+      END
+  FROM ranked WHERE entry.entryId = ranked.entryId
+`;
+
+// A reply can predate its root (clock skew or out-of-order delivery). Resolve
+// children of changed roots after the new root ordinals are visible.
+const RELINK_TIMELINE_REPLIES = `
+  UPDATE conversation_timeline_entries_v2 AS reply
+  SET turnOrdinal = root.turnOrdinal
+  FROM (SELECT conversationId, turnId, turnOrdinal
+    FROM conversation_timeline_entries_v2
+    WHERE conversationId = @conversationId AND ${TIMELINE_SUFFIX}
+      AND role = 'user' AND messageId = turnId) AS root
+  WHERE reply.conversationId = root.conversationId AND reply.turnId = root.turnId
+    AND reply.kind = 'message' AND reply.turnOrdinal IS NOT root.turnOrdinal
 `;
 
 interface AgentRunRow {
@@ -318,19 +333,6 @@ function canonicalMessageJson(message: ChatMessage): string {
   const event = normalizeCanonicalConversationEvent(messageToConversationEvent(message));
   if (event.kind !== 'message') throw new Error('canonical message normalized to non-message event');
   return canonicalJson(conversationEventToMessage(event));
-}
-
-function serializedCanonicalConversationEvent(value: unknown): string {
-  try {
-    return Buffer.from(canonicalConversationEventBytes(value)).toString('utf8');
-  } catch (error) {
-    throw new OrchestrationError({
-      code: 'INVALID',
-      message: 'invalid canonical conversation event',
-      retryable: false,
-      details: { cause: error instanceof Error ? error.message : String(error) },
-    });
-  }
 }
 
 function parseStoredConversationEvent(serialized: string): ConversationEvent {
@@ -652,13 +654,13 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   private lease?: WriterLease;
   private readonly ownsLease: boolean;
   private readonly nativeBinding?: string;
-  private readonly upsertConversationForAppend: Database.Statement;
+  private readonly firstPendingEntry: Database.Statement;
+  private readonly rankTimelineSuffix: Database.Statement;
+  private readonly relinkTimelineReplies: Database.Statement;
   private readonly insertMessage: Database.Statement;
   private readonly insertMessageDisplayDetail: Database.Statement;
   private readonly insertTimelineMessageV2: Database.Statement;
   private readonly upsertTimelineMessageStateV2: Database.Statement;
-  private rebuildTimelineOrdinalsV2?: Database.Statement;
-  private reassignTimelineMessageTurnOrdinalsV2?: Database.Statement;
   private readonly bumpConversationListRevisionStatement: Database.Statement;
   private readonly refreshConversationProjectionV2Statement: Database.Statement;
   private readonly insertConversationEvent: Database.Statement;
@@ -674,7 +676,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   private readonly conversationById: Database.Statement;
   private readonly isPurged: Database.Statement;
   private readonly ensureConversationForEvent: Database.Statement;
-  private readonly refreshConversationAfterTombstone: Database.Statement;
+  private readonly markTombstoneSuccessor: Database.Statement;
   private readonly insertConversationAttachmentReference: Database.Statement;
   private readonly attachments: SQLiteAttachmentStore;
 
@@ -707,20 +709,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         retryable: false,
       });
     });
-    this.db.function('memeloop_timeline_preview', { deterministic: true }, (content: unknown) => this.timelinePreview(content));
-    this.db.function(
-      'memeloop_timeline_cursor',
-      { deterministic: true },
-      (originNodeId: unknown, originSequence: unknown, eventId: unknown) => {
-        if (
-          typeof originNodeId !== 'string' ||
-          typeof eventId !== 'string' ||
-          typeof originSequence !== 'number' ||
-          !Number.isSafeInteger(originSequence) || originSequence <= 0
-        ) throw new Error('invalid_timeline_cursor_components');
-        return this.timelineCursor(originNodeId, originSequence, eventId);
-      },
-    );
     try {
       this.attachments = new SQLiteAttachmentStore(this.db, () => {
         this.assertWriter();
@@ -730,12 +718,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       this.db.transaction(() => {
         this.assertWriter();
         initializeCanonicalSchema(this.db, {
-          rebuildAllTimelineOrdinalsV2: () => {
-            this.rebuildAllTimelineOrdinalsV2();
-          },
-          rebuildTimelineProjectionV2: conversationId => {
-            this.rebuildTimelineProjectionV2(conversationId);
-          },
           migrateAttachmentBlobs: () => {
             this.attachments.migrateAttachmentBlobs();
           },
@@ -747,20 +729,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       if (this.ownsLease) this.lease?.release();
       throw error;
     }
-    this.rebuildTimelineOrdinalsV2 = this.db.prepare(REBUILD_TIMELINE_ORDINALS_V2_SQL);
-    this.reassignTimelineMessageTurnOrdinalsV2 = this.db.prepare(`
-      UPDATE conversation_timeline_entries_v2 AS message
-      SET turnOrdinal = (
-        SELECT root.turnOrdinal
-        FROM conversation_timeline_entries_v2 AS root
-        WHERE root.conversationId = message.conversationId
-          AND root.kind = 'message' AND root.role = 'user'
-          AND root.messageId = message.turnId AND root.messageId = root.turnId
-        LIMIT 1
-      )
-      WHERE message.kind = 'message'
-        AND (? IS NULL OR message.conversationId = ?)
-    `);
     this.backgroundTaskStore = createSqliteBackgroundTaskStore({
       transaction: (mode, work) => {
         if (mode === 'read') return work(this.db);
@@ -768,23 +736,15 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         return this.db.transaction(() => work(this.db)).immediate();
       },
     });
-    // Prepare the two statements on the append hot path once. better-sqlite3
-    // statements remain valid for the lifetime of their owning connection.
-    this.upsertConversationForAppend = this.db.prepare(
-      `
-      INSERT INTO conversations (
-        conversationId, title, lastMessagePreview, lastMessageTimestamp, messageCount,
-        originNodeId, originClock, definitionId, instanceDeltaJson, isUserInitiated, sourceChannelJson
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(conversationId) DO UPDATE SET
-        lastMessagePreview = excluded.lastMessagePreview,
-        lastMessageTimestamp = excluded.lastMessageTimestamp,
-        messageCount = conversations.messageCount + 1,
-        originNodeId = excluded.originNodeId,
-        originClock = excluded.originClock;
-    `,
-    );
+    this.firstPendingEntry = this.db.prepare(`
+      SELECT entry.conversationId, timestamp, lamportClock, originNodeId, entryId, totalEntries, totalTurns
+      FROM conversation_timeline_entries_v2 AS entry INDEXED BY idx_timeline_entries_v2_ordinal
+      JOIN conversation_timeline_state_v2 USING (conversationId)
+      WHERE entry.conversationId = ? AND entry.entryOrdinal = -1
+      ORDER BY timestamp, lamportClock, originNodeId, entryId LIMIT 1
+    `);
+    this.rankTimelineSuffix = this.db.prepare(RANK_TIMELINE_SUFFIX);
+    this.relinkTimelineReplies = this.db.prepare(RELINK_TIMELINE_REPLIES);
     this.insertMessageDisplayDetail = this.db.prepare(
       'INSERT OR REPLACE INTO message_display_details (conversationId, messageId, displayDetailText, displayDetailIndex) VALUES (?, ?, ?, ?)',
     );
@@ -800,8 +760,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     this.insertTimelineMessageV2 = this.db.prepare(`
       INSERT OR IGNORE INTO conversation_timeline_entries_v2 (
         entryId, cursor, conversationId, timestamp, lamportClock, originNodeId,
-        kind, messageId, turnId, role, actorId, actorLabel, preview
-      ) VALUES (?, ?, ?, ?, ?, ?, 'message', ?, ?, ?, ?, ?, ?)
+        kind, messageId, turnId, role, actorId, actorLabel, preview, entryOrdinal
+      ) VALUES (?, ?, ?, ?, ?, ?, 'message', ?, ?, ?, ?, ?, ?, -1)
     `);
     this.upsertTimelineMessageStateV2 = this.db.prepare(`
       INSERT INTO conversation_timeline_state_v2 (
@@ -817,55 +777,27 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       UPDATE conversation_list_state_v2 SET revision = revision + 1 WHERE id = 1
     `);
     this.refreshConversationProjectionV2Statement = this.db.prepare(`
+      WITH latest AS MATERIALIZED (
+          SELECT message.timestamp, substr(message.content, 1, 200) AS preview FROM messages AS message
+          JOIN conversation_events AS source
+            ON source.conversationId = message.conversationId
+           AND source.eventId = message.messageId AND source.kind = 'message'
+          WHERE message.conversationId = @id
+            AND (message.hidden IS NULL OR message.hidden = 0)
+            AND NOT EXISTS (
+              SELECT 1 FROM conversation_turn_tombstones AS tombstone
+              WHERE tombstone.conversationId = message.conversationId
+                AND tombstone.turnId = message.turnId
+            )
+          ORDER BY message.timestamp DESC, message.lamportClock DESC,
+                   message.originNodeId DESC, message.messageId DESC LIMIT 1
+      )
       UPDATE conversations SET
-        messageCount = (
-          SELECT COUNT(*) FROM messages AS message
-          JOIN conversation_events AS source
-            ON source.conversationId = message.conversationId
-           AND source.eventId = message.messageId AND source.kind = 'message'
-          WHERE message.conversationId = conversations.conversationId
-            AND (message.hidden IS NULL OR message.hidden = 0)
-            AND NOT EXISTS (
-              SELECT 1 FROM conversation_turn_tombstones AS tombstone
-              WHERE tombstone.conversationId = message.conversationId
-                AND tombstone.turnId = message.turnId
-            )
-        ),
-        lastMessagePreview = COALESCE((
-          SELECT substr(message.content, 1, 200) FROM messages AS message
-          JOIN conversation_events AS source
-            ON source.conversationId = message.conversationId
-           AND source.eventId = message.messageId AND source.kind = 'message'
-          WHERE message.conversationId = conversations.conversationId
-            AND (message.hidden IS NULL OR message.hidden = 0)
-            AND NOT EXISTS (
-              SELECT 1 FROM conversation_turn_tombstones AS tombstone
-              WHERE tombstone.conversationId = message.conversationId
-                AND tombstone.turnId = message.turnId
-            )
-          ORDER BY message.timestamp DESC, message.lamportClock DESC,
-                   message.originNodeId DESC, message.messageId DESC LIMIT 1
-        ), ''),
-        lastMessageTimestamp = COALESCE((
-          SELECT message.timestamp FROM messages AS message
-          JOIN conversation_events AS source
-            ON source.conversationId = message.conversationId
-           AND source.eventId = message.messageId AND source.kind = 'message'
-          WHERE message.conversationId = conversations.conversationId
-            AND (message.hidden IS NULL OR message.hidden = 0)
-            AND NOT EXISTS (
-              SELECT 1 FROM conversation_turn_tombstones AS tombstone
-              WHERE tombstone.conversationId = message.conversationId
-                AND tombstone.turnId = message.turnId
-            )
-          ORDER BY message.timestamp DESC, message.lamportClock DESC,
-                   message.originNodeId DESC, message.messageId DESC LIMIT 1
-        ), 0),
-        originClock = MAX(originClock, COALESCE((
-          SELECT MAX(event.lamportClock) FROM conversation_events AS event
-          WHERE event.conversationId = conversations.conversationId
-        ), 0))
-      WHERE conversationId = ?
+        messageCount = COALESCE((SELECT totalMessages FROM conversation_timeline_state_v2 WHERE conversationId = @id), 0),
+        lastMessagePreview = COALESCE((SELECT preview FROM latest), ''),
+        lastMessageTimestamp = COALESCE((SELECT timestamp FROM latest), 0),
+        originClock = MAX(originClock, COALESCE((SELECT MAX(lamportClock) FROM conversation_events WHERE conversationId = @id), 0))
+      WHERE conversationId = @id
     `);
     this.insertConversationEvent = this.db.prepare(`
       INSERT INTO conversation_events (
@@ -955,34 +887,20 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         sourceChannelJson
       ) VALUES (?, ?, '', ?, 0, ?, ?, ?, NULL, 1, NULL)
       ON CONFLICT(conversationId) DO UPDATE SET
+        originNodeId = CASE WHEN ? THEN excluded.originNodeId ELSE conversations.originNodeId END,
         originClock = MAX(conversations.originClock, excluded.originClock)
     `);
-    this.refreshConversationAfterTombstone = this.db.prepare(`
-      UPDATE conversations SET
-        messageCount = MAX(0, messageCount - ?),
-        lastMessagePreview = COALESCE((
-          SELECT substr(message.content, 1, 200) FROM messages AS message
-          WHERE message.conversationId = conversations.conversationId
-            AND NOT EXISTS (
-              SELECT 1 FROM conversation_turn_tombstones AS tombstone
-              WHERE tombstone.conversationId = message.conversationId
-                AND tombstone.turnId = message.turnId
-            )
-          ORDER BY message.timestamp DESC, message.lamportClock DESC,
-                   message.originNodeId DESC, message.messageId DESC LIMIT 1
-        ), ''),
-        lastMessageTimestamp = COALESCE((
-          SELECT message.timestamp FROM messages AS message
-          WHERE message.conversationId = conversations.conversationId
-            AND NOT EXISTS (
-              SELECT 1 FROM conversation_turn_tombstones AS tombstone
-              WHERE tombstone.conversationId = message.conversationId
-                AND tombstone.turnId = message.turnId
-            )
-          ORDER BY message.timestamp DESC, message.lamportClock DESC,
-                   message.originNodeId DESC, message.messageId DESC LIMIT 1
-        ), 0)
-      WHERE conversationId = ?
+    this.markTombstoneSuccessor = this.db.prepare(`
+      UPDATE conversation_timeline_entries_v2 SET entryOrdinal = -1 WHERE entryId = (
+        SELECT entryId FROM conversation_timeline_entries_v2
+        WHERE conversationId = @conversationId AND turnId <> @turnId
+          AND (timestamp, lamportClock, originNodeId, entryId) > (
+            SELECT timestamp, lamportClock, originNodeId, entryId FROM conversation_timeline_entries_v2
+            WHERE conversationId = @conversationId AND turnId = @turnId
+            ORDER BY timestamp, lamportClock, originNodeId, entryId LIMIT 1
+          )
+        ORDER BY timestamp, lamportClock, originNodeId, entryId LIMIT 1
+      )
     `);
     this.insertConversationAttachmentReference = this.db.prepare(`
       INSERT OR IGNORE INTO conversation_attachment_references (
@@ -1027,26 +945,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     this.attachments.close();
   }
 
-  private rebuildAllTimelineOrdinalsV2(conversationId?: string): void {
-    const statement = this.rebuildTimelineOrdinalsV2 ??
-      this.db.prepare(REBUILD_TIMELINE_ORDINALS_V2_SQL);
-    statement.run(conversationId ?? null, conversationId ?? null);
-    const reassign = this.reassignTimelineMessageTurnOrdinalsV2 ?? this.db.prepare(`
-      UPDATE conversation_timeline_entries_v2 AS message
-      SET turnOrdinal = (
-        SELECT root.turnOrdinal
-        FROM conversation_timeline_entries_v2 AS root
-        WHERE root.conversationId = message.conversationId
-          AND root.kind = 'message' AND root.role = 'user'
-          AND root.messageId = message.turnId AND root.messageId = root.turnId
-        LIMIT 1
-      )
-      WHERE message.kind = 'message'
-        AND (? IS NULL OR message.conversationId = ?)
-    `);
-    reassign.run(conversationId ?? null, conversationId ?? null);
-  }
-
   private conversationMetaFromRow(row: ConversationRow): ConversationMeta {
     if (
       (row.instanceDeltaBytes ?? 0) > MAX_CONVERSATION_METADATA_JSON_BYTES ||
@@ -1083,7 +981,12 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   }
 
   private refreshConversationProjectionV2(conversationId: string): void {
-    this.refreshConversationProjectionV2Statement.run(conversationId);
+    const first = this.firstPendingEntry.get(conversationId);
+    if (first) {
+      this.rankTimelineSuffix.run(first);
+      this.relinkTimelineReplies.run(first);
+    }
+    this.refreshConversationProjectionV2Statement.run({ id: conversationId });
   }
 
   async listConversationsPage(
@@ -1296,26 +1199,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     return value;
   }
 
-  private validateCanonicalMessage(message: ChatMessage): void {
-    assertCanonicalChatMessageProjection(message, message.conversationId);
-    if (!Number.isSafeInteger(message.originSequence) || message.originSequence <= 0) {
-      throw new OrchestrationError({
-        code: 'INVALID',
-        message: 'originSequence must be a positive safe integer',
-        retryable: false,
-      });
-    }
-    if (!Number.isSafeInteger(message.lamportClock) || message.lamportClock <= 0) {
-      throw new OrchestrationError({
-        code: 'INVALID',
-        message: 'lamportClock must be a positive safe integer',
-        retryable: false,
-      });
-    }
-  }
-
   private messageValues(message: ChatMessage): unknown[] {
-    const serialized = canonicalMessageJson(message);
+    // A message is projected from a normalized event, not another input boundary.
+    const serialized = canonicalJson(message);
     return [
       message.messageId,
       message.conversationId,
@@ -1411,9 +1297,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
 
   /** Persist one exact marker for every visible conversational message. */
   private projectTimelineMessageV2(message: ChatMessage): void {
-    if (message.hidden === true || this.turnIsTombstoned.get(message.conversationId, message.turnId)) {
-      return;
-    }
+    if (message.hidden === true) return;
     const isTurnRoot = message.role === 'user' && message.messageId === message.turnId;
     const isTimelineMessage = message.role === 'user' ||
       message.role === 'assistant' || message.role === 'agent';
@@ -1444,15 +1328,14 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   private projectTimelineCompactionV2(
     event: Extract<ConversationEvent, { kind: 'compaction'; mode: 'summary' }>,
   ): void {
-    if (this.turnIsTombstoned.get(event.conversationId, event.summary.turnId)) return;
     const summaryPreview = this.timelinePreview(event.summary.content);
     if (summaryPreview.length === 0) return;
     const inserted = this.db.prepare(`
       INSERT OR IGNORE INTO conversation_timeline_entries_v2 (
         entryId, cursor, conversationId, timestamp, lamportClock, originNodeId,
         kind, turnId, summaryPreview, compactedMessageCount,
-        compactedTurnCount, coveredVersionJson
-      ) VALUES (?, ?, ?, ?, ?, ?, 'compaction', ?, ?, ?, ?, ?)
+        compactedTurnCount, coveredVersionJson, entryOrdinal
+      ) VALUES (?, ?, ?, ?, ?, ?, 'compaction', ?, ?, ?, ?, ?, -1)
     `).run(
       event.eventId,
       this.timelineCursor(event.originNodeId, event.originSequence, event.eventId),
@@ -1480,16 +1363,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   private projectTimelineTombstoneV2(
     event: Extract<ConversationEvent, { kind: 'tombstone' }>,
   ): void {
-    const visible = this.db.prepare(`
-      SELECT COUNT(*) AS count
-      FROM messages AS message
-      JOIN conversation_events AS source
-        ON source.conversationId = message.conversationId
-       AND source.eventId = message.messageId
-       AND source.kind = 'message'
-      WHERE message.conversationId = ? AND message.turnId = ?
-        AND (message.hidden IS NULL OR message.hidden = 0)
-    `).get(event.conversationId, event.targetTurnId) as { count: number };
+    const visible = this.tombstonedTurnCounts.get(event.conversationId, event.targetTurnId) as { messageCount: number };
+    this.markTombstoneSuccessor.run({ conversationId: event.conversationId, turnId: event.targetTurnId });
     const removed = this.db.prepare(`
       DELETE FROM conversation_timeline_entries_v2
       WHERE conversationId = ? AND turnId = ?
@@ -1504,7 +1379,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       role: string | null;
     }>;
     const removedTurns = removed.filter(row => row.kind === 'message' && row.role === 'user' && row.messageId === row.turnId).length;
-    if (visible.count === 0 && removed.length === 0) return;
+    if (visible.messageCount === 0 && removed.length === 0) return;
     this.db.prepare(`
       INSERT INTO conversation_timeline_state_v2 (
         conversationId, revision, totalMessages, totalTurns, totalEntries
@@ -1516,16 +1391,13 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         totalEntries = MAX(0, totalEntries - ?)
     `).run(
       event.conversationId,
-      visible.count,
+      visible.messageCount,
       removedTurns,
       removed.length,
     );
   }
 
-  private projectTombstone(
-    event: Extract<ConversationEvent, { kind: 'tombstone' }>,
-    projectTimeline: boolean,
-  ): void {
+  private projectTombstone(event: Extract<ConversationEvent, { kind: 'tombstone' }>): void {
     const info = this.insertTurnTombstone.run(
       event.eventId,
       event.conversationId,
@@ -1538,123 +1410,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       event.digest ?? null,
     );
     if (info.changes === 0) return;
-    if (projectTimeline) this.projectTimelineTombstoneV2(event);
-    const counts = this.tombstonedTurnCounts.get(
-      event.conversationId,
-      event.targetTurnId,
-    ) as { messageCount: number };
-    this.refreshConversationAfterTombstone.run(counts.messageCount, event.conversationId);
-  }
-
-  /** Rebuild one conversation in a fixed number of set-based statements. */
-  private rebuildTimelineProjectionV2(conversationId: string): void {
-    this.db.prepare(`
-      DELETE FROM conversation_timeline_entries_v2 WHERE conversationId = ?
-    `).run(conversationId);
-    this.db.prepare(`
-      INSERT INTO conversation_timeline_entries_v2 (
-        entryId, cursor, conversationId, timestamp, lamportClock, originNodeId,
-        kind, messageId, turnId, role, actorId, actorLabel, preview
-      )
-      SELECT message.messageId,
-             memeloop_timeline_cursor(
-               message.originNodeId, message.originSequence, message.messageId
-             ),
-             message.conversationId, message.timestamp, message.lamportClock,
-             message.originNodeId, 'message', message.messageId, message.turnId,
-             message.role,
-             COALESCE(NULLIF(memeloop_timeline_preview(COALESCE(
-               NULLIF(json_extract(message.metadataJson, '$.actorId'), ''),
-               CASE message.role
-                 WHEN 'user' THEN NULLIF(json_extract(message.metadataJson, '$.userId'), '')
-                 ELSE NULLIF(json_extract(message.metadataJson, '$.agentId'), '')
-               END,
-               message.originNodeId
-             )), ''), 'unknown'),
-             COALESCE(NULLIF(memeloop_timeline_preview(COALESCE(
-               NULLIF(json_extract(message.metadataJson, '$.actorLabel'), ''),
-               CASE message.role
-                 WHEN 'user' THEN NULLIF(json_extract(message.metadataJson, '$.userName'), '')
-                 ELSE NULLIF(json_extract(message.metadataJson, '$.agentName'), '')
-               END,
-               NULLIF(json_extract(message.metadataJson, '$.actorId'), ''),
-               CASE message.role
-                 WHEN 'user' THEN NULLIF(json_extract(message.metadataJson, '$.userId'), '')
-                 ELSE NULLIF(json_extract(message.metadataJson, '$.agentId'), '')
-               END,
-               message.originNodeId
-             )), ''), 'unknown'),
-             memeloop_timeline_preview(message.content)
-      FROM messages AS message
-      JOIN conversation_events AS source
-        ON source.conversationId = message.conversationId
-       AND source.eventId = message.messageId
-       AND source.kind = 'message'
-      WHERE message.conversationId = ?
-        AND message.role IN ('user', 'assistant', 'agent')
-        AND (message.hidden IS NULL OR message.hidden = 0)
-        AND NOT EXISTS (
-          SELECT 1 FROM conversation_turn_tombstones AS tombstone
-          WHERE tombstone.conversationId = message.conversationId
-            AND tombstone.turnId = message.turnId
-        )
-    `).run(conversationId);
-    this.db.prepare(`
-      INSERT INTO conversation_timeline_entries_v2 (
-        entryId, cursor, conversationId, timestamp, lamportClock, originNodeId,
-        kind, turnId, summaryPreview, compactedMessageCount,
-        compactedTurnCount, coveredVersionJson
-      )
-      SELECT event.eventId,
-             memeloop_timeline_cursor(event.originNodeId, event.originSequence, event.eventId),
-             event.conversationId, event.timestamp, event.lamportClock,
-             event.originNodeId, 'compaction',
-             json_extract(event.eventJson, '$.summary.turnId'),
-             memeloop_timeline_preview(json_extract(event.eventJson, '$.summary.content')),
-             CAST(json_extract(event.eventJson, '$.boundary.droppedMessageCount') AS INTEGER),
-             CAST(json_extract(event.eventJson, '$.boundary.droppedTurnCount') AS INTEGER),
-             json_extract(event.eventJson, '$.boundary.coveredVersion')
-      FROM conversation_events AS event
-      WHERE event.conversationId = ? AND event.kind = 'compaction'
-        AND json_extract(event.eventJson, '$.mode') = 'summary'
-        AND length(memeloop_timeline_preview(
-          json_extract(event.eventJson, '$.summary.content')
-        )) > 0
-        AND NOT EXISTS (
-          SELECT 1 FROM conversation_turn_tombstones AS tombstone
-          WHERE tombstone.conversationId = event.conversationId
-            AND tombstone.turnId = json_extract(event.eventJson, '$.summary.turnId')
-        )
-    `).run(conversationId);
-    this.rebuildAllTimelineOrdinalsV2(conversationId);
-    this.db.prepare(`
-      INSERT INTO conversation_timeline_state_v2 (
-        conversationId, revision, totalMessages, totalTurns, totalEntries
-      ) SELECT ?, 1,
-          (SELECT COUNT(*)
-           FROM messages AS message
-           JOIN conversation_events AS source
-             ON source.conversationId = message.conversationId
-            AND source.eventId = message.messageId
-            AND source.kind = 'message'
-           WHERE message.conversationId = ?
-             AND (message.hidden IS NULL OR message.hidden = 0)
-             AND NOT EXISTS (
-               SELECT 1 FROM conversation_turn_tombstones AS tombstone
-               WHERE tombstone.conversationId = message.conversationId
-                 AND tombstone.turnId = message.turnId
-             )),
-          (SELECT COUNT(*) FROM conversation_timeline_entries_v2
-           WHERE conversationId = ? AND kind = 'message'
-             AND role = 'user' AND messageId = turnId),
-          (SELECT COUNT(*) FROM conversation_timeline_entries_v2
-           WHERE conversationId = ?)
-      ON CONFLICT(conversationId) DO UPDATE SET
-        revision = conversation_timeline_state_v2.revision + 1,
-        totalMessages = excluded.totalMessages,
-        totalTurns = excluded.totalTurns,
-        totalEntries = excluded.totalEntries
-    `).run(conversationId, conversationId, conversationId, conversationId);
+    this.projectTimelineTombstoneV2(event);
   }
 
   private projectMetadataPatch(
@@ -3159,54 +2915,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   }
 
   private appendCanonicalMessage(message: ChatMessage): void {
-    this.validateCanonicalMessage(message);
-    const conversation = this.conversationById.get(message.conversationId) as {
-      definitionId: string;
-    } | undefined;
-    if (!conversation) {
-      throw new OrchestrationError({
-        code: 'CONFLICT',
-        message: `conversation metadata must arrive before messages for ${message.conversationId}`,
-        retryable: false,
-      });
-    }
-    const isTombstoned = this.turnIsTombstoned.get(
-      message.conversationId,
-      message.turnId,
-    ) !== undefined;
-    const definitionId = conversation.definitionId;
-
-    const preview = message.content.slice(0, 200);
-
-    const isAuxiliaryConversation = message.conversationId.startsWith('terminal:') ||
-      message.conversationId.startsWith('spawn:') ||
-      message.conversationId.startsWith('remote:');
-    const isUserInitiated = isAuxiliaryConversation ? 0 : 1;
-
-    if (isTombstoned) {
-      this.ensureConversationForEvent.run(
-        message.conversationId,
-        definitionId,
-        message.timestamp,
-        message.originNodeId,
-        message.lamportClock,
-        definitionId,
-      );
-    } else {
-      this.upsertConversationForAppend.run(
-        message.conversationId,
-        definitionId,
-        preview,
-        message.timestamp,
-        1,
-        message.originNodeId,
-        message.lamportClock,
-        definitionId,
-        null,
-        isUserInitiated,
-        null,
-      );
-    }
     const values = this.messageValues(message);
     this.insertMessage.run(...values);
     if (shouldIndexMessageDetail(message, values[18] as number)) {
@@ -3265,7 +2973,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       definitionId = 'memeloop:general-assistant', instanceDeltaJson = NULL, sourceChannelJson = NULL WHERE conversationId = ?`).run(id);
   }
 
-  private projectConversationEvent(event: ConversationEvent, projectTimeline: boolean): void {
+  private projectConversationEvent(event: ConversationEvent): void {
     if (event.kind === 'omitted') return;
     const existing = this.conversationById.get(event.conversationId) as {
       definitionId: string;
@@ -3287,6 +2995,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       });
     }
     const definitionId = existing?.definitionId ?? explicitDefinitionId as string;
+    const messageTurn = event.kind === 'message' ? event.message.turnId
+      : event.kind === 'compaction' ? event.summary?.turnId : undefined;
+    const liveMessage = messageTurn !== undefined && !this.turnIsTombstoned.get(event.conversationId, messageTurn);
     this.ensureConversationForEvent.run(
       event.conversationId,
       definitionId,
@@ -3294,15 +3005,16 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       event.originNodeId,
       event.lamportClock,
       definitionId,
+      Number(liveMessage),
     );
     if (event.kind === 'message') {
       const message = conversationEventToMessage(event);
       this.appendCanonicalMessage(message);
-      if (projectTimeline) this.projectTimelineMessageV2(message);
+      if (liveMessage) this.projectTimelineMessageV2(message);
       return;
     }
     if (event.kind === 'tombstone') {
-      this.projectTombstone(event, projectTimeline);
+      this.projectTombstone(event);
     } else if (event.kind === 'compaction' && event.mode === 'summary') {
       this.appendCanonicalMessage(createChatMessage({
         messageId: event.eventId,
@@ -3317,7 +3029,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         ...(event.summary.parts === undefined ? {} : { parts: event.summary.parts }),
         metadata: { contextCompaction: event.boundary, compacted: true },
       }));
-      if (projectTimeline) this.projectTimelineCompactionV2(event);
+      if (liveMessage) this.projectTimelineCompactionV2(event);
     } else if (event.kind === 'metadataPatch') {
       this.projectMetadataPatch(event);
       if (event.patch.lifecycle?.state === 'purged') this.eraseConversation(event.conversationId);
@@ -3327,7 +3039,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   /** Insert raw canonical event and all derived projections in the caller transaction. */
   private insertAndProjectConversationEvent(
     source: ConversationEvent,
-    options: { projectTimeline?: boolean; updateSequence?: boolean } = {},
+    options: { updateSequence?: boolean } = {},
   ): boolean {
     const event = this.isPurged.get(source.conversationId) ? erasedConversationEvent(source) : source;
     const occupied = this.conversationEventBySequence.get(
@@ -3342,7 +3054,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         retryable: false,
       });
     }
-    const serialized = serializedCanonicalConversationEvent(event);
+    const serialized = canonicalJson(event);
     const info = this.insertConversationEvent.run(
       event.eventId,
       event.conversationId,
@@ -3375,7 +3087,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       );
       this.advanceEventFrontier.run(event.conversationId, event.originNodeId);
     }
-    this.projectConversationEvent(event, options.projectTimeline !== false);
+    this.projectConversationEvent(event);
     return true;
   }
 
@@ -3400,8 +3112,8 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
           originSequence: existing.originSequence,
           lamportClock: existing.lamportClock,
         });
-        const candidateJson = serializedCanonicalConversationEvent(candidate);
-        const existingJson = serializedCanonicalConversationEvent(existing);
+        const candidateJson = canonicalJson(candidate);
+        const existingJson = canonicalJson(existing);
         if (candidateJson !== existingJson) {
           throw new OrchestrationError({
             code: 'CONFLICT',
@@ -3440,7 +3152,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         originSequence: sequence,
         lamportClock: lamport,
       });
-      serializedCanonicalConversationEvent(event);
       stagedByEventId.set(event.eventId, event);
       nextSequenceByOrigin.set(originKey, sequence + 1);
       nextLamportByConversation.set(draft.conversationId, lamport + 1);
@@ -3538,8 +3249,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       const [event] = this.prepareLocalEventsInTransaction([draft]);
       if (!event) throw new Error('local event preparation returned no event');
       if (this.insertAndProjectConversationEvent(event)) {
-        this.refreshConversationProjectionV2(event.conversationId);
-        this.rebuildAllTimelineOrdinalsV2(event.conversationId);
         this.bumpConversationListRevision();
       }
       return true;
@@ -3563,7 +3272,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       if (!event) throw new Error('local event preparation returned no event');
       if (this.insertAndProjectConversationEvent(event)) {
         this.refreshConversationProjectionV2(event.conversationId);
-        this.rebuildAllTimelineOrdinalsV2(event.conversationId);
         this.bumpConversationListRevision();
       }
       return event;
@@ -3593,7 +3301,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       if (changed) {
         for (const conversationId of new Set(events.map(event => event.conversationId))) {
           this.refreshConversationProjectionV2(conversationId);
-          this.rebuildAllTimelineOrdinalsV2(conversationId);
         }
         this.bumpConversationListRevision();
       }
@@ -3617,7 +3324,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       });
     }
     const inactive = this.db.transaction(() => {
-      const rebuildTimeline = normalizedEvents.length >= 256;
       // A sync page may be delivered in any order. Permit an explicit metadata
       // event in the same atomic page to establish the conversation identity,
       // while never guessing definitionId from an opaque conversationId.
@@ -3636,6 +3342,7 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
           event.originNodeId,
           event.lamportClock,
           definitionId,
+          0,
         );
       }
       const maximumSequenceByOrigin = new Map<string, {
@@ -3643,12 +3350,10 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         originNodeId: string;
         maximum: number;
       }>();
-      const timelineConversations = new Set<string>();
       const changedConversations = new Set<string>();
       let changed = false;
       for (const event of normalizedEvents) {
         const inserted = this.insertAndProjectConversationEvent(event, {
-          projectTimeline: !rebuildTimeline,
           updateSequence: false,
         });
         if (!inserted) continue;
@@ -3663,11 +3368,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
             maximum: event.originSequence,
           });
         }
-        if (
-          event.kind === 'message' ||
-          event.kind === 'tombstone' ||
-          event.kind === 'compaction' && event.mode === 'summary'
-        ) timelineConversations.add(event.conversationId);
       }
       for (const origin of maximumSequenceByOrigin.values()) {
         this.recoverEventSequence.run(
@@ -3677,15 +3377,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         );
         this.advanceEventFrontier.run(origin.conversationId, origin.originNodeId);
       }
-      if (rebuildTimeline) {
-        for (const conversationId of timelineConversations) {
-          this.rebuildTimelineProjectionV2(conversationId);
-        }
-      }
       if (changed) {
         for (const conversationId of changedConversations) {
           this.refreshConversationProjectionV2(conversationId);
-          this.rebuildAllTimelineOrdinalsV2(conversationId);
         }
         this.bumpConversationListRevision();
       }
@@ -4055,7 +3749,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         INSERT INTO conversation_edit_forks (requestId, payloadDigest, targetConversationId, replacementJson) VALUES (?, ?, ?, ?)
       `).run(input.requestId, payloadDigest, input.targetConversationId, canonicalJsonString(replacement));
       this.refreshConversationProjectionV2(input.targetConversationId);
-      this.rebuildAllTimelineOrdinalsV2(input.targetConversationId);
       this.bumpConversationListRevision();
       return input.targetConversationId;
     }).immediate();
@@ -4790,7 +4483,6 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       }
       if (changed) {
         this.refreshConversationProjectionV2(candidate.conversationId);
-        this.rebuildAllTimelineOrdinalsV2(candidate.conversationId);
         this.bumpConversationListRevision();
       }
       const [tombstone, userEvent] = events;

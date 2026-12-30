@@ -41,6 +41,71 @@ memeloop acp run --agent codex --resume SESSION_ID --prompt "Summarize"
 
 CLI 默认拒绝权限请求，但这不是沙箱。代理仍可使用自己的账号和工具，产生费用。
 
+## 绑定宿主工具
+
+以下 API 来自工作区源码，尚待发布。`mcpServers` 不会自动启动服务。宿主审批可执行文件、参数和工作区绝对路径 `cwd`，绑定会话并执行权限检查。发现工具不会自动注册；审核服务和参数 Schema 后，示例只将 `lookup` 映射到本地 ID。
+
+```js
+import { connectStdio } from "@memeloop/mcp/node";
+import { createMcpToolSource } from "@memeloop/mcp";
+import { ToolRegistry } from "memeloop-cli/runtime";
+
+async function withCatalog(source, signal, run) {
+  const tools = await source.listTools({ signal });
+  const lookup = tools.find(t => t.name === "lookup");
+  if (!lookup) throw new Error("Missing lookup");
+
+  const name = "catalog-lookup";
+  const registry = new ToolRegistry({ allowlist: [name], blocklist: [] });
+  const remove = registry.registerOwnedTool({
+    name, description: "Look up a catalog entry",
+    parameters: lookup.parameters, effect: lookup.effect,
+    execute: (input, ctx) => lookup.execute(input, { signal: ctx?.signal ?? signal }),
+  });
+  try {
+    registry.setToolScriptAccess(name, false);
+    return await run(registry, signal);
+  } finally {
+    remove();
+  }
+}
+
+export async function withServer({ command, args, cwd }, signal, run) {
+  signal.throwIfAborted();
+  const source = await connectStdio({ command, args, cwd });
+  try {
+    return await withCatalog(source, signal, run);
+  } finally {
+    await source.dispose();
+  }
+}
+
+export function withClient(client, signal, run) {
+  return withCatalog(createMcpToolSource({ client }), signal, run);
+}
+```
+
+传入 `AbortSignal` 和等待所有调用结束的宿主回调 `run(registry, signal)`。调用控制器的 `abort()` 取消发现或执行；单次调用的信号优先。`withServer` 负责关闭连接；`withClient` 借用已连接的客户端，由原所有者关闭。
+
+权限按本地 ID 判断。`allowlist: undefined` 不限制范围，`allowlist: []` 全部拒绝，`blocklist` 优先。仅在单独审核后用 `setToolScriptAccess(name, true)` 开放脚本调用，不能借此绕过拒绝规则。
+
+上例仅供宿主直接调用。要让默认工作流通过 `tools.call("catalog-lookup", input)` 调用，还要把 `run-tool-script` 加入白名单。替换工具后需要重新授权。不传自定义注册表时，也可以在 `createNodeRuntime` 的 `configureTools` 回调内直接用 `registry.registerTool(descriptor)`，描述、参数和执行函数一起生效。
+
+默认可选择工作区。`tools.call("wiki-read", { title: "进度" })` 读取默认 Wiki，传入 `{ workspaceId: "notes", title: "进度" }` 则读取 `notes`，不会改变下一次调用的默认值。用 `tools.call("wiki-list-workspaces", {})` 查看可用 ID。CLI 的 `read` 和 `trusted` 控制可用操作，不决定工作区。
+
+只有应用本身只提供一个项目时，才需要显式选 `single`。此时宿主将 `readAuthorizedTitle` 绑定到该项目，工具不声明也不接受 `workspaceId`。设置默认 Wiki 不需要这个选项。
+
+```js
+import { createWikiTools } from "@memeloop/tiddlywiki";
+
+export function wikiReaders(readAuthorizedTitle) {
+  return createWikiTools({
+    workspaceSelection: "single",
+    handlers: { "wiki-read": ({ title }) => readAuthorizedTitle(title) },
+  });
+}
+```
+
 ## 连接运行中的 Wiki
 
 在绑定的主 Wiki 中用 `$:/tags/AI/Provider` 标记严格 JSON 声明。按 [Wiki 路由与账号绑定示例](./wiki.md) 填写插件、标识和端点。下面是 `models` 数组中的一项：

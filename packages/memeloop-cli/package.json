@@ -1,6 +1,6 @@
 {
   "name": "memeloop-cli",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "MemeLoop Node SDK and CLI for standalone or quorum agent compute nodes.",
   "license": "MIT",
   "type": "module",
@@ -49,7 +49,6 @@
     "@memeloop/ai-sdk": "workspace:^",
     "@memeloop/libp2p": "workspace:^",
     "@memeloop/tiddlywiki": "workspace:^",
-    "@modelcontextprotocol/sdk": "^1.30.0",
     "@types/node": "^22.0.0",
     "@types/react": "^18.3.28",
     "better-sqlite3": "13.0.1",

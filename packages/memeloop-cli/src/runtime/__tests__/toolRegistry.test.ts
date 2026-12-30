@@ -78,3 +78,36 @@ it('approves the real ordinary file tools without granting shell or replacement 
   expect(registry.hasTool('file-edit')).toBe(true);
   disposeCore();
 });
+
+it('denies empty allowlists and gives blocks precedence over explicit grants', () => {
+  for (const policy of [{ allowlist: [] }, { allowlist: ['echo'], blocklist: ['echo'] }]) {
+    const registry = new ToolRegistry(policy);
+    registry.registerTool({ name: 'echo', description: 'Echo', parameters: {}, execute: () => 1 });
+    registry.setToolScriptAccess('echo', true);
+    expect(registry.listTools()).toEqual([]);
+    expect(registry.getTool('echo')).toBeUndefined();
+    expect(registry.getToolMetadata('echo')).toBeUndefined();
+    expect(registry.canCallFromScript('echo')).toBe(false);
+  }
+});
+
+it('allows named calls without a list and clears replaced metadata', () => {
+  const registry = new ToolRegistry();
+  const dispose = registry.registerOwnedTool({ name: 'echo', description: 'Echo', parameters: {}, execute: args => args.value });
+  expect((registry.getTool('echo') as (args: object) => unknown)({ value: 5 })).toBe(5);
+  expect(registry.getToolMetadata('echo')).toEqual({ displayName: 'echo', description: 'Echo' });
+  registry.replaceTool('echo', () => 2);
+  expect(dispose()).toBe(false);
+  expect(registry.getToolMetadata('echo')).toBeUndefined();
+});
+
+it('uses the file-list schema description only for the current registration', () => {
+  const registry = new ToolRegistry();
+  const schema = fileToolSchemas['file-list'];
+  registry.registerTool('file-list', () => [], schema);
+  expect(registry.getToolMetadata('file-list')?.description).toBe(schema.description);
+  registry.replaceTool('file-list', () => [], { ...schema, description: 'List files' });
+  expect(registry.getToolMetadata('file-list')?.description).toBe('List files');
+  registry.replaceTool('file-list', () => [], { ...schema, description: '   ' });
+  expect(registry.getToolMetadata('file-list')).toBeUndefined();
+});

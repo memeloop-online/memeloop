@@ -97,6 +97,8 @@ wikiAccess: read
 
 此例读取 `/srv/wikis/default/tiddlywiki.info`。没有配置时不会另建一个后台 Wiki。只加载可信来源的 Wiki，`read` 不会隔离 TW 自身的启动代码。
 
+CLI 普通笔记工具省略 `workspaceId` 时使用 `default`。用 `wiki-list-workspaces` 查询可用 ID，再指定 ID 读取或在 `trusted` 下写入。ID 不是路径。CLI 只列出配置根目录下含 `tiddlywiki.info` 的非链接一级 Wiki 目录，请仅放置可信且允许共享的 Wiki。选择笔记工作区不会切换插件目录。
+
 - `read`：有可见贡献时提供 `wiki-catalog`。CLI 还为本地会话提供普通笔记工具，如 `wiki-search`（关键词）、`wiki-read`、`wiki-list`、`wiki-backlinks`、`wiki-recent` 和 `wiki-list-workspaces`。技能说明也是普通条目，例如 `await tools.call('wiki-read', { title: 'Skills/Notes' })`。
 - `trusted`：还可提供已发布的 `wiki-run-query`、`wiki-run-action`、JS 工具和工作流 Hook。CLI 支持 `wiki-put`，并按宿主实现提供 `wiki-patch`、`wiki-list-plugins`。以本轮实际发现及授权为准；[嵌入其他宿主](./embed.md#wiki-tools)时需自行提供普通笔记工具。
 

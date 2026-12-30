@@ -25,10 +25,7 @@ describe('SQLiteAttachmentStore', () => {
 
   beforeEach(() => {
     db = new Database(':memory:');
-    initializeCanonicalSchema(db, {
-      rebuildAllTimelineOrdinalsV2: () => {},
-      rebuildTimelineProjectionV2: () => {},
-    });
+    initializeCanonicalSchema(db);
     assertWriter = vi.fn();
     store = new SQLiteAttachmentStore(db, assertWriter);
   });

@@ -14,6 +14,7 @@ import type { PromptNode } from '../../promptUtilities/types.js';
 import { GOAL_SYSTEM_PROMPT } from '../../tools/builtins/goal.js';
 import type { ILLMProvider, WorkflowContext } from '../../types.js';
 import { buildLlmMessages, prepareAgentModelRequest } from '../agent-tool-loop/modelMessages.js';
+import { estimateMessageTokens } from '../agent-tool-loop/modelRequestBudget.js';
 
 function policyPrompts(text: string, nested: boolean): PromptNode[] {
   const node: PromptNode = { id: 'policy', role: 'system' };
@@ -21,6 +22,16 @@ function policyPrompts(text: string, nested: boolean): PromptNode[] {
 }
 
 describe('prepareModelRequest', () => {
+  it.each(['image', 'file'] as const)('budgets a Buffer-backed %s exactly like Uint8Array without expanding its bytes', type => {
+    const estimate = (bytes: Uint8Array) => estimateMessageTokens({
+      role: 'user', content: [{ type, mediaType: 'image/png', data: { type: 'bytes', bytes } }],
+    });
+    const buffer = Buffer.alloc(4096, 255);
+    const toJSON = vi.spyOn(buffer, 'toJSON');
+    expect(estimate(buffer)).toBe(estimate(new Uint8Array(buffer)));
+    expect(toJSON).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('repairs incomplete selected native history only on the wire (nested prompt=%s)', async nested => {
     const provider: ILLMProvider = { name: 'repair-provider', chat: vi.fn(async () => 'unused') };
     const registry = new ProviderRegistry();
