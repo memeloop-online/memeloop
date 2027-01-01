@@ -6,6 +6,7 @@ Upgrade `memeloop@0.11.0`, `memeloop-cli@0.10.0`, `@memeloop/react-ui@0.8.0`, `@
 
 - Replace `conversationIdentityTool` with `conversationGetTool` and `conversationUpdateTool` (`conversation-get` / `conversation-update`). Hosts persist the settings. Omit unchanged fields; `null` clears a folder or Wiki default. Read before replacing `resources`; use `[]` to clear attachments. Preserve each reference's `nodeId`.
 - Update both peers before using paired tools. Keep authorization on the serving host; do not substitute a local folder or Wiki when a remote peer is unavailable.
+- Scripts calling `terminal-start` in the foreground now receive a receipt. Read `summary` for display or `exitCode`, `stdout`, `stderr` and `sessionId` for processing. Background jobs still return `taskId`.
 - Import `wikiWebRpc`, `WikiWebRequest` and `WikiWebResponse` from `@memeloop/tiddlywiki/web` on mobile and in browsers. Node hosts can import the same contract and server helpers from `/node`. Native UI now exports `useWikiTextPreview` and `WikiTextRenderer`.
 - CLI hosts no longer ship the etcd quorum store, worker gateway, deployment controllers or the remote orchestration HTTP handler. Migrate local execution to `createNodeRuntime` and `SQLiteControlStore`. Protocol clients that still need an HTTP endpoint must supply one; stay on the previous package set if you depend on the removed controllers.
 

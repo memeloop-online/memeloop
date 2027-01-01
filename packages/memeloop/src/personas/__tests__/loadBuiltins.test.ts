@@ -29,7 +29,7 @@ function systemText(prompts: PromptNode[]): string {
 
 // Only the stable system prefix is fingerprinted. Conditional workflow trees must not leak into it.
 const originalPromptHashes = {
-  'memeloop:general-assistant': '5da79284461827c126396a9f69581a6b82af5a9a2468a4945ee23d256b030c75',
+  'memeloop:general-assistant': '746fa865f48df7b893b01c15fc60eae60f0101631eaef1c4efe7d4707262029a',
   'memeloop:code-assistant': '574939109828526e95c55f3f2de3175ec61595b30dbcb1b1a880d77e544c32de',
   'memeloop:frontend-ui-ux': 'f6c34a37f0889f7da7f993146bfa9e7db4b28c83a83a1b597283d37fb35fcfe5',
   'memeloop:git-master': 'ecb787a8b0bd94cc9d255c0920a2f6fd4a21295cd378de0b501c43694f09bd03',

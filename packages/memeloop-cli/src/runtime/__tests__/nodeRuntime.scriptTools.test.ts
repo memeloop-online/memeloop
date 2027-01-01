@@ -412,7 +412,7 @@ describe('CLI script execution', () => {
     expect(results.find(row => row.toolCallId === 'script'), JSON.stringify(results)).toMatchObject({
       isError: false,
       payload: {
-        fields: ['folder', 'shortName', 'title', 'wiki'],
+        fields: ['folder', 'resources', 'shortName', 'title', 'wiki'],
         invalid: ['rejected', 'rejected', 'rejected'],
         result: { updated: { shortName: 'Astra' }, protectedFields: ['title'] },
       },
@@ -514,7 +514,12 @@ describe('CLI script execution', () => {
     expect(results.find(row => row.toolCallId === 'script')).toMatchObject({
       isError: false,
       payload: {
-        output: expect.stringContaining('exitCode: 0\n---\nforeground-ok'),
+        output: {
+          done: true,
+          exitCode: 0,
+          stdout: expect.stringContaining('foreground-ok'),
+          summary: expect.stringContaining('exitCode: 0\n---\nforeground-ok'),
+        },
         background: { default: false, enum: [false] },
         attempt: 'rejected',
       },
@@ -570,11 +575,13 @@ describe('CLI script execution', () => {
       },
     });
     expect(start).toHaveBeenCalledOnce();
-    expect(results.find(row => row.toolName === 'terminal-start')).toMatchObject({
+    const terminal = results.find(row => row.toolName === 'terminal-start');
+    expect(terminal).toMatchObject({
       isError: false,
-      result: expect.stringContaining('exitCode: 0\n---\ncli-ok'),
-      detailRef: { type: 'terminal-session', nodeId: 'cli', sessionId: expect.any(String), exitCode: 0 },
+      payload: { sessionId: expect.any(String), done: true, status: 'exited', exitCode: 0, stdout: 'cli-ok', summary: expect.stringContaining('exitCode: 0\n---\ncli-ok') },
     });
+    const { sessionId } = terminal!.payload as { sessionId: string };
+    expect(terminal!.payload).toMatchObject({ detailRef: `terminal:${sessionId}`, terminalConversationId: `terminal:${sessionId}` });
     expect(readFileSync(join(dataDir, 'fixture.txt'), 'utf8')).toBe('isolated');
     expect(search).toHaveBeenCalledWith('default', 'Fixture');
   });
@@ -634,7 +641,10 @@ describe('CLI script execution', () => {
     expect(definitions.find(definition => definition.id === definitionId)).toStrictEqual(identity);
     const results = await run(`export default ({tools}) => tools.call('terminal-start', ${command})`, foregroundTurnTimeoutMs);
     expect(chat.mock.calls[0][0].tools?.map(tool => tool.name)).toEqual(['run-tool-script']);
-    expect(results.find(row => row.toolCallId === 'script')).toMatchObject({ isError: false, result: expect.stringContaining('exitCode: 0\n---\ncli-ok') });
+    expect(results.find(row => row.toolCallId === 'script')).toMatchObject({
+      isError: false,
+      payload: { exitCode: 0, stdout: 'cli-ok', summary: expect.stringContaining('exitCode: 0\n---\ncli-ok') },
+    });
     expect(start).toHaveBeenCalledOnce();
   });
 
