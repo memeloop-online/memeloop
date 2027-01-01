@@ -3,10 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createFakeModelProviderDriver,
   createFakeNetworkDriver,
-  createFakeToolExecutionDriver,
   createModelProviderDriverConformanceSuite,
   createNetworkDriverConformanceSuite,
-  createToolExecutionDriverConformanceSuite,
   runConformanceSuite,
 } from '../drivers/driverConformance.js';
 
@@ -27,15 +25,6 @@ describe('driverConformance', () => {
 
     expect(result.failed).toBe(0);
     expect(result.passed).toBe(2);
-  });
-
-  it('runs tool execution driver conformance suite against fake driver', async () => {
-    const driver = createFakeToolExecutionDriver();
-    const suite = createToolExecutionDriverConformanceSuite();
-    const result = await runConformanceSuite(suite, driver);
-
-    expect(result.failed).toBe(0);
-    expect(result.passed).toBe(1);
   });
 
   it('reports failures when driver does not conform', async () => {

@@ -26,7 +26,7 @@ function gateOf(context: { loopScriptPolicy?: { scriptLoadGate?: ScriptLoadGate 
   return gate;
 }
 
-describe('createNodeRuntime script deployment chain (24.15)', () => {
+describe('createNodeRuntime script load gate', () => {
   let dataDir: string;
   let runtimes: Awaited<ReturnType<typeof createNodeRuntime>>[];
   let storages: SQLiteAgentStorage[];
@@ -57,12 +57,10 @@ describe('createNodeRuntime script deployment chain (24.15)', () => {
     return runtime;
   }
 
-  it('wires the default script load gate and artifact store for trusted mode', async () => {
+  it('wires the default script load gate for trusted mode', async () => {
     const runtime = await makeRuntime();
 
     expect(runtime.workerTrustClass).toBe('trusted');
-    expect(runtime.scriptArtifactStore).toBeDefined();
-    expect('artifactDirectory' in (runtime.scriptArtifactStore ?? {})).toBe(false);
 
     const gate = gateOf(runtime.context);
     const admitted = await gate.admitScriptLoad({
@@ -112,18 +110,8 @@ describe('createNodeRuntime script deployment chain (24.15)', () => {
     expect(runtime.context.loopScriptPolicy?.scriptLoadGate).toBeUndefined();
   });
 
-  it('wires host-bound scriptDeployment for ctx.scriptClient (24.14)', async () => {
-    const runtime = await makeRuntime({ trustClass: 'restricted' });
-
-    const config = runtime.context.scriptDeployment;
-    expect(config?.authorTrust).toBe('restricted');
-    expect(config?.requestedInterfaces).toEqual(['resource', 'loop-runtime', 'model-provider']);
-    expect(config?.artifactStore).toBe(runtime.scriptArtifactStore);
-  });
-
-  it('omits the artifact store when no dataDir is provided', async () => {
+  it('enforces the load gate even without a dataDir', async () => {
     const runtime = await makeRuntime({ dataDir: undefined });
-    expect(runtime.scriptArtifactStore).toBeUndefined();
     // The default gate still applies (fail-closed behavior is a loader
     // fallback when no gate exists at all).
     expect(runtime.context.loopScriptPolicy?.scriptLoadGate).toBeDefined();

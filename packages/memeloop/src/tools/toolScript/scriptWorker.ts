@@ -12,11 +12,15 @@ export type ScriptWorkerFactory = (
   fail: (error: Error) => void,
 ) => ScriptWorker;
 
-export type ScriptMessage =
+type ToolRequest =
   | { type: 'tree'; id: number; root?: string; page?: ScriptToolPage }
   | { type: 'search'; id: number; query: string; page?: ScriptToolPage }
   | { type: 'describe'; id: number; name: string }
-  | { type: 'call'; id: number; name: string; args: Record<string, unknown> }
+  | { type: 'call'; id: number; name: string; args: Record<string, unknown> };
+
+export type ScriptMessage =
+  | (ToolRequest & { nodeId?: string })
+  | { type: 'devices'; id: number }
   | { type: 'result'; value: unknown }
   | { type: 'error'; message: string };
 
@@ -68,12 +72,13 @@ globalThis.onmessage = async ({data}) => {
   }
   try {
     const run = await (async () => { ${moduleBody(source)}\n })();
-    const tools = {
-      tree: (root, page) => request({type: 'tree', root, page}),
-      search: (query, page) => request({type: 'search', query, page}),
-      describe: name => request({type: 'describe', name}),
-      call: (name, args = {}) => request({type: 'call', name, args})
-    };
+    const target = route => ({
+      tree: (root, page) => request({...route, type: 'tree', root, page}),
+      search: (query, page) => request({...route, type: 'search', query, page}),
+      describe: name => request({...route, type: 'describe', name}),
+      call: (name, args = {}) => request({...route, type: 'call', name, args})
+    });
+    const tools = {...target({}), devices: () => request({type:'devices'}), on: nodeId => target({nodeId})};
     const value = await run({input: data.input, tools});
     postMessage({type: 'result', value});
   } catch (error) {

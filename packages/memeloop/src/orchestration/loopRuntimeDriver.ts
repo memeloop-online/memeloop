@@ -8,10 +8,9 @@ import type { AgentRunResource, AgentWorkloadResource, ModelEndpointResource, Ne
 import { BUILTIN_RUNTIME_CLASSES, type RuntimeClassSpec } from './scripts/scriptRuntime.js';
 
 /**
- * Loop Runtime Driver (plan §10.2, Phase 4.2).
+ * Loop Runtime Driver.
  *
- * The cognition-plane counterpart of the tool execution driver (24.28): a
- * LoopRuntimeDriver starts an AgentLoopRun-equivalent execution for a bound
+ * A LoopRuntimeDriver starts an AgentLoopRun-equivalent execution for a bound
  * AgentWorkload and reports a terminal outcome. The in-process
  * implementation runs the loop in the current process through the existing
  * profile/script machinery — the same contracts apply as for remote drivers
@@ -278,8 +277,8 @@ export interface RuntimeClassRoutingDriverOptions {
 }
 
 /**
- * Route a bound workload to the driver that honors its declared RuntimeClass
- * isolation. Scheduling requires a registered RuntimeClass assigned during admission.
+ * Route a workload to the driver that honors its declared RuntimeClass
+ * isolation. Script execution requires a registered RuntimeClass.
  */
 export function createRuntimeClassRoutingDriver(options: RuntimeClassRoutingDriverOptions): LoopRuntimeDriver {
   const runtimeClasses = options.runtimeClasses ?? BUILTIN_RUNTIME_CLASSES;
@@ -293,7 +292,7 @@ export function createRuntimeClassRoutingDriver(options: RuntimeClassRoutingDriv
     if (!className) {
       throw new OrchestrationError({
         code: 'INVALID',
-        message: `assign a RuntimeClass to script workload '${workload.metadata.name}' before scheduling`,
+        message: `assign a RuntimeClass to script workload '${workload.metadata.name}' before execution`,
         retryable: false,
       });
     }
@@ -301,7 +300,7 @@ export function createRuntimeClassRoutingDriver(options: RuntimeClassRoutingDriv
     if (!spec) {
       throw new OrchestrationError({
         code: 'INVALID',
-        message: `script workload '${workload.metadata.name}' requires RuntimeClass '${className}'; register that class before scheduling`,
+        message: `script workload '${workload.metadata.name}' requires RuntimeClass '${className}'; register that class before execution`,
         retryable: false,
       });
     }

@@ -51,8 +51,40 @@ export interface ScriptToolTree {
   (root: string, page?: ScriptToolPage): Promise<readonly ScriptToolSummary[]>;
 }
 
+export interface ScriptDevice {
+  nodeId: string;
+  local: boolean;
+  displayName?: string;
+  platform?: string;
+}
+
+export interface ScriptToolApi {
+  tree: ScriptToolTree;
+  search(query: string, page?: ScriptToolPage): Promise<ScriptToolSearchResult>;
+  describe(name: string): Promise<ScriptToolDefinition>;
+  call(name: string, arguments_?: Record<string, unknown>): Promise<unknown>;
+}
+
+/** A host-supplied route, never constructed from worker data or discovery results. */
+export interface ScriptDevices {
+  localNodeId: string;
+  list(signal: AbortSignal, scope?: ScriptDeviceScope): Promise<readonly ScriptDevice[]>;
+  on(nodeId: string, signal: AbortSignal, scope?: ScriptDeviceScope): ScriptToolApi;
+}
+
+export interface ScriptDeviceScope {
+  conversationId: string;
+  /** Local-only check of the initiating run. No run credentials cross the wire. */
+  authorize?(signal: AbortSignal): Promise<void>;
+  allows(name: string, parameters?: Record<string, unknown>): boolean;
+  prepareCall?(name: string, parameters: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>>;
+}
+
 /** Host-side capabilities. Only expose tools authorized for this invocation. */
 export interface ScriptTools {
+  localNodeId?: string;
+  scriptDevices?: ScriptDevices;
+  deviceScope?: ScriptDeviceScope;
   list(): readonly ScriptToolDefinition[];
   /** Optional exact lookup in the same authorized view as list(). Return undefined for unavailable tools. */
   get?(name: string): ScriptToolDefinition | undefined;
@@ -65,15 +97,9 @@ export interface ScriptTools {
 export interface ScriptContext<Input> {
   input: Input;
   signal: AbortSignal;
-  tools: {
-    /** Root counts, or one group of short summaries (default 20 per page). */
-    tree: ScriptToolTree;
-    /** Ranked matches by name, multilingual terms and description (default 10 per page). */
-    search(query: string, page?: ScriptToolPage): Promise<ScriptToolSearchResult>;
-    /** Full description and argument schema for one available tool. */
-    describe(name: string): Promise<ScriptToolDefinition>;
-    /** Known tools can be called directly without a discovery step. */
-    call(name: string, arguments_?: Record<string, unknown>): Promise<unknown>;
+  tools: ScriptToolApi & {
+    devices(): Promise<readonly ScriptDevice[]>;
+    on(nodeId: string): ScriptToolApi;
   };
 }
 
@@ -104,7 +130,7 @@ export function createScriptToolApi(host: ScriptTools | undefined, signal: Abort
     const catalog = host?.list() ?? [];
     return root === undefined ? treeRoots(catalog) : treeBranch(catalog, root, page);
   }
-  return {
+  const local: ScriptToolApi = {
     tree,
     async search(query, page) {
       signal.throwIfAborted();
@@ -118,6 +144,24 @@ export function createScriptToolApi(host: ScriptTools | undefined, signal: Abort
       const { host: authorized } = lookup(name);
       if (!arguments_ || typeof arguments_ !== 'object' || Array.isArray(arguments_)) throw new TypeError('Tool arguments must be an object');
       return authorized.call(name, arguments_, signal);
+    },
+  };
+  const network = host?.scriptDevices;
+  const localNodeId = network?.localNodeId ?? host?.localNodeId ?? 'local';
+  return {
+    ...local,
+    async devices() {
+      signal.throwIfAborted();
+      const peers = await network?.list(signal, host?.deviceScope) ?? [];
+      signal.throwIfAborted();
+      return [{ nodeId: localNodeId, local: true }, ...peers];
+    },
+    on(nodeId) {
+      signal.throwIfAborted();
+      if (typeof nodeId !== 'string' || !nodeId.trim()) throw new TypeError('Expected a device nodeId');
+      if (nodeId === localNodeId || nodeId === 'local') return local;
+      if (!network) throw new Error('script_device_unavailable');
+      return network.on(nodeId, signal, host?.deviceScope);
     },
   };
 }
@@ -153,16 +197,19 @@ export async function runScript<Input = undefined, Output = unknown>(options: Sc
         return;
       }
       const pending = new Set<Promise<void>>();
-      const dispatch = (message: Extract<ScriptMessage, { id: number }>) => {
+      const dispatch = async (message: Extract<ScriptMessage, { id: number }>) => {
+        if (message.type === 'devices') return api.devices();
+        if ('nodeId' in message && typeof message.nodeId !== 'string') throw new TypeError('Expected a device nodeId');
+        const target = message.nodeId === undefined ? api : api.on(message.nodeId);
         switch (message.type) {
           case 'tree':
-            return message.root === undefined ? api.tree() : api.tree(message.root, message.page);
+            return message.root === undefined ? target.tree() : target.tree(message.root, message.page);
           case 'search':
-            return api.search(message.query, message.page);
+            return target.search(message.query, message.page);
           case 'describe':
-            return api.describe(message.name);
+            return target.describe(message.name);
           case 'call':
-            return api.call(message.name, message.args);
+            return target.call(message.name, message.args);
           default:
             return Promise.reject(new Error('Unknown script request'));
         }

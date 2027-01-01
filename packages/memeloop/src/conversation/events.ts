@@ -101,7 +101,58 @@ export type ConversationCompactionEvent =
   | ConversationCompactionSummaryEvent
   | ConversationCompactionCoverageEvent;
 
-export interface ConversationMetadataPatchFields {
+export type ConversationResource =
+  | { nodeId: string; type: 'wiki'; workspaceId: string; name?: string }
+  | { nodeId: string; type: 'folder'; path: string; name?: string };
+
+/** References belong to a host. A path or workspace ID alone is not portable. */
+export interface ConversationResources {
+  folder?: { nodeId: string; path: string } | null;
+  wiki?: { nodeId: string; workspaceId: string } | null;
+  /** Additional references, independent of both defaults. [] clears the list. */
+  resources?: ConversationResource[];
+}
+
+export function isConversationResourceList(value: unknown): value is ConversationResource[] {
+  if (!Array.isArray(value)) return false;
+  try {
+    // The two SQLite projections store this list as a single metadata field.
+    canonicalJsonBytes(value, { maxDepth: 2, maxBytes: 48 * 1024 });
+  } catch {
+    return false;
+  }
+  return value.every(reference => {
+    if (!isPlainObject(reference) || !isExecutionPeerId(reference.nodeId) || (reference.type !== 'wiki' && reference.type !== 'folder')) return false;
+    const key = reference.type === 'wiki' ? 'workspaceId' : 'path';
+    const id = reference[key];
+    return hasOnlyKeys(reference, ['nodeId', 'type', key, 'name']) &&
+      typeof id === 'string' && id.trim() !== '' && !id.includes('\0') &&
+      (reference.name === undefined || typeof reference.name === 'string');
+  });
+}
+
+/** Keep the original position but take the latest label for the same host reference. */
+export function deduplicateConversationResources(resources: readonly ConversationResource[]): ConversationResource[] {
+  const unique = new Map<string, ConversationResource>();
+  for (const reference of resources) {
+    const id = reference.type === 'wiki' ? reference.workspaceId : reference.path;
+    unique.set(JSON.stringify([reference.nodeId, reference.type, id]), reference);
+  }
+  return [...unique.values()];
+}
+
+export function isConversationResources(value: Record<string, unknown>): boolean {
+  if (value.resources !== undefined && !isConversationResourceList(value.resources)) return false;
+  return (['folder', 'wiki'] as const).every(key => {
+    const reference = value[key];
+    if (reference === undefined || reference === null) return true;
+    if (!isPlainObject(reference) || Object.keys(reference).length !== 2 || !isExecutionPeerId(reference.nodeId)) return false;
+    const location = reference[key === 'folder' ? 'path' : 'workspaceId'];
+    return typeof location === 'string' && location.trim() !== '' && !location.includes('\0');
+  });
+}
+
+export interface ConversationMetadataPatchFields extends ConversationResources {
   lifecycle?: ConversationLifecycle;
   title?: string;
   /** Stable execution host, independent of the device authoring or forwarding this patch. */
@@ -307,6 +358,9 @@ export function normalizeCanonicalConversationEvent(value: unknown): Conversatio
   if (!isConversationEvent(normalized)) {
     throw new Error('invalid canonical conversation event schema');
   }
+  if (normalized.kind === 'metadataPatch' && normalized.patch.resources !== undefined) {
+    normalized.patch.resources = deduplicateConversationResources(normalized.patch.resources);
+  }
   return normalized;
 }
 
@@ -489,11 +543,14 @@ function normalizeCompactionSummary(value: unknown): unknown {
 }
 
 function normalizeMetadataPatch(value: unknown): unknown {
-  return copyOptionalRecord(
+  const patch = copyOptionalRecord(
     value,
     new Set([
       'title',
       'executionPeerId',
+      'folder',
+      'wiki',
+      'resources',
       'avatar',
       'definitionId',
       'disabledTools',
@@ -502,6 +559,11 @@ function normalizeMetadataPatch(value: unknown): unknown {
       'sourceChannel',
     ]),
   );
+  if (isPlainObject(patch) && patch.resources !== undefined) {
+    const optional = new Set(['name']);
+    patch.resources = normalizeArray(patch.resources, reference => copyOptionalRecord(reference, optional));
+  }
+  return patch;
 }
 
 function copyOptionalRecord(value: unknown, optional: ReadonlySet<string>): unknown {
@@ -604,7 +666,21 @@ function isMetadataPatch(value: unknown): value is ConversationMetadataPatchFiel
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
   const patch = value as Record<string, unknown>;
   if (patch.lifecycle !== undefined) return Object.keys(patch).length === 1 && isConversationLifecycle(patch.lifecycle);
-  const allowed = new Set(['title', 'executionPeerId', 'shortName', 'avatar', 'definitionId', 'disabledTools', 'instanceDelta', 'isUserInitiated', 'sourceChannel']);
+  const allowed = new Set([
+    'title',
+    'executionPeerId',
+    'folder',
+    'wiki',
+    'resources',
+    'shortName',
+    'avatar',
+    'definitionId',
+    'disabledTools',
+    'instanceDelta',
+    'isUserInitiated',
+    'sourceChannel',
+  ]);
+  if (!isConversationResources(patch)) return false;
   if (Object.keys(patch).length === 0 || Object.keys(patch).some(key => !allowed.has(key))) return false;
   if (
     patch.title !== undefined &&

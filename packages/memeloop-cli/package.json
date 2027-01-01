@@ -1,7 +1,7 @@
 {
   "name": "memeloop-cli",
-  "version": "0.9.1",
-  "description": "MemeLoop Node SDK and CLI for standalone or quorum agent compute nodes.",
+  "version": "0.10.0",
+  "description": "MemeLoop Node SDK and CLI for local and paired agent execution.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -42,7 +42,7 @@
     "test:unit": "vitest run",
     "test:packed-provider": "pnpm build && node scripts/verify-packed-responses-provider.mjs",
     "test:coverage": "vitest run --coverage",
-    "test:e2e": "vitest run src/deviceNetwork/__tests__/ordinaryPeerOrchestration.test.ts src/orchestration/__tests__/remoteOrchestrationHttpHandler.test.ts src/orchestration/__tests__/workerGatewayHttpHandler.test.ts src/runtime/__tests__/nodeRuntime.toolOperation.test.ts src/runtime/__tests__/nodeRuntime.workerGateway.test.ts src/runtime/__tests__/nodeRuntime.workloadExecution.test.ts"
+    "test:e2e": "vitest run src/runtime/__tests__/nodeRuntime.scriptTools.test.ts src/runtime/__tests__/nodeRuntime.pairedToolRouting.test.ts src/runtime/__tests__/nodeRuntime.terminalRecovery.test.ts src/runtime/__tests__/nodeRuntime.spawnAgent.test.ts"
   },
   "dependencies": {
     "@memeloop/acp": "workspace:^",
@@ -54,7 +54,6 @@
     "better-sqlite3": "13.0.1",
     "commander": "^12.0.0",
     "croner": "9.1.0",
-    "etcd3": "1.1.2",
     "ink": "^5.2.1",
     "ink-spinner": "^5.0.0",
     "ink-text-input": "^6.0.0",

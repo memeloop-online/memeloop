@@ -4,7 +4,7 @@ import { safeErrorMessageFromUnknown } from '../safeError.js';
 import type { FullAgentStorage } from './ports.js';
 
 /**
- * Storage conformance suite (plan 24.43).
+ * Storage conformance suite.
  *
  * Host-agnostic behavioral checks every logical storage driver must pass.
  * Run it in the host's own test setup (`runStorageConformance` returns a

@@ -94,9 +94,7 @@ function contextFixture(messageCount = 6) {
   ): Promise<CompactionCandidatePage> => {
     callOptions?.signal?.throwIfAborted();
     const before = options.beforeDisplayCursor?.timestamp ?? Number.POSITIVE_INFINITY;
-    const eligible = storage.state.messages.filter(item =>
-      item.originSequence > (options.afterCoveredVersion[item.originNodeId] ?? 0) && item.timestamp < before
-    );
+    const eligible = storage.state.messages.filter(item => item.originSequence > (options.afterCoveredVersion[item.originNodeId] ?? 0) && item.timestamp < before);
     const messages = eligible.slice(0, options.maxMessages);
     const nextCoveredVersion = { ...options.afterCoveredVersion };
     const newlyCoveredMessageCountByOrigin: Record<string, number> = {};
@@ -410,7 +408,7 @@ describe('workflow-selected compaction', () => {
     supplement.metadata = { supplementToRunId: 'active' };
     const loaded = await loadWorkflowModelContext(context, options);
     context.tools = { listTools: () => [], getTool: () => undefined, registerTool: vi.fn() };
-    loaded.definition.toolPolicy = { allowedTools: ['wiki-read', 'wiki-search', 'wiki-put', 'run-tool-script'] };
+    loaded.definition.toolPolicy = { allowedTools: ['tiddler-read', 'tiddler-search', 'tiddler-put', 'run-tool-script'] };
     const baseline = await prepareWorkflowModelRequest(context, loaded, { ...options, policy: undefined });
     const input = Math.floor(estimateRequestTokens(baseline.prepared.request) / 0.86);
     loaded.route = { ...loaded.route, limit: { input } };
@@ -418,7 +416,7 @@ describe('workflow-selected compaction', () => {
     expect(await handoff.decide({ used: 80, budget: 100, hasTool: () => true, fits: () => true, prompt: () => '' })).toMatchObject({ type: 'append' });
     handoff.onToolResult!({
       type: 'tool-result',
-      toolName: 'wiki-read',
+      toolName: 'tiddler-read',
       parentCallId: 'batch',
       result: '',
       payload: { workspaceId: 'dedicated', tiddler: { title: 'Active', text: '[[Decisions]]' } },
@@ -434,70 +432,79 @@ describe('workflow-selected compaction', () => {
     expect(storage.appendLocalEvent).toHaveBeenCalledOnce();
   });
 
-  it.each([false, true])('runs the real script worker and a Wiki hook in the ordinary turn, then resumes from the verified entry without a summary request (fixed=%s)', async fixed => {
-    const { context, storage, chat } = contextFixture(6);
-    const active = definition();
-    active.contributions!.promptTrees = {
-      beforeContextReset: [{ id: 'prepare', text: 'Check milestones.', children: [{ id: 'omit', text: 'DISABLED', enabled: false }] }],
-      afterContextReset: [{ id: 'resume', text: 'Verify the tests.' }],
-    };
-    context.resolveAgentDefinition = async () => active;
-    context.hooks = new HookRegistry();
-    context.tools = { listTools: () => [], getTool: () => undefined, registerTool: vi.fn(), hasTool: name => name === 'run-tool-script' };
-    const notes = new Map<string, string>();
-    context.resolveConversationTools = async () =>
-      ['wiki-read', 'wiki-search', 'wiki-put'].map(name => ({
-        name,
-        description: name,
-        parameters: { type: 'object', additionalProperties: false, properties: {
-          title: { type: 'string' }, text: { type: 'string' }, ...(fixed ? {} : { workspaceId: { type: 'string' } }),
-        } },
-        async execute({ workspaceId, title, text }) {
-          if (name === 'wiki-put') notes.set(String(title), String(text));
-          return { ...(fixed ? {} : { workspaceId }), tiddler: { title, text: notes.get(String(title)) } };
-        },
-      }));
-    const invoke = vi.fn((input: unknown) => ({ ...input as object, prompts: ['Check the board first.'] }));
-    context.resolveWorkflowHookHandlers = async () => [{ point: 'agent.beforeContextReset@1', id: 'board', invoke }];
-    const binding = fixed ? '' : "workspaceId: 'dedicated', ";
-    const source = `export default async function({tools}) {
+  it.each([false, true])(
+    'runs the real script worker and a Wiki hook in the ordinary turn, then resumes from the verified entry without a summary request (fixed=%s)',
+    async fixed => {
+      const { context, storage, chat } = contextFixture(6);
+      const active = definition();
+      active.contributions!.promptTrees = {
+        beforeContextReset: [{ id: 'prepare', text: 'Check milestones.', children: [{ id: 'omit', text: 'DISABLED', enabled: false }] }],
+        afterContextReset: [{ id: 'resume', text: 'Verify the tests.' }],
+      };
+      context.resolveAgentDefinition = async () => active;
+      context.hooks = new HookRegistry();
+      context.tools = { listTools: () => [], getTool: () => undefined, registerTool: vi.fn(), hasTool: name => name === 'run-tool-script' };
+      const notes = new Map<string, string>();
+      context.resolveConversationTools = async () =>
+        ['tiddler-read', 'tiddler-search', 'tiddler-put'].map(name => ({
+          name,
+          description: name,
+          parameters: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              title: { type: 'string' },
+              text: { type: 'string' },
+              ...(fixed ? {} : { workspaceId: { type: 'string' } }),
+            },
+          },
+          async execute({ workspaceId, title, text }) {
+            if (name === 'tiddler-put') notes.set(String(title), String(text));
+            return { ...(fixed ? {} : { workspaceId }), tiddler: { title, text: notes.get(String(title)) } };
+          },
+        }));
+      const invoke = vi.fn((input: unknown) => ({ ...input as object, prompts: ['Check the board first.'] }));
+      context.resolveWorkflowHookHandlers = async () => [{ point: 'agent.beforeContextReset@1', id: 'board', invoke }];
+      const binding = fixed ? '' : "workspaceId: 'dedicated', ";
+      const source = `export default async function({tools}) {
       const title = 'Current';
-      await tools.call('wiki-put', {${binding}title: 'Tests', text: 'Three passed'});
-      await tools.call('wiki-put', {${binding}title, text: 'See [[Tests]]'});
-      await tools.call('wiki-read', {${binding}title});
+      await tools.call('tiddler-put', {${binding}title: 'Tests', text: 'Three passed'});
+      await tools.call('tiddler-put', {${binding}title, text: 'See [[Tests]]'});
+      await tools.call('tiddler-read', {${binding}title});
       return {resumeFrom: title};
     }`;
-    chat.mockImplementationOnce(async function*() {
-      yield { type: 'tool-call' as const, toolCallId: 'script', toolName: 'run-tool-script', input: { source } };
-      yield { type: 'finish' as const, finishReason: 'tool-calls' };
-    });
-    chat.mockImplementationOnce(async function*() {
-      yield { type: 'tool-call' as const, toolCallId: 'resume', toolName: 'run-tool-script', input: { source: 'export default async function() { return 1; }' } };
-      yield { type: 'finish' as const, finishReason: 'tool-calls' };
-    });
-    const run = createAgentToolLoopRunner(context)({
-      conversationId: CONVERSATION_ID,
-      runId: 'work',
-      message: 'Continue the project.',
-      workflowSettings: { threshold: 0.0001, noteHandoff: true, ...(fixed ? {} : { knowledgeWorkspaceId: 'dedicated' }) },
-    });
-    for await (const _step of run) { /* drain */ }
-    expect(invoke).toHaveBeenCalledOnce();
-    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check the board first.');
-    expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check milestones.');
-    expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toMatch(/DISABLED|Verify the tests/);
-    expect(JSON.stringify(chat.mock.calls[0][0].messages.at(-1)?.content).includes('workspaceId')).toBe(!fixed);
-    expect(notes.get('Current')).toBe('See [[Tests]]');
-    expect(chat).toHaveBeenCalledTimes(3);
-    expect(JSON.stringify(chat.mock.calls[1][0].messages)).toContain('Context reset.');
-    const resumed = chat.mock.calls[1][0].messages;
-    expect(JSON.stringify(resumed).includes('workspaceId')).toBe(!fixed);
-    expect(resumed.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('Resume the original task') });
-    expect(JSON.stringify(resumed).split('Verify the tests.')).toHaveLength(2);
-    expect(resumed.slice(0, -1).every(message => message.role === 'system')).toBe(true);
-    expect(chat.mock.calls[2][0].messages.slice(0, resumed.length)).toEqual(resumed);
-    expect(storage.state.events.filter(event => event.kind === 'compaction')).toHaveLength(1);
-  });
+      chat.mockImplementationOnce(async function*() {
+        yield { type: 'tool-call' as const, toolCallId: 'script', toolName: 'run-tool-script', input: { source } };
+        yield { type: 'finish' as const, finishReason: 'tool-calls' };
+      });
+      chat.mockImplementationOnce(async function*() {
+        yield { type: 'tool-call' as const, toolCallId: 'resume', toolName: 'run-tool-script', input: { source: 'export default async function() { return 1; }' } };
+        yield { type: 'finish' as const, finishReason: 'tool-calls' };
+      });
+      const run = createAgentToolLoopRunner(context)({
+        conversationId: CONVERSATION_ID,
+        runId: 'work',
+        message: 'Continue the project.',
+        workflowSettings: { threshold: 0.0001, noteHandoff: true, ...(fixed ? {} : { knowledgeWorkspaceId: 'dedicated' }) },
+      });
+      for await (const _step of run) { /* drain */ }
+      expect(invoke).toHaveBeenCalledOnce();
+      expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check the board first.');
+      expect(chat.mock.calls[0][0].messages.at(-1)?.content).toContain('Check milestones.');
+      expect(JSON.stringify(chat.mock.calls[0][0].messages)).not.toMatch(/DISABLED|Verify the tests/);
+      expect(JSON.stringify(chat.mock.calls[0][0].messages.at(-1)?.content).includes('workspaceId')).toBe(!fixed);
+      expect(notes.get('Current')).toBe('See [[Tests]]');
+      expect(chat).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify(chat.mock.calls[1][0].messages)).toContain('Context reset.');
+      const resumed = chat.mock.calls[1][0].messages;
+      expect(JSON.stringify(resumed).includes('workspaceId')).toBe(!fixed);
+      expect(resumed.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('Resume the original task') });
+      expect(JSON.stringify(resumed).split('Verify the tests.')).toHaveLength(2);
+      expect(resumed.slice(0, -1).every(message => message.role === 'system')).toBe(true);
+      expect(chat.mock.calls[2][0].messages.slice(0, resumed.length)).toEqual(resumed);
+      expect(storage.state.events.filter(event => event.kind === 'compaction')).toHaveLength(1);
+    },
+  );
 
   it.each([false, true])('replaces the first completed tool batch without replaying the task (supplement=%s)', async supplement => {
     const { context, storage } = contextFixture(supplement ? 4 : 3);

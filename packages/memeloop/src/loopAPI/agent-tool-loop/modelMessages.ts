@@ -17,8 +17,8 @@ import { scriptToolParent } from '../../tools/toolScript/discovery.js';
 import { RUN_TOOL_SCRIPT_DESCRIPTION, RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import { hasScriptWorker } from '../../tools/toolScript/scriptWorker.js';
 import type { ResolveAgentDefinitionOptions, WorkflowContext } from '../../types.js';
-import type { LoopScriptCapabilities } from '../types.js';
 import { workflowHostId } from '../persona.js';
+import type { LoopScriptCapabilities } from '../types.js';
 import { isModelMessage } from './boundedModelContext.js';
 import { bindConversationTools, conversationScriptRegistered, conversationToolPrompts, scopedTools } from './conversationTools.js';
 import { defaultWorkflowCapabilities } from './defaultWorkflow.js';
@@ -140,9 +140,18 @@ async function buildLlmPromptProjection(
 
   // A coordinator freezes the workflow's instructions in the admitted turn.
   // Only native hosts without such a snapshot supply an ephemeral system node.
-  const template = goalPrompt && capabilities.toolDisclosure !== 'script' && !round?.instructions
+  let template = goalPrompt && capabilities.toolDisclosure !== 'script' && !round?.instructions
     ? { ...contributions, prompts: [...contributions?.prompts ?? [], goalPrompt] }
     : contributions;
+  const format = latestUser?.metadata?.replyFormat;
+  if (typeof format === 'string' && capabilities.replyFormats && Object.hasOwn(capabilities.replyFormats, format)) {
+    const id = 'workflow:reply-format';
+    const prompts = template?.prompts?.filter(node => node.id !== id) ?? [];
+    template = {
+      ...template,
+      prompts: [...prompts, { id, caption: 'Reply format', role: 'system', source: [], text: capabilities.replyFormats[format] }],
+    };
+  }
   const compiled = await compilePromptTemplate(
     { contributions: template, toolPolicy, workflowInputs },
     historyForPrompt,
@@ -288,12 +297,18 @@ export async function prepareAgentModelRequest(
     if (parent && (!discover || isToolDisabled(disabledTools, parent))) disabledTools.add(name);
   }
   const contributionNodes = (modelTools: readonly PortableLlmToolDefinition[], includeGuides: boolean) =>
-    conversationToolPrompts(context, options.conversationId, [
-      ...selected,
-      GOAL_TOOL_ID,
-      ...modelTools.map(tool => tool.name),
-      ...configured,
-    ], includeGuides && !discover, disabledTools);
+    conversationToolPrompts(
+      context,
+      options.conversationId,
+      [
+        ...selected,
+        GOAL_TOOL_ID,
+        ...modelTools.map(tool => tool.name),
+        ...configured,
+      ],
+      includeGuides && !discover,
+      disabledTools,
+    );
   const projection = await buildLlmPromptProjection(
     context,
     definition,

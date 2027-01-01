@@ -34,13 +34,6 @@ export interface ControlStorePolicyApprovalAdapterOptions {
   evaluateResourceAdmission?(
     request: Parameters<PolicyApprovalManagementDriver['admitResource']>[0],
   ): PolicyEvaluation | Promise<PolicyEvaluation>;
-  evaluatePlacement?(
-    request: Parameters<PolicyApprovalManagementDriver['authorizePlacement']>[0],
-  ): PolicyEvaluation | Promise<PolicyEvaluation>;
-  evaluateToolOperation?(
-    request: Parameters<PolicyApprovalManagementDriver['authorizeToolOperation']>[0],
-    approval: PolicyDecision | undefined,
-  ): PolicyEvaluation | Promise<PolicyEvaluation>;
   evaluateTransition?(
     request: Parameters<PolicyApprovalManagementDriver['verifyTransition']>[0],
   ): PolicyEvaluation | Promise<PolicyEvaluation>;
@@ -391,8 +384,6 @@ export function createControlStorePolicyApprovalAdapter(
 
   const decisions: PolicyDecisionKind[] = ['approval'];
   if (options.evaluateResourceAdmission) decisions.push('resource-admission');
-  if (options.evaluatePlacement) decisions.push('placement');
-  if (options.evaluateToolOperation) decisions.push('tool-operation');
   if (options.evaluateTransition) decisions.push('transition');
 
   return {
@@ -422,82 +413,6 @@ export function createControlStorePolicyApprovalAdapter(
       const evaluation = await options.evaluateResourceAdmission(request);
       return persist(request, 'resource-admission', policyDigest, evaluation);
     },
-    async authorizePlacement(request) {
-      await authorize(request, 'policy.authorize-placement', [
-        'policyDigest',
-        'nodeId',
-        'nodeTrustClass',
-        'requiredTrustClass',
-        'attested',
-        'driverConformancePassed',
-      ], ['controller', 'admin']);
-      if (!options.evaluatePlacement) {
-        unsupported('managed placement authorization is not configured');
-      }
-      const policyDigest = assertDigest(request.payload.policyDigest, 'policyDigest');
-      boundedString(request.payload.nodeId, 'nodeId');
-      if (
-        !['trusted', 'restricted', 'quarantine'].includes(
-          request.payload.nodeTrustClass,
-        ) ||
-        !['trusted', 'restricted', 'quarantine'].includes(
-          request.payload.requiredTrustClass,
-        ) ||
-        typeof request.payload.attested !== 'boolean' ||
-        typeof request.payload.driverConformancePassed !== 'boolean'
-      ) invalid('managed placement payload is invalid');
-      const evaluation = await options.evaluatePlacement(request);
-      return persist(request, 'placement', policyDigest, evaluation);
-    },
-    async authorizeToolOperation(request) {
-      await authorize(request, 'policy.authorize-tool-operation', [
-        'policyDigest',
-        'toolName',
-        'effect',
-        'operationDigest',
-        'approvalDecisionHandle',
-      ], ['controller', 'admin']);
-      if (!options.evaluateToolOperation) {
-        unsupported('managed tool authorization is not configured');
-      }
-      const policyDigest = assertDigest(request.payload.policyDigest, 'policyDigest');
-      boundedString(request.payload.toolName, 'toolName');
-      const operationDigest = assertDigest(
-        request.payload.operationDigest,
-        'operationDigest',
-      );
-      if (
-        !['read', 'create', 'update', 'delete', 'execute', 'unknown'].includes(
-          request.payload.effect,
-        )
-      ) invalid('managed tool effect is invalid');
-      let approval: PolicyDecision | undefined;
-      if (request.payload.approvalDecisionHandle !== undefined) {
-        const resource = await resourceForHandle(
-          boundedString(
-            request.payload.approvalDecisionHandle,
-            'approvalDecisionHandle',
-          ),
-          request.resource.uid,
-        );
-        approval = toDecision(resource);
-        if (
-          approval.kind !== 'approval' ||
-          approval.outcome !== 'allow' ||
-          approval.policyDigest !== policyDigest ||
-          approval.approval?.subjectDigest !== operationDigest ||
-          Date.parse(approval.approval.expiresAt) <= now().getTime()
-        ) {
-          throw new OrchestrationError({
-            code: 'FORBIDDEN',
-            message: 'managed tool approval is invalid, expired, or cross-scoped',
-            retryable: false,
-          });
-        }
-      }
-      const evaluation = await options.evaluateToolOperation(request, approval);
-      return persist(request, 'tool-operation', policyDigest, evaluation);
-    },
     async requestApproval(request) {
       await authorize(request, 'policy.request-approval', [
         'policyDigest',
@@ -512,9 +427,7 @@ export function createControlStorePolicyApprovalAdapter(
         'subjectDigest',
       );
       if (
-        !['tool-operation', 'resource', 'placement', 'transition'].includes(
-          request.payload.subjectKind,
-        ) ||
+        !['resource', 'transition'].includes(request.payload.subjectKind) ||
         !Number.isSafeInteger(request.payload.ttlMs) ||
         request.payload.ttlMs < 1 ||
         request.payload.ttlMs > maxApprovalTtlMs

@@ -437,8 +437,8 @@ export function createAuditTelemetryConformanceSuite(options: {
     effect: 'security' as const,
     provenance: {
       source: 'gateway' as const,
-      producer: 'worker-gateway',
-      subject: 'worker/session-1',
+      producer: 'model-gateway',
+      subject: 'model/session-1',
     },
     attributes: { runUid: 'run-1' },
   };
@@ -468,7 +468,7 @@ export function createAuditTelemetryConformanceSuite(options: {
           'audit.append',
           {
             ...common,
-            action: 'worker.request',
+            action: 'model.request',
             outcome: 'denied' as const,
             reasonCode: 'FORBIDDEN',
           },
@@ -489,12 +489,12 @@ export function createAuditTelemetryConformanceSuite(options: {
         const driver = value as AuditTelemetryManagementDriver;
         await driver.emitEvent(options.createRequest(
           'telemetry.emit-event',
-          { ...common, name: 'worker.denied', severity: 'warning' as const },
+          { ...common, name: 'model.denied', severity: 'warning' as const },
           'event',
         ));
         await driver.emitMetric(options.createRequest(
           'telemetry.emit-metric',
-          { ...common, name: 'worker.requests', value: 1, unit: 'count' },
+          { ...common, name: 'model.requests', value: 1, unit: 'count' },
           'metric',
         ));
         await driver.emitTrace(options.createRequest(

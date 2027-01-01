@@ -32,10 +32,36 @@ const messageEvent = {
 } as const;
 
 describe('isConversationEvent', () => {
+  it('normalizes attached resources by host, kind and identifier without changing defaults', () => {
+    const event = { eventId: 'refs', conversationId: 'chat', originNodeId: 'desktop', originSequence: 1, lamportClock: 1, timestamp: 1, kind: 'metadataPatch' };
+    const wiki = { nodeId: 'a', type: 'wiki', workspaceId: 'notes' };
+    const folder = { nodeId: 'a', type: 'folder', path: 'notes' };
+    const other = { ...wiki, nodeId: 'b' };
+    const renamed = { ...wiki, name: 'Notes' };
+    const patch = { wiki: null, resources: [wiki, { ...folder, name: undefined }, other, renamed] };
+    expect(normalizeCanonicalConversationEvent({ ...event, patch })).toEqual({ ...event, patch: { wiki: null, resources: [renamed, folder, other] } });
+    for (
+      const resources of [
+        null,
+        {},
+        [null],
+        [{ ...wiki, type: 'file' }],
+        [{ ...wiki, path: '/private' }],
+        [{ ...folder, nodeId: '' }],
+        [{ ...wiki, workspaceId: ' ' }],
+        [{ ...folder, path: 'a\0b' }],
+        [{ ...wiki, name: 1 }],
+        [{ ...folder, name: 'x'.repeat(48 * 1024) }],
+      ]
+    ) {
+      expect(isConversationEvent({ ...event, patch: { wiki: null, resources } })).toBe(false);
+    }
+  });
+
   it('keeps explicit tool selections and clears distinct from an absent metadata field', () => {
     const draft = { eventId: 'tools', conversationId: 'chat', originNodeId: 'desktop', timestamp: 1, kind: 'metadataPatch' };
     const event = { ...draft, originSequence: 1, lamportClock: 1 };
-    for (const disabledTools of [[], ['wiki-search', '工作区.工具'], ['界'.repeat(170) + 'ab'], Array.from({ length: 256 }, (_, i) => `tool-${i}`)]) {
+    for (const disabledTools of [[], ['tiddler-search', '工作区.工具'], ['界'.repeat(170) + 'ab'], Array.from({ length: 256 }, (_, i) => `tool-${i}`)]) {
       const patch = { disabledTools };
       assertCanonicalConversationEventDraft({ ...draft, patch });
       expect(normalizeCanonicalConversationEvent({ ...event, patch })).toEqual({ ...event, patch });
@@ -50,8 +76,21 @@ describe('isConversationEvent', () => {
   it('rejects malformed or oversized selections as a whole, including when other fields are valid', () => {
     const event = { eventId: 'tools', conversationId: 'chat', originNodeId: 'desktop', originSequence: 1, lamportClock: 1, timestamp: 1, kind: 'metadataPatch' };
     const invalid = [
-      null, false, 'tool', {}, ['ok', 1], [''], [' '], [' tool'], ['tool '], ['a\u0000b'], ['\uD800'], ['same', 'same'],
-      new Array(1), ['界'.repeat(171)], Array.from({ length: 257 }, (_, i) => `tool-${i}`),
+      null,
+      false,
+      'tool',
+      {},
+      ['ok', 1],
+      [''],
+      [' '],
+      [' tool'],
+      ['tool '],
+      ['a\u0000b'],
+      ['\uD800'],
+      ['same', 'same'],
+      new Array(1),
+      ['界'.repeat(171)],
+      Array.from({ length: 257 }, (_, i) => `tool-${i}`),
     ];
     for (const disabledTools of invalid) {
       const candidate = { ...event, patch: { title: 'valid', disabledTools } };
@@ -69,8 +108,14 @@ describe('isConversationEvent', () => {
 
   it('keeps the execution host separate from the author of a metadata patch', () => {
     const event = {
-      eventId: 'target-1', conversationId: 'conversation-1', originNodeId: 'phone', originSequence: 1, lamportClock: 1, timestamp: 1,
-      kind: 'metadataPatch', patch: { executionPeerId: 'desktop' },
+      eventId: 'target-1',
+      conversationId: 'conversation-1',
+      originNodeId: 'phone',
+      originSequence: 1,
+      lamportClock: 1,
+      timestamp: 1,
+      kind: 'metadataPatch',
+      patch: { executionPeerId: 'desktop' },
     };
     expect(normalizeCanonicalConversationEvent(event)).toEqual(event);
     for (const executionPeerId of ['', ' ', ' desk', 'desk\n', 'x'.repeat(513), { kind: 'local' }]) {

@@ -120,7 +120,8 @@ function composerAction(value: unknown): value is WorkflowComposerAction {
 
 export function isLoopScriptCapabilities(value: unknown): value is LoopScriptCapabilities {
   try {
-    return record(value, ['goal', 'inbox', 'composerActions', 'sendModes', 'settings', 'goalPolicy', 'defaultTools', 'promptTemplate', 'toolDisclosure']) &&
+    return record(value, ['goal', 'inbox', 'composerActions', 'sendModes', 'settings', 'goalPolicy', 'defaultTools', 'promptTemplate', 'replyFormats', 'toolDisclosure']) &&
+      (!('replyFormats' in value) || (record(value.replyFormats) && Object.entries(value.replyFormats).every(([key, prompt]) => text(key) && text(prompt)))) &&
       (!('toolDisclosure' in value) || value.toolDisclosure === 'native' || value.toolDisclosure === 'script') &&
       (!('promptTemplate' in value) ||
         (list(value.promptTemplate, text) && value.promptTemplate.includes('persona') &&
@@ -148,6 +149,7 @@ export function snapshotWorkflowCapabilities(value: unknown): LoopScriptCapabili
   return Object.freeze({
     ...value,
     ...(value.promptTemplate && { promptTemplate: Object.freeze([...value.promptTemplate]) }),
+    ...(value.replyFormats && { replyFormats: Object.freeze({ ...value.replyFormats }) }),
     ...(value.goalPolicy && { goalPolicy: Object.freeze({ ...value.goalPolicy }) }),
     ...(value.defaultTools && { defaultTools: Object.freeze([...value.defaultTools]) }),
     ...(value.sendModes && { sendModes: freezeItems(value.sendModes) }),

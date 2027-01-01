@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { createTestStorage } from '../../__tests__/testStorage.js';
-import { resolveAgentLoopCapabilities } from '../../loopAPI/profileRunner.js';
-import type { AgentDefinition } from '../../loopAPI/types.js';
 import { assertPersona, toPersona, workflowHostId } from '../../loopAPI/persona.js';
+import { resolveAgentLoopCapabilities } from '../../loopAPI/profileRunner.js';
 import { validateAgentDefinition } from '../../loopAPI/registry.js';
+import type { AgentDefinition } from '../../loopAPI/types.js';
 import { flattenPrompts } from '../../promptUtilities/promptConcat.js';
 import { getBuiltinPersona, getBuiltinPersonas } from '../loadBuiltins.js';
 
@@ -13,7 +13,9 @@ describe('built-in Personas', () => {
     const saved = { id: 'user', text: 'Hello' };
     const runtime = { id: 'host', source: [], text: 'Local project notes' };
     const definition = validateAgentDefinition({
-      id: 'test', name: 'Test', description: '',
+      id: 'test',
+      name: 'Test',
+      description: '',
       contributions: { prompts: [saved, runtime] },
     });
     expect(() => {
@@ -23,16 +25,21 @@ describe('built-in Personas', () => {
     assertPersona(portable);
     expect(portable.contributions?.prompts).toStrictEqual([saved]);
     expect(definition.contributions?.prompts).toEqual([saved, runtime]);
-    expect(() => validateAgentDefinition({
-      ...definition, contributions: { prompts: [{ ...saved, children: [runtime] }] },
-    })).toThrow(/prompt nodes/);
+    expect(() =>
+      validateAgentDefinition({
+        ...definition,
+        contributions: { prompts: [{ ...saved, children: [runtime] }] },
+      })
+    ).toThrow(/prompt nodes/);
   });
 
   it.each([{ dynamicPosition: 'deferToEnd' }, { source: ['toolPolicy'] }, { toolPolicy: {} }])(
     'rejects non-portable fields even in nested named trees: %o',
     extra => {
       const persona = {
-        id: 'test', name: 'Test', description: '',
+        id: 'test',
+        name: 'Test',
+        description: '',
         contributions: { promptTrees: { rules: [{ id: 'group', children: [{ id: 'rule', ...extra }] }] } },
       };
       expect(() => {
@@ -97,11 +104,11 @@ describe('built-in Personas', () => {
     expect(prompt).not.toContain('<tool_use');
     expect(persona.version).toBe('1.4.0');
     expect(prompt).toContain('await tools.describe(name)');
-    expect(prompt).toContain('conversation-set-identity');
+    expect(prompt).toContain('conversation-update');
     expect(prompt).toContain('When the executor offers a local TiddlyWiki for memory');
     expect(prompt).toContain('[[links]]');
     expect(prompt).toContain("conversation workspace's board tool");
-    expect(prompt).not.toContain('wiki-search');
+    expect(prompt).not.toContain('tiddler-search');
   });
 
   it.each([

@@ -2,10 +2,10 @@ import { OrchestrationError } from '../errors.js';
 import { base64UrlDecode, base64UrlEncode, type ModelHandleSigner } from './modelAccessHandle.js';
 
 /**
- * CredentialGrant broker contract (plan 24.46).
+ * CredentialGrant broker contract.
  *
  * Generalizes the ModelAccessHandle pattern to arbitrary scoped credentials
- * (tool operations, SSH, cloud APIs, model access). Every grant is bound to
+ * (SSH, cloud APIs, model access). Every grant is bound to
  * Run/attempt/worker key/target/method/audience/policy digest/expiry, and the
  * broker records exposure and post-task rotation requirements. Grants resolve
  * to opaque handles; raw secret material never appears here — the broker only

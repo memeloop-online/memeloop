@@ -1,6 +1,7 @@
 import { wikiPromptOperation, wikiPromptToolName } from '@memeloop/tiddlywiki';
-import type { AgentRunStateStore, ConversationTool } from 'memeloop';
+import type { AgentRunStateStore, ConversationTool, FullAgentStorage } from 'memeloop';
 import type { WikiHost } from '../knowledge/wikiManager.js';
+import { isCliWikiToolName } from '../tools/wikiTools.js';
 
 type Runs = Pick<AgentRunStateStore, 'get'>;
 
@@ -78,6 +79,7 @@ export function createLocalWikiHost(
   localNodeId: string,
   allowStandalone: boolean,
   permits: (name: string) => boolean = () => true,
+  storage?: Pick<FullAgentStorage, 'getConversationMeta'>,
 ): WikiHost {
   async function authorized(conversationId: string, runId?: string) {
     // Standalone chat/print and local previews do not create a durable run.
@@ -101,6 +103,17 @@ export function createLocalWikiHost(
           ) throw new Error('Local Wiki requires the original active local run');
           invocation.signal?.throwIfAborted();
           if (!permitsWikiCall(permits, tool.name, input.title)) throw new Error('Wiki tool unavailable');
+          // Only ordinary selectable tools follow the conversation. Never redirect
+          // a plugin, hook, model provider or a paired peer to another Wiki.
+          if (
+            storage && isCliWikiToolName(tool.name) && !Object.hasOwn(input, 'workspaceId') &&
+            Object.hasOwn(tool.parameters.properties ?? {}, 'workspaceId')
+          ) {
+            const wiki = (await storage.getConversationMeta(conversationId))?.wiki;
+            if (!await authorized(conversationId, runId)) throw new Error('Local Wiki requires the original active local run');
+            invocation.signal?.throwIfAborted();
+            if (wiki?.nodeId === localNodeId) input = { ...input, workspaceId: wiki.workspaceId };
+          }
           // Trusting Wiki code does not grant it a bridge to file, terminal or other host tools.
           const { tools: _tools, ...scope } = invocation;
           return tool.execute(input, scope);

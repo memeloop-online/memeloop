@@ -92,7 +92,7 @@ export type ManagedModelChunk =
   }
   | { type: 'done' };
 
-/** Complete §10.4 provider lifecycle; the capability is in the host envelope. */
+/** Complete provider lifecycle; the capability is in the host envelope. */
 export interface ModelManagementDriver {
   getCapabilities(): Promise<ModelManagementCapabilities>;
   listModels(

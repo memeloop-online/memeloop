@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync, type SpawnOptions } from 'node:child_process';
+import { execFileSync, type SpawnOptions, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -227,9 +227,10 @@ await writeFile(
 
     expect(first.changed).toBe(true);
     expect(second.changed).toBe(false);
-    expect(await readRemoteLink(path.join(remoteHome, '.local/bin/memeloop'))).toBe(
+    expect(path.relative(
+      await readRemoteLink(path.join(remoteHome, '.local/bin/memeloop')),
       path.join(remoteHome, '.local/share/memeloop/cli', MEMELOOP_CLI_VERSION, 'bin/memeloop'),
-    );
+    )).toBe('');
   });
 
   it('supports the Windows npm global-prefix layout through Git for Windows sh', async () => {
@@ -262,15 +263,11 @@ await writeFile(
     const first = await bootstrapRemoteCli(options);
     const second = await bootstrapRemoteCli(options);
 
-    expect({ ...first, executable: path.normalize(first.executable) }).toMatchObject({
-      changed: true,
-      executable: path.join(
-        remoteHome,
-        '.local/share/memeloop/cli',
-        MEMELOOP_CLI_VERSION,
-        'memeloop.cmd',
-      ),
-    });
+    expect(first.changed).toBe(true);
+    expect(path.relative(
+      first.executable,
+      path.join(remoteHome, '.local/share/memeloop/cli', MEMELOOP_CLI_VERSION, 'memeloop.cmd'),
+    )).toBe('');
     expect(second.changed).toBe(false);
     expect(await readFile(path.join(remoteHome, '.local/bin/memeloop'), 'utf8')).toContain(
       'MemeLoop managed launcher',

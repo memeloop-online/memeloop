@@ -245,7 +245,6 @@ describe('isNodeAllowedForRole', () => {
 
   it('allows restricted node for non-forbidden roles', () => {
     expect(isNodeAllowedForRole('restricted', 'worker')).toBe(true);
-    expect(isNodeAllowedForRole('restricted', 'tool-executor')).toBe(true);
   });
 
   it('rejects quarantine node for forbidden roles', () => {

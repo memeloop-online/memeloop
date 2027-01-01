@@ -110,7 +110,7 @@ describe('conformance test generators', () => {
 
   it('cancellation tests verify abort semantics', async () => {
     const suite = {
-      interfaceKind: 'tool-execution' as const,
+      interfaceKind: 'loop-runtime' as const,
       tests: createCancellationTests({
         startLongOperation: async (_driver, signal) =>
           new Promise<string>((resolve, reject) => {
@@ -130,7 +130,7 @@ describe('conformance test generators', () => {
 
   it('backpressure tests detect unbounded acceptance', async () => {
     const suite = {
-      interfaceKind: 'tool-execution' as const,
+      interfaceKind: 'loop-runtime' as const,
       tests: createBackpressureTests({
         submit: async () => 'accepted',
         concurrencyLimit: 1,
@@ -174,7 +174,7 @@ describe('conformance test generators', () => {
   it('idempotency tests verify duplicate submissions return same result', async () => {
     const results = new Map<string, unknown>();
     const suite = {
-      interfaceKind: 'tool-execution' as const,
+      interfaceKind: 'loop-runtime' as const,
       tests: createIdempotencyTests({
         submitWithIdempotencyKey: async (_driver, key) => {
           if (!results.has(key)) results.set(key, { id: key, created: true });

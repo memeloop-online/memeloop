@@ -302,7 +302,7 @@ describe('AgentAgent_Loop', () => {
     expect(steps).toContainEqual({ type: 'message', data: 'AgentWorkload' });
   });
 
-  it('exposes scheduling tools when orchestration is available', async () => {
+  it('exposes workload and run tools when orchestration is available', async () => {
     const definition = createAgentAgentLoopDefinition();
     const orchestration = {
       getCapabilities: async () => ({
@@ -310,30 +310,33 @@ describe('AgentAgent_Loop', () => {
         resourceKinds: ['AgentWorkload'],
         interfaces: ['resource'] as const,
       }),
-      apply: async () => ({
+      apply: async ({ spec }: { spec: unknown }) => ({
         apiVersion: 'workload.memeloop.io/v1alpha1',
         kind: 'AgentWorkload',
         metadata: { name: 'child', uid: 'uid-1', generation: 1, resourceVersion: '1', creationTimestamp: '2026-07-16T00:00:00.000Z' },
-        spec: { profileId: 'worker' },
+        spec,
       }),
     } as unknown as AgentOrchestrationClient;
     const runner = definition.createRunner({
       script: async (ctx: AgentAgentScriptContext) => {
         expect(await ctx.tools.tree()).toEqual([{ root: 'agent', count: 3 }]);
         expect((await ctx.tools.tree('agent')).map(tool => tool.name)).toEqual(['agent-run-create', 'agent-run-wait', 'agent-workload-create']);
-        const workload = await ctx.tools.call('agent-workload-create', { name: 'child', profileId: 'worker' });
-        expect(workload).toMatchObject({ kind: 'AgentWorkload', metadata: { name: 'child' } });
-        ctx.finish('scheduled');
+        const child = { name: 'child', profileId: 'worker' };
+        const placement = { requiredNode: 'peer-a' };
+        await expect(ctx.tools.call('agent-workload-create', { ...child, placement: { ...placement, pool: 'any' } })).rejects.toThrow();
+        const workload = await ctx.tools.call('agent-workload-create', { ...child, placement });
+        expect(workload).toMatchObject({ kind: 'AgentWorkload', metadata: { name: 'child' }, spec: { placement } });
+        ctx.finish('created');
       },
       runtime: { orchestration },
     });
 
     const steps = await collect(runner({ conversationId: 'agent-client', message: 'deploy' }));
 
-    expect(steps).toContainEqual({ type: 'message', data: 'scheduled' });
+    expect(steps).toContainEqual({ type: 'message', data: 'created' });
   });
 
-  it('injects a host-bound scriptClient when scriptDeployment is configured (24.14)', async () => {
+  it('injects a host-bound scriptClient when scriptDeployment is configured', async () => {
     const definition = createAgentAgentLoopDefinition();
     const runner = definition.createRunner({
       script: async (ctx: AgentAgentScriptContext) => {
@@ -341,7 +344,6 @@ describe('AgentAgent_Loop', () => {
         const result = await ctx.scriptClient!.deploy({
           source: 'export default async function* remote(ctx) { yield "hi"; }',
           lifecycle: 'service',
-          nodeSelector: { zone: 'lab' },
         });
         ctx.finish(result.deployed ? `${result.deployment!.trustClass}:${result.deployment!.lifecycle}` : 'denied');
       },

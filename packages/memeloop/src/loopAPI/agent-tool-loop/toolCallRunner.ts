@@ -1,9 +1,4 @@
 import { type AttachmentReference, type DetailReference } from '../../conversation/index.js';
-import type { AgentOrchestrationClient, OrchestrationResourceReference } from '../../orchestration/client.js';
-import { reconcileUnknownEffect } from '../../orchestration/drivers/unknownEffect.js';
-import { OrchestrationError } from '../../orchestration/errors.js';
-import { createToolOperationManifest, isToolOperation, TOOL_OPERATION_KIND, type ToolOperationResource } from '../../orchestration/resources.js';
-import { isCanonicalOrchestrationResource, requireCanonicalOrchestrationResource } from '../../orchestration/resourceValidation.js';
 import { TOOL_PARAMETER_PARSE_ERROR_KEY } from '../../promptUtilities/responsePatternUtility.js';
 import { safeErrorMessageFromUnknown } from '../../safeError.js';
 import { SUBMIT_ARTIFACT } from '../../tools/builtins/submitArtifact.js';
@@ -38,221 +33,6 @@ function assertBatchWritable(signal?: AbortSignal): void {
   if (signal?.aborted && !(signal.reason instanceof AgentRunInterrupted)) signal.throwIfAborted();
 }
 
-function isCanonicalToolOperation(value: unknown): value is ToolOperationResource {
-  return isCanonicalOrchestrationResource(value) && isToolOperation(value);
-}
-
-// Bound individual management requests, not the work a healthy controller observes.
-const TOOL_MANAGEMENT_REQUEST_MS = 60_000;
-const TOOL_OPERATION_POLL_INTERVAL_MS = 250;
-
-function managementDeadline(executionDeadline?: number): string {
-  return new Date(Math.min(Date.now() + TOOL_MANAGEMENT_REQUEST_MS, executionDeadline ?? Infinity)).toISOString();
-}
-
-let toolOperationCounter = 0;
-
-function isTerminalToolOperationPhase(phase: string | undefined): boolean {
-  return phase === 'Completed' || phase === 'Failed' || phase === 'Cancelled';
-}
-
-function isTransientGetError(error: unknown): boolean {
-  return (
-    error instanceof OrchestrationError &&
-    (error.code === 'UNAVAILABLE' || error.code === 'TIMEOUT' || error.code === 'INTERNAL')
-  );
-}
-
-/**
- * Poll a ToolOperation until terminal. Transient `get` failures are treated
- * as possible unknown-effect situations: reconciliation decides whether to
- * keep waiting (`retry`) or stop and surface the required intervention,
- * never blindly repeating the operation.
- */
-async function waitForToolOperationTerminal(
-  client: AgentOrchestrationClient,
-  reference: OrchestrationResourceReference,
-  executionDeadline: number | undefined,
-  applied?: ToolOperationResource,
-  signal?: AbortSignal,
-): Promise<ToolOperationResource> {
-  let observationDeadline = Date.now() + TOOL_MANAGEMENT_REQUEST_MS;
-  let last: ToolOperationResource | null = applied ?? null;
-  while (Date.now() < Math.min(executionDeadline ?? Infinity, observationDeadline)) {
-    signal?.throwIfAborted();
-    let resource: Awaited<ReturnType<AgentOrchestrationClient['get']>> | undefined;
-    try {
-      resource = await client.get<ToolOperationResource['spec'], ToolOperationResource['status']>(reference, {
-        signal,
-        deadline: managementDeadline(Math.min(executionDeadline ?? Infinity, observationDeadline)),
-      });
-      signal?.throwIfAborted();
-    } catch (error) {
-      if (!isTransientGetError(error)) throw error;
-      const basis = last ?? applied;
-      if (!basis) throw error;
-      const decision = reconcileUnknownEffect(basis, { resultObserved: false });
-      if (decision.action === 'retry') {
-        // The operation itself is safe to keep awaiting; do not re-apply.
-      } else {
-        throw new Error(
-          `ToolOperation ${reference.name ?? '<unknown>'} effect unknown after transport failure: ` +
-            `${decision.action} — ${decision.reason}`,
-        );
-      }
-    }
-    if (resource) {
-      // A missing/unreachable operation must not leave an unbounded retry loop.
-      observationDeadline = Date.now() + TOOL_MANAGEMENT_REQUEST_MS;
-      last = requireCanonicalOrchestrationResource(
-        resource,
-        isCanonicalToolOperation,
-        'ToolOperation get',
-      );
-      if (isTerminalToolOperationPhase(last.status?.phase)) {
-        return last;
-      }
-    }
-    await abortableDelay(TOOL_OPERATION_POLL_INTERVAL_MS, signal);
-  }
-  if (last) {
-    return last;
-  }
-  throw new Error(`ToolOperation ${reference.name ?? '<unknown>'} was not observed before timeout`);
-}
-
-function toolOperationRow(resource: ToolOperationResource): ToolRunRow {
-  const status = resource.status;
-  if (status?.phase === 'Completed') {
-    return canonicalToolRunRow(status.result?.value);
-  }
-  if (status?.phase === 'Failed' || status?.phase === 'Cancelled') {
-    const row = canonicalToolRunRow(status.result ?? { error: `ToolOperation ${status.phase}` });
-    return { ...row, isError: true };
-  }
-  return {
-    text: `ToolOperation did not reach a terminal phase (last phase: ${status?.phase ?? 'unknown'})`,
-    isError: true,
-  };
-}
-
-async function executeToolOperation(
-  context: WorkflowContext,
-  conversationId: string,
-  call: PendingToolCall,
-  recentToolCalls: string[],
-  invocation: ToolInvocationContext,
-): Promise<ToolRunRow | null> {
-  const { signal } = invocation;
-  signal?.throwIfAborted();
-  const route = context.agentToolLoop?.toolExecutionRoute;
-  const bound = scopedTools(context, conversationId)?.get(call.toolId);
-  if (bound?.hostRoute) {
-    if (bound.hostRoute.runId !== invocation.runId || conversationId !== invocation.conversationId) {
-      return { text: 'Conversation tool run mismatch.', isError: true };
-    }
-    // The bound executor rechecks its local or paired owner at dispatch.
-    // Each sibling must independently qualify; registry tools never do.
-    if (route === undefined) return null;
-  }
-  if (route === 'local' || (route === undefined && !context.orchestration)) return null;
-  // A name-only ToolOperation cannot carry a host-bound workspace/revision.
-  if (bound) {
-    return { text: 'Conversation tools require a local host execution route.', isError: true };
-  }
-
-  // Assign the occurrence before the first await so parallel calls keep dispatch order.
-  recentToolCalls.push(call.callDigest);
-  const occurrence = recentToolCalls.filter(entry => entry === call.callDigest).length;
-  const client = context.orchestration;
-  if (!client) {
-    return {
-      text: 'ToolOperation execution is required, but no orchestration facade is configured.',
-      isError: true,
-    };
-  }
-
-  const timeoutMs = context.agentToolLoop?.toolOperationTimeoutMs;
-
-  try {
-    const caps = await client.getCapabilities({ signal, deadline: managementDeadline() });
-    signal?.throwIfAborted();
-    if (
-      !caps.resourceKinds.includes(TOOL_OPERATION_KIND) ||
-      !caps.operations.includes('apply') ||
-      !caps.operations.includes('get')
-    ) {
-      return {
-        text: 'ToolOperation execution is required, but the orchestration facade does not support ToolOperation apply/get.',
-        isError: true,
-      };
-    }
-  } catch (error) {
-    signal?.throwIfAborted();
-    const message = safeErrorMessageFromUnknown(error, {
-      fallback: 'orchestration capability discovery failed',
-    });
-    context.logger?.warn?.('[agentToolLoop] ToolOperation capability discovery failed', message);
-    return {
-      text: 'ToolOperation execution is unavailable because orchestration capabilities could not be verified.',
-      isError: true,
-    };
-  }
-
-  // Stable per logical call: controller retries re-deliver the same operation,
-  // while a new identical call (next occurrence) produces a distinct key.
-  const idempotencyKey = `${conversationId}:${call.callDigest}:${occurrence}`;
-
-  toolOperationCounter += 1;
-  const operation = createToolOperationManifest(
-    `${call.toolId}-${Date.now().toString(36)}-${toolOperationCounter.toString(36)}`,
-    {
-      toolRef: { kind: 'BuiltinTool', name: call.toolId },
-      effect: context.tools.getToolEffect?.(call.toolId) ?? 'execute',
-      arguments: call.parameters,
-      invocation: {
-        conversationId,
-        ...(invocation.runId === undefined ? {} : { runId: invocation.runId }),
-        ...(invocation.toolCallId === undefined ? {} : { toolCallId: invocation.toolCallId }),
-      },
-      idempotencyKey,
-      ...(timeoutMs === undefined ? {} : { timeoutMs }),
-      policy: { auditLevel: 'metadata' },
-    },
-  );
-
-  try {
-    signal?.throwIfAborted();
-    const executionDeadline = timeoutMs === undefined ? undefined : Date.now() + timeoutMs;
-    const applied = await client.apply<ToolOperationResource['spec'], ToolOperationResource['status']>(operation, {
-      signal,
-      deadline: managementDeadline(executionDeadline),
-    });
-    assertBatchWritable(signal);
-    let resource = requireCanonicalOrchestrationResource(
-      applied,
-      isCanonicalToolOperation,
-      'ToolOperation apply',
-    );
-    if (!isTerminalToolOperationPhase(resource.status?.phase)) {
-      const reference: OrchestrationResourceReference = {
-        apiVersion: applied.apiVersion,
-        kind: applied.kind,
-        name: applied.metadata.name,
-        namespace: applied.metadata.namespace,
-      };
-      resource = await waitForToolOperationTerminal(client, reference, executionDeadline, resource, signal);
-    }
-    return toolOperationRow(resource);
-  } catch (error) {
-    if (signal?.aborted) signal.throwIfAborted();
-    const message = safeErrorMessageFromUnknown(error, {
-      fallback: 'ToolOperation execution failed',
-    });
-    return { text: `ToolOperation execution error: ${message}`, isError: true };
-  }
-}
-
 async function executeRegistryTool(
   context: WorkflowContext,
   toolId: string,
@@ -261,9 +41,12 @@ async function executeRegistryTool(
 ): Promise<ToolRunRow> {
   invocation.signal?.throwIfAborted();
   const bound = scopedTools(context, invocation.conversationId)?.get(toolId);
+  if (bound?.hostRoute && bound.hostRoute.runId !== invocation.runId) {
+    return { text: 'Conversation tool run mismatch.', isError: true };
+  }
   const impl = (bound?.execute ?? context.tools.getTool(toolId)) as
-      | ((arguments_: Record<string, unknown>, invocation?: ToolInvocationContext) => unknown)
-      | undefined;
+    | ((arguments_: Record<string, unknown>, invocation?: ToolInvocationContext) => unknown)
+    | undefined;
 
   if (typeof impl !== 'function') {
     return {
@@ -305,7 +88,6 @@ function canonicalToolRunRow(raw: unknown): ToolRunRow {
 export async function executeWithGuards(
   context: WorkflowContext,
   conversationId: string,
-  recentToolCalls: string[],
   call: PendingToolCall,
   invocation: ToolInvocationContext,
 ): Promise<ToolRunRow> {
@@ -315,8 +97,7 @@ export async function executeWithGuards(
     return { text: parameterParseError, isError: true };
   }
 
-  const row = (await executeToolOperation(context, conversationId, call, recentToolCalls, invocation)) ??
-    (await executeRegistryTool(context, call.toolId, call.parameters, invocation));
+  const row = await executeRegistryTool(context, call.toolId, call.parameters, invocation);
 
   if (!invocation.signal?.aborted && context.hooks?.hasHooks('PostToolUse')) {
     await context.hooks.executeHooks(
@@ -485,7 +266,6 @@ export async function* runRegistryToolCalls(options: {
   messageIdentity: string;
   calls: PendingToolCall[];
   parallel: boolean;
-  recentToolCalls: string[];
   signal?: AbortSignal;
   runId?: string;
   executeCall?: (call: PendingToolCall, invocation: ToolInvocationContext) => Promise<ToolRunRow>;
@@ -498,7 +278,6 @@ export async function* runRegistryToolCalls(options: {
     messageIdentity,
     calls,
     parallel,
-    recentToolCalls,
     signal,
     runId,
   } = options;
@@ -509,7 +288,7 @@ export async function* runRegistryToolCalls(options: {
       ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
       ...(signal === undefined ? {} : { signal }),
     };
-    return options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, recentToolCalls, call, invocation);
+    return options.executeCall?.(call, invocation) ?? executeWithGuards(context, conversationId, call, invocation);
   };
   signal?.throwIfAborted();
 
@@ -578,22 +357,6 @@ export async function* runRegistryToolCalls(options: {
       signal,
     );
   }
-}
-
-function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  if (!signal) return new Promise((resolve) => setTimeout(resolve, milliseconds));
-  signal.throwIfAborted();
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(abortReason(signal));
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, milliseconds);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 function waitForAbortable<T>(operation: PromiseLike<T>, signal?: AbortSignal): Promise<T> {

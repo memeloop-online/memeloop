@@ -439,56 +439,14 @@ access to specific inputs, use a separate read-only root containing only
 those files, with both `toolPolicy.allowedTools` and the CLI `tools.allowlist` set
 to `[file-search, run-tool-script]`. Do not enable shell tools for this use.
 
-### Quorum control plane
+### Local tool execution
 
-Use real etcd when multiple CLI/controller processes must share one
-authoritative control plane. Supply every client endpoint so the client can
-survive a member outage. Put the password in an environment variable rather
-than argv:
-
-```bash
-export MEMELOOP_ETCD_PASSWORD='replace-me'
-memeloop start \
-  --control-store etcd \
-  --etcd-endpoints https://control-1:2379,https://control-2:2379,https://control-3:2379 \
-  --etcd-username memeloop-controller \
-  --etcd-ca-cert /etc/memeloop/etcd-ca.pem \
-  --etcd-client-cert /etc/memeloop/controller.pem \
-  --etcd-client-key /etc/memeloop/controller-key.pem
-```
-
-`EtcdControlStore` is also exported by the Node SDK for embedding. Its
-resource writes, replay events, idempotency records, and logical revision are
-committed in one etcd transaction. Controller leases use native etcd leases
-and retain a durable monotonic fencing epoch. Membership methods add learners,
-promote caught-up voters, update peer URLs, and remove members; those methods
-should be exposed only to cluster administrators.
-
-The pinned acceptance test creates a real one-voter etcd cluster, adds and
-promotes two learners, enables authentication, stops the elected leader,
-proves two voters still commit, proves one voter cannot commit, restores
-quorum, checks fencing, and streams an authenticated backend snapshot:
-
-```bash
-pnpm --filter memeloop-cli build
-node scripts/accept-etcd-quorum.mjs
-```
-
-## Linux process RuntimeClasses
-
-Local generated-script workloads are advertised only when the CLI can prepare
-its Linux sandbox. The host needs:
-
-- a working user systemd manager and cgroup v2;
-- `systemd-run`, `bwrap` (bubblewrap), and `setpriv` (util-linux);
-- unprivileged user namespaces enabled.
-
-The startup probe executes the complete cgroup, namespace, no-new-privileges,
-capability-drop, seccomp, and network-isolation chain. If it fails, the node
-does not advertise any process RuntimeClass, so the scheduler cannot silently
-place a restricted workload into a weaker runtime. Profile workloads remain
-available, and container/Swarm/Kubernetes drivers can still provide external
-execution.
+The CLI calls registered tools directly. A local call does not wait for a
+scheduler or controller lease. When embedding the CLI, use
+`createNodeRuntime({ toolPolicy: { admission, approvalBroker } })` to enforce
+host rules. Calls requiring approval are denied without a trusted broker.
+The local SQLite control database still stores loop checkpoints and audit data.
+The CLI does not replay legacy queued or running tool operations on startup.
 
 ## Development
 

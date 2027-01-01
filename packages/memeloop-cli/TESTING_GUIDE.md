@@ -8,8 +8,6 @@ test paths.
 
 - Node.js 24 or newer.
 - A workspace install completed from the repository root.
-- Linux sandbox tools only when testing process RuntimeClasses.
-- A real etcd cluster only for the explicitly gated quorum acceptance.
 
 ## Local package gate
 
@@ -19,6 +17,7 @@ pnpm --filter @memeloop/libp2p build
 pnpm --filter memeloop-cli build
 pnpm --filter memeloop-cli lint
 pnpm --filter memeloop-cli test:unit
+pnpm --filter memeloop-cli test:e2e
 ```
 
 The device-network focused gate is:
@@ -30,10 +29,10 @@ pnpm --filter memeloop-cli exec vitest run \
   src/deviceNetwork/__tests__/cloudClient.test.ts \
   src/deviceNetwork/__tests__/cloudConnection.test.ts \
   src/deviceNetwork/__tests__/cloudDirectory.test.ts \
-  src/deviceNetwork/__tests__/ordinaryPeerOrchestration.test.ts
+  src/runtime/__tests__/nodeRuntime.pairedToolRouting.test.ts
 ```
 
-The ordinary-peer E2E opens real loopback libp2p listeners. It must run in an
+The paired-tool E2E opens real loopback libp2p listeners. It must run in an
 environment that permits binding `127.0.0.1`; a sandbox `listen EPERM` is an
 environmental block, not a passing substitute.
 
@@ -97,4 +96,3 @@ device-network exports must remain available.
 - Android and iOS physical-device pairing/sync.
 - A full remote SSH install against the published `memeloop-cli@0.2.3` package,
   including the Windows npm global-prefix layout.
-- Real etcd quorum acceptance through `scripts/accept-etcd-quorum.mjs`.

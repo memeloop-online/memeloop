@@ -520,7 +520,6 @@ describe('workflow send scheduling', () => {
         messageIdentity: 'batch',
         parallel: true,
         calls: ['finished', 'aborted', 'writing'].map(toolId => normalizePendingToolCall({ found: true, toolId, toolCallId: `call-${toolId}`, parameters: {}, originalText: '' })),
-        recentToolCalls: [],
         signal: input.signal,
       });
     });
@@ -572,7 +571,6 @@ describe('workflow send scheduling', () => {
       messageIdentity: 'batch',
       parallel: true,
       calls: ['one', 'two'].map(toolId => normalizePendingToolCall({ found: true, toolId, toolCallId: toolId, parameters: {}, originalText: '' })),
-      recentToolCalls: [],
       signal: controller.signal,
       executeCall: async () => {
         controller.abort();

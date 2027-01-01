@@ -1,136 +1,68 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  AGENT_RUN_KIND,
   type AgentDefinition,
   agentDefinitionForRole,
   type AgentModelConfig,
   AgentProfileRegistry,
-  type AgentRunResource,
   type AgentRunStateStore,
-  type AgentWorkloadResource,
-  type ArtifactInspector,
-  type ArtifactManagementDriver,
-  type ArtifactManagementStateSnapshot,
   assertPortableLlmRequest,
   type AuditTelemetryManagementDriver,
   BackgroundTaskService,
   type BuiltinToolContext,
-  type ControllerRunnerHandle,
   type ControlStore,
-  type ControlStoreActor,
   createAgentToolLoopRunner,
   createAuditRecordAuthorizer,
-  createControllerRunner,
   createControlStoreAuditTelemetryAdapter,
   createControlStoreLoopCheckpointStore,
-  createControlStoreOrchestrationClient,
-  createCredentialGrantBindingController,
-  createCredentialGrantExecutionController,
-  createCredentialGrantLifecycleController,
-  createExternalOrchestrationController,
-  createFakeArtifactManagementState,
   createGatewayMediatedLLMProvider,
-  createManagedArtifactDriverAdapter,
-  createManagedCredentialBrokerAdapter,
   createMemeLoopRuntime,
-  createModelEndpointRegistrar,
   createModelProviderDriverFromLLMProvider,
   createPairedConversationToolsResolver,
-  createPolicyDecisionAuthorizer,
   createScriptLoadGate,
-  createWorkerEnrollmentManifest,
-  CREDENTIAL_GRANT_KIND,
-  type CredentialBrokerDriver,
-  type CredentialBrokerEndpoint,
-  type CredentialGrantResource,
-  type CredentialHandleVault,
-  type CredentialIssuePayload,
-  type CredentialManagementDriver,
-  defaultAdmissionPolicyForTrustClass,
   defaultRequestedInterfacesForTrustClass,
   type DriverRequestEnvelope,
-  type ExternalOrchestrationControllerHandle,
   type FullAgentStorage,
   getBuiltinPersonas,
   HookRegistry,
-  type IdentityAttestationManagementDriver,
   type ILLMProvider,
   type INetworkService,
-  isAgentRun,
-  isAgentWorkload,
-  isCredentialGrant,
-  isWorkerSession,
   type IToolRegistry,
   type LoadedPlugin,
   LoopRegistryImpl,
-  type LoopRuntimeManagementDriver,
   type ManagedModelDescriptor,
-  type ManagedToolPolicyDecision,
   type MemeLoopRuntime,
   MODEL_CLASS_API_VERSION,
   MODEL_CLASS_KIND,
   type ModelAccessHandleBudget,
   modelClassNameForSpec,
   type ModelClassSpec,
-  type ModelEndpointRegistrarHandle,
-  type ModelEndpointResource,
-  type NetworkAttachmentNode,
   OrchestrationError,
   type PairedConversationTools,
   PluginLoader,
   PluginRegistryManager,
   type PluginToolRegistry,
-  type PolicyApprovalManagementDriver,
   type PromptConcatTool,
   type ProviderRegistration,
   ProviderRegistry,
   type ProviderRegistryResolver,
   registerBuiltinTools,
-  type ReplicationNode,
-  type ReplicationTransport,
-  restoreArtifactManagementState,
-  type SchedulerNode,
   type ScriptTrustClass,
-  type StorageDriverEndpoint,
-  type StorageManagementDriver,
-  type ToolAdmissionPolicy,
   type ToolInvocationContext,
-  type ToolManagementDriver,
-  type ToolOperationResource,
   ToolSchemaRegistry,
-  validateAgentDefinition,
-  WORKER_PROTOCOL_VERSION,
-  WORKER_SESSION_API_VERSION,
-  WORKER_SESSION_KIND,
-  type WorkerProtocolMethod,
-  type WorkerSessionResource,
   upgradeToolExclusions,
+  validateAgentDefinition,
   type WorkflowContext,
-  type WorkloadExecutionControllerHandle,
 } from 'memeloop';
 import { getApiKey } from '../auth/authStore.js';
 import type { NodeConfig } from '../config.js';
-import { createWikiProviderOwner, type WikiProviderOwner } from '../knowledge/wikiProviderOwner.js';
+import { consumeScriptDeviceInvocation } from '../deviceNetwork/scriptTools.js';
 import { type IWikiManager, TiddlyWikiWikiManager, type WikiHost } from '../knowledge/wikiManager.js';
-import {
-  createAdmittedExternalDriverRegistry,
-  type DiscoveredExternalDriver,
-  discoverExternalDrivers,
-  type ExternalDriverConformanceVerifier,
-  registerExternalDriverManifests,
-} from '../orchestration/externalDriverDiscovery.js';
-import { createIsolatedArtifactInspector } from '../orchestration/isolatedArtifactInspector.js';
-import { createFileManagedDriverStateStore, createFileManagedStorageStateStore } from '../orchestration/localDirectoryStorageDriver.js';
-import { createManagedScriptArtifactStore, SCRIPT_ARTIFACT_POLICY_DIGEST } from '../orchestration/managedScriptArtifactStore.js';
+import { createWikiProviderOwner, type WikiProviderOwner } from '../knowledge/wikiProviderOwner.js';
 import { createNodeModelGateway, type NodeModelGateway } from '../orchestration/nodeModelGateway.js';
-import { hashWorkerBootstrapToken, type NodeWorkerGatewayKeyPair } from '../orchestration/nodeWorkerSecurity.js';
-import type { ScriptArtifactStoreReader } from '../orchestration/scriptArtifactStore.js';
 import { SQLiteControlStore } from '../orchestration/sqliteControlStore.js';
-import { type WorkerArtifactUploadStore, type WorkerArtifactUploadStoreOptions } from '../orchestration/workerArtifactUploadStore.js';
-import { normalizeWorkerGatewaySessionTtlMs, type WorkerGatewayHttpHandler, type WorkerGatewayHttpHandlerOptions } from '../orchestration/workerGatewayHttpHandler.js';
 import { loadAllPlugins } from '../plugin/filePluginLoader.js';
 import { createConfiguredProvider } from '../providers/configuredProvider.js';
 import { createUnconfiguredLLMProvider } from '../providers/unconfiguredProvider.js';
@@ -141,14 +73,12 @@ import { registerNodeEnvironmentTools } from '../tools/registerNodeEnvironmentTo
 import { assertArtifactReadAllowed } from './artifactReadPermission.js';
 import { conversationDefinition } from './conversationDefinition.js';
 import { createDriverRequestBuilder, sha256DriverValue } from './envelopeBuilders.js';
+import { installLocalToolPolicy, type LocalToolExecutionOptions } from './localToolExecution.js';
 import { createLocalWikiHost, restrictPairedWikiTools, routeWikiHosts } from './localWikiHost.js';
 import { createPeerModelGateway } from './peerModelGateway.js';
 import { createProviderPreflight, providerCredentialMetadata } from './providerPreflight.js';
 import { createRuntimeLifecycle } from './runtimeLifecycle.js';
-import { createToolOperationRuntime, type ManagedPolicyRequestFactory } from './toolOperationRuntime.js';
 import { ToolRegistry } from './toolRegistry.js';
-import { createWorkerGatewayRuntime } from './workerGatewayRuntime.js';
-import { createWorkloadRuntime } from './workloadRuntime.js';
 
 type RuntimeChildAgent = NonNullable<WorkflowContext['runChildAgent']>;
 
@@ -301,6 +231,7 @@ export interface NodeRuntimeOptions {
   resolvePeerModelRoute?: WorkflowContext['resolvePeerModelRoute'];
   /** Ordinary daemon only; never expose Wiki tools through worker or Cloud credentials. */
   pairedConversationTools?: PairedConversationTools;
+  scriptDevices?: WorkflowContext['scriptDevices'];
   /** Optional executor-local request capture. Restricted and quarantine workers never opt in. */
   onModelRequest?: WorkflowContext['onModelRequest'];
   /**
@@ -332,7 +263,7 @@ export interface NodeRuntimeOptions {
    * definition resolver must supply their project context explicitly.
    */
   projectMemory?: string;
-  /** Parent of the default Wiki; ignored when an embed supplies its own manager or host. */
+  /** Parent of the default Wiki. Without a configured path the CLI owns <dataDir>/wikis. */
   wikiBasePath?: string;
   /** Embed: reuse an existing manager instead of starting another Wiki. */
   wikiManager?: IWikiManager;
@@ -372,23 +303,8 @@ export interface NodeRuntimeOptions {
   agentToolLoop?: Partial<NodeAgentToolLoopOptions>;
   /** Share cancellation set with the host (e.g. worker `cancelAgent`). */
   conversationCancellation?: Set<string>;
-  /** Optional controller state store; defaults to dataDir/control.db when dataDir is provided. */
-  controlStore?: WorkflowContext['controlStore'];
-  /**
-   * Plan 24.36: advertise this node's configured models as ModelClass/
-   * ModelEndpoint resources with a health heartbeat so the scheduler can
-   * place model calls. Enabled by default when a ControlStore is available;
-   * set `enabled: false` to opt out.
-   */
-  modelEndpointRegistration?: {
-    enabled?: boolean;
-    heartbeatIntervalMs?: number;
-    /** Honest provider concurrency advertised to endpoint placement (default 1). */
-    maxConcurrent?: number;
-    tokensPerMinute?: number;
-    /** Placement rejects heartbeats older than this (default 90s). */
-    staleAfterMs?: number;
-  };
+  /** Persistence for loop checkpoints and model audit, never a tool queue. */
+  controlStore?: ControlStore;
   /**
    * Plan §12 / 24.65: the daemon's trusted ModelGateway. Workers present
    * short-lived ModelAccessHandles instead of provider keys; the gateway
@@ -426,186 +342,15 @@ export interface NodeRuntimeOptions {
     maxRecordsPerResource?: number;
     maxAttributes?: number;
   };
-  /**
-   * Plan 24.62: discover external orchestrator drivers (Swarm/K8s/...) from
-   * `<dataDir>/drivers.d/*.json` manifests and register them as DriverManifest
-   * resources so the scheduler can discover them. Enabled by default when
-   * `dataDir` and a ControlStore are available; a missing directory means no
-   * drivers installed (not an error).
-   */
-  externalDrivers?: {
-    enabled?: boolean;
-    /** Override the discovery directory (default `<dataDir>/drivers.d`). */
-    directory?: string;
-    /** Trusted lock-integrity resolver required for bare npm package names. */
-    resolvePackageDigest?: (
-      specifier: string,
-      options: { maxBytes: number; signal?: AbortSignal },
-    ) => Promise<string>;
-    /** Host conformance harness plus cryptographic attestation verifier. */
-    conformance?: ExternalDriverConformanceVerifier;
-    /** Raw diagnostics stay local and are never persisted in DriverManifest. */
-    onDiagnostic?: (file: string, error: unknown) => void;
-  };
-  /**
-   * Hostile-content inspection boundary for managed artifacts. Electron
-   * embedders may inject a UtilityProcess-backed implementation; ordinary
-   * Node hosts use the bounded disposable subprocess implementation.
-   */
-  artifactManagement?: {
-    inspector?: ArtifactInspector;
-    inspectionIsolation?: 'process' | 'namespace' | 'container' | 'external';
-    maxArtifactBytes?: number;
-  };
-  /**
-   * Dedicated outbound worker gateway (§13). The runtime owns identity,
-   * enrollment and policy; the embedding host mounts `handler` on the exact
-   * public URL supplied here. HTTPS is required outside loopback.
-   */
-  workerGateway?: {
-    enabled?: boolean;
-    publicUrl?: string;
-    /** PEM CA included only in the native bootstrap Secret for private PKI. */
-    caCertificate?: string;
-    sessionTtlMs?: number;
-    /** Ordinary control-plane request quota; artifact uploads use their own bucket. */
-    maxRequestsPerMinute?: number;
-    /** Optional method-specific quotas; artifact.upload defaults to 1000/minute. */
-    methodRequestsPerMinute?: Partial<Record<WorkerProtocolMethod, number>>;
-    /** Host disk quota, TTL, waterline and statfs boundary for worker artifacts. */
-    artifacts?: WorkerArtifactUploadStoreOptions;
-  };
-  /**
-   * Plan 24.14 / Phase 4.2: run the binding controller (scheduler) and the
-   * workload execution controller against the ControlStore so applied
-   * AgentWorkloads are scheduled onto this node and executed.
-   * Enabled by default when a ControlStore is available.
-   */
-  workloadExecution?: {
-    enabled?: boolean;
-    /**
-     * Honor RuntimeClass `isolation: 'process'` by executing script
-     * workloads in a sanitized child process (default true).
-     * Hosts with a spawnable Node binary support process-isolated scripts.
-     * Setting false retains profile workloads and reports process isolation
-     * as unsupported.
-     */
-    processIsolation?: boolean;
-    /** Model gateway endpoint exposed to isolated workers as MEMELOOP_MODEL_GATEWAY. */
-    modelGatewayEndpoint?: string;
-    /**
-     * Host-asserted local scheduling metadata. `name` and `trustClass` always
-     * come from the runtime identity and cannot be overridden here.
-     */
-    localNode?: Omit<Partial<SchedulerNode>, 'name' | 'trustClass'>;
-    /**
-     * Authoritative multi-node inventory. Supply this from the peer/control
-     * plane to schedule beyond the local daemon; the local node is not added
-     * implicitly when this callback is present.
-     */
-    listSchedulerNodes?: () => Promise<SchedulerNode[]>;
-    /**
-     * Authoritative network-driver inventory used by the singleton attachment
-     * binding leader. Multi-node hosts must supply every eligible node here.
-     */
-    listNetworkAttachmentNodes?: () => Promise<NetworkAttachmentNode[]>;
-    /** Authoritative provisioner inventory used by the singleton claim binder. */
-    listStorageDriverEndpoints?: () => Promise<StorageDriverEndpoint[]>;
-    /**
-     * Host-owned replicated-storage data plane. The transport must durably
-     * commit a primary epoch before accepting transfers. Fence transitions
-     * and immutable primary-snapshot transfers must be idempotent for
-     * controller retry after a status-CAS race. Omitting this port prevents
-     * replicated StorageClasses from binding.
-     */
-    storageReplication?: {
-      listNodes(): Promise<ReplicationNode[]>;
-      transport: ReplicationTransport;
-    };
-    /**
-     * Resolve a provider transport for an independently selected endpoint.
-     * Multi-node hosts return a ModelGateway-backed provider here.
-     */
-    resolveModelProvider?: (
-      endpoint: ModelEndpointResource,
-      request: import('memeloop').LoopRunStartRequest,
-    ) => Promise<ILLMProvider | undefined>;
-    /** Resolve a reachable gateway URL/handle for an isolated process worker. */
-    resolveModelGatewayEndpoint?: (
-      endpoint: ModelEndpointResource,
-      request: import('memeloop').LoopRunStartRequest,
-    ) => Promise<string | undefined>;
-  };
-  /** Local ToolOperation scheduling/execution (enabled with ControlStore by default). */
-  toolExecution?: {
-    enabled?: boolean;
-    maxConcurrent?: number;
-    maxOutputLength?: number;
-    /** Host-bound admission. Restricted/quarantine default deny when omitted. */
-    admission?: ToolAdmissionPolicy;
-    /** Authenticated host/user approval boundary for require-approval decisions. */
-    approvalBroker?: import('memeloop').ToolOperationApprovalBroker;
-  };
-  /**
-   * Host-owned JIT credential broker. Tokens remain in the injected vault and
-   * are never persisted in ControlStore or child-process environment.
-   */
-  credentialBroker?: {
-    driver: CredentialBrokerDriver;
-    vault: CredentialHandleVault;
-    brokerClass: string;
-    audiences: string[];
-    methods?: string[];
-    targets?: string[];
-    maxGrants?: number;
-    /** Maximum lifetime accepted by the managed broker route. */
-    maxTtlMs?: number;
-    listBrokers?: () => Promise<CredentialBrokerEndpoint[]>;
-    /**
-     * Verify worker-key enrollment/ownership and any host policy not encoded
-     * in AgentWorkload. Return true to allow or a denial reason to reject.
-     */
-    authorizeGrant(
-      grant: CredentialGrantResource,
-      run: AgentRunResource,
-      workload: AgentWorkloadResource,
-    ): Promise<true | string>;
-  };
-}
-
-export interface NodeToolOperationControllers {
-  binding: ControllerRunnerHandle;
-  execution: ControllerRunnerHandle;
-  stop(): Promise<void>;
-}
-
-export interface NodeNetworkAttachmentControllers {
-  binding: ControllerRunnerHandle;
-  execution: ControllerRunnerHandle;
-  stop(): Promise<void>;
-}
-
-export interface NodeCredentialGrantControllers {
-  binding: ControllerRunnerHandle;
-  execution: ControllerRunnerHandle;
-  lifecycle: ControllerRunnerHandle;
-  stop(): Promise<void>;
-}
-
-export interface NodeVolumeControllers {
-  binding: ControllerRunnerHandle;
-  provisioning: ControllerRunnerHandle;
-  publishing: ControllerRunnerHandle;
-  replication?: ControllerRunnerHandle;
-  stop(): Promise<void>;
+  /** Host policy for direct, in-process registry calls. */
+  toolPolicy?: LocalToolExecutionOptions;
 }
 
 export interface NodeRuntimeResult {
   wikiConversationModels?: ReturnType<typeof createWikiProviderOwner>;
   backgroundTasks?: BackgroundTaskService;
   /**
-   * Stop every controller/registrar started by this runtime and close stores
-   * it created. Injected stores remain owned by the embedding host.
+   * Drain the runtime and close owned stores. Injected stores remain host-owned.
    */
   stop(): Promise<void>;
   runtime: MemeLoopRuntime;
@@ -626,78 +371,10 @@ export interface NodeRuntimeResult {
   /** Effective trust class used for the default script load gate. */
   workerTrustClass: ScriptTrustClass;
   /**
-   * Plan 24.36: heartbeat registrar keeping this node's ModelEndpoint
-   * resources healthy/current in the ControlStore. Present when a
-   * ControlStore is available and registration is not disabled. Call
-   * `stop()` on shutdown to mark endpoints unhealthy.
-   */
-  modelEndpointRegistrar?: ModelEndpointRegistrarHandle;
-  /**
    * Plan §12 / 24.65: daemon model gateway + handle broker. Present when
    * `dataDir` and a ControlStore are available and not disabled.
    */
   modelGateway?: NodeModelGateway;
-  /**
-   * Process-local managed lifecycle used by the workload controller. Its
-   * handles are not adoptable after daemon restart.
-   */
-  managedLoopRuntimeDriver?: LoopRuntimeManagementDriver;
-  /**
-   * Managed credential route. With `dataDir`, non-secret fences/replay state
-   * are host-persistent alongside the injected CredentialHandleVault; raw
-   * signed tokens are never returned through this API.
-   */
-  managedCredentialDriver?: CredentialManagementDriver;
-  /** Host-persistent managed Controller/Node route for the local storage driver. */
-  managedStorageDriver?: StorageManagementDriver;
-  /** Process-local managed catalog/execution lifecycle for host tools. */
-  managedToolDriver?: ToolManagementDriver;
-  /** Dedicated restricted/quarantine worker bootstrap and message boundary. */
-  workerGateway?: {
-    handler: WorkerGatewayHttpHandler;
-    publicKey: string;
-    publicKeyFingerprint: string;
-    /** Trusted host reader for run-scoped content-addressed CI artifacts. */
-    artifacts: Pick<
-      WorkerArtifactUploadStore,
-      'resolveManifest' | 'openArtifact' | 'readArtifact' | 'deleteArtifact' | 'deleteArtifactsForRun'
-    >;
-  };
-  /**
-   * Plan 24.62: external orchestrator drivers discovered from `drivers.d`
-   * manifests and registered into the ControlStore (empty when none
-   * installed). Present when discovery is enabled.
-   */
-  externalDrivers?: DiscoveredExternalDriver[];
-  /** Routes explicitly external workloads/operations and mirrors native status. */
-  externalOrchestrationController?: ExternalOrchestrationControllerHandle;
-  /** Independent local ToolOperation binding and fenced execution controllers. */
-  toolOperationControllers?: NodeToolOperationControllers;
-  /** Binding (scheduler) controller runner; stop on shutdown. */
-  bindingControllerRunner?: ControllerRunnerHandle;
-  /** Independently selects and fences ModelEndpoint bindings for AgentRuns. */
-  modelEndpointBindingControllerRunner?: ControllerRunnerHandle;
-  /** Independently binds, prepares, and releases local NetworkAttachments. */
-  networkAttachmentControllers?: NodeNetworkAttachmentControllers;
-  /** Independently binds, issues, and revokes scoped CredentialGrants. */
-  credentialGrantControllers?: NodeCredentialGrantControllers;
-  /** Independently binds/provisions claims and publishes Run volumes. */
-  volumeControllers?: NodeVolumeControllers;
-  /** Workload execution controller; stop on shutdown (cancels active loops). */
-  workloadExecutionController?: WorkloadExecutionControllerHandle;
-  /**
-   * Production script artifact store (plan 24.15): content-addressed,
-   * hash-verified persistence for generated-script ArtifactRecords.
-   * Present when `dataDir` is provided. Pass to `deployGeneratedScript`
-   * as `{ artifactStore }`.
-   */
-  scriptArtifactStore?: ScriptArtifactStoreReader;
-  /** Host-persistent Artifact lifecycle with process-isolated inspection. */
-  managedArtifactDriver?: ArtifactManagementDriver;
-  /** Process-lifecycle Ed25519 bootstrap route backed by durable WorkerSessions. */
-  managedIdentityDriver?: IdentityAttestationManagementDriver;
-  /** ControlStore-durable default-deny policy and authenticated approval route. */
-  managedPolicyDriver?: PolicyApprovalManagementDriver;
   /** ControlStore-durable append-only audit/telemetry route. */
   managedAuditTelemetryDriver?: AuditTelemetryManagementDriver;
 }
@@ -739,118 +416,6 @@ const defaultLogger: NonNullable<WorkflowContext['logger']> = {
   },
 };
 
-interface NodeRuntimeStartupRollbackOptions<TPromptPlugin> {
-  runtime: MemeLoopRuntime;
-  workerGatewayStop?: () => Promise<void>;
-  toolOperationControllers?: NodeToolOperationControllers;
-  credentialGrantControllers?: NodeCredentialGrantControllers;
-  workloadExecutionController?: WorkloadExecutionControllerHandle;
-  bindingControllerRunner?: ControllerRunnerHandle;
-  modelEndpointBindingControllerRunner?: ControllerRunnerHandle;
-  networkAttachmentControllers?: NodeNetworkAttachmentControllers;
-  volumeControllers?: NodeVolumeControllers;
-  externalOrchestrationController?: ExternalOrchestrationControllerHandle;
-  modelEndpointRegistrar?: ModelEndpointRegistrarHandle;
-  pluginLoader?: PluginLoader;
-  disposeNodeEnvironmentTools?: () => void;
-  loopRegistry: LoopRegistryImpl;
-  hookRegistry: HookRegistry;
-  schemaRegistry: ToolSchemaRegistry;
-  agentProfileRegistry: AgentProfileRegistry;
-  promptPlugins: Map<string, TPromptPlugin>;
-  ownedPromptPluginEntries: Map<string, TPromptPlugin>;
-  ownedProviderRegistrations: ProviderRegistration[];
-  ownedControlStore?: Pick<ControlStore, 'close'>;
-  ownedStorage?: Pick<SQLiteAgentStorage, 'close'>;
-}
-
-/**
- * Close resources that were initialized before a later startup step failed.
- * Every action is attempted once and cleanup errors never replace the startup
- * error; this is the same ordering used by the normal runtime lifecycle.
- */
-async function rollbackNodeRuntimeStartup<TPromptPlugin>(
-  options: NodeRuntimeStartupRollbackOptions<TPromptPlugin>,
-): Promise<void> {
-  const {
-    toolOperationControllers,
-    credentialGrantControllers,
-    workloadExecutionController,
-    bindingControllerRunner,
-    modelEndpointBindingControllerRunner,
-    networkAttachmentControllers,
-    volumeControllers,
-    externalOrchestrationController,
-    modelEndpointRegistrar,
-  } = options;
-  const controllerStops = [
-    options.workerGatewayStop,
-    toolOperationControllers && (() => {
-      return toolOperationControllers.stop();
-    }),
-    credentialGrantControllers && (() => {
-      return credentialGrantControllers.stop();
-    }),
-    workloadExecutionController && (() => {
-      return workloadExecutionController.stop();
-    }),
-    bindingControllerRunner && (() => {
-      return bindingControllerRunner.stop();
-    }),
-    modelEndpointBindingControllerRunner && (() => {
-      return modelEndpointBindingControllerRunner.stop();
-    }),
-    networkAttachmentControllers && (() => {
-      return networkAttachmentControllers.stop();
-    }),
-    volumeControllers && (() => {
-      return volumeControllers.stop();
-    }),
-    externalOrchestrationController && (() => {
-      return externalOrchestrationController.stop();
-    }),
-    modelEndpointRegistrar && (() => {
-      return modelEndpointRegistrar.stop();
-    }),
-  ].filter((stop): stop is () => Promise<void> => stop !== undefined);
-  await Promise.allSettled(controllerStops.map((stop) => stop()));
-
-  await Promise.allSettled([
-    options.runtime.dispose(),
-    options.pluginLoader?.unloadAllPlugins(),
-  ]);
-
-  const componentDisposals: Array<() => void> = [
-    options.disposeNodeEnvironmentTools,
-    () => {
-      options.loopRegistry.reset();
-    },
-    () => {
-      options.hookRegistry.clearHooks();
-    },
-    () => {
-      options.schemaRegistry.clear();
-    },
-    () => {
-      options.agentProfileRegistry.reset();
-    },
-    () => {
-      for (const [key, value] of options.ownedPromptPluginEntries) {
-        if (options.promptPlugins.get(key) === value) options.promptPlugins.delete(key);
-      }
-    },
-    () => {
-      for (const registration of options.ownedProviderRegistrations) registration.dispose();
-    },
-  ].filter((dispose): dispose is () => void => dispose !== undefined);
-  await Promise.allSettled(componentDisposals.map((dispose) => Promise.resolve().then(dispose)));
-
-  await Promise.allSettled([
-    options.ownedControlStore && options.ownedControlStore.close(),
-    options.ownedStorage && Promise.resolve().then(() => options.ownedStorage?.close()),
-  ]);
-}
-
 type DefaultToolRuntimeOptions = Omit<NodeRuntimeOptions, 'toolRegistry' | 'configureTools'> & {
   toolRegistry?: undefined;
   configureTools?: (registry: ToolRegistry) => void;
@@ -867,19 +432,6 @@ type DefaultToolRuntimeOptions = Omit<NodeRuntimeOptions, 'toolRegistry' | 'conf
 export function createNodeRuntime(options: DefaultToolRuntimeOptions): Promise<Omit<NodeRuntimeResult, 'toolRegistry'> & { toolRegistry: ToolRegistry }>;
 export function createNodeRuntime(options: NodeRuntimeOptions): Promise<NodeRuntimeResult>;
 export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToolRuntimeOptions): Promise<NodeRuntimeResult> {
-  const workerGatewaySessionTtlMs = normalizeWorkerGatewaySessionTtlMs(
-    options.workerGateway?.sessionTtlMs,
-  );
-  if (
-    options.workerGateway?.caCertificate &&
-    Buffer.byteLength(options.workerGateway.caCertificate, 'utf8') > 8 * 1024
-  ) {
-    throw new OrchestrationError({
-      code: 'INVALID',
-      message: 'worker gateway CA certificate exceeds the 8 KiB bootstrap bound',
-      retryable: false,
-    });
-  }
   const config = options.config ?? {};
   const configuredProviders = (config.providers ?? []).map(withCatalogLimits);
   const logger = options.logger ?? defaultLogger;
@@ -902,7 +454,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     storage = ownedStorage;
   }
 
-  const policyDecisionAuthorizer = createPolicyDecisionAuthorizer();
   const auditRecordAuthorizer = createAuditRecordAuthorizer();
   const ownedControlStore = !options.controlStore && options.dataDir
     ? new SQLiteControlStore({
@@ -921,7 +472,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
               retryable: false,
             });
           }
-          policyDecisionAuthorizer(request);
           auditRecordAuthorizer(request);
         },
       },
@@ -929,65 +479,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     : undefined;
   const controlStore = options.controlStore ?? ownedControlStore;
 
-  // Script deployment security chain (plan 24.15): generated scripts are
-  // admitted by the load gate under this node's trust class, and admitted
-  // artifacts persist through the managed content-addressed driver.
   const workerTrustClass: ScriptTrustClass = options.trustClass ?? 'trusted';
-  let managedArtifactDriver: ArtifactManagementDriver | undefined;
-  let scriptArtifactStore: ScriptArtifactStoreReader | undefined;
-  if (options.dataDir) {
-    const maxArtifactBytes = options.artifactManagement?.maxArtifactBytes ??
-      1024 * 1024;
-    const stateStore = createFileManagedStorageStateStore(
-      path.join(options.dataDir, 'artifacts', '.managed-state'),
-    );
-    const savedState = await stateStore.get('artifact-management:v1');
-    const state = savedState === undefined
-      ? createFakeArtifactManagementState()
-      : await restoreArtifactManagementState(
-        savedState as ArtifactManagementStateSnapshot,
-      );
-    const artifactCapability = `capability:artifact:${randomBytes(32).toString('hex')}`;
-    const artifactSession = `node-artifact:${randomBytes(16).toString('hex')}`;
-    managedArtifactDriver = createManagedArtifactDriverAdapter({
-      state,
-      inspector: options.artifactManagement?.inspector ??
-        createIsolatedArtifactInspector({
-          maxInputBytes: maxArtifactBytes,
-          timeoutMs: 5000,
-          maxOldSpaceSizeMb: 64,
-        }),
-      name: `${(options.localNodeId ?? 'memeloop-local').trim() || 'memeloop-local'}-artifacts`,
-      maxArtifactBytes,
-      inspectionIsolation: options.artifactManagement?.inspectionIsolation ??
-        'process',
-      persistence: 'host',
-      authorizeRequest: (request) =>
-        request.capabilityHandleRef === artifactCapability &&
-        request.session?.id === artifactSession,
-      persistState: (snapshot) => stateStore.put('artifact-management:v1', snapshot),
-      reviewer: 'verifier/node-artifact-inspector',
-      destinationPolicies: {
-        volume: {
-          minimumTrust: 'untrusted',
-          policyDigest: SCRIPT_ARTIFACT_POLICY_DIGEST,
-          requiredReviews: ['scan', 'verify'],
-        },
-      },
-      threatAssumptions: [
-        'the private atomically replaced host state and controller are trusted',
-        'hostile content is parsed only in a disposable memory- and time-bounded Node subprocess',
-        'archives are rejected instead of being expanded by the reference inspector',
-      ],
-    });
-    scriptArtifactStore = createManagedScriptArtifactStore({
-      driver: managedArtifactDriver,
-      capabilityHandleRef: artifactCapability,
-      sessionId: artifactSession,
-      actorId: `controller/artifact-${(options.localNodeId ?? 'memeloop-local').trim() || 'memeloop-local'}`,
-      maxArtifactBytes,
-    });
-  }
   const defaultLoopScriptPolicy: WorkflowContext['loopScriptPolicy'] = {
     // Source scripts are allowed to reach the gate; the gate applies
     // AST validation + trust-class admission before any import().
@@ -1200,12 +692,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     });
   }
 
-  const orchestrationClient = controlStore
-    ? createControlStoreOrchestrationClient(controlStore, {
-      id: `controller/runtime-manager-${syncNodeId}`,
-      kind: 'controller',
-    })
-    : undefined;
   const runStateStore = options.runStateStore ?? (isAgentRunStateStore(storage) ? storage : undefined);
   if (!runStateStore) {
     throw new Error(
@@ -1217,30 +703,33 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
   const pairedResolver = options.pairedConversationTools && workerTrustClass === 'trusted'
     ? createPairedConversationToolsResolver(runStateStore, syncNodeId, options.pairedConversationTools)
     : undefined;
-  const permitsWikiTool = (name: string) => !(toolRegistry instanceof ToolRegistry) || toolRegistry.permits(name);
-  const wikiBasePath = options.wikiBasePath ?? config.wikiPath;
+  const configuredWikiPath = options.wikiBasePath ?? config.wikiPath;
+  const wikiBasePath = configuredWikiPath ?? (options.dataDir && path.join(options.dataDir, 'wikis'));
+  const agentWiki = !configuredWikiPath && !options.wikiManager && !options.wikiHost;
   const wikiManager = workerTrustClass === 'trusted'
-    ? options.wikiManager ?? (wikiBasePath && !options.wikiHost ? new TiddlyWikiWikiManager(wikiBasePath, { logger }) : undefined)
+    ? options.wikiManager ?? (wikiBasePath && !options.wikiHost ? new TiddlyWikiWikiManager(wikiBasePath, { logger, agentWiki }) : undefined)
     : undefined;
-  const wikiAccess = config.wikiAccess === 'trusted' ? 'trusted' : 'read';
-  // Standalone Wiki calls keep their existing ToolOperation path. A daemon
-  // cannot advertise them globally: its local runs get the same handlers per turn.
+  // The private agent Wiki only exposes data tools, never executable contributions.
+  const wikiAccess = config.wikiAccess ?? (agentWiki ? 'trusted' : 'read');
+  // tools.on(nodeId) sees the registry only. Keep ordinary tools there on paired
+  // nodes too, and let the per-run resolver add only non-conflicting contributions.
+  const registerLocalKnowledge = !!wikiManager && !options.wikiHost;
+  const permitsWikiTool = (name: string) =>
+    !(registerLocalKnowledge && (toolRegistry.hasTool?.(name) ?? toolRegistry.getTool(name) !== undefined)) &&
+    (!(toolRegistry instanceof ToolRegistry) || toolRegistry.permits(name));
   const wikiLifetime = new AbortController();
-  const loadWikiHost = () => options.wikiHost ?? wikiManager?.getWikiHost?.('default', wikiAccess);
+  const loadWikiHost = () => options.wikiHost ?? (agentWiki ? undefined : wikiManager?.getWikiHost?.('default', wikiAccess));
   const wikiConversationModels = workerTrustClass === 'trusted' && options.wikiProviderOwner && (options.wikiHost || wikiManager?.getWikiHost)
     ? createWikiProviderOwner(loadWikiHost, options.wikiProviderOwner, wikiLifetime.signal)
     : undefined;
-  const registerLocalKnowledge = !!wikiManager?.getWikiHost && !pairedResolver && !options.wikiHost;
   const localWiki = workerTrustClass === 'trusted' && (options.wikiHost || wikiManager?.getWikiHost)
     ? createLocalWikiHost(
       loadWikiHost,
       runStateStore,
       syncNodeId,
       !pairedResolver,
-      // Deduplicate actual registrations, not a prefix: wiki-catalog and ordinary
-      // Wiki tools share a namespace but only the latter are installed globally.
-      name => !(registerLocalKnowledge && (toolRegistry.hasTool?.(name) ?? toolRegistry.getTool(name) !== undefined)) &&
-        permitsWikiTool(name),
+      permitsWikiTool,
+      storage,
     )
     : undefined;
   if (localWiki) Object.defineProperty(localWiki.resolveConversationTools, 'executionRoute', { value: 'local-host' });
@@ -1258,6 +747,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     execute: (current?: ToolInvocationContext) => T | Promise<T>,
   ): Promise<T> => {
     invocation?.signal?.throwIfAborted();
+    if (invocation && workerTrustClass === 'trusted' && consumeScriptDeviceInvocation(invocation)) return execute(invocation);
     // Standalone chat/print and local SDK calls do not create a durable run.
     // The ordinary daemon always supplies the pairing port and a run identity.
     if (!invocation?.runId) {
@@ -1265,8 +755,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
       return execute(invocation);
     }
     const { runId, conversationId } = invocation;
-    // Managed operations have a separate controller signal. Subscribe before
-    // reading the run so cancellation cannot slip between lookup and launch.
+    // Subscribe before reading the run so cancellation cannot slip between lookup and launch.
     const lifetime = new AbortController();
     const signal = invocation.signal ? AbortSignal.any([invocation.signal, lifetime.signal]) : lifetime.signal;
     const unsubscribe = runtime.subscribeToUpdates(conversationId, update => {
@@ -1279,7 +768,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
         !run || run.runId !== runId || run.conversationId !== conversationId ||
         run.state !== 'running' || run.cancelRequestedAt !== undefined || run.finishedAt !== undefined || !run.requestPeerId
       ) throw new Error('Environment tool requires an active run');
-      // Transport grants are not local pairing. Recheck after managed approval.
+      // Transport grants are not local pairing. Recheck after host approval.
       if (run.requestPeerId !== syncNodeId) {
         const peer = options.pairedConversationTools?.getTrustedDevice(run.requestPeerId);
         if (
@@ -1299,9 +788,13 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
       if (this.activeToolConversationId !== conversationId) throw new Error('Artifact requires the current conversation');
       return invokeEnvironmentTool({ conversationId, runId: this.activeToolRunId, signal }, async current => {
         const signal = current?.signal;
-        await assertArtifactReadAllowed(context, registeredFileRead, options.toolExecution?.admission, conversationId, input.path, signal);
+        await assertArtifactReadAllowed(context, registeredFileRead, options.toolPolicy?.admission, conversationId, input.path, signal);
         try {
-          return await storage.importAttachmentFromPath(input.path, { fileBaseDir: fileBaseResolved, signal });
+          const folder = (await storage.getConversationMeta(conversationId))?.folder;
+          return await storage.importAttachmentFromPath(input.path, {
+            fileBaseDir: folder?.nodeId === syncNodeId ? folder.path : fileBaseResolved,
+            signal,
+          });
         } catch (error) {
           signal?.throwIfAborted();
           // Never disclose the resolved host path in a tool result.
@@ -1319,7 +812,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
       readReceipt: createTerminalReceiptReader(storage),
       restart: async task => {
         // A bound attempt can only be settled by its receipt, never restarted.
-        if (!terminalManager || task.resourceId || !task.restart || options.toolExecution?.admission || !toolRegistry.canCallFromScript?.('terminal-start')) return;
+        if (!terminalManager || task.resourceId || !task.restart || options.toolPolicy?.admission || !toolRegistry.canCallFromScript?.('terminal-start')) return;
         const meta = await storage.getConversationMeta(task.conversationId);
         if (!meta || upgradeToolExclusions(meta.disabledTools).includes('terminal-start') || (meta.lifecycle && meta.lifecycle.state !== 'active')) return;
         return createTerminalRestartWork(terminalManager, { storage, nodeId: syncNodeId }, task);
@@ -1336,6 +829,10 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     preflightAgentRun: createProviderPreflight(providerRegistry),
     localNodeId: syncNodeId,
     tools: toolRegistry,
+    scriptDevices: workerTrustClass === 'trusted' ? options.scriptDevices : undefined,
+    authorizeScriptDevice: options.scriptDevices && options.pairedConversationTools
+      ? invocation => invokeEnvironmentTool(invocation, () => undefined)
+      : undefined,
     resolveConversationTools: wikiBindings?.resolveConversationTools,
     resolveWorkflowHookHandlers: wikiBindings?.resolveWorkflowHookHandlers,
     onModelRequest: workerTrustClass === 'trusted' ? options.onModelRequest : undefined,
@@ -1346,8 +843,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     toolSchemas: schemaRegistry,
     promptPlugins,
     agentProfiles: agentProfileRegistry,
-    controlStore,
-    orchestration: orchestrationClient,
     loopCheckpoints: controlStore
       ? createControlStoreLoopCheckpointStore(controlStore, {
         id: `controller/${(options.localNodeId ?? 'memeloop-local').trim() || 'memeloop-local'}`,
@@ -1361,15 +856,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     generateConversationTitle: options.generateConversationTitle,
     importArtifact,
     imageTools: typeof options.imageTools === 'function' ? options.imageTools(storage) : options.imageTools,
-    // Plan 24.14: scripts deploy through ctx.scriptClient; trust class and
-    // interface ceilings stay host-bound here, never script-controlled. The
-    // ControlStore-backed facade lets the scheduler bind deployments.
-    scriptDeployment: {
-      authorTrust: workerTrustClass,
-      requestedInterfaces: defaultRequestedInterfacesForTrustClass(workerTrustClass),
-      artifactStore: scriptArtifactStore,
-      orchestration: orchestrationClient,
-    },
     agentToolLoop: agentToolLoopConfig,
     conversationCancellation,
     getWorkflowSettings: options.getWorkflowSettings,
@@ -1435,7 +921,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
 
   let refreshWikiAgentDefinitions: (() => Promise<void>) | undefined;
 
-  if (wikiManager) {
+  if (wikiManager && !agentWiki) {
     const currentWikiManager = wikiManager;
     const wikiIds = options.wikiAgentDefinitionWikiIds?.length && options.wikiAgentDefinitionWikiIds.length > 0
       ? options.wikiAgentDefinitionWikiIds
@@ -1471,14 +957,14 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
       invoke: invokeEnvironmentTool,
       terminalManager: options.terminalManager,
       fileBaseDir: fileBaseResolved,
-      wikiManager: !localWiki || registerLocalKnowledge ? wikiManager : undefined,
-      wikiAccess: registerLocalKnowledge ? wikiAccess : undefined,
+      wikiManager: registerLocalKnowledge ? wikiManager : undefined,
+      wikiAccess: wikiManager?.getWikiHost ? wikiAccess : config.wikiAccess,
       wikiDefaultId: 'default',
       includeVscodeCli: options.includeVscodeCli !== false,
       storage,
       nodeId: syncNodeId,
     });
-    registeredFileRead = toolRegistry.getTool('file-read');
+    registeredFileRead = context.tools.getTool('file-read');
   } catch (error) {
     try {
       loopRegistry.reset();
@@ -1533,6 +1019,8 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     );
   }
 
+  installLocalToolPolicy(hookRegistry, workerTrustClass, options.toolPolicy);
+
   // Include plugin roles as well as built-ins. Explicit host policy still takes precedence.
   const perAgent = Object.fromEntries(agentProfileRegistry.listAgentProfiles().map(profile => [profile.id, profile.permissions]));
   agentToolLoopConfig.toolPermissions = {
@@ -1542,9 +1030,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     perAgent: { ...perAgent, ...agentToolLoopOverrides.toolPermissions?.perAgent },
   };
 
-  // Plan 24.36: advertise this node's models as ModelClass/ModelEndpoint
-  // resources and keep their health/heartbeat fresh so the scheduler can
-  // place model calls. Trust and node identity stay host-bound.
+  // Build the exact provider routes used by the local model gateway.
   const configuredModels: ModelClassSpec[] = configuredProviders.flatMap((entry) =>
     entry.models.map((route) => {
       const model = entry.catalogProvider?.models.find(candidate => candidate.id === route.modelId);
@@ -1607,31 +1093,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
       apiMode: route.apiMode,
     }))
   );
-  let modelEndpointRegistrar: ModelEndpointRegistrarHandle | undefined;
-  if (controlStore && advertisedModels.length && options.modelEndpointRegistration?.enabled !== false) {
-    const driver = createModelProviderDriverFromLLMProvider(llmProvider, {
-      models: advertisedModels,
-      routes: advertisedRoutes,
-    });
-    modelEndpointRegistrar = createModelEndpointRegistrar(controlStore, driver, {
-      actor: { id: `controller/model-registrar-${syncNodeId}`, kind: 'controller' },
-      advertisement: {
-        nodeId: syncNodeId,
-        trust: workerTrustClass,
-        capacity: {
-          maxConcurrent: options.modelEndpointRegistration?.maxConcurrent ?? 1,
-          ...(options.modelEndpointRegistration?.tokensPerMinute !== undefined
-            ? { tokensPerMinute: options.modelEndpointRegistration.tokensPerMinute }
-            : {}),
-        },
-      },
-      ...(options.modelEndpointRegistration?.heartbeatIntervalMs !== undefined
-        ? { heartbeatIntervalMs: options.modelEndpointRegistration.heartbeatIntervalMs }
-        : {}),
-      onError: (error) => logger.warn?.('model endpoint registration tick failed', error),
-    });
-  }
-
   // Plan §12 / 24.65: the daemon's trusted ModelGateway. The executor holds
   // the provider credentials inside the daemon; workers receive short-lived
   // handles from the broker and never see provider keys (24.35).
@@ -1789,870 +1250,13 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
       ? await options.resolveDefaultModelConfig()
       : context.defaultModelConfig,
   });
-  const runtime = createMemeLoopRuntime(context, { runStateStore });
+  // Synchronous SQLite busy waits (5s each) can stack across the two stores
+  // before the event loop gets a chance to run the renewal timer.
+  const runtime = createMemeLoopRuntime(context, {
+    runStateStore,
+    ...(ownedControlStore || ownedStorage ? { executionLeaseMs: 60_000 } : {}),
+  });
   assertRuntimeChildAgent(runtime);
-
-  // Plan §13 / 24.62: dedicated worker gateway. The gateway owns
-  // enrollment, capability dispatch, checkpoint fencing, and artifact quotas;
-  // createNodeRuntime only wires host-owned dependencies and exposes the
-  // resulting handler/identity route.
-  let workerGateway: NodeRuntimeResult['workerGateway'];
-  let workerGatewayKeys: NodeWorkerGatewayKeyPair | undefined;
-  let workerGatewayStop: (() => Promise<void>) | undefined;
-  let managedIdentityDriver: IdentityAttestationManagementDriver | undefined;
-  if (
-    controlStore &&
-    options.dataDir &&
-    options.workerGateway?.enabled !== false
-  ) {
-    const audit = managedAuditTelemetryDriver && createManagedAuditRequest
-      ? {
-        onAudit: async (event: Parameters<NonNullable<WorkerGatewayHttpHandlerOptions['onAudit']>>[0]) => {
-          const sessionResource = await controlStore.get<
-            WorkerSessionResource['spec'],
-            WorkerSessionResource['status']
-          >({
-            apiVersion: WORKER_SESSION_API_VERSION,
-            kind: WORKER_SESSION_KIND,
-            name: event.sessionName,
-          });
-          const session = sessionResource &&
-              sessionResource.apiVersion === WORKER_SESSION_API_VERSION &&
-              isWorkerSession(sessionResource)
-            ? sessionResource
-            : null;
-          const rejectedSessionDigest = sha256DriverValue(event.sessionName);
-          const resource = session ?? {
-            apiVersion: 'audit.memeloop.io/v1alpha1',
-            kind: 'WorkerGateway',
-            metadata: {
-              name: `rejected-${rejectedSessionDigest.slice('sha256:'.length, 46)}`,
-              uid: rejectedSessionDigest,
-              generation: 1,
-            },
-          };
-          await managedAuditTelemetryDriver.appendAudit(
-            createManagedAuditRequest({
-              method: 'audit.append',
-              payload: {
-                policyDigest: session?.spec.policyDigest ??
-                  sha256DriverValue({ policy: 'worker-gateway-rejection' }),
-                effect: 'security' as const,
-                provenance: {
-                  source: 'gateway' as const,
-                  producer: 'worker-protocol-gateway',
-                  subject: session
-                    ? `worker-session/${session.metadata.uid}`
-                    : 'worker-session/rejected',
-                },
-                attributes: {
-                  method: event.method,
-                  targetDigest: sha256DriverValue(event.target),
-                  accepted: String(event.accepted),
-                  ...(event.code ? { resultCode: event.code } : {}),
-                },
-                action: 'worker.protocol-request',
-                outcome: event.accepted ? 'success' as const : 'denied' as const,
-                ...(event.code ? { reasonCode: event.code } : {}),
-              },
-              resource,
-              idempotencyKey: `${resource.metadata.uid}:worker-request:${event.requestId}`,
-              payloadFields: [
-                'policyDigest',
-                'effect',
-                'provenance',
-                'attributes',
-                'action',
-                'outcome',
-                'reasonCode',
-              ],
-            }),
-          );
-        },
-      }
-      : undefined;
-    const gateway = createWorkerGatewayRuntime({
-      controlStore,
-      dataDir: options.dataDir,
-      nodeId: syncNodeId,
-      sessionTtlMs: workerGatewaySessionTtlMs,
-      config: options.workerGateway,
-      runtime,
-      loopCheckpoints: context.loopCheckpoints,
-      getLoopCheckpoints: () => context.loopCheckpoints,
-      logger,
-      ...(audit ? { audit } : {}),
-    });
-    workerGatewayKeys = gateway.keys;
-    workerGatewayStop = () => gateway.close();
-    managedIdentityDriver = gateway.identityDriver;
-    workerGateway = {
-      handler: gateway.handler,
-      publicKey: gateway.publicKey,
-      publicKeyFingerprint: gateway.publicKeyFingerprint,
-      artifacts: gateway.artifacts,
-    };
-  }
-
-  // Plan 24.62: external orchestrator driver discovery (CNI-analogue
-  // manifests in drivers.d) and ControlStore DriverManifest registration.
-  let externalDrivers: DiscoveredExternalDriver[] | undefined;
-  let authorizeHostToolOperation:
-    | ((
-      operation: ToolOperationResource,
-      signal?: AbortSignal,
-    ) => Promise<ManagedToolPolicyDecision>)
-    | undefined;
-  let authorizeHostExternalWorkload:
-    | ((
-      workload: AgentWorkloadResource,
-      driverName: string,
-    ) => Promise<{ decisionHandle: string; policyDigest: string }>)
-    | undefined;
-  let createManagedPolicyRequest: ManagedPolicyRequestFactory | undefined;
-  let startExternalOrchestrationController:
-    | (() => ExternalOrchestrationControllerHandle)
-    | undefined;
-  let externalOrchestrationController: ExternalOrchestrationControllerHandle | undefined;
-  let toolOperationControllers: NodeToolOperationControllers | undefined;
-  let managedToolDriver: ToolManagementDriver | undefined;
-  let managedPolicyDriver: PolicyApprovalManagementDriver | undefined;
-  let credentialGrantControllers: NodeCredentialGrantControllers | undefined;
-  let managedCredentialDriver: CredentialManagementDriver | undefined;
-  let bindingControllerRunner: ControllerRunnerHandle | undefined;
-  let modelEndpointBindingControllerRunner: ControllerRunnerHandle | undefined;
-  let networkAttachmentControllers: NodeNetworkAttachmentControllers | undefined;
-  let volumeControllers: NodeVolumeControllers | undefined;
-  let managedStorageDriver: StorageManagementDriver | undefined;
-  let workloadExecutionController: WorkloadExecutionControllerHandle | undefined;
-  let managedLoopRuntimeDriver: LoopRuntimeManagementDriver | undefined;
-  try {
-    if (controlStore && options.dataDir && options.externalDrivers?.enabled !== false) {
-      const discoveryDirectory = options.externalDrivers?.directory ?? path.join(options.dataDir, 'drivers.d');
-      const discovery = await discoverExternalDrivers({
-        directory: discoveryDirectory,
-        ...(options.externalDrivers?.resolvePackageDigest === undefined
-          ? {}
-          : { resolvePackageDigest: options.externalDrivers.resolvePackageDigest }),
-        ...(options.externalDrivers?.conformance === undefined
-          ? {}
-          : { conformance: options.externalDrivers.conformance }),
-        ...(options.externalDrivers?.onDiagnostic === undefined
-          ? {}
-          : { onDiagnostic: options.externalDrivers.onDiagnostic }),
-      });
-      for (const discoveryError of discovery.errors) {
-        logger.warn?.(`external driver manifest '${discoveryError.file}' skipped: ${discoveryError.error}`);
-      }
-      if (discovery.drivers.length > 0) {
-        const registration = await registerExternalDriverManifests(
-          controlStore,
-          options.externalDrivers?.conformance
-            ? { id: `verifier/external-driver-${syncNodeId}`, kind: 'verifier' }
-            : { id: `controller/driver-registry-${syncNodeId}`, kind: 'controller' },
-          discovery.drivers,
-          options.externalDrivers?.onDiagnostic,
-        );
-        for (const registrationError of registration.errors) {
-          logger.warn?.(`external driver '${registrationError.name}' registration failed: ${registrationError.error}`);
-        }
-      }
-      externalDrivers = discovery.drivers;
-      const admittedExternalDrivers = (
-        await createAdmittedExternalDriverRegistry(
-          controlStore,
-          discovery.drivers,
-          options.externalDrivers?.conformance,
-        )
-      ).values();
-      startExternalOrchestrationController = () =>
-        createExternalOrchestrationController(controlStore, {
-          actor: { id: `controller/external-orchestration-${syncNodeId}`, kind: 'controller' },
-          drivers: admittedExternalDrivers,
-          async authorizeToolOperation(operation, signal) {
-            if (!authorizeHostToolOperation) {
-              throw new OrchestrationError({
-                code: 'FORBIDDEN',
-                message: 'external ToolOperation has no enabled host tool policy route',
-                retryable: false,
-              });
-            }
-            return await authorizeHostToolOperation(operation, signal);
-          },
-          async authorizeWorkloadPlacement(workload, driver) {
-            if (!authorizeHostExternalWorkload) {
-              throw new OrchestrationError({
-                code: 'FORBIDDEN',
-                message: 'external AgentWorkload has no enabled host placement policy route',
-                retryable: false,
-              });
-            }
-            return await authorizeHostExternalWorkload(workload, driver.name);
-          },
-          resolveScriptSource: async (reference) => {
-            if (!scriptArtifactStore) return undefined;
-            const digestHex = reference.replace(/^sha256:/, '');
-            if (!/^[a-f0-9]{64}$/.test(digestHex)) return undefined;
-            return scriptArtifactStore.readArtifactContent(`script-${digestHex}`);
-          },
-          ...(options.workerGateway?.publicUrl && workerGatewayKeys
-            ? {
-              async createWorkerBootstrap(workload, runReference) {
-                const gatewayUrl = new URL(options.workerGateway?.publicUrl ?? '');
-                const loopback = gatewayUrl.hostname === '127.0.0.1' ||
-                  gatewayUrl.hostname === '::1' ||
-                  gatewayUrl.hostname === 'localhost';
-                if (gatewayUrl.protocol !== 'https:' && !(gatewayUrl.protocol === 'http:' && loopback)) {
-                  throw new OrchestrationError({
-                    code: 'INVALID',
-                    message: 'external worker gateway must use HTTPS outside loopback',
-                    retryable: false,
-                  });
-                }
-                const runResource = await controlStore.get<AgentRunResource['spec'], AgentRunResource['status']>(
-                  runReference,
-                );
-                const run = runResource && isAgentRun(runResource) ? runResource : null;
-                if (!run) {
-                  throw new OrchestrationError({
-                    code: 'NOT_FOUND',
-                    message: `external AgentRun '${runReference.name ?? ''}' is unavailable for worker enrollment`,
-                    retryable: true,
-                  });
-                }
-                const token = randomBytes(32).toString('base64url');
-                const enrollmentName = `enroll-${
-                  workload.metadata.uid
-                    .toLowerCase()
-                    .replaceAll(/[^a-z0-9-]/g, '-')
-                    .slice(0, 40)
-                }-${randomBytes(6).toString('hex')}`;
-                const now = new Date();
-                const ttlMs = workerGatewaySessionTtlMs;
-                await controlStore.create(
-                  { id: `controller/worker-enrollment-${syncNodeId}`, kind: 'controller' },
-                  createWorkerEnrollmentManifest(enrollmentName, {
-                    nodeRef: {
-                      apiVersion: 'nodes.memeloop.io/v1alpha1',
-                      kind: 'Node',
-                      name: syncNodeId,
-                    },
-                    trustClass: workload.spec.trust ?? 'restricted',
-                    expectedGateway: gatewayUrl.toString().replace(/\/$/, ''),
-                    gatewayKeyFingerprint: workerGatewayKeys.publicKeyFingerprint,
-                    audience: `worker-gateway://${syncNodeId}`,
-                    allowedProtocol: WORKER_PROTOCOL_VERSION,
-                    run: {
-                      uid: run.metadata.uid,
-                      // An AgentRun is itself the immutable root attempt. Its
-                      // `spec.retry` is retry policy/count, not the attempt ID.
-                      attempt: 1,
-                      epoch: Math.max(1, workload.metadata.generation),
-                    },
-                    policyDigest: `sha256:${
-                      createHash('sha256')
-                        .update(JSON.stringify(workload.spec), 'utf8')
-                        .digest('hex')
-                    }`,
-                    allowedMethods: [
-                      'assignment.pull',
-                      'capability.request',
-                      'artifact.upload',
-                      'checkpoint.load',
-                      'checkpoint.save',
-                    ],
-                    allowedTargets: [run.metadata.uid],
-                    bootstrapTokenHash: hashWorkerBootstrapToken(token),
-                    enrolledBy: `controller/worker-enrollment-${syncNodeId}`,
-                    expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
-                  }),
-                );
-                return {
-                  apiVersion: WORKER_PROTOCOL_VERSION,
-                  gatewayUrl: gatewayUrl.toString().replace(/\/$/, ''),
-                  gatewayPublicKey: workerGatewayKeys.publicKey,
-                  gatewayKeyFingerprint: workerGatewayKeys.publicKeyFingerprint,
-                  ...(options.workerGateway?.caCertificate
-                    ? { gatewayCaCertificate: options.workerGateway.caCertificate }
-                    : {}),
-                  enrollmentName,
-                  bootstrapToken: token,
-                };
-              },
-            }
-            : {}),
-          onError: (error) => logger.warn?.('external orchestration controller error', error),
-        });
-    }
-
-    // ToolOperation placement/binding/execution is isolated behind a typed
-    // resource adapter. The runtime only wires host dependencies and keeps the
-    // policy request factory for workload/external placement below.
-    if (controlStore) {
-      const toolAudit = managedAuditTelemetryDriver && createManagedAuditRequest
-        ? async (operation: ToolOperationResource, result: import('memeloop').ToolOperationResult) => {
-          const resultDigest = sha256DriverValue(result);
-          const policyDigest = sha256DriverValue({
-            admission: options.toolExecution?.admission ?? defaultAdmissionPolicyForTrustClass(workerTrustClass),
-            operationPolicy: operation.spec.policy,
-            tool: operation.spec.toolRef.name,
-            effect: operation.spec.effect,
-          });
-          await managedAuditTelemetryDriver.appendAudit(
-            createManagedAuditRequest({
-              method: 'audit.append',
-              payload: {
-                policyDigest,
-                effect: operation.spec.effect === 'unknown' ? 'execute' as const : operation.spec.effect,
-                provenance: {
-                  source: 'driver' as const,
-                  producer: 'managed-tool-execution',
-                  subject: `tool-operation/${operation.metadata.uid}`,
-                },
-                attributes: {
-                  toolName: operation.spec.toolRef.name,
-                  operationEffect: operation.spec.effect,
-                  resultDigest,
-                },
-                action: 'tool.execute',
-                outcome: result.error
-                  ? result.error.code === 'FORBIDDEN' || result.error.code === 'CANCELLED'
-                    ? 'denied' as const
-                    : 'failure' as const
-                  : 'success' as const,
-                ...(result.error?.code ? { reasonCode: result.error.code } : {}),
-              },
-              resource: operation,
-              idempotencyKey: `${operation.metadata.uid}:tool-result:${resultDigest}`,
-              payloadFields: [
-                'policyDigest',
-                'effect',
-                'provenance',
-                'attributes',
-                'action',
-                'outcome',
-                'reasonCode',
-              ],
-            }),
-          );
-        }
-        : undefined;
-      let toolRuntime: Awaited<ReturnType<typeof createToolOperationRuntime>>;
-      try {
-        toolRuntime = await createToolOperationRuntime({
-          controlStore,
-          nodeId: syncNodeId,
-          trustClass: workerTrustClass,
-          toolRegistry,
-          builtinToolContext,
-          logger,
-          toolExecution: options.toolExecution,
-          workloadNodeLabels: options.workloadExecution?.localNode?.labels,
-          ...(toolAudit ? { auditToolExecution: toolAudit } : {}),
-        });
-      } catch (error) {
-        await workerGatewayStop?.();
-        workerGatewayStop = undefined;
-        throw error;
-      }
-      toolOperationControllers = toolRuntime.toolOperationControllers;
-      managedToolDriver = toolRuntime.managedToolDriver;
-      managedPolicyDriver = toolRuntime.managedPolicyDriver;
-      createManagedPolicyRequest = toolRuntime.createManagedPolicyRequest;
-      authorizeHostToolOperation = toolRuntime.authorizeHostToolOperation;
-      authorizeHostExternalWorkload = toolRuntime.authorizeHostExternalWorkload;
-    }
-    externalOrchestrationController = startExternalOrchestrationController?.();
-
-    if (controlStore && options.credentialBroker) {
-      const credentialConfig = options.credentialBroker;
-      const credentialMaxTtlMs = credentialConfig.maxTtlMs ?? 60 * 60_000;
-      const credentialCapabilityHandle = `capability:credential:${randomBytes(32).toString('hex')}`;
-      const credentialSessionId = `node-credential:${syncNodeId}:${randomBytes(16).toString('hex')}`;
-      const buildCredentialRequest = createDriverRequestBuilder({
-        actor: { id: `controller/credential-${syncNodeId}`, kind: 'controller' },
-        sessionId: credentialSessionId,
-        capabilityHandleRef: credentialCapabilityHandle,
-        controller: 'credential',
-        deadlineMs: 30_000,
-      });
-      const credentialPayloadSchemaDigests = {
-        issue: sha256DriverValue({
-          apiVersion: 'drivers.memeloop.io/credential.issue/v1alpha1',
-          fields: [
-            'runRef',
-            'workerKey',
-            'target',
-            'targetMethod',
-            'targetDriver',
-            'audience',
-            'policyDigest',
-            'ttlMs',
-            'exposure',
-          ],
-        }),
-        revoke: sha256DriverValue({
-          apiVersion: 'drivers.memeloop.io/credential.revoke/v1alpha1',
-          fields: ['grantHandle'],
-        }),
-      };
-      const stableCredentialHandle = (grantUid: string): string => `credential://${syncNodeId}/${grantUid}`;
-      const createManagedCredentialRequest = <T>(input: {
-        method: string;
-        payload: T;
-        grant: CredentialGrantResource;
-        actor: ControlStoreActor;
-        leaseEpoch: string;
-        payloadSchemaDigest: string;
-      }): DriverRequestEnvelope<T> =>
-        buildCredentialRequest({
-          method: input.method,
-          payload: input.payload,
-          resource: input.grant,
-          run: {
-            uid: input.grant.spec.runRef.uid,
-            attempt: input.grant.spec.attempt,
-          },
-          fencingEpoch: input.leaseEpoch,
-          idempotencyKey: `${input.grant.metadata.uid}:${input.method}`,
-          sessionKeyFingerprint: input.grant.spec.workerKey,
-          payloadSchemaDigest: input.payloadSchemaDigest,
-          actor: input.actor,
-        });
-      managedCredentialDriver = createManagedCredentialBrokerAdapter(
-        credentialConfig.driver,
-        {
-          name: credentialConfig.brokerClass,
-          maxTtlMs: credentialMaxTtlMs,
-          authorizeRequest: (request) =>
-            request.capabilityHandleRef === credentialCapabilityHandle &&
-            request.session?.id === credentialSessionId,
-          handleStore: credentialConfig.vault,
-          ...(options.dataDir
-            ? {
-              stateStore: createFileManagedDriverStateStore(
-                path.join(options.dataDir, 'credentials', '.managed-state'),
-              ),
-            }
-            : {}),
-          stableHandleFor: (request) => stableCredentialHandle(request.resource.uid),
-          async materialize(claims) {
-            return stableCredentialHandle(claims.grantId);
-          },
-          threatAssumptions: [
-            'the injected CredentialHandleVault is trusted host storage',
-            'the NodeRuntime capability handle and controller session remain host-confined',
-            'target drivers resolve opaque vault references without exposing raw tokens',
-          ],
-        },
-      );
-      const createManagedCredentialIssueRequest = async (input: {
-        grant: CredentialGrantResource;
-        actor: ControlStoreActor;
-        leaseEpoch: string;
-      }): Promise<DriverRequestEnvelope<CredentialIssuePayload>> =>
-        createManagedCredentialRequest({
-          method: 'credential.issue',
-          grant: input.grant,
-          actor: input.actor,
-          leaseEpoch: input.leaseEpoch,
-          payloadSchemaDigest: credentialPayloadSchemaDigests.issue,
-          payload: {
-            runRef: input.grant.spec.runRef,
-            workerKey: input.grant.spec.workerKey,
-            target: input.grant.spec.target,
-            targetMethod: input.grant.spec.method,
-            targetDriver: input.grant.spec.audience,
-            audience: input.grant.spec.audience,
-            policyDigest: input.grant.spec.policyDigest,
-            ttlMs: input.grant.spec.ttlMs ?? Math.min(60_000, credentialMaxTtlMs),
-            exposure: 'worker-visible',
-          },
-        });
-      const createManagedCredentialRevokeRequest = async (input: {
-        grant: CredentialGrantResource;
-        grantHandle: string;
-        actor: ControlStoreActor;
-        leaseEpoch: string;
-      }): Promise<DriverRequestEnvelope<{ grantHandle: string }>> =>
-        createManagedCredentialRequest({
-          method: 'credential.revoke',
-          grant: input.grant,
-          actor: input.actor,
-          leaseEpoch: input.leaseEpoch,
-          payloadSchemaDigest: credentialPayloadSchemaDigests.revoke,
-          payload: { grantHandle: input.grantHandle },
-        });
-      const bindingActor = {
-        id: 'controller/credential-grant-binding',
-        kind: 'controller' as const,
-      };
-      const binding = await createControllerRunner(
-        controlStore,
-        createCredentialGrantBindingController({
-          listBrokers: credentialConfig.listBrokers ?? (async () => [{
-            nodeId: syncNodeId,
-            brokerClass: credentialConfig.brokerClass,
-            healthy: true,
-            audiences: credentialConfig.audiences,
-            ...(credentialConfig.methods ? { methods: credentialConfig.methods } : {}),
-            ...(credentialConfig.targets ? { targets: credentialConfig.targets } : {}),
-            ...(credentialConfig.maxGrants !== undefined
-              ? { maxGrants: credentialConfig.maxGrants }
-              : {}),
-          }]),
-          async requirementsForGrant(grant) {
-            const runResource = await controlStore.get<
-              AgentRunResource['spec'],
-              AgentRunResource['status']
-            >(grant.spec.runRef);
-            const run = runResource && isAgentRun(runResource) ? runResource : null;
-            if (!run || run.metadata.uid !== grant.spec.runRef.uid) {
-              return { denyReason: 'referenced AgentRun identity is unavailable' };
-            }
-            const workloadReference = run.spec.workloadRef;
-            const workloadResource = await controlStore.get<
-              AgentWorkloadResource['spec'],
-              AgentWorkloadResource['status']
-            >({
-              apiVersion: workloadReference.apiVersion,
-              kind: workloadReference.kind,
-              name: workloadReference.name,
-              namespace: run.metadata.namespace,
-            });
-            const workload = workloadResource && isAgentWorkload(workloadResource)
-              ? workloadResource
-              : null;
-            if (
-              !workload ||
-              (workloadReference.uid && workload.metadata.uid !== workloadReference.uid)
-            ) {
-              return { denyReason: 'referenced AgentWorkload identity is unavailable' };
-            }
-            const policy = workload.spec.credentialPolicy;
-            if (!policy) return { denyReason: 'workload declares no credential policy' };
-            if (policy.audiences?.length && !policy.audiences.includes(grant.spec.audience)) {
-              return { denyReason: `credential audience '${grant.spec.audience}' is not allowed by workload policy` };
-            }
-            if (policy.targets?.length && !policy.targets.includes(grant.spec.target)) {
-              return { denyReason: `credential target '${grant.spec.target}' is not allowed by workload policy` };
-            }
-            const admission = await credentialConfig.authorizeGrant(grant, run, workload);
-            if (admission !== true) return { denyReason: admission };
-            return {
-              brokerClass: policy.brokerClass ?? credentialConfig.brokerClass,
-              ...(workload.status?.assignedNode
-                ? { requiredNode: workload.status.assignedNode }
-                : {}),
-            };
-          },
-        }),
-        {
-          actor: bindingActor,
-          leaseName: 'credential-grant-binding',
-          watchKind: CREDENTIAL_GRANT_KIND,
-          leaseTtlMs: 5000,
-          resourceFilter: (resource) => {
-            return isCredentialGrant(resource) && (!resource.status?.phase || resource.status.phase === 'Pending');
-          },
-        },
-      );
-      const executionActor = {
-        id: `controller/credential-grant-execution-${syncNodeId}`,
-        kind: 'controller' as const,
-      };
-      const execution = await createControllerRunner(
-        controlStore,
-        createCredentialGrantExecutionController({
-          nodeId: syncNodeId,
-          getBroker: async (brokerClass, nodeId) =>
-            brokerClass === credentialConfig.brokerClass && nodeId === syncNodeId
-              ? credentialConfig.driver
-              : undefined,
-          vault: credentialConfig.vault,
-          managed: {
-            getDriver: async (brokerClass, nodeId) =>
-              brokerClass === credentialConfig.brokerClass && nodeId === syncNodeId
-                ? managedCredentialDriver
-                : undefined,
-            createIssueRequest: createManagedCredentialIssueRequest,
-          },
-        }),
-        {
-          actor: executionActor,
-          leaseName: `credential-grant-execution-${syncNodeId}`,
-          watchKind: CREDENTIAL_GRANT_KIND,
-          leaseTtlMs: 5000,
-          resourceFilter: (resource) => {
-            return isCredentialGrant(resource) && resource.status?.assignedNode === syncNodeId &&
-              (resource.status.phase === 'Pending' || resource.status.phase === 'Issuing');
-          },
-        },
-      );
-      const lifecycleActor = {
-        id: `controller/credential-grant-lifecycle-${syncNodeId}`,
-        kind: 'controller' as const,
-      };
-      const lifecycle = await createControllerRunner(
-        controlStore,
-        createCredentialGrantLifecycleController({
-          nodeId: syncNodeId,
-          getBroker: async (brokerClass, nodeId) =>
-            brokerClass === credentialConfig.brokerClass && nodeId === syncNodeId
-              ? credentialConfig.driver
-              : undefined,
-          vault: credentialConfig.vault,
-          managed: {
-            getDriver: async (brokerClass, nodeId) =>
-              brokerClass === credentialConfig.brokerClass && nodeId === syncNodeId
-                ? managedCredentialDriver
-                : undefined,
-            createRevokeRequest: createManagedCredentialRevokeRequest,
-          },
-          async isRunTerminal(grant) {
-            const runResource = await controlStore.get<
-              AgentRunResource['spec'],
-              AgentRunResource['status']
-            >(grant.spec.runRef);
-            const run = runResource && isAgentRun(runResource) ? runResource : null;
-            return !run ||
-              run.metadata.uid !== grant.spec.runRef.uid ||
-              run.status?.phase === 'Completed' ||
-              run.status?.phase === 'Failed' ||
-              run.status?.phase === 'Cancelled';
-          },
-        }),
-        {
-          actor: lifecycleActor,
-          leaseName: `credential-grant-lifecycle-${syncNodeId}`,
-          watchKind: CREDENTIAL_GRANT_KIND,
-          leaseTtlMs: 5000,
-          resourceFilter: (resource) => {
-            return isCredentialGrant(resource) && resource.status?.assignedNode === syncNodeId &&
-              (resource.status.phase === 'Issued' || resource.status.phase === 'Renewed');
-          },
-        },
-      );
-      const cleanupAbort = new AbortController();
-      const cleanupIterator = controlStore.watch<
-        CredentialGrantResource['spec'],
-        CredentialGrantResource['status']
-      >(
-        { kind: CREDENTIAL_GRANT_KIND },
-        { signal: cleanupAbort.signal },
-      )[Symbol.asyncIterator]();
-      const runCleanupIterator = controlStore.watch<
-        AgentRunResource['spec'],
-        AgentRunResource['status']
-      >(
-        { kind: AGENT_RUN_KIND },
-        { signal: cleanupAbort.signal, sendInitialEvents: true },
-      )[Symbol.asyncIterator]();
-      let cleanupStopped = false;
-      const cleanupDone = (async () => {
-        while (!cleanupStopped) {
-          const event = await cleanupIterator.next();
-          if (event.done || !event.value) break;
-          if (event.value.type === 'DELETED' && isCredentialGrant(event.value.resource)) {
-            const grant = event.value.resource;
-            if (
-              grant.status?.assignedNode === syncNodeId &&
-              grant.status.assignedBroker === credentialConfig.brokerClass &&
-              grant.status.handleRef &&
-              grant.status.binding
-            ) {
-              await managedCredentialDriver.revoke(
-                await createManagedCredentialRevokeRequest({
-                  grant,
-                  grantHandle: grant.status.handleRef,
-                  actor: lifecycleActor,
-                  leaseEpoch: grant.status.binding.leaseEpoch,
-                }),
-              );
-            }
-          }
-        }
-      })().catch((error: unknown) => {
-        if (!cleanupStopped) logger.warn?.('credential grant cleanup watcher stopped', error);
-      });
-      const markTerminalGrantRevoked = async (
-        observedGrant: CredentialGrantResource,
-      ): Promise<void> => {
-        const reference = {
-          apiVersion: observedGrant.apiVersion,
-          kind: observedGrant.kind,
-          name: observedGrant.metadata.name,
-          namespace: observedGrant.metadata.namespace,
-        };
-        const revokedAt = new Date().toISOString();
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-          const currentResource = await controlStore.get<
-            CredentialGrantResource['spec'],
-            CredentialGrantResource['status']
-          >(reference);
-          const current = currentResource && isCredentialGrant(currentResource)
-            ? currentResource
-            : null;
-          if (!current || current.metadata.uid !== observedGrant.metadata.uid) return;
-          if (current.status?.phase === 'Revoked') return;
-          if (current.status?.phase !== 'Issued' && current.status?.phase !== 'Renewed') return;
-          try {
-            await controlStore.updateStatus(
-              lifecycleActor,
-              reference,
-              {
-                ...current.status,
-                phase: 'Revoked',
-                revokedAt,
-              },
-              { resourceVersion: current.metadata.resourceVersion },
-            );
-            return;
-          } catch (error) {
-            if (
-              error instanceof OrchestrationError &&
-              error.code === 'CONFLICT' &&
-              attempt < 2
-            ) continue;
-            throw error;
-          }
-        }
-      };
-      const runCleanupDone = (async () => {
-        while (!cleanupStopped) {
-          const event = await runCleanupIterator.next();
-          if (event.done || !event.value) break;
-          if (event.value.type !== 'ADDED' && event.value.type !== 'MODIFIED') continue;
-          if (!isAgentRun(event.value.resource)) continue;
-          const run = event.value.resource;
-          if (
-            run.status?.phase !== 'Completed' &&
-            run.status?.phase !== 'Failed' &&
-            run.status?.phase !== 'Cancelled'
-          ) continue;
-          const grants = await controlStore.list<
-            CredentialGrantResource['spec'],
-            CredentialGrantResource['status']
-          >({ kind: CREDENTIAL_GRANT_KIND, namespace: run.metadata.namespace });
-          for (const grant of grants.items.filter(isCredentialGrant)) {
-            if (
-              grant.spec.runRef.uid !== run.metadata.uid ||
-              grant.status?.assignedNode !== syncNodeId ||
-              grant.status.assignedBroker !== credentialConfig.brokerClass ||
-              !grant.status.handleRef ||
-              !grant.status.binding ||
-              (grant.status.phase !== 'Issued' && grant.status.phase !== 'Renewed')
-            ) continue;
-            await managedCredentialDriver.revoke(
-              await createManagedCredentialRevokeRequest({
-                grant,
-                grantHandle: grant.status.handleRef,
-                actor: lifecycleActor,
-                leaseEpoch: grant.status.binding.leaseEpoch,
-              }),
-            );
-            await markTerminalGrantRevoked(grant).catch((error: unknown) => {
-              logger.warn?.('credential grant terminal-Run status update failed', error);
-            });
-          }
-        }
-      })().catch((error: unknown) => {
-        if (!cleanupStopped) logger.warn?.('credential grant Run watcher stopped', error);
-      });
-      credentialGrantControllers = {
-        binding,
-        execution,
-        lifecycle,
-        async stop() {
-          cleanupStopped = true;
-          cleanupAbort.abort();
-          await cleanupIterator.return?.();
-          await runCleanupIterator.return?.();
-          await Promise.all([binding.stop(), execution.stop(), lifecycle.stop()]);
-          await Promise.race([
-            Promise.all([cleanupDone, runCleanupDone]).then(() => undefined),
-            new Promise<void>((resolve) => setTimeout(resolve, 100)),
-          ]);
-        },
-      };
-    }
-
-    // Workload/network/storage controllers are composed by a dedicated runtime.
-    if (controlStore && options.workloadExecution?.enabled !== false) {
-      if (!managedPolicyDriver || !createManagedPolicyRequest) {
-        throw new Error('createNodeRuntime: workload execution requires the host policy route');
-      }
-      const workloadRuntime = await createWorkloadRuntime({
-        controlStore,
-        nodeId: syncNodeId,
-        trustClass: workerTrustClass,
-        runtime,
-        context,
-        toolRegistry,
-        // Pass the effective advertisement (including the custom provider
-        // fallback) so local scheduling can see every ModelClass advertised
-        // by the registrar. Passing only config-backed routes leaves a custom
-        // llmProvider endpoint healthy but unschedulable.
-        advertisedModels,
-        llmProvider,
-        managedPolicyDriver,
-        createManagedPolicyRequest,
-        logger,
-        ...(options.dataDir ? { dataDir: options.dataDir } : {}),
-        ...(options.workloadExecution ? { workloadExecution: options.workloadExecution } : {}),
-        ...(options.modelEndpointRegistration
-          ? { modelEndpointRegistration: options.modelEndpointRegistration }
-          : {}),
-        ...(options.modelGateway?.loopBudget !== undefined
-          ? { modelGatewayConfig: { loopBudget: options.modelGateway.loopBudget } }
-          : {}),
-        ...(options.credentialBroker
-          ? {
-            credentialBroker: {
-              brokerClass: options.credentialBroker.brokerClass,
-              audiences: options.credentialBroker.audiences,
-              ...(options.credentialBroker.targets ? { targets: options.credentialBroker.targets } : {}),
-            },
-          }
-          : {}),
-        ...(modelGateway ? { modelGateway } : {}),
-        ...(scriptArtifactStore ? { scriptArtifactStore } : {}),
-      });
-      bindingControllerRunner = workloadRuntime.bindingControllerRunner;
-      modelEndpointBindingControllerRunner = workloadRuntime.modelEndpointBindingControllerRunner;
-      networkAttachmentControllers = workloadRuntime.networkAttachmentControllers;
-      volumeControllers = workloadRuntime.volumeControllers;
-      managedStorageDriver = workloadRuntime.managedStorageDriver;
-      workloadExecutionController = workloadRuntime.workloadExecutionController;
-      managedLoopRuntimeDriver = workloadRuntime.managedLoopRuntimeDriver;
-    }
-  } catch (error) {
-    await rollbackNodeRuntimeStartup({
-      runtime,
-      workerGatewayStop,
-      toolOperationControllers,
-      credentialGrantControllers,
-      workloadExecutionController,
-      bindingControllerRunner,
-      modelEndpointBindingControllerRunner,
-      networkAttachmentControllers,
-      volumeControllers,
-      externalOrchestrationController,
-      modelEndpointRegistrar,
-      pluginLoader,
-      disposeNodeEnvironmentTools,
-      loopRegistry,
-      hookRegistry,
-      schemaRegistry,
-      agentProfileRegistry,
-      promptPlugins,
-      ownedPromptPluginEntries,
-      ownedProviderRegistrations,
-      ownedControlStore,
-      ownedStorage,
-    });
-    throw error;
-  }
 
   const lifecycle = createRuntimeLifecycle({
     // Runtime disposal is the ingress fence: it rejects new SDK/RPC work,
@@ -2663,18 +1267,6 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
       await runtime.dispose();
     },
     unloadPlugins: () => pluginLoader?.unloadAllPlugins(),
-    stopControllers: [
-      () => workerGatewayStop?.(),
-      () => toolOperationControllers?.stop(),
-      () => credentialGrantControllers?.stop(),
-      () => workloadExecutionController?.stop(),
-      () => bindingControllerRunner?.stop(),
-      () => modelEndpointBindingControllerRunner?.stop(),
-      () => networkAttachmentControllers?.stop(),
-      () => volumeControllers?.stop(),
-      () => externalOrchestrationController?.stop(),
-      () => modelEndpointRegistrar?.stop(),
-    ],
     disposeComponents: [
       () => {
         if (!options.wikiManager) wikiManager?.clearWikiCache();
@@ -2726,26 +1318,7 @@ export async function createNodeRuntime(options: NodeRuntimeOptions | DefaultToo
     fileBaseDirResolved: fileBaseResolved,
     refreshWikiAgentDefinitions,
     workerTrustClass,
-    modelEndpointRegistrar,
     modelGateway,
-    managedLoopRuntimeDriver,
-    managedCredentialDriver,
-    managedStorageDriver,
-    managedToolDriver,
-    managedArtifactDriver,
-    managedIdentityDriver,
-    managedPolicyDriver,
     managedAuditTelemetryDriver,
-    workerGateway,
-    externalDrivers,
-    externalOrchestrationController,
-    toolOperationControllers,
-    credentialGrantControllers,
-    bindingControllerRunner,
-    modelEndpointBindingControllerRunner,
-    networkAttachmentControllers,
-    volumeControllers,
-    workloadExecutionController,
-    scriptArtifactStore,
   };
 }

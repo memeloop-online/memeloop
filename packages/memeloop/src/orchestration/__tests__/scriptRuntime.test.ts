@@ -24,7 +24,7 @@ describe('selectRuntimeClass', () => {
     expect(result.networkAccess).toBe('none');
   });
 
-  it('throws when no matching RuntimeClass is available (24.18 fix)', () => {
+  it('throws when no matching RuntimeClass is available', () => {
     expect(() => selectRuntimeClass('trusted', ['quarantine-process'])).toThrow(
       'No RuntimeClass available for trust class: trusted',
     );

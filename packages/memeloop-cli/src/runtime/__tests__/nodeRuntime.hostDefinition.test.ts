@@ -34,8 +34,6 @@ describe('live host loop definitions', () => {
       dataDir,
       localNodeId: 'local',
       includeVscodeCli: false,
-      workloadExecution: { enabled: false },
-      modelEndpointRegistration: { enabled: false },
       llmProvider: { name: 'unused-script-model', chat: vi.fn() },
       modelGateway: { routeLoops: false },
       config: { agents: [] },

@@ -1,5 +1,5 @@
 /**
- * Hostile artifact defenses (plan 24.48).
+ * Hostile artifact defenses.
  *
  * Pure, portable sanitizers run by the artifact driver — OUTSIDE controller
  * processes. Every function is bounded (explicit size limits) and returns

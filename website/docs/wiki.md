@@ -10,7 +10,7 @@ sidebar_label: Wiki 可编程客户端
 - **界面看当前视图。** `tidgi-language-model` 从显示聊天的 Wiki 读取布局和插槽。React 管理会话、消息窗口和流式正文，TW-React 在其中挂载 Widget。
 - **执行看会话绑定。** Desktop 从会话保存的主 Wiki 工作区发现工作流、说明、工具和模型提供商。打开另一个 Wiki 标签页不会重定向调用。初次验证时让显示端和绑定工作区指向同一个 Wiki，并选择本机执行。
 
-应用接入使用 `@memeloop/tiddlywiki@0.4.0` 和 `memeloop@0.10.0`。厂商账号接入见[模型适配器](./adapters.md)。Desktop 功能取决于宿主版本。
+应用接入使用 `@memeloop/tiddlywiki@0.5.0` 和 `memeloop@0.11.0`。浏览器和 React Native 从 `@memeloop/tiddlywiki/web` 导入共享请求校验和类型。厂商账号接入见[模型适配器](./adapters.md)。Desktop 功能取决于宿主版本。
 
 ## 跑通野餐看板
 
@@ -173,7 +173,7 @@ TW 的 `shadowsource[]`（JS 中的 `getShadowSource()`）决定插件来源，�
 
 提案建议一开始就给出所有可见语言的简介及来源。MemeLoop 的**默认脚本模式**保留渐进披露：模型先看到 `run-tool-script`，`toolGuides` 为空。脚本中 `await tools.tree()` 只给工具分组和数量；`await tools.tree('wiki')` 按名称列出组内短摘要，默认 20 条。`await tools.describe(name)` 才给完整说明和宿主提供的 `parameters`。`wiki-catalog` 是宿主按权限提供的普通工具，没有它就不能靠写死名字访问 Wiki。原生模式下，模板中的 `toolGuides` 可把获准的简介作为 `user` 引用放入请求，不新建用户回合。
 
-`tools.search` 跨组查找**可调用工具**，默认在 `items` 中按相关度列出 10 条短摘要。获准的 `Actions`、`DataSource` 和 JS 模块都可以直接搜到；普通笔记用 `wiki-search`。插件在 `tools.tree()` 里有独立的 `wiki:plugin:` 分组，直接把返回的 `root` 交给 `tools.tree(root)` 展开。`source.type` 表示贡献类型，`source.pluginTitle` 和 `source.tiddlerTitle` 分别是插件和贡献条目的完整标题。`name` 是调用标识，可能含转义，不要自己拼。
+`tools.search` 跨组查找**可调用工具**，默认在 `items` 中按相关度列出 10 条短摘要。获准的 `Actions`、`DataSource` 和 JS 模块都可以直接搜到；普通笔记用 `tiddler-search`。插件在 `tools.tree()` 里有独立的 `wiki:plugin:` 分组，直接把返回的 `root` 交给 `tools.tree(root)` 展开。`source.type` 表示贡献类型，`source.pluginTitle` 和 `source.tiddlerTitle` 分别是插件和贡献条目的完整标题。`name` 是调用标识，可能含转义，不要自己拼。
 
 例如，[日历插件的动作](https://github.com/tiddly-gittly/tiddlywiki-calendar/blob/55d4564dcdcf9e5e3078297b34285e952040512e/src/tiddlywiki-calendar/agent/Actions.tid)在正文中说明了三个变量，没有声明 JSON Schema。下面的脚本适用于已加载该插件及其日期过滤器的测试 Wiki：
 

@@ -11,13 +11,20 @@ describe('conversation tool selection contract', () => {
     expectTypeOf<NonNullable<AgentRuntimeView['toolPolicy']>['disabledTools']>().toEqualTypeOf<ConversationMeta['disabledTools']>();
     expectTypeOf<'toolPolicy' extends keyof ConversationMetadataPatchFields ? true : false>().toEqualTypeOf<false>();
     const meta: ConversationMeta = {
-      conversationId: 'chat', definitionId: 'assistant', title: 'Chat', lastMessagePreview: '', lastMessageTimestamp: 0,
-      messageCount: 0, originNodeId: 'desktop', originClock: 1, isUserInitiated: true,
+      conversationId: 'chat',
+      definitionId: 'assistant',
+      title: 'Chat',
+      lastMessagePreview: '',
+      lastMessageTimestamp: 0,
+      messageCount: 0,
+      originNodeId: 'desktop',
+      originClock: 1,
+      isUserInitiated: true,
     };
     expect(isConversationMeta(meta)).toBe(true);
     expect(isConversationMeta({ ...meta, disabledTools: [] })).toBe(true);
-    expect(isConversationMeta({ ...meta, disabledTools: ['wiki-search'] })).toBe(true);
-    for (const disabledTools of [null, 'wiki-search', [false], ['x'.repeat(513)]]) {
+    expect(isConversationMeta({ ...meta, disabledTools: ['tiddler-search'] })).toBe(true);
+    for (const disabledTools of [null, 'tiddler-search', [false], ['x'.repeat(513)]]) {
       expect(isConversationMeta({ ...meta, disabledTools })).toBe(false);
     }
   });

@@ -285,7 +285,6 @@ async function evaluateBatchProgress(
 export function createAgentToolLoopState(): AgentToolLoopState {
   return {
     iteration: 0,
-    recentToolCalls: [],
     toolProgressGuard: createToolProgressGuardState(),
     agentStarted: false,
     agentStopped: false,
@@ -829,6 +828,9 @@ export async function* runAgentToolLoopIteration(
     )
     : [];
   if (calls.length && !allowedCalls.length) return { action: 'continue' };
+  // Tool result steps arrive only after dispatch. Mark the admitted batch
+  // before either the plugin or registry executor can block.
+  if (allowedCalls.length) yield { type: 'thinking', data: { status: 'executing-tools' } };
   const extensions = scopedTools(context, input.conversationId);
   const { toolPolicy, contributions, workflowInputs } = definition;
   const { hooks, pluginConfigs } = await createHooksWithPlugins(toolPolicy, context);
@@ -938,7 +940,6 @@ export async function* runAgentToolLoopIteration(
     tools: prepared.executionTools,
     scriptTools: prepared.scriptTools,
     interaction,
-    recentToolCalls: state.recentToolCalls,
   });
   yield* runRegistryToolCalls({
     executeCall: async (call, invocation) => {
@@ -953,7 +954,6 @@ export async function* runAgentToolLoopIteration(
     messageIdentity: `${input.runId ?? assistantTurnId}:${iteration}`,
     calls: pending,
     parallel,
-    recentToolCalls: state.recentToolCalls,
     signal: input.signal,
     runId: input.runId,
   });

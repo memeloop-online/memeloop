@@ -268,13 +268,19 @@ describe('remote Persona discovery', () => {
   });
 
   it('rejects old host definitions instead of silently stripping obsolete selectors', async () => {
-    for (const legacy of [
-      { systemPrompt: 'old', tools: [], version: '1' },
-      { agentFrameworkConfig: { prompts: [] } }, { loopId: 'agent-agent-loop' }, { scriptReference: { kind: 'source', source: 'old' } },
-      { toolPolicy: { options: { local: { enabled: true } } } },
-    ]) {
+    for (
+      const legacy of [
+        { systemPrompt: 'old', tools: [], version: '1' },
+        { agentFrameworkConfig: { prompts: [] } },
+        { loopId: 'agent-agent-loop' },
+        { scriptReference: { kind: 'source', source: 'old' } },
+        { toolPolicy: { options: { local: { enabled: true } } } },
+      ]
+    ) {
       const handler = createTrustedHandler({
-        runtime: runtime(), storage: storage(), getAgentDefinitions: () => [{ ...entry, ...legacy }],
+        runtime: runtime(),
+        storage: storage(),
+        getAgentDefinitions: () => [{ ...entry, ...legacy }],
       });
       await expect(handler(input)).rejects.toThrow();
     }
@@ -292,7 +298,12 @@ describe('remote Persona discovery', () => {
   });
 
   it('does not forward host overrides in single, main or paged conversation metadata', async () => {
-    const visible = { ...metadata(), disabledTools: ['synced-choice'], lifecycle: { state: 'active' as const, at: 1 } };
+    const visible = {
+      ...metadata(),
+      resources: [{ nodeId: 'desktop', type: 'wiki' as const, workspaceId: 'notes' }],
+      disabledTools: ['synced-choice'],
+      lifecycle: { state: 'active' as const, at: 1 },
+    };
     const local = {
       ...visible,
       instanceDelta: { toolPolicy: { disabledTools: ['host-only'] }, workflowInputs: { note: 'private' } },
@@ -305,8 +316,14 @@ describe('remote Persona discovery', () => {
       storage: storage({
         getConversationMeta: vi.fn().mockResolvedValue(local),
         listConversationsPage: vi.fn().mockResolvedValue({
-          reset: false, items: [local], total: 1, revision: 'r1', startCursor: 'first', endCursor: 'last',
-          hasMoreBefore: false, hasMoreAfter: false,
+          reset: false,
+          items: [local],
+          total: 1,
+          revision: 'r1',
+          startCursor: 'first',
+          endCursor: 'last',
+          hasMoreBefore: false,
+          hasMoreAfter: false,
         }),
       }),
     });
@@ -330,8 +347,8 @@ describe('conversation tool group inspection', () => {
 
   it('reads live group IDs through agent.read, retaining disabled choices without returning settings or stale IDs', async () => {
     const authorize = vi.fn().mockResolvedValue(true);
-    const getConversationToolGroups = vi.fn().mockResolvedValue(['conversation-set-identity', 'wiki-read']);
-    const store = storage({ getConversationMeta: vi.fn().mockResolvedValue({ ...metadata(), disabledTools: ['wiki-read', 'removed'] }) });
+    const getConversationToolGroups = vi.fn().mockResolvedValue(['conversation-update', 'tiddler-read']);
+    const store = storage({ getConversationMeta: vi.fn().mockResolvedValue({ ...metadata(), disabledTools: ['tiddler-read', 'removed'] }) });
     const handler = createAgentRuntimeDeviceRpcHandler({
       runtime: runtime({ getConversationToolGroups }),
       storage: store,
@@ -347,7 +364,7 @@ describe('conversation tool group inspection', () => {
       presentedGrant,
       sendRpc: async (_peer, method, parameters, options) => handler({ remotePeerId: REMOTE_PEER_ID, method, parameters, ...options }),
     });
-    await expect(client.getConversationToolGroups(parameters)).resolves.toStrictEqual({ groups: ['conversation-set-identity', 'wiki-read'] });
+    await expect(client.getConversationToolGroups(parameters)).resolves.toStrictEqual({ groups: ['conversation-update', 'tiddler-read'] });
     expect(authorize).toHaveBeenLastCalledWith({
       remotePeerId: REMOTE_PEER_ID,
       method: 'memeloop.chat.getConversationToolGroups',
@@ -659,6 +676,17 @@ describe('agent runtime RPC handler', () => {
     expect(createAgent.mock.invocationCallOrder[0]).toBeLessThan(sendMessage.mock.invocationCallOrder[0] ?? 0);
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ sendMode: 'custom' }));
     expect(sendMessage.mock.calls[0][0]).not.toHaveProperty('conversation');
+  });
+
+  it('only adds live progress to an opted-in status read by the submitting peer', async () => {
+    const progress = { phase: 'tool', outputTokens: 42 } as const;
+    const getRunStatus = vi.fn(async () => runStatus({ progress }));
+    const handler = createTrustedHandler({ runtime: runtime({ getRunStatus }), storage: storage() });
+    const request = { remotePeerId: REMOTE_PEER_ID, method: AGENT_DEVICE_RPC_METHODS.getRunStatus };
+    const parameters = { runId: 'run-1', includeProgress: true };
+    await expect(handler({ ...request, parameters })).resolves.toMatchObject({ status: { progress } });
+    await expect(handler({ ...request, parameters: { runId: 'run-1' } })).resolves.not.toHaveProperty('status.progress');
+    await expect(handler({ ...request, parameters, remotePeerId: 'peer-b' })).rejects.toThrow('rpc_resource_not_found');
   });
 
   it('loads run status durably and rejects status/cancel access from another peer', async () => {

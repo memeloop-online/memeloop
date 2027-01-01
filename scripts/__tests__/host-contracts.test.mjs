@@ -1,7 +1,6 @@
 // After workspace build: node --test scripts/__tests__/host-contracts.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createManagedToolDescriptors } from '../../packages/memeloop/dist/index.js';
 import { createScriptToolApi } from '../../packages/memeloop/dist/scripts.js';
 import { ToolRegistry } from '../../packages/memeloop-cli/dist/runtime.js';
 import { createMcpToolSource } from '../../packages/memeloop-mcp/dist/index.js';
@@ -12,7 +11,7 @@ test('host exposes only approved single Wiki and borrowed MCP tools', async () =
   const wiki = createWikiTools({
     workspaceSelection: 'single',
     handlers: {
-      'wiki-read': async ({ title }, invocation) => {
+      'tiddler-read': async ({ title }, invocation) => {
         reads.push(invocation.signal);
         return { title };
       },
@@ -39,12 +38,12 @@ test('host exposes only approved single Wiki and borrowed MCP tools', async () =
   });
 
   const registry = new ToolRegistry();
-  const read = wiki.find(tool => tool.name === 'wiki-read');
+  const read = wiki.find(tool => tool.name === 'tiddler-read');
   const lookup = (await source.listTools()).find(tool => tool.name === 'lookup');
   const removeWiki = registry.registerOwnedTool({ ...read, effect: 'read' });
   const removeMcp = registry.registerOwnedTool({ ...lookup, name: 'remote-lookup' });
-  assert.deepEqual(registry.listTools().sort(), ['remote-lookup', 'wiki-read']);
-  for (const id of ['erase', 'remote-erase', 'lookup', 'wiki-put']) {
+  assert.deepEqual(registry.listTools().sort(), ['remote-lookup', 'tiddler-read']);
+  for (const id of ['erase', 'remote-erase', 'lookup', 'tiddler-put']) {
     assert.equal(registry.getTool(id), undefined);
     assert.equal(registry.canCallFromScript(id), false);
   }
@@ -53,28 +52,21 @@ test('host exposes only approved single Wiki and borrowed MCP tools', async () =
     registry.setToolScriptAccess(id, true);
     assert.equal(registry.canCallFromScript(id), true);
   }
-  assert.equal(registry.getToolMetadata('wiki-read').description, read.description);
-  assert.equal(registry.getToolEffect('wiki-read'), 'read');
-  const schema = registry.getToolParameterSchema('wiki-read');
+  assert.equal(registry.getToolMetadata('tiddler-read').description, read.description);
+  assert.equal(registry.getToolEffect('tiddler-read'), 'read');
+  const schema = registry.getToolParameterSchema('tiddler-read');
   assert.deepEqual(schema.required, ['title']);
   assert.equal('workspaceId' in schema.properties, false);
   assert.deepEqual(registry.getToolParameterSchema('remote-lookup'), inputSchema);
   assert.equal(registry.getToolMetadata('remote-lookup').description, 'Lookup by ID');
   assert.equal(registry.getToolEffect('remote-lookup'), 'unknown');
 
-  const catalog = await createManagedToolDescriptors(registry, 'smoke');
-  assert.deepEqual(catalog.map(tool => tool.name), ['remote-lookup', 'wiki-read']);
-  for (const tool of catalog) {
-    assert.deepEqual(tool.inputSchema, registry.getToolParameterSchema(tool.name));
-    assert.equal(tool.description, registry.getToolMetadata(tool.name).description);
-    assert.equal(tool.effect, registry.getToolEffect(tool.name));
-  }
   const denied = new ToolRegistry({ allowlist: [] });
   denied.registerTool(lookup);
   denied.setToolScriptAccess('lookup', true);
   assert.equal(denied.canCallFromScript('lookup'), false);
   assert.equal(denied.getTool('lookup'), undefined);
-  assert.deepEqual(await createManagedToolDescriptors(denied, 'smoke'), []);
+  assert.deepEqual(denied.listTools(), []);
 
   const { signal } = new AbortController();
   const scripts = createScriptToolApi({
@@ -86,20 +78,21 @@ test('host exposes only approved single Wiki and borrowed MCP tools', async () =
     call: (name, input, signal) => registry.getTool(name)(input, { signal }),
   }, signal);
   assert.deepEqual((await scripts.describe('remote-lookup')).parameters, inputSchema);
+  assert.deepEqual((await scripts.describe('tiddler-read')).parameters, schema);
   await assert.rejects(scripts.call('remote-erase'), /Unknown script tool/);
   const cancelled = AbortSignal.abort();
   const note = { title: 'Example' };
-  const get = registry.getTool('wiki-read');
-  await assert.rejects(get({ ...note, workspaceId: 'other' }, { signal }), /Invalid wiki-read/);
+  const get = registry.getTool('tiddler-read');
+  await assert.rejects(get({ ...note, workspaceId: 'other' }, { signal }), /Invalid tiddler-read/);
   await assert.rejects(get(note, { signal: cancelled }), { name: 'AbortError' });
   assert.equal(reads.length, 0);
-  assert.deepEqual(await scripts.call('wiki-read', note), note);
+  assert.deepEqual(await scripts.call('tiddler-read', note), note);
   assert.equal(reads[0], signal);
   assert.equal(removeWiki(), true);
-  assert.equal(registry.getTool('wiki-read'), undefined);
-  assert.equal(registry.canCallFromScript('wiki-read'), false);
+  assert.equal(registry.getTool('tiddler-read'), undefined);
+  assert.equal(registry.canCallFromScript('tiddler-read'), false);
 
-  await assert.rejects(scripts.call('wiki-read', note), /Unknown script tool/);
+  await assert.rejects(scripts.call('tiddler-read', note), /Unknown script tool/);
   const invoke = registry.getTool('remote-lookup');
   const args = { id: 'a' };
   await assert.rejects(invoke(args, { signal: cancelled }), { name: 'AbortError' });

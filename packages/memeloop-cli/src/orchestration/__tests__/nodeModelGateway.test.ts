@@ -502,43 +502,13 @@ describe('nodeRuntime model gateway (plan §12 / 24.65)', () => {
       },
     });
     try {
-      await runtime.modelEndpointRegistrar?.refresh();
-      const classes = await runtime.controlStore!.list({
-        apiVersion: 'models.memeloop.io/v1alpha1',
-        kind: 'ModelClass',
-      });
-      expect(classes.items.map(item => ({ name: item.metadata.name, spec: item.spec })))
-        .toEqual(expect.arrayContaining([
-          expect.objectContaining({
-            name: 'cpa-westlake-deepseek',
-            spec: expect.objectContaining({
-              provider: 'cpa',
-              model: 'westlake/deepseek',
-              contextWindow: 1_000_000,
-              maxOutputTokens: 32_768,
-              capabilities: { toolUse: true },
-              modalities: ['text'],
-            }),
-          }),
-          expect.objectContaining({
-            name: 'cpa-kimi-k3-256k',
-            spec: expect.objectContaining({
-              provider: 'cpa',
-              model: 'kimi-k3-256k',
-              contextWindow: 262_144,
-              maxOutputTokens: 131_072,
-              modalities: ['text', 'vision'],
-            }),
-          }),
-          expect.objectContaining({
-            name: 'cpa-gpt-5.6-luna',
-            spec: expect.objectContaining({ provider: 'cpa', model: 'gpt-5.6-luna' }),
-          }),
-          expect.objectContaining({
-            name: 'cpa-gpt-5.6-sol',
-            spec: expect.objectContaining({ provider: 'cpa', model: 'gpt-5.6-sol' }),
-          }),
-        ]));
+      // Model limits remain available to the local gateway without a registrar.
+      const routes = runtime.providerRegistry.listConfigs().flatMap(config => config.models);
+      expect(routes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ modelId: 'westlake/deepseek', limit: expect.objectContaining({ context: 1_000_000, output: 32_768 }) }),
+        expect.objectContaining({ modelId: 'kimi-k3-256k', limit: expect.objectContaining({ context: 262_144, output: 131_072 }) }),
+      ]));
+      expect((await runtime.controlStore!.list({ kind: 'ModelEndpoint' })).items).toHaveLength(0);
 
       const provider = runtime.context.llmProvider;
       if (!provider) throw new Error('missing gateway provider');

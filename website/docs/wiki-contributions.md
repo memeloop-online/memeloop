@@ -88,7 +88,7 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
 
 ## 在服务器 CLI 上使用本地 Wiki
 
-使用 `memeloop-cli@0.9.0`（Node.js 24+）。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
+使用 `memeloop-cli@0.10.0`（Node.js 24+）。在 CLI 读取的 `memeloop-cli.yaml` 中配置已有 Wiki 的**父目录**：
 
 ```yaml
 wikiPath: /srv/wikis
@@ -97,10 +97,10 @@ wikiAccess: read
 
 此例读取 `/srv/wikis/default/tiddlywiki.info`。没有配置时不会另建一个后台 Wiki。只加载可信来源的 Wiki，`read` 不会隔离 TW 自身的启动代码。
 
-CLI 普通笔记工具省略 `workspaceId` 时使用 `default`。用 `wiki-list-workspaces` 查询可用 ID，再指定 ID 读取或在 `trusted` 下写入。ID 不是路径。CLI 只列出配置根目录下含 `tiddlywiki.info` 的非链接一级 Wiki 目录，请仅放置可信且允许共享的 Wiki。选择笔记工作区不会切换插件目录。
+CLI 笔记工具按显式 `workspaceId`、当前对话在该设备上的选择、设备默认库的顺序取用。`wiki-list` 列出已知知识库，`tiddler-list` 才列出条目。默认库尚未创建时读到的是空集合，第一次 `tiddler-put` 才落盘。用 `wiki-create` 指定项目 Wiki 的绝对目录，已有 `tiddlywiki.info` 时可复用；将返回的 `workspaceId` 原样传给 `conversation-update` 的 `wiki`，传 `null` 恢复默认。ID 仅对所属设备有意义。选择笔记库不会切换插件目录。
 
-- `read`：有可见贡献时提供 `wiki-catalog`。CLI 还为本地会话提供普通笔记工具，如 `wiki-search`（关键词）、`wiki-read`、`wiki-list`、`wiki-backlinks`、`wiki-recent` 和 `wiki-list-workspaces`。技能说明也是普通条目，例如 `await tools.call('wiki-read', { title: 'Skills/Notes' })`。
-- `trusted`：还可提供已发布的 `wiki-run-query`、`wiki-run-action`、JS 工具和工作流 Hook。CLI 支持 `wiki-put`，并按宿主实现提供 `wiki-patch`、`wiki-list-plugins`。以本轮实际发现及授权为准；[嵌入其他宿主](./embed.md#wiki-tools)时需自行提供普通笔记工具。
+- `read`：有可见贡献时提供 `wiki-catalog`。CLI 还为本地会话提供普通笔记工具，如 `tiddler-search`（关键词）、`tiddler-read`、`tiddler-list`、`tiddler-backlinks`、`tiddler-recent` 和 `wiki-list`。技能说明也是普通条目，例如 `await tools.call('tiddler-read', { title: 'Skills/Notes' })`。
+- `trusted`：还可提供已发布的 `wiki-run-query`、`wiki-run-action`、JS 工具和工作流 Hook。CLI 支持 `tiddler-put`，并按宿主实现提供 `tiddler-patch`、`wiki-list-plugins`。以本轮实际发现及授权为准；[嵌入其他宿主](./embed.md#wiki-tools)时需自行提供普通笔记工具。
 
 配置模型后，可将下面的标题换成已有条目，验证一次性问答。`--print` 将智能体的可见回答写入标准输出，不会把工具参数或工具回执当成回复。
 
@@ -202,4 +202,4 @@ Git 可以合并不同文件的改动，却可能在同一卡片上产生冲突�
 
 先用 `tools.search(query)` 查工具名和说明，再用 `wiki-catalog` 的 `operation: "search"` 查条目元数据；需要时加 `fullText: true` 搜可读文档（不搜 JS 源码）。读取每页 `.items`，若有 `nextOffset`，将它作为下一次的 `offset`，保持查询条件不变。工具搜索的分页选项放在第二个参数中。
 
-CLI 自动交接需绑定可读写的文件系统 Wiki，启用 `noteHandoff: true` 并将 `knowledgeWorkspaceId` 设为该 Wiki 的 ID。缺少必要工具或未保存入口时回退到常规上下文压缩。CLI 的 Wiki 调用返回结构化结果：用 `wiki-recent` 的 `.tiddlers` 找最近修改的标题，再用 `wiki-read` 核对。用 `[[链接]]` 串联笔记，无需新增标签。
+启用 `noteHandoff: true` 后，CLI 可沿用当前对话的可读写知识库，也可以用 `knowledgeWorkspaceId` 显式指定交接库。工作流会记录实际读回的入口及其库 ID。缺少必要工具或未验证入口时回退到常规上下文压缩。用 `tiddler-recent` 的 `.tiddlers` 找最近修改的标题，再用 `tiddler-read` 核对。用 `[[链接]]` 串联笔记，无需新增标签。

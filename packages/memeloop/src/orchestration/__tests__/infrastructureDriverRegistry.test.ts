@@ -40,9 +40,9 @@ function manifest(status: 'not-run' | 'failed' | 'passed', namespace?: string): 
       creationTimestamp: '2026-08-26T00:00:00.000Z',
     },
     spec: {
-      driverType: 'external-orchestrator',
+      driverType: 'loop-runtime',
       version: '1',
-      execution: { location: 'external', transport: 'container-api' },
+      execution: { location: 'external', transport: 'http' },
       supportedTrustClasses: ['restricted'],
       resourceKinds: ['AgentWorkload'],
       capabilities: {},

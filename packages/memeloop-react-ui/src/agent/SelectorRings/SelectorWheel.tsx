@@ -80,7 +80,7 @@ export function SelectorWheel<Option>({
     return { choices, keys: choices.map(getOptionKey) };
   }, [getOptionDisabled, getOptionKey, options, selectedKey]);
   const selected = selectedKey === undefined ? -1 : keys.indexOf(selectedKey);
-  const { active, fraction, handlers, choose } = useWheelInput({
+  const { active, fraction, scrolling, handlers, choose } = useWheelInput({
     keys,
     selected,
     disabled,
@@ -184,7 +184,8 @@ export function SelectorWheel<Option>({
                 boxShadow: focused ? '0 2px 12px color-mix(in srgb, var(--ring-color) 15%, transparent)' : undefined,
                 '&:hover': { borderColor: 'var(--ring-color)' },
                 '@media (prefers-reduced-motion: no-preference)': {
-                  transition: fraction === undefined ? 'transform 260ms cubic-bezier(.2,.7,.3,1)' : 'none',
+                  // A wrapped stop must not fly back through the center during a wheel burst.
+                  transition: fraction === undefined && !scrolling ? 'transform 260ms cubic-bezier(.2,.7,.3,1)' : 'none',
                 },
               }}
             >

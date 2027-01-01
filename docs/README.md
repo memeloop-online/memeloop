@@ -25,4 +25,4 @@ Link to the relevant page instead of copying examples into plans or package over
 
 ## Design records
 
-The [orchestration plan](AGENT_ORCHESTRATION_PLAN.md) and [network plan](LIBP2P_NETWORK_PLAN.md) preserve proposals and dated implementation evidence. They are not current installation instructions or guarantees about a host. [Categories](CATEGORIES.md) and [skills](SKILLS.md) explain where host-specific conventions belong.
+See [agent delegation](AGENT_ORCHESTRATION_PLAN.md) for child conversations and optional host resource clients. The [network plan](LIBP2P_NETWORK_PLAN.md) and dated release records are not installation instructions. [Categories](CATEGORIES.md) and [skills](SKILLS.md) explain where host-specific conventions belong.

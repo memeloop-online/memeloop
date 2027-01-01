@@ -16,7 +16,7 @@ describe('createScriptDeploymentClient', () => {
     const client = createScriptDeploymentClient({
       authorTrust: 'trusted',
       artifactStore,
-      namespace: 'fleet',
+      namespace: 'scripts',
     });
 
     const result = await client.deploy({ source: VALID_SCRIPT, lifecycle: 'service' });
@@ -25,7 +25,7 @@ describe('createScriptDeploymentClient', () => {
     expect(result.deployment?.trustClass).toBe('trusted');
     expect(result.deployment?.lifecycle).toBe('service');
     expect(result.deployment?.runtimeClass).toBe('trusted-process');
-    expect(result.artifact?.metadata.namespace).toBe('fleet');
+    expect(result.artifact?.metadata.namespace).toBe('scripts');
     expect(puts).toHaveLength(1);
     expect(puts[0].name).toBe(result.artifact?.metadata.name);
   });

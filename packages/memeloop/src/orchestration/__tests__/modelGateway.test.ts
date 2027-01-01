@@ -84,7 +84,7 @@ async function drain(stream: AsyncIterable<ModelStreamChunk>): Promise<ModelStre
   return chunks;
 }
 
-describe('createModelGateway (plan §12)', () => {
+describe('createModelGateway', () => {
   it('streams a verified call and records usage without secrets', async () => {
     const broker = makeBroker();
     const records: ModelGatewayCallRecord[] = [];
@@ -128,7 +128,7 @@ describe('createModelGateway (plan §12)', () => {
     expect(record.spec.caller).toBe('node/test');
     expect(record.spec.accessHandleRef).toBe(handle.claims.handleId);
     expect(record.status).toMatchObject({ phase: 'Completed', usage: { inputTokens: 10, outputTokens: 5, cost: 0.15 } });
-    // §12.4: no token, prompt, or output in the record.
+    // No token, prompt, or output in the record.
     const serialized = JSON.stringify(record);
     expect(serialized).not.toContain(handle.token);
     expect(serialized).not.toContain('secret prompt');
@@ -304,7 +304,7 @@ describe('createModelGateway (plan §12)', () => {
     expect(records[0].status.phase).toBe('Cancelled');
   });
 
-  it('revokes access on Run cancellation: in-flight aborted, later calls rejected (§12.1/§21.3)', async () => {
+  it('revokes access on Run cancellation: in-flight aborted, later calls rejected', async () => {
     const broker = makeBroker();
     const executor = makeExecutor({ holdUntilCancelled: true, chunks: [{ type: 'done' }] });
     const gateway = createModelGateway({ broker, executor });
@@ -389,7 +389,7 @@ describe('createModelGateway (plan §12)', () => {
   });
 });
 
-describe('createGatewayMediatedLLMProvider (24.35 loop routing)', () => {
+describe('createGatewayMediatedLLMProvider', () => {
   function isAsyncParts(value: unknown): value is AsyncIterable<PortableLlmStreamPart> {
     return value !== null && typeof value === 'object' && Symbol.asyncIterator in value;
   }
@@ -498,7 +498,7 @@ describe('createGatewayMediatedLLMProvider (24.35 loop routing)', () => {
     expect(executor.calls).toHaveLength(1);
     expect(executor.calls[0].messages).toEqual([{ role: 'user', content: 'hi' }]);
     expect(executor.calls[0].callId).toBe('chat-conv-1-1');
-    // Audited and revoked (§12.1 step 6): the issued handle no longer verifies.
+    // Audited and revoked: the issued handle no longer verifies.
     expect(records).toHaveLength(1);
     const handleId = records[0].spec.accessHandleRef!;
     // A second chat issues a fresh handle (revoked ones are not reused).

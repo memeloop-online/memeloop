@@ -1,11 +1,11 @@
-import { createManagedToolDescriptors, toolSchemaToJsonSchema } from 'memeloop';
+import { toolSchemaToJsonSchema } from 'memeloop';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ToolRegistry } from '../../runtime/toolRegistry.js';
 import { registerNodeEnvironmentTools } from '../registerNodeEnvironmentTools.js';
 
-describe('default Node environment managed-tool catalog', () => {
-  it('registers a portable schema for every model-visible host tool', async () => {
+describe('default Node environment tool registry', () => {
+  it('registers a portable schema for every model-visible host tool', () => {
     const registry = new ToolRegistry();
     const dispose = registerNodeEnvironmentTools(registry, {
       terminalManager: {} as never,
@@ -16,7 +16,7 @@ describe('default Node environment managed-tool catalog', () => {
     });
 
     const toolIds = registry.listTools().sort();
-    expect(toolIds.filter(id => !id.startsWith('wiki-'))).toEqual([
+    expect(toolIds.filter(id => !id.startsWith('wiki-') && !id.startsWith('tiddler-'))).toEqual([
       'terminal-start',
       'terminal-list',
       'terminal-respond',
@@ -28,6 +28,7 @@ describe('default Node environment managed-tool catalog', () => {
       'file-write',
       'file-edit',
       'file-list',
+      'folder-list',
       'file-search',
       'file-find',
       'file-tail',
@@ -71,8 +72,8 @@ describe('default Node environment managed-tool catalog', () => {
       },
     });
     for (const key of ['waitMode', 'parentConversationId', 'parentTurnId']) expect(start).not.toHaveProperty(`properties.${key}`);
-    expect(schema('wiki-search')).toMatchObject({ required: ['query'] });
-    expect(schema('wiki-put')).toMatchObject({ required: ['title', 'text'] });
+    expect(schema('tiddler-search')).toMatchObject({ required: ['query'] });
+    expect(schema('tiddler-put')).toMatchObject({ required: ['title', 'text'] });
     expect(schema('file-read')).toMatchObject({
       required: ['path'],
       properties: {
@@ -107,36 +108,18 @@ describe('default Node environment managed-tool catalog', () => {
     expect(schema('vscode-run-cli')).toMatchObject({ required: ['args'], additionalProperties: false });
     expect(schema('vscode-run-cli')).not.toHaveProperty('properties.command');
 
-    const descriptors = await createManagedToolDescriptors(
-      registry,
-      'schema-node',
-    );
-    expect(descriptors).toHaveLength(toolIds.length);
-    expect(
-      [...new Set(descriptors.map((descriptor) => descriptor.name))].sort(),
-    ).toEqual(toolIds);
-    expect(
-      descriptors.every((descriptor) => /^sha256:[a-f0-9]{64}$/.test(descriptor.schemaDigest)),
-    ).toBe(true);
-    expect(
-      descriptors.find((descriptor) => descriptor.name === 'file-read')?.effect,
-    ).toBe('read');
-    expect(
-      descriptors.find((descriptor) => descriptor.name === 'file-write')?.effect,
-    ).toBe('update');
-    expect(
-      descriptors.find((descriptor) => descriptor.name === 'file-edit')?.effect,
-    ).toBe('update');
-    expect(
-      descriptors.find((descriptor) => descriptor.name === 'terminal-start')?.effect,
-    ).toBe('execute');
+    expect(new Set(toolIds).size).toBe(toolIds.length);
+    expect(registry.getToolEffect('file-read')).toBe('read');
+    expect(registry.getToolEffect('file-write')).toBe('update');
+    expect(registry.getToolEffect('file-edit')).toBe('update');
+    expect(registry.getToolEffect('terminal-start')).toBe('execute');
     dispose();
     expect(toolIds.some(id => registry.canCallFromScript(id))).toBe(false);
   });
 
   it('grants only the current, permitted environment registrations', () => {
     const registry = new ToolRegistry({
-      allowlist: ['plugin', 'terminal-start', 'terminal-list', 'file-read', 'wiki-search'],
+      allowlist: ['plugin', 'terminal-start', 'terminal-list', 'file-read', 'tiddler-search'],
       blocklist: ['terminal-list', 'file-read'],
     });
     registry.registerOwnedTool('plugin', vi.fn(), { type: 'object' });
@@ -145,8 +128,8 @@ describe('default Node environment managed-tool catalog', () => {
       terminalManager: {} as never,
       wikiManager: {} as never,
     });
-    expect(registry.listTools().filter(id => registry.canCallFromScript(id)).sort()).toEqual(['terminal-start', 'wiki-search']);
-    for (const id of ['terminal-list', 'file-read', 'wiki-put', 'file-edit']) {
+    expect(registry.listTools().filter(id => registry.canCallFromScript(id)).sort()).toEqual(['terminal-start', 'tiddler-search']);
+    for (const id of ['terminal-list', 'file-read', 'tiddler-put', 'file-edit']) {
       expect(registry.hasTool(id)).toBe(true);
       expect(registry.getTool(id)).toBeUndefined();
       expect(registry.canCallFromScript(id)).toBe(false);
@@ -169,14 +152,12 @@ describe('default Node environment managed-tool catalog', () => {
     expect(registry.listTools()).toEqual([]);
   });
 
-  it('does not invent a schema for a schema-less host registration', async () => {
+  it('does not invent a schema for a schema-less host registration', () => {
     const registry = new ToolRegistry();
     registry.registerTool('schema.collision', async () => 'local');
 
     expect(registry.getToolParameterSchema('schema.collision')).toBeUndefined();
-    await expect(
-      createManagedToolDescriptors(registry, 'isolated-node'),
-    ).resolves.toEqual([]);
+    expect(registry.canCallFromScript('schema.collision')).toBe(false);
 
     registry.unregisterTool('schema.collision');
     registry.registerTool('schema.collision', async () => 'local', {
@@ -184,13 +165,9 @@ describe('default Node environment managed-tool catalog', () => {
       properties: { current: { type: 'string' } },
       additionalProperties: false,
     });
-    const descriptors = await createManagedToolDescriptors(
-      registry,
-      'isolated-node',
-    );
-    expect(descriptors).toHaveLength(1);
-    expect(descriptors[0]?.effect).toBe('execute');
-    expect(descriptors[0]?.inputSchema).toEqual({
+    expect(registry.listTools()).toEqual(['schema.collision']);
+    expect(registry.getToolEffect('schema.collision')).toBe('execute');
+    expect(toolSchemaToJsonSchema(registry.getToolParameterSchema('schema.collision'))).toEqual({
       type: 'object',
       properties: { current: { type: 'string' } },
       additionalProperties: false,

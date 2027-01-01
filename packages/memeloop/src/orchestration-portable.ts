@@ -15,7 +15,6 @@ export * from './orchestration/drivers/modelManagement.js';
 export * from './orchestration/drivers/networkManagement.js';
 export * from './orchestration/drivers/policyApprovalManagement.js';
 export * from './orchestration/drivers/storageManagement.js';
-export * from './orchestration/drivers/toolManagement.js';
 export * from './orchestration/errors.js';
 export * from './orchestration/remoteClient.js';
 export * from './orchestration/resources.js';

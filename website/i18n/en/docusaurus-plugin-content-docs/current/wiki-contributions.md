@@ -88,7 +88,7 @@ export async function preview(runtime: MemeLoopRuntime, conversationId: string, 
 
 ## Use a local Wiki on a CLI server
 
-Use `memeloop-cli@0.9.0` on Node.js 24+. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
+Use `memeloop-cli@0.10.0` on Node.js 24+. Put the **parent directory** of an existing Wiki in the CLI's `memeloop-cli.yaml`:
 
 ```yaml
 wikiPath: /srv/wikis
@@ -97,10 +97,10 @@ wikiAccess: read
 
 This example reads `/srv/wikis/default/tiddlywiki.info`. An unconfigured CLI does not create a background Wiki. Only load Wikis from trusted sources: `read` does not sandbox TW startup code.
 
-For ordinary CLI notes, omit `workspaceId` to use `default`. Use `wiki-list-workspaces` to discover available IDs, then pass one to read or (with `trusted`) write there. IDs are not paths. The CLI discovers direct, non-linked Wiki folders containing `tiddlywiki.info` under the configured root. Keep only trusted, shareable Wikis there. Selecting a note workspace does not switch the plugin catalog.
+CLI note tools use an explicit `workspaceId`, then this conversation's selection on that device, then the device default. `wiki-list` lists known Wikis; `tiddler-list` lists entries. Reads of an uninitialized default return an empty collection. The first `tiddler-put` creates it. Pass an absolute project Wiki folder to `wiki-create` to initialize it or reuse an existing `tiddlywiki.info`. Pass the returned `workspaceId` unchanged as `wiki` to `conversation-update`, or pass `null` to reset. IDs are local to their device. Selecting a note workspace does not switch the plugin catalog.
 
-- `read`: `wiki-catalog` appears when there are visible contributions. For local sessions the CLI also supplies ordinary tools such as `wiki-search` (keyword), `wiki-read`, `wiki-list`, `wiki-backlinks`, `wiki-recent` and `wiki-list-workspaces`. A skill is an ordinary note: `await tools.call('wiki-read', { title: 'Skills/Notes' })`.
-- `trusted`: published entries can also supply `wiki-run-query`, `wiki-run-action`, JS tools and workflow hooks. The CLI supports `wiki-put`, plus `wiki-patch` and `wiki-list-plugins` when implemented. Check discovery and permissions for the current turn. [Other embedded hosts](./embed.md#wiki-tools) supply their own ordinary note tools.
+- `read`: `wiki-catalog` appears when there are visible contributions. For local sessions the CLI also supplies ordinary tools such as `tiddler-search` (keyword), `tiddler-read`, `tiddler-list`, `tiddler-backlinks`, `tiddler-recent` and `wiki-list`. A skill is an ordinary note: `await tools.call('tiddler-read', { title: 'Skills/Notes' })`.
+- `trusted`: published entries can also supply `wiki-run-query`, `wiki-run-action`, JS tools and workflow hooks. The CLI supports `tiddler-put`, plus `tiddler-patch` and `wiki-list-plugins` when implemented. Check discovery and permissions for the current turn. [Other embedded hosts](./embed.md#wiki-tools) supply their own ordinary note tools.
 
 After configuring a model, substitute the title of an existing tiddler to try a one-shot request. `--print` writes the agent's visible answer to stdout without treating tool arguments or receipts as replies.
 
@@ -202,4 +202,4 @@ A failure branch can instead send `<$action-sendmessage $message="tm-ai-action-r
 
 Start with `tools.search(query)` for tool names and descriptions. Search entry metadata with `wiki-catalog` (`operation: "search"`), then add `fullText: true` for readable docs, not JS source. Read each page’s `.items`. If `nextOffset` is present, pass it as `offset` with the same query and filters. For `tools.search`, pass pagination options as the second argument.
 
-For automatic CLI handoff, bind a filesystem Wiki with read/write access, enable `noteHandoff: true` and set `knowledgeWorkspaceId` to its ID. If required tools are unavailable or no entry is saved, normal context compaction applies. CLI Wiki calls return structured results: inspect `.tiddlers` from `wiki-recent` for recently modified titles and verify them with `wiki-read`. Connect notes with `[[links]]`; no new tags are needed.
+With `noteHandoff: true`, the CLI can use the conversation's writable Wiki or an explicit `knowledgeWorkspaceId`. The workflow records the verified entry and the ID of the Wiki that returned it. If required tools or a verified entry are missing, normal compaction applies. Inspect `.tiddlers` from `tiddler-recent` for recently modified titles and verify them with `tiddler-read`. Connect notes with `[[links]]`; no new tags are needed.

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..', '..');
 
-describe('24.2 scope guard wiring', () => {
+describe('Portable scope guard wiring', () => {
   it('check-portable-boundaries.mjs script exists', () => {
     const scriptPath = join(ROOT, 'scripts', 'check-portable-boundaries.mjs');
     expect(existsSync(scriptPath)).toBe(true);

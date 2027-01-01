@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { z } from 'zod';
@@ -41,12 +42,12 @@ export const webFetchSchema = z.object({
   timeoutMs: z.number().int().min(100).max(120_000).optional(),
 }).strict().describe('Fetch a web page as text, Markdown, or HTML.');
 
-export function registerGenericNodeTools(registry: OwnedToolRegistry): () => void {
+export function registerGenericNodeTools(registry: OwnedToolRegistry, resolveFolder?: (conversationId?: string) => Promise<string>): () => void {
   const cleanups: Array<() => boolean> = [];
   try {
     cleanups.push(registry.registerOwnedTool(
       'git-run',
-      (arguments_: Record<string, unknown>, invocation?: { signal?: AbortSignal }) => gitImpl(arguments_, invocation?.signal),
+      async (arguments_, invocation) => gitImpl(arguments_, invocation?.signal, await resolveFolder?.(invocation?.conversationId)),
       gitSchema,
       'execute',
     ));
@@ -91,13 +92,14 @@ function truncateOutput(text: string, max: number): string {
   return text.slice(0, half) + '\n\n... [truncated] ...\n\n' + text.slice(-half);
 }
 
-async function gitImpl(arguments_: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+async function gitImpl(arguments_: Record<string, unknown>, signal?: AbortSignal, folder = process.cwd()): Promise<unknown> {
   signal?.throwIfAborted();
   const parsed = gitSchema.safeParse(arguments_);
   if (!parsed.success) {
     return { error: parsed.error.issues.some(issue => issue.path[0] === 'subcommand') ? 'Unsupported subcommand' : `Invalid git-run arguments: ${parsed.error.message}` };
   }
-  const { subcommand = 'status', args: extraArguments = [], cwd = process.cwd(), timeoutMs = DEFAULT_TIMEOUT } = parsed.data;
+  const { subcommand = 'status', args: extraArguments = [], timeoutMs = DEFAULT_TIMEOUT } = parsed.data;
+  const cwd = path.resolve(folder, parsed.data.cwd ?? '.');
 
   const safety = checkGitSafety(subcommand, extraArguments);
   if (safety) {

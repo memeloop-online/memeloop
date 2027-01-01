@@ -70,7 +70,7 @@ export const capabilities = {
 
 默认工作流按每次请求的估算输入预算判断，默认阈值为 85%。达到阈值时，在将被替换的原始请求前缀末尾追加摘要指令。保留的近期消息和工具回执不参与摘要，恢复后仍使用原文。手动「压缩后发送」优先使用宿主的标题小模型。两种摘要都留在会话中，不写入知识库。
 
-开启 `noteHandoff` 并在执行端选定 `knowledgeWorkspaceId` 后，工作流会在接近阈值时提前提醒智能体整理知识库。智能体自己检索、分类、更新有关联的小条目，已有笔记足够时可以不写。最后在同一脚本中用 `wiki-read` 读回该工作区的入口，确认后 `return {resumeFrom: title}`。工作流核对工具结果和标题后，下一段只需要恢复指令和仍须保留的原始消息。此时没有额外的摘要请求，整理和读笔记本身仍消耗词元。无法验证时，到阈值走普通摘要，不另选知识库。
+开启 `noteHandoff` 后，工作流会在接近阈值时提前提醒智能体整理知识库。可用 `knowledgeWorkspaceId` 指定交接库，省略时使用当前会话的笔记工具默认库。智能体自己检索、分类、更新有关联的小条目，已有笔记足够时可以不写。最后在同一脚本中用 `tiddler-read` 读回入口，确认后 `return {resumeFrom: title}`。工作流核对工具结果、库 ID 和标题，下一段按实际读到的库 ID 恢复，不另发摘要请求。整理和读笔记本身仍消耗词元。无法验证时，到阈值走普通摘要，不另选知识库。
 
 通用身份在 `contributions.promptTrees` 下有三棵按需使用的树：`beforeContextReset` 指导整理，`afterContextReset` 指导恢复，`compaction` 补充普通摘要要求。它们不常驻请求前缀。插件可以在 `agent.beforeContextReset@1` 钩子中追加提醒，例如：
 
@@ -133,7 +133,7 @@ export default async ({ tools }) => {
 };
 ```
 
-这段脚本只读说明。运行不带变量的已发布查询时，先确认本轮有 `wiki-run-query`，再用 `await tools.call('wiki-run-query', { title })`。需要读普通笔记时用宿主提供的 `wiki-read`。详见[目录参数](./wiki.md#wiki-directory)和[两轮离线示例](./embed.md#session-bridge)。
+这段脚本只读说明。运行不带变量的已发布查询时，先确认本轮有 `wiki-run-query`，再用 `await tools.call('wiki-run-query', { title })`。需要读普通笔记时用宿主提供的 `tiddler-read`。详见[目录参数](./wiki.md#wiki-directory)和[两轮离线示例](./embed.md#session-bridge)。
 
 ## 委派给子代理
 

@@ -16,19 +16,20 @@ type List = {
 
 /** Portable inputs. Workspace selection, authorization and storage belong to the host. */
 export interface WikiToolInputs {
-  'wiki-search': Workspace & Search & { limit?: number };
-  'wiki-read': Title;
-  'wiki-list': Workspace & List;
-  'wiki-put': Title & { text: string; tags?: string[]; fields?: Record<string, string> };
-  'wiki-patch': Title & { oldString: string; newString: string };
-  'wiki-delete': Title;
-  'wiki-backlinks': Title & { limit?: number };
-  'wiki-recent': Workspace & { limit?: number; daysAgo?: number };
-  'wiki-tree': Workspace & { root: string; depth?: number };
+  'tiddler-search': Workspace & Search & { limit?: number };
+  'tiddler-read': Title;
+  'tiddler-list': Workspace & List;
+  'tiddler-put': Title & { text: string; tags?: string[]; fields?: Record<string, string> };
+  'tiddler-patch': Title & { oldString: string; newString: string };
+  'tiddler-delete': Title;
+  'tiddler-backlinks': Title & { limit?: number };
+  'tiddler-recent': Workspace & { limit?: number; daysAgo?: number };
+  'tiddler-tree': Workspace & { root: string; depth?: number };
   'wiki-list-plugins': Workspace;
-  'wiki-list-workspaces': Record<string, never>;
+  'wiki-list': Record<string, never>;
+  'wiki-create': { folder: string };
   'wiki-reindex': Workspace & { forceUpdate?: boolean };
-  'wiki-errors': Workspace & { title?: string };
+  'tiddler-errors': Workspace & { title?: string };
 }
 
 export type WikiToolName = keyof WikiToolInputs;
@@ -47,6 +48,8 @@ export interface WikiToolSchemaOptions {
 }
 export interface WikiToolOptions extends WikiToolSchemaOptions {
   handlers: WikiToolHandlers;
+  /** Only for selectable, workspace-scoped calls without an explicit workspaceId. */
+  resolveWiki?: (conversationId: string) => Promise<string | undefined>;
 }
 export interface WikiTool {
   name: WikiToolName;
@@ -57,26 +60,27 @@ export interface WikiTool {
 }
 
 const descriptions: Record<WikiToolName, string> = {
-  'wiki-search': 'Search for tiddlers. Use wiki-read to retrieve a matching note.',
-  'wiki-read': 'Read a tiddler by its exact title.',
-  'wiki-list': 'List tiddlers matching the supplied constraints.',
-  'wiki-put': 'Create or replace a complete tiddler. Supply the full text; use wiki-patch for a small edit.',
-  'wiki-patch': 'Replace one unique, literal occurrence of oldString in the tiddler text, preserving other fields.',
-  'wiki-delete': 'Delete a tiddler by its exact title.',
-  'wiki-backlinks': 'Find tiddlers linking to the given title.',
-  'wiki-recent': 'List recently modified tiddlers, newest first.',
-  'wiki-tree': 'Expand the Wiki tree starting at root.',
+  'tiddler-search': 'Search for tiddlers. Use tiddler-read to retrieve a matching note.',
+  'tiddler-read': 'Read a tiddler by its exact title.',
+  'tiddler-list': 'List tiddlers matching the supplied constraints.',
+  'tiddler-put': 'Create or replace a complete tiddler. Supply the full text; use tiddler-patch for a small edit.',
+  'tiddler-patch': 'Replace one unique, literal occurrence of oldString in the tiddler text, preserving other fields.',
+  'tiddler-delete': 'Delete a tiddler by its exact title.',
+  'tiddler-backlinks': 'Find tiddlers linking to the given title.',
+  'tiddler-recent': 'List recently modified tiddlers, newest first.',
+  'tiddler-tree': 'Expand the Wiki tree starting at root.',
   'wiki-list-plugins': 'List installed Wiki plugins.',
-  'wiki-list-workspaces': 'List workspaces available to this session.',
+  'wiki-list': 'List Wiki knowledge bases available to this session and their workspace IDs.',
+  'wiki-create': 'Initialize or open a Wiki in the specified folder. Use the returned workspaceId for tiddler operations.',
   'wiki-reindex': 'Refresh the Wiki search index.',
-  'wiki-errors': 'Check a tiddler or recent tiddlers for rendering errors.',
+  'tiddler-errors': 'Check a tiddler or recent tiddlers for rendering errors.',
 };
 
 const string = { type: 'string' };
 const nonempty = { ...string, minLength: 1 };
 const title = { ...nonempty, pattern: '\\S', description: 'Exact tiddler title.' };
 const positive = { type: 'integer', minimum: 1 };
-const workspaceId = { ...nonempty, description: 'Omit to use the host-selected workspace.' };
+const workspaceId = { ...nonempty, pattern: '\\S', description: 'Omit to use the conversation Wiki or the host default.' };
 const listProperties = {
   tag: nonempty,
   type: nonempty,
@@ -126,10 +130,10 @@ export function createWikiToolSchemas(options: WikiToolSchemaOptions = {}): Reco
     ? Object.fromEntries(options.listOptions.map(key => [key, listProperties[key]]))
     : listProperties;
   const schemas = {
-    'wiki-search': searchSchema(object, options.searchModes ?? ['keyword']),
-    'wiki-read': object({ title }, ['title']),
-    'wiki-list': object(list),
-    'wiki-put': object({
+    'tiddler-search': searchSchema(object, options.searchModes ?? ['keyword']),
+    'tiddler-read': object({ title }, ['title']),
+    'tiddler-list': object(list),
+    'tiddler-put': object({
       title,
       text: string,
       tags: { type: 'array', items: nonempty },
@@ -140,15 +144,18 @@ export function createWikiToolSchemas(options: WikiToolSchemaOptions = {}): Reco
         additionalProperties: string,
       },
     }, ['title', 'text']),
-    'wiki-patch': object({ title, oldString: nonempty, newString: string }, ['title', 'oldString', 'newString']),
-    'wiki-delete': object({ title }, ['title']),
-    'wiki-backlinks': object({ title, limit: positive }, ['title']),
-    'wiki-recent': object({ limit: positive, daysAgo: positive }),
-    'wiki-tree': object({ root: nonempty, depth: positive }, ['root']),
+    'tiddler-patch': object({ title, oldString: nonempty, newString: string }, ['title', 'oldString', 'newString']),
+    'tiddler-delete': object({ title }, ['title']),
+    'tiddler-backlinks': object({ title, limit: positive }, ['title']),
+    'tiddler-recent': object({ limit: positive, daysAgo: positive }),
+    'tiddler-tree': object({ root: nonempty, depth: positive }, ['root']),
     'wiki-list-plugins': object({}),
-    'wiki-list-workspaces': { type: 'object', properties: {}, additionalProperties: false },
+    'wiki-list': { type: 'object', properties: {}, additionalProperties: false },
+    'wiki-create': workspaceObject('single')({
+      folder: { ...nonempty, pattern: '\\S', description: 'Absolute Wiki directory or a path relative to the current working directory on the selected device.' },
+    }, ['folder']),
     'wiki-reindex': object({ forceUpdate: { type: 'boolean' } }),
-    'wiki-errors': object({ title }),
+    'tiddler-errors': object({ title }),
   };
   return structuredClone(schemas);
 }
@@ -172,7 +179,16 @@ export function createWikiTools(options: WikiToolOptions): WikiTool[] {
       parse,
       async execute(input, invocation) {
         invocation?.signal?.throwIfAborted();
-        return handler(parse(input), invocation);
+        const arguments_ = parse(input);
+        if (
+          options.resolveWiki && invocation && options.workspaceSelection !== 'single' &&
+          name !== 'wiki-list' && name !== 'wiki-create' && !Object.hasOwn(arguments_, 'workspaceId')
+        ) {
+          const selected = await options.resolveWiki(invocation.conversationId);
+          invocation.signal?.throwIfAborted();
+          if (selected !== undefined) return handler(parse({ ...arguments_, workspaceId: selected }), invocation);
+        }
+        return handler(arguments_, invocation);
       },
     });
   }

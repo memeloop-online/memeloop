@@ -40,7 +40,8 @@ export function assertWikiEntries(manifest) {
   if (manifest.name !== '@memeloop/tiddlywiki' || manifest.private || manifest.publishConfig?.access !== 'public') {
     throw new Error('Expected a public @memeloop/tiddlywiki package');
   }
-  for (const subpath of ['.', './node']) {
+  const paths = ['.', './node', './web'];
+  for (const subpath of paths) {
     const entry = manifest.exports?.[subpath];
     if (!/^\.\/dist\/.+\.m?js$/.test(entry?.import) || !/^\.\/dist\/.+\.d\.m?ts$/.test(entry?.types)) {
       throw new Error(`${manifest.name}: ${subpath} needs local ESM and declaration targets`);
@@ -50,8 +51,8 @@ export function assertWikiEntries(manifest) {
     }
   }
   for (const condition of ['import', 'types']) {
-    if (manifest.exports['.'][condition] === manifest.exports['./node'][condition]) {
-      throw new Error(`${manifest.name}: root and ./node must have distinct ${condition} targets`);
+    if (new Set(paths.map(key => manifest.exports[key][condition])).size !== paths.length) {
+      throw new Error(`${manifest.name}: root, ./node and ./web must have distinct ${condition} targets`);
     }
   }
 }

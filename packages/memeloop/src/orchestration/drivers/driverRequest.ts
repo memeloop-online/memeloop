@@ -102,7 +102,7 @@ function requireBoundedString(
 }
 
 /**
- * Validate the common §10 driver request envelope before a driver interprets
+ * Validate the common driver request envelope before a driver interprets
  * its payload. Validate its fields and protocol version against the driver's
  * supported request schema.
  */

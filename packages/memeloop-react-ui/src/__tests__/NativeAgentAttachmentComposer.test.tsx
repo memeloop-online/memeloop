@@ -152,6 +152,22 @@ describe('Native attachment composer', () => {
     expect(inspect).toHaveBeenLastCalledWith('');
   });
 
+  it('allows host actions to reuse the composer picker and its draft', async () => {
+    const pickAttachment = vi.fn().mockResolvedValue(file('resource.png'));
+    render(
+      <NativeAgentChatView
+        adapter={adapter()}
+        renderAttachmentAction={({ disabled, label, pick }) => <button disabled={disabled} onClick={pick}>Resource: {label}</button>}
+        pickAttachment={pickAttachment}
+        resolveErrorPresentation={() => null}
+        genericErrorPresentation={genericErrorPresentation}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Resource: Add image' }));
+    await screen.findByText('Selected image: resource.png');
+    expect(pickAttachment).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps selectors in the toolbar alongside attachments and blocks changes while busy', async () => {
     const chat = adapter();
     const pickAttachment = vi.fn().mockResolvedValue(file('draft.png'));

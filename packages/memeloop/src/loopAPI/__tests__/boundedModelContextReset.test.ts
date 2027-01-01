@@ -104,20 +104,25 @@ describe('tool batches across a durable summary', () => {
     root.content = 'scan'.repeat(8000);
     root.parts = [{ type: 'text', text: root.content }];
     const sequence = fullReset ? 3 : 2;
-    const call = { toolCallId: 'read', toolName: 'wiki-read' };
+    const call = { toolCallId: 'read', toolName: 'tiddler-read' };
     const batch: ChatMessage[] = [
-      { ...message(sequence, 'assistant'), turnId: root.turnId, content: '',
-        parts: [{ type: 'tool-call', ...call, arguments: {} }] },
-      { ...message(sequence + 1, 'tool'), turnId: root.turnId, content: 'done',
-        parts: [{ type: 'tool-result', ...call, result: 'done' }] },
+      { ...message(sequence, 'assistant'), turnId: root.turnId, content: '', parts: [{ type: 'tool-call', ...call, arguments: {} }] },
+      { ...message(sequence + 1, 'tool'), turnId: root.turnId, content: 'done', parts: [{ type: 'tool-result', ...call, result: 'done' }] },
     ];
     const source = fullReset ? [root] : [root, ...batch];
     const writer = boundedStore(source);
     const options = { conversationId: 'long', localNodeId: 'node-a', signal: new AbortController().signal };
-    const summary = await compactModelContextPrefix({
-      ...options, storage: writer.storage, now: () => fullReset ? 2 : 4,
-      createId: () => '12345678-test-reset', summarize: async () => 'bounded handoff',
-    }, [root], fullReset ? undefined : batch[0]);
+    const summary = await compactModelContextPrefix(
+      {
+        ...options,
+        storage: writer.storage,
+        now: () => fullReset ? 2 : 4,
+        createId: () => '12345678-test-reset',
+        summarize: async () => 'bounded handoff',
+      },
+      [root],
+      fullReset ? undefined : batch[0],
+    );
     if (fullReset) {
       const reset = await loadBoundedModelContext({ ...options, storage: writer.storage });
       expect(reset.messages).toEqual([summary]);
@@ -127,7 +132,9 @@ describe('tool batches across a durable summary', () => {
     reader.appended.push(...structuredClone(writer.appended));
     const loaded = await loadBoundedModelContext({ ...options, storage: reader.storage });
     expect(loaded.messages.map(item => item.messageId)).toEqual([
-      summary.messageId, ...(fullReset ? [] : [root.messageId]), ...batch.map(item => item.messageId),
+      summary.messageId,
+      ...(fullReset ? [] : [root.messageId]),
+      ...batch.map(item => item.messageId),
     ]);
   });
 });

@@ -313,7 +313,7 @@ describe('StandardDeviceCloudConnectionAdapter', () => {
   });
 
   it('awaits a fresh asynchronous capability snapshot for registration and heartbeat', async () => {
-    const registrationCapabilities = { ...capabilities, tools: ['wiki-search'] };
+    const registrationCapabilities = { ...capabilities, tools: ['tiddler-search'] };
     const heartbeatCapabilities = { ...capabilities, tools: ['wiki-write'] };
     const capabilityProvider = vi.fn()
       .mockResolvedValueOnce(registrationCapabilities)

@@ -574,6 +574,21 @@ for (const [mode, foreground] of [['light', '#202020'], ['dark', '#eeeeee']]) {
   });
 }
 
+it('formats only assistant prose and forwards the streaming flag', () => {
+  const f = fixture([message('question', 'user', 'Original question'), message('stream', 'assistant', 'Answer')]);
+  f.adapter.isMessageStreaming = id => id === 'stream';
+  render(
+    <NativeAgentChatView
+      adapter={f.adapter}
+      renderAssistantText={(row, streaming) => <span>{`${streaming ? 'Live' : 'Done'}: ${row.content}`}</span>}
+      resolveErrorPresentation={() => null}
+      genericErrorPresentation={{ title: 'Failed', message: 'Retry' }}
+    />,
+  );
+  expect(screen.getByText('Original question')).toBeVisible();
+  expect(screen.getByText('Live: Answer')).toBeVisible();
+});
+
 it('does not flash a native speaker for empty output or fragmented tool protocol', () => {
   const f = fixture([message('stream', 'assistant', '')]);
   f.adapter.isRunning = true;
@@ -593,7 +608,6 @@ it('does not flash a native speaker for empty output or fragmented tool protocol
   expect(screen.getByTestId('message-participant')).toBeVisible();
   expect(screen.getByText('Actual answer')).toBeVisible();
 });
-
 
 describe('native history paging', () => {
   it('keeps a twenty-call group expanded across a partial-to-complete Core projection', () => {
@@ -621,14 +635,24 @@ describe('native history paging', () => {
     const view = render(f.view());
     expect(nativeBack.historyList.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
     expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
-    act(() => { nativeBack.historyList.onScrollBeginDrag?.(); for (let index = 0; index < 12; index++) nativeBack.historyList.onEndReached?.(); });
-    await waitFor(() => { expect(load).toHaveBeenCalledTimes(1); });
+    act(() => {
+      nativeBack.historyList.onScrollBeginDrag?.();
+      for (let index = 0; index < 12; index++) nativeBack.historyList.onEndReached?.();
+    });
+    await waitFor(() => {
+      expect(load).toHaveBeenCalledTimes(1);
+    });
     const signal = load.mock.calls[0][0];
     f.adapter.conversationId = 'other';
     view.rerender(f.view());
     expect(signal?.aborted).toBe(true);
-    act(() => { nativeBack.historyList.onScrollBeginDrag?.(); nativeBack.historyList.onEndReached?.(); });
-    await waitFor(() => { expect(load).toHaveBeenCalledTimes(2); });
+    act(() => {
+      nativeBack.historyList.onScrollBeginDrag?.();
+      nativeBack.historyList.onEndReached?.();
+    });
+    await waitFor(() => {
+      expect(load).toHaveBeenCalledTimes(2);
+    });
     view.unmount();
     expect(load.mock.calls[1][0]?.aborted).toBe(true);
   });
@@ -639,29 +663,50 @@ describe('native history paging', () => {
     const jump = vi.fn(async () => {});
     Object.assign(f.adapter, { hasMoreBefore: true, hasMoreAfter: true, isAtLiveTail: false, loadMoreBefore: before, loadMoreAfter: after, jumpToLatest: jump });
     const view = render(f.view());
-    act(() => { nativeBack.historyList.onEndReached?.(); nativeBack.historyList.onStartReached?.(); });
+    act(() => {
+      nativeBack.historyList.onEndReached?.();
+      nativeBack.historyList.onStartReached?.();
+    });
     expect(before).not.toHaveBeenCalled();
     expect(after).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Load later messages' })).toBeNull();
-    act(() => { nativeBack.historyList.onScrollBeginDrag?.(); nativeBack.historyList.onStartReached?.(); nativeBack.historyList.onEndReached?.(); });
-    await waitFor(() => { expect(after).toHaveBeenCalledTimes(1); });
+    act(() => {
+      nativeBack.historyList.onScrollBeginDrag?.();
+      nativeBack.historyList.onStartReached?.();
+      nativeBack.historyList.onEndReached?.();
+    });
+    await waitFor(() => {
+      expect(after).toHaveBeenCalledTimes(1);
+    });
     await act(async () => {});
-    act(() => { for (let index = 0; index < 12; index++) { nativeBack.historyList.onStartReached?.(); nativeBack.historyList.onEndReached?.(); } });
+    act(() => {
+      for (let index = 0; index < 12; index++) {
+        nativeBack.historyList.onStartReached?.();
+        nativeBack.historyList.onEndReached?.();
+      }
+    });
     expect(after).toHaveBeenCalledTimes(1);
     expect(before).not.toHaveBeenCalled();
-    act(() => { nativeBack.historyList.onScrollBeginDrag?.(); nativeBack.historyList.onEndReached?.(); });
-    await waitFor(() => { expect(before).toHaveBeenCalledTimes(1); });
+    act(() => {
+      nativeBack.historyList.onScrollBeginDrag?.();
+      nativeBack.historyList.onEndReached?.();
+    });
+    await waitFor(() => {
+      expect(before).toHaveBeenCalledTimes(1);
+    });
     expect(screen.queryByRole('button', { name: 'Back to latest' })).toBeNull();
     f.adapter.pendingNewMessageCount = 1;
-    await act(async () => { view.rerender(f.view()); });
+    await act(async () => {
+      view.rerender(f.view());
+    });
     fireEvent.click(screen.getByRole('button', { name: '1 new message' }));
-    await waitFor(() => { expect(jump).toHaveBeenCalledTimes(1); });
+    await waitFor(() => {
+      expect(jump).toHaveBeenCalledTimes(1);
+    });
     expect(after).toHaveBeenCalledTimes(1);
     expect(before).toHaveBeenCalledTimes(1);
   });
-
 });
-
 
 it('automatically loads selected tool parameters only after opening the card', async () => {
   const f = fixture([
@@ -676,6 +721,9 @@ it('automatically loads selected tool parameters only after opening the card', a
   await waitFor(() => {
     expect(load).toHaveBeenCalledTimes(1);
   });
-  expect(load).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'call' }), expect.objectContaining({ toolInput: { name: 'inspect', callId: 'call-id', index: 0 }, limit: 50, signal: expect.any(AbortSignal) }));
+  expect(load).toHaveBeenCalledWith(
+    expect.objectContaining({ messageId: 'call' }),
+    expect.objectContaining({ toolInput: { name: 'inspect', callId: 'call-id', index: 0 }, limit: 50, signal: expect.any(AbortSignal) }),
+  );
   expect(await screen.findByText('private parameter')).toBeInTheDocument();
 });

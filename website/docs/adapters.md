@@ -4,7 +4,7 @@ title: 模型接入与 ACP 代理
 
 版本以本仓库为准。若注册表中没有对应版本，请用匹配的本地包。
 
-运行时使用 `memeloop@0.10.0`。接入厂商账号时加装 `@memeloop/ai-sdk@0.1.0`。连接代理会话时，在 Node.js 24+ 上使用 `@memeloop/acp@0.1.0` 或 `memeloop-cli@0.9.0`。
+运行时使用 `memeloop@0.11.0`。接入厂商账号时加装 `@memeloop/ai-sdk@0.2.0`。连接代理会话时，在 Node.js 24+ 上使用 `@memeloop/acp@0.1.0` 或 `memeloop-cli@0.10.0`。
 
 ## 自定义模型还是内置模型？
 
@@ -91,7 +91,7 @@ export function withClient(client, signal, run) {
 
 上例仅供宿主直接调用。要让默认工作流通过 `tools.call("catalog-lookup", input)` 调用，还要把 `run-tool-script` 加入白名单。替换工具后需要重新授权。不传自定义注册表时，也可以在 `createNodeRuntime` 的 `configureTools` 回调内直接用 `registry.registerTool(descriptor)`，描述、参数和执行函数一起生效。
 
-默认可选择工作区。`tools.call("wiki-read", { title: "进度" })` 读取默认 Wiki，传入 `{ workspaceId: "notes", title: "进度" }` 则读取 `notes`，不会改变下一次调用的默认值。用 `tools.call("wiki-list-workspaces", {})` 查看可用 ID。CLI 的 `read` 和 `trusted` 控制可用操作，不决定工作区。
+默认可选择工作区。`tools.call("tiddler-read", { title: "进度" })` 读取默认 Wiki，传入 `{ workspaceId: "notes", title: "进度" }` 则读取 `notes`，不会改变下一次调用的默认值。用 `tools.call("wiki-list", {})` 查看可用 ID。CLI 的 `read` 和 `trusted` 控制可用操作，不决定工作区。
 
 只有应用本身只提供一个项目时，才需要显式选 `single`。此时宿主将 `readAuthorizedTitle` 绑定到该项目，工具不声明也不接受 `workspaceId`。设置默认 Wiki 不需要这个选项。
 
@@ -101,10 +101,32 @@ import { createWikiTools } from "@memeloop/tiddlywiki";
 export function wikiReaders(readAuthorizedTitle) {
   return createWikiTools({
     workspaceSelection: "single",
-    handlers: { "wiki-read": ({ title }) => readAuthorizedTitle(title) },
+    handlers: { "tiddler-read": ({ title }) => readAuthorizedTitle(title) },
   });
 }
 ```
+
+## 从一个空会话发现项目
+
+在 `run-tool-script` 里先调用 `await tools.devices()`。`local: true` 表示正在执行本轮工作流的设备，未必是打开聊天窗口的电脑。选择返回的 `nodeId`，只把这次查询发给它：
+
+```js
+export default async ({ tools }) => {
+  const devices = await tools.devices();
+  const target = devices.find(device => device.displayName === "Build Mac");
+  if (!target) return devices;
+  const host = tools.on(target.nodeId);
+  const [folders, wikis] = await Promise.all([
+    host.call("folder-list", {}),
+    host.call("wiki-list", {}),
+  ]);
+  return { folders, wikis };
+};
+```
+
+`folder-list` 不传 `path` 从当前目录开始。传 `parent` 的值作为 `path` 可向上浏览，传 `nextOffset` 的值作为 `offset` 可翻页。`wiki-list` 列出知识库；`tiddler-list` 列出库内条目。`host.tree()`、`host.search()`、`host.describe()` 用于核对目标设备实际提供的工具。断线不会自动换一台机器重试。
+
+当前执行端用 `await tools.call("conversation-get", {})` 查看会话选择和设备默认值。附加位置仅提供线索。要持续使用发现的项目，调用 `await tools.call("conversation-update", { folder, wiki: workspaceId })`。`folder` 是该设备的目录，`wiki` 是在该设备上查到的 ID。需要新库时，先显式调用 `wiki-create`，参数为 `{ folder }`，再绑定返回的 `workspaceId`。未传的字段不变，传 `null` 恢复设备默认。后续命令的 `cwd` 和条目工具的 `workspaceId` 可以单次覆盖，不会改变会话。
 
 ## 连接运行中的 Wiki
 

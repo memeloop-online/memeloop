@@ -11,18 +11,15 @@ import {
   type ILLMProvider,
   type PortableLlmStreamPart,
   ProviderRegistry,
-  TOOL_OPERATION_API_VERSION,
-  TOOL_OPERATION_KIND,
-  type ToolOperationApprovalBroker,
-  type ToolOperationResource,
 } from 'memeloop';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
+import type { LocalToolApprovalBroker } from '../localToolExecution.js';
 import { createNodeRuntime, type NodeRuntimeResult } from '../nodeRuntime.js';
 
 const transport = {
@@ -32,7 +29,7 @@ const transport = {
   rpcMethods: CONVERSATION_TOOLS_RPC_REGISTRATIONS,
 };
 
-it.each(['default', 'orchestration-required', 'owner-callback'] as const)('routes only authenticated paired tools with a real dataDir: %s', async route => {
+it.each(['default', 'owner-callback'] as const)('routes only authenticated paired tools with a real dataDir: %s', async route => {
   const conversationId = 'paired-chat';
   const ownerId = await createDeviceIdentity('desktop', 'Synthetic owner');
   const executorId = await createDeviceIdentity('cli', 'Synthetic executor');
@@ -94,8 +91,8 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
     models: [{ modelId: 'demo', wireModelId: 'demo', apiMode: 'chat-completions' }],
   });
   const write = vi.fn(async () => 'must not run');
-  const requestApproval = vi.fn<ToolOperationApprovalBroker['requestApproval']>(async ({ operation }) => ({
-    approvalId: `approval:${operation.metadata.uid}`,
+  const requestApproval = vi.fn<LocalToolApprovalBroker['requestApproval']>(async ({ toolName }) => ({
+    approvalId: `approval:${toolName}`,
     actor: 'test:reviewer',
     decision: 'deny',
     decidedAt: new Date().toISOString(),
@@ -108,11 +105,6 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
     node = await createNodeRuntime({
       dataDir,
       storage: messages,
-      // The route under test is the real dataDir-backed ToolOperation
-      // controller, not process workers or publication of synthetic models.
-      workloadExecution: { enabled: false },
-      workerGateway: { enabled: false },
-      modelEndpointRegistration: { enabled: false },
       modelGateway: { enabled: false, routeLoops: false },
       localNodeId: executorId.peerId,
       includeVscodeCli: false,
@@ -132,21 +124,18 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
       pairedConversationTools: route === 'owner-callback' ? paired : executor,
       wikiHost,
       agentToolLoop: {
-        ...(route === 'orchestration-required' ? { toolExecutionRoute: route } : {}),
         toolPermissions: { rules: [{ pattern: 'wiki_denied', action: 'deny' }] },
       },
       configureTools(tools) {
         tools.registerTool('audit_write', write, z.object({}).strict(), 'update');
         tools.setToolScriptAccess('audit_write', true);
       },
-      toolExecution: {
+      toolPolicy: {
         admission: { defaultAction: 'allow', rules: [{ toolPattern: 'audit_write', action: 'require-approval' }] },
         approvalBroker: { requestApproval },
       },
     });
-    const { runtime, storage, controlStore } = node;
-    expect(existsSync(join(dataDir, 'control.db'))).toBe(true);
-    expect(node.context.orchestration).toBeDefined();
+    const { runtime, storage } = node;
     handleAgentRpc = createAgentRuntimeDeviceRpcHandler({
       runtime,
       storage: storage as Parameters<typeof createAgentRuntimeDeviceRpcHandler>[0]['storage'],
@@ -175,27 +164,17 @@ it.each(['default', 'orchestration-required', 'owner-callback'] as const)('route
     if (page.reset) throw new Error('Unexpected message reset');
     const results = page.items.flatMap(message => message.parts).filter(part => part.type === 'tool-result');
     expect(results.find(part => part.toolCallId === 'denied')).toMatchObject({ isError: true, result: 'Denied by tool permission' });
-    if (route !== 'orchestration-required') {
-      expect(execute).toHaveBeenCalledTimes(2);
-      const scope = { runId, conversationId, remotePeerId: executorId.peerId, expectedRevision: descriptor.revision, name: descriptor.name };
-      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ ...scope, callId: 'direct', args: { title: 'Direct' } }));
-      expect(execute).toHaveBeenCalledWith(expect.objectContaining({ ...scope, callId: 'script:child:1', parentCallId: 'script', args: { title: 'Child' } }));
-      expect(results.find(part => part.toolCallId === 'direct')).toMatchObject({ isError: false, result: 'page:Direct' });
-      expect(results.find(part => part.toolCallId === 'script')).toMatchObject({ isError: false, result: 'page:Child' });
-      if (route === 'owner-callback') {
-        expect(results.find(part => part.parentCallId === 'script:child:1')).toMatchObject({ toolName: 'audit_write', isError: true });
-      }
-    } else {
-      expect(execute).not.toHaveBeenCalled();
-      expect(results.find(part => part.toolCallId === 'direct')).toMatchObject({ isError: true, result: expect.stringContaining('local host execution route') });
+    expect(execute).toHaveBeenCalledTimes(2);
+    const scope = { runId, conversationId, remotePeerId: executorId.peerId, expectedRevision: descriptor.revision, name: descriptor.name };
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ ...scope, callId: 'direct', args: { title: 'Direct' } }));
+    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ ...scope, callId: 'script:child:1', parentCallId: 'script', args: { title: 'Child' } }));
+    expect(results.find(part => part.toolCallId === 'direct')).toMatchObject({ isError: false, result: 'page:Direct' });
+    expect(results.find(part => part.toolCallId === 'script')).toMatchObject({ isError: false, result: 'page:Child' });
+    if (route === 'owner-callback') {
+      expect(results.find(part => part.parentCallId === 'script:child:1')).toMatchObject({ toolName: 'audit_write', isError: true });
     }
-    const operations = await controlStore!.list<ToolOperationResource['spec'], ToolOperationResource['status']>({
-      apiVersion: TOOL_OPERATION_API_VERSION,
-      kind: TOOL_OPERATION_KIND,
-    });
-    const localCalls = { default: 2, 'owner-callback': 3, 'orchestration-required': 1 }[route];
-    expect(operations.items).toHaveLength(localCalls);
-    expect(operations.items.every(item => item.spec.toolRef.name === 'audit_write' && item.status?.phase === 'Failed')).toBe(true);
+    const localCalls = route === 'owner-callback' ? 3 : 2;
+    expect(requestApproval.mock.calls.every(([call]) => call.toolName === 'audit_write' && call.conversationId === conversationId)).toBe(true);
     expect(requestApproval).toHaveBeenCalledTimes(localCalls);
     expect(write).not.toHaveBeenCalled();
     expect(node.toolRegistry.getTool(descriptor.name)).toBeUndefined();

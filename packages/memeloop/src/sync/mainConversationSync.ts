@@ -1,4 +1,4 @@
-import { assertCanonicalConversationEvent, type ConversationEvent, type ConversationMetadataPatchFields } from '../conversation/events.js';
+import { assertCanonicalConversationEvent, type ConversationEvent, type ConversationMetadataPatchFields, normalizeCanonicalConversationEvent } from '../conversation/events.js';
 import { erasedConversationEvent } from '../conversation/lifecycle.js';
 import { projectChatMessageParts } from '../conversation/parts.js';
 import type { FullAgentStorage } from '../storage/ports.js';
@@ -11,14 +11,19 @@ export function mainConversationEvent(event: ConversationEvent): ConversationEve
   if (event.kind === 'tombstone') return event;
   if (event.kind === 'metadataPatch') {
     // Validate before projecting: never acknowledge a malformed patch as an omitted event.
-    assertCanonicalConversationEvent(event);
-    if (event.patch.lifecycle) return event;
+    const normalized = normalizeCanonicalConversationEvent(event);
+    if (normalized.kind !== 'metadataPatch') throw new Error('invalid metadata patch');
+    const source = normalized.patch;
+    if (source.lifecycle) return event;
     const patch: ConversationMetadataPatchFields = {};
     for (const key of ['title', 'shortName', 'executionPeerId', 'definitionId'] as const) {
-      if (event.patch[key] !== undefined) patch[key] = event.patch[key];
+      if (source[key] !== undefined) patch[key] = source[key];
     }
-    if (event.patch.disabledTools !== undefined) patch.disabledTools = [...event.patch.disabledTools];
-    if (event.patch.isUserInitiated === true) patch.isUserInitiated = true;
+    if (source.disabledTools !== undefined) patch.disabledTools = [...source.disabledTools];
+    if (source.folder !== undefined) patch.folder = source.folder && { ...source.folder };
+    if (source.wiki !== undefined) patch.wiki = source.wiki && { ...source.wiki };
+    if (source.resources !== undefined) patch.resources = source.resources;
+    if (source.isUserInitiated === true) patch.isUserInitiated = true;
     if (Object.keys(patch).length) return { ...base, kind: 'metadataPatch', patch };
   }
   if (event.kind === 'message') {

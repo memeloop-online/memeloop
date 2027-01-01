@@ -69,6 +69,11 @@ for (const subpath of ['chat/core', 'agent/core', 'agent/scheduling/core']) {
   }
 }
 
+const nativeDeclaration = readFileSync(resolve(packageRoot, 'dist/native/index.d.ts'), 'utf8');
+for (const name of ['useWikiTextPreview', 'WikiTextRenderer']) {
+  if (!nativeDeclaration.includes(name)) throw new Error(`Missing native Wiki preview export: ${name}`);
+}
+
 const nativeFormsDeclaration = readFileSync(resolve(packageRoot, 'dist/native/forms.d.ts'), 'utf8');
 if (!nativeFormsDeclaration.includes("from '@rjsf/utils'")) {
   throw new Error('Native forms declarations do not reference their required RJSF peer');

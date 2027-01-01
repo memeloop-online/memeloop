@@ -28,7 +28,7 @@ describe('terminal-start explicit Bash mode', () => {
         cwd,
       }, new TerminalSessionManager()) as { stdout: string; exitCode: number };
       expect(result.exitCode).toBe(0);
-      expect(realpathSync(result.stdout.trim())).toBe(realpathSync(cwd));
+      expect(path.relative(realpathSync(result.stdout.trim()), realpathSync(cwd))).toBe('');
     } finally {
       rmdirSync(cwd);
     }

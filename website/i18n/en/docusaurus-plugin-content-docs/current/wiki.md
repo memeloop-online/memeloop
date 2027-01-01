@@ -10,7 +10,7 @@ Start with three fictional picnic tasks. Ask the assistant to list them, complet
 - **The view owns the UI.** `tidgi-language-model` reads layouts and slots from the Wiki displaying chat. React manages the conversation, windowed history and streaming text. TW-React mounts widgets inside that view.
 - **The conversation selects the workspace.** Desktop discovers workflows, instructions, tools and providers in the primary Wiki saved for the conversation. Opening another Wiki tab does not redirect calls. For this walkthrough, display and select the same Wiki and choose local execution.
 
-For app integration, pair `@memeloop/tiddlywiki@0.4.0` with `memeloop@0.10.0`. See [model adapters](./adapters.md) for vendor accounts. Desktop features depend on the host build.
+For app integration, pair `@memeloop/tiddlywiki@0.5.0` with `memeloop@0.11.0`. Browser and React Native clients import the shared validator and types from `@memeloop/tiddlywiki/web`. See [model adapters](./adapters.md) for vendor accounts. Desktop features depend on the host build.
 
 ## Try the picnic board
 
@@ -173,7 +173,7 @@ TW's `shadowsource[]` (`getShadowSource()` in JS) identifies the plugin. A title
 
 The proposal recommends including all visible introductions with their sources and languages up front. MemeLoop's **default script mode** uses progressive disclosure: the model initially sees `run-tool-script` and the `toolGuides` segment is empty. Inside a script, `await tools.tree()` returns tool groups and counts. `await tools.tree('wiki')` lists short summaries in that group by name, 20 by default. `await tools.describe(name)` returns the full description and host-supplied `parameters`. `wiki-catalog` is an ordinary tool exposed by the host when authorized. Knowing its name does not grant access. In native mode, `toolGuides` can quote authorized introductions in a `user`-role node without creating a new user turn.
 
-`tools.search` ranks **callable tools** across groups, listing 10 short summaries in `items` by default. Authorized `Actions`, `DataSource` and JS modules are directly searchable. Use `wiki-search` for ordinary notes. Each plugin has a `wiki:plugin:` group in `tools.tree()`; pass its returned `root` to `tools.tree(root)`. `source.type` identifies the contribution, while `source.pluginTitle` and `source.tiddlerTitle` are the full plugin and entry titles. Pass the returned `name` unchanged; it can contain escapes.
+`tools.search` ranks **callable tools** across groups, listing 10 short summaries in `items` by default. Authorized `Actions`, `DataSource` and JS modules are directly searchable. Use `tiddler-search` for ordinary notes. Each plugin has a `wiki:plugin:` group in `tools.tree()`; pass its returned `root` to `tools.tree(root)`. `source.type` identifies the contribution, while `source.pluginTitle` and `source.tiddlerTitle` are the full plugin and entry titles. Pass the returned `name` unchanged; it can contain escapes.
 
 The [calendar action](https://github.com/tiddly-gittly/tiddlywiki-calendar/blob/55d4564dcdcf9e5e3078297b34285e952040512e/src/tiddlywiki-calendar/agent/Actions.tid) documents three variables in its body without a JSON Schema. Run this in a test Wiki with the plugin and its date filter loaded:
 

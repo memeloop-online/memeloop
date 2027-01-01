@@ -103,7 +103,7 @@ describe('builtin tools', () => {
       }
       expect(allCalls).not.toContain('terminal.execute');
       expect(allCalls).not.toContain('file-read');
-      expect(allCalls).not.toContain('wiki-search');
+      expect(allCalls).not.toContain('tiddler-search');
     });
   });
 

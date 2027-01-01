@@ -80,12 +80,16 @@ try {
 // transport and encrypted pairing against a real Node peer.
 const nodeRuntime = await import(pathToFileURL(resolve(packageRoot, 'dist/index.js')).href);
 const remoteIdentity = await nodeRuntime.createDeviceIdentity('desktop', 'native-websocket-peer');
+let receivedRpc;
 const remote = new nodeRuntime.Libp2pDeviceNetworkService({
   identity: remoteIdentity,
   enableMdns: false,
   enableCircuitRelay: false,
   listen: { addresses: ['/ip4/127.0.0.1/tcp/0/ws'], announce: [] },
-  rpcHandler: async ({ remotePeerId, method }) => ({ remotePeerId, method }),
+  rpcHandler: async ({ remotePeerId, method }) => {
+    receivedRpc = { remotePeerId, method };
+    return { definitions: [] };
+  },
 });
 const originalWebSocket = globalThis.WebSocket;
 let nativeSocketCount = 0;
@@ -133,7 +137,8 @@ try {
   const reply = await nativeClient.sendRpc(remoteIdentity.peerId, 'memeloop.agent.getDefinitions', {}, {
     signal: AbortSignal.timeout(15_000),
   });
-  if (reply.remotePeerId !== identity.peerId || reply.method !== 'memeloop.agent.getDefinitions') {
+  if (receivedRpc?.remotePeerId !== identity.peerId || receivedRpc.method !== 'memeloop.agent.getDefinitions' ||
+    !Array.isArray(reply.definitions) || reply.definitions.length !== 0) {
     throw new Error('Reconnected RPC did not reach the authenticated peer');
   }
   if (!clientNode.getConnections().includes(connection)) throw new Error('RPC did not reuse the paired connection');

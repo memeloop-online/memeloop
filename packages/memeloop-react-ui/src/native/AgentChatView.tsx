@@ -60,11 +60,15 @@ export interface NativeAgentChatViewProps {
   headerActions?: React.ReactNode | ((state: { draftText: string }) => React.ReactNode);
   /** Native controls above the input. Disable changes while the composer is busy or a run is active. */
   renderComposerSelectors?: (state: { disabled: boolean }) => React.ReactNode;
+  /** Keep picker ownership, cancellation and draft validation in the composer when a host adds resource actions. */
+  renderAttachmentAction?: (state: { disabled: boolean; label: string; pick: () => void }) => React.ReactNode;
   placeholder?: string;
   emptyMessage?: string;
   loadingMessage?: string;
   disabled?: boolean;
   renderMessageContent?: (message: ConversationMessageListProjection, isUser: boolean) => React.ReactNode;
+  /** Format assistant prose without taking over the native tool and attachment renderers. */
+  renderAssistantText?: (message: ConversationMessageListProjection, streaming: boolean) => React.ReactNode;
   labels?: Partial<NativeAgentChatLabels>;
   timelineLabels?: Partial<ConversationTimelineLabels>;
   resolveErrorPresentation: (value: Error | ConversationMessageListProjection) => MemeLoopChatErrorPresentation | null;
@@ -174,11 +178,13 @@ export function NativeAgentChatView({
   title,
   headerActions,
   renderComposerSelectors,
+  renderAttachmentAction,
   placeholder = 'Type a message...',
   emptyMessage = 'Start a conversation',
   loadingMessage = 'Loading conversation',
   disabled = false,
   renderMessageContent,
+  renderAssistantText,
   labels: labelsInput,
   timelineLabels: timelineLabelsInput,
   resolveErrorPresentation,
@@ -1091,7 +1097,9 @@ export function NativeAgentChatView({
     if (isAttachmentOnlyDelivery(message) || !hasVisibleMessageBody(message, adapter.isMessageStreaming?.(message.messageId) ?? false)) return null;
     const body = (
       <View style={{ paddingHorizontal: 10, paddingVertical: 6 }}>
-        {renderMessageContent
+        {renderAssistantText && message.role === 'assistant' && !getDisplayTruncation(message)?.contentTruncated
+          ? renderAssistantText(message, adapter.isMessageStreaming?.(message.messageId) ?? false)
+          : renderMessageContent
           ? renderMessageContent(message, message.role === 'user' && !isIncomingConversationMessage(message))
           : <Text style={{ color: message.role === 'user' && !isIncomingConversationMessage(message) ? colors.onPrimaryContainer : colors.onSurface }}>{giftedMessage.text}</Text>}
       </View>
@@ -1113,6 +1121,7 @@ export function NativeAgentChatView({
     onErrorAction,
     renderFooter,
     renderMessageContent,
+    renderAssistantText,
     reportOperationError,
     resolveErrorPresentation,
     runOperation,
@@ -1378,20 +1387,27 @@ export function NativeAgentChatView({
         }}
         renderAvatar={null}
         renderActions={pickAttachment
-          ? () => (
-            <Pressable
-              accessibilityRole='button'
-              accessibilityLabel={selectedAttachment
-                ? labels.replaceAttachment(selectedAttachment.filename)
-                : labels.addAttachment}
-              accessibilityState={{ disabled: sendBlocked }}
-              disabled={sendBlocked}
-              onPress={startAttachmentPicker}
-              style={{ minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compactLayout ? 6 : 10 }}
-            >
-              <Text style={{ color: colors.primary, fontSize: compactLayout ? 18 : 14 }}>{compactLayout ? '+' : labels.addAttachment}</Text>
-            </Pressable>
-          )
+          ? () =>
+            renderAttachmentAction
+              ? renderAttachmentAction({
+                disabled: sendBlocked,
+                label: selectedAttachment ? labels.replaceAttachment(selectedAttachment.filename) : labels.addAttachment,
+                pick: startAttachmentPicker,
+              })
+              : (
+                <Pressable
+                  accessibilityRole='button'
+                  accessibilityLabel={selectedAttachment
+                    ? labels.replaceAttachment(selectedAttachment.filename)
+                    : labels.addAttachment}
+                  accessibilityState={{ disabled: sendBlocked }}
+                  disabled={sendBlocked}
+                  onPress={startAttachmentPicker}
+                  style={{ minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: compactLayout ? 6 : 10 }}
+                >
+                  <Text style={{ color: colors.primary, fontSize: compactLayout ? 18 : 14 }}>{compactLayout ? '+' : labels.addAttachment}</Text>
+                </Pressable>
+              )
           : undefined}
         renderAccessory={selectedAttachment
           ? () => (

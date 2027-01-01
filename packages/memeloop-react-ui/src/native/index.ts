@@ -109,6 +109,7 @@ export type { NativeScheduledTaskEditorProps } from './ScheduledTaskEditor.js';
 
 export { getReasoningEffortLabels } from '../agent/modelParameters.js';
 
+export { useWikiTextPreview, type WikiTextRenderer } from '../chat/content/useWikiTextPreview.js';
 export { conversationBindingLabels, getConversationBindingLabels } from '../chat/conversationBindings.js';
 export type {
   ConversationBindingDialogProps,

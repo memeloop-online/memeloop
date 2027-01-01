@@ -517,7 +517,7 @@ describe('managed production Credential Broker adapter', () => {
       'credential.materialize',
       {
         grantHandle: issued.grantHandle,
-        targetDriver: 'tool-execution/local',
+        targetDriver: 'storage/local',
         proof: {
           challengeId: 'challenge-2',
           signature: base64UrlEncode(new Uint8Array([7])),

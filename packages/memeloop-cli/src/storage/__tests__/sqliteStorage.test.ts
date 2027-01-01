@@ -1143,24 +1143,34 @@ describe('SQLiteAgentStorage', () => {
   it('uses one filtered index lookahead instead of rechecking both edges on initial reads', async () => {
     const storage = new SQLiteAgentStorage();
     try {
-      await persistMessages(storage, [1, 2, 3].map(index => createMessage({
-        conversationId: 'edges',
-        messageId: `edge-${index}`,
-        timestamp: index,
-        lamportClock: index,
-      })));
+      await persistMessages(
+        storage,
+        [1, 2, 3].map(index =>
+          createMessage({
+            conversationId: 'edges',
+            messageId: `edge-${index}`,
+            timestamp: index,
+            lamportClock: index,
+          })
+        ),
+      );
       const db = (storage as unknown as { db: Database.Database }).db;
       const prepare = vi.spyOn(db, 'prepare');
       const options = { limit: 1, maxBytes: 65536, afterCoveredVersion: { 'node-1': 1 } };
       for (const method of ['getMessagePage', 'getFullContentMessagePage'] as const) {
         expect(await storage[method]('edges', options)).toMatchObject({
-          items: [{ messageId: 'edge-3' }], hasMoreBefore: true, hasMoreAfter: false,
+          items: [{ messageId: 'edge-3' }],
+          hasMoreBefore: true,
+          hasMoreAfter: false,
         });
         expect(await storage[method]('edges', { ...options, direction: 'forward' })).toMatchObject({
-          items: [{ messageId: 'edge-2' }], hasMoreBefore: false, hasMoreAfter: true,
+          items: [{ messageId: 'edge-2' }],
+          hasMoreBefore: false,
+          hasMoreAfter: true,
         });
         expect(await storage[method]('edges', { ...options, limit: 2 })).toMatchObject({
-          hasMoreBefore: false, hasMoreAfter: false,
+          hasMoreBefore: false,
+          hasMoreAfter: false,
         });
       }
       expect(prepare.mock.calls.map(([sql]) => sql).join('\n')).not.toMatch(/SELECT 1 FROM messages\s+WHERE/iu);
@@ -2106,10 +2116,12 @@ describe('SQLiteAgentStorage', () => {
   it('allows a directory-only tool choice until the first event winner and ignores stale snapshots thereafter', async () => {
     const storage = new SQLiteAgentStorage({ filename: ':memory:' });
     try {
-      const snapshot = createConversationMeta({ disabledTools: ['bash'], originClock: 50 });
+      const wiki = { type: 'wiki' as const, nodeId: 'node', workspaceId: 'notes' };
+      const snapshot = createConversationMeta({ disabledTools: ['bash'], resources: [wiki, wiki], originClock: 50 });
       await storage.upsertConversationMetadata(snapshot);
       await storage.upsertConversationMetadata(createConversationMeta());
       expect((await storage.getConversationMeta('c1'))?.disabledTools).toEqual(['bash']);
+      expect((await storage.getConversationMeta('c1'))?.resources).toEqual([wiki]);
       await storage.upsertConversationMetadata({ ...snapshot, disabledTools: [] });
       expect((await storage.getConversationMeta('c1'))?.disabledTools).toEqual([]);
       await storage.appendLocalEvent({
@@ -2118,10 +2130,12 @@ describe('SQLiteAgentStorage', () => {
         originNodeId: 'owner',
         timestamp: 1,
         conversationId: 'c1',
-        patch: { disabledTools: ['file-write'] },
+        patch: { disabledTools: ['file-write'], resources: [] },
       });
       await storage.upsertConversationMetadata(snapshot);
       expect((await storage.getConversationMeta('c1'))?.disabledTools).toEqual(['file-write']);
+      expect((await storage.getConversationMeta('c1'))?.resources).toEqual([]);
+      await expect(storage.upsertConversationMetadata({ ...snapshot, resources: [{ ...wiki, nodeId: '' }] })).rejects.toThrow('invalid conversation resources');
       await expect(storage.upsertConversationMetadata({ ...snapshot, disabledTools: [''] })).rejects.toThrow('invalid conversation disabledTools');
     } finally {
       storage.close();

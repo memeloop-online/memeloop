@@ -10,7 +10,7 @@ import type { QuestionWaitBroker } from './questionWaitRegistry.js';
  */
 export interface BuiltinToolContext extends WorkflowContext {
   /**
-   * Cooperative cancellation for the current durable ToolOperation.
+   * Cooperative cancellation for the current tool invocation.
    * Implementations that block on I/O should pass this signal downstream.
    */
   operationSignal?: AbortSignal;

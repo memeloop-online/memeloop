@@ -179,26 +179,6 @@ export interface AgentToolLoopOptions {
   /** Higher cap for the same tool batch when results show no progress (default max(8, exact threshold * 3)). */
   doomLoopSameToolThreshold?: number;
   /**
-   * Timeout for a single ToolOperation executed through the orchestration
-   * facade, from apply until a terminal phase, including scheduling and
-   * remote execution. Omit for no overall deadline. Management requests
-   * and loss of contact with the operation remain independently bounded.
-   */
-  toolOperationTimeoutMs?: number;
-  /**
-   * Host-selected tool execution boundary.
-   *
-   * - `local`: execute only through this runtime's `IToolRegistry`.
-   * - `orchestration-required`: every tool call must pass through a
-   *   `ToolOperation`; a missing/incompatible/unreachable facade fails closed.
-   *
-   * When omitted, a host-marked paired resolver uses its authenticated RPC
-   * for its own run-bound tools only. Other calls require orchestration when
-   * a facade is present, otherwise they run locally. An explicit requirement
-   * always wins. Neither tool descriptors nor model arguments select a route.
-   */
-  toolExecutionRoute?: 'local' | 'orchestration-required';
-  /**
    * Host-bound trust class of the node running this loop. Restricted and
    * quarantine nodes default the model-facing tool permission layer to deny
    * when no explicit wildcard rule exists. Bound by the host at assembly
@@ -244,6 +224,10 @@ export interface WorkflowContext {
   backgroundTasks?: import('./agent-management/backgroundTasks.js').BackgroundTaskService;
   /** Native hosts without Web Workers can supply their own disposable script execution thread. */
   createScriptWorker?: ScriptWorkerFactory;
+  /** Optional paired-only device port for run-tool-script. */
+  scriptDevices?: import('./scripts.js').ScriptDevices;
+  /** Hosts accepting delegated turns can require the current requester to remain paired. */
+  authorizeScriptDevice?(invocation: ToolInvocationContext): Promise<void>;
   /** Optional explicit title/free-model capability; never falls back to the execution model. */
   generateConversationTitle?: ConversationTitleGenerator;
   /** Optional host-backed image generation and per-conversation avatar storage. */
@@ -332,7 +316,7 @@ export interface WorkflowContext {
   /** Policy-scoped declarative manager facade shared by Agent loops and Agent-facing tools. */
   orchestration?: AgentOrchestrationClient;
   /**
-   * Host-bound script deployment configuration (plan 24.14). Loop runtimes
+   * Host-bound script deployment configuration. Loop runtimes
    * build a `ctx.scriptClient` from it; scripts never see the raw config,
    * so trust class and interface ceilings stay host-controlled.
    */

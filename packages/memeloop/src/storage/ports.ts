@@ -6,7 +6,7 @@ import type { IMChannelBinding } from '../im/protocol.js';
 import type { ConversationMeta } from '../sync/protocol.js';
 
 /**
- * Narrow logical storage ports (plan 24.41).
+ * Narrow logical storage ports.
  *
  * Loop/runtime code depends on these small portable interfaces instead of a
  * monolithic storage facade. Hosts (CLI SQLite, Desktop repositories, browser

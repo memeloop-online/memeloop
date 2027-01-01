@@ -63,7 +63,7 @@ describe('conversation Persona overrides', () => {
     const policy = effectiveToolPolicy({ allowedTools: ['file-read', 'other'] }, undefined, input);
     expect(policy).toEqual({
       allowedTools: ['other'],
-      disabledTools: ['file-read', 'wiki-put', 'wiki-delete', 'wiki-run-action', 'my_plugin.foo', 'schedule-create', 'background-task-on-finish', 'git', 'git-run'],
+      disabledTools: ['file-read', 'tiddler-put', 'tiddler-delete', 'wiki-run-action', 'my_plugin.foo', 'schedule-create', 'background-task-on-finish', 'git', 'git-run'],
     });
     expect(effectiveToolPolicy(policy)).toEqual(policy);
     expect(effectiveToolPolicy({ allowedTools: ['file.read'] }, { allowedTools: ['file-read'] })).toEqual({ allowedTools: [] });

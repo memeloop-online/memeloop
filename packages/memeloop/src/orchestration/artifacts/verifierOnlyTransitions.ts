@@ -5,7 +5,7 @@ import { ARTIFACT_RECORD_KIND, isArtifactRecord } from '../resources.js';
 import { isCanonicalOrchestrationResource, requireCanonicalOrchestrationResource } from '../resourceValidation.js';
 
 /**
- * Verifier-only protected transitions for ArtifactRecord (plan 24.52).
+ * Verifier-only protected transitions for ArtifactRecord.
  *
  * Artifact review evidence (scan, sanitize, verify) can only be appended by
  * verifier actors. Storage drivers, controllers, and workers cannot write

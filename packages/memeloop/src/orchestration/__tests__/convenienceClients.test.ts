@@ -21,7 +21,6 @@ function makeFakeClient(): FakeClient {
       return {
         operations: ['apply', 'get', 'list', 'watch', 'delete'],
         resourceKinds: [
-          'ToolOperation',
           'ModelCallRecord',
           'NetworkAttachment',
           'AgentVolumeClaim',
@@ -70,44 +69,24 @@ function makeFakeClient(): FakeClient {
 }
 
 describe('createConvenienceClients', () => {
-  it('creates tool operation via apply with fieldManager', async () => {
-    const fake = makeFakeClient();
-    const clients = createConvenienceClients(fake);
-    const result = await clients.tools.createOperation({
-      name: 'op-1',
-      toolRef: { apiVersion: 'tools.memeloop.io/v1alpha1', kind: 'ToolClass', name: 'shell' },
-      effect: 'execute',
-      arguments: { command: 'pwd' },
-    });
-    expect(result).toBeDefined();
-    expect(fake.applied).toHaveLength(1);
-    expect(fake.applied[0]).toMatchObject({
-      manifest: {
-        apiVersion: 'execution.memeloop.io/v1alpha1',
-        spec: { arguments: { command: 'pwd' } },
-      },
-      options: { fieldManager: 'memeloop-tool-client' },
-    });
-  });
-
-  it('uses the ToolOperation execution API version for get and delete', async () => {
+  it('uses the model API version for get and delete', async () => {
     const fake = makeFakeClient();
     const clients = createConvenienceClients(fake, 'default');
 
-    await clients.tools.getOperation('op-1');
-    await clients.tools.deleteOperation('op-1');
+    await clients.models.getCallRecord('call-1');
+    await clients.models.deleteCallRecord('call-1');
 
     const expectedReference = {
-      apiVersion: 'execution.memeloop.io/v1alpha1',
-      kind: 'ToolOperation',
-      name: 'op-1',
+      apiVersion: 'models.memeloop.io/v1alpha1',
+      kind: 'ModelCallRecord',
+      name: 'call-1',
       namespace: 'default',
     };
     expect(fake.gotten).toEqual([expectedReference]);
     expect(fake.deleted).toEqual([expectedReference]);
   });
 
-  it('adds namespace and owner references to created operations', async () => {
+  it('adds namespace and owner references to created records', async () => {
     const fake = makeFakeClient();
     const clients = createConvenienceClients(fake, 'default');
     const owner = {
@@ -117,10 +96,9 @@ describe('createConvenienceClients', () => {
       uid: 'run-uid-1',
     };
 
-    await clients.tools.createOperation({
-      name: 'op-owned',
-      toolRef: { apiVersion: 'tools.memeloop.io/v1alpha1', kind: 'ToolClass', name: 'shell' },
-      effect: 'execute',
+    await clients.models.createCallRecord({
+      name: 'call-owned',
+      modelClassRef: { apiVersion: 'models.memeloop.io/v1alpha1', kind: 'ModelClass', name: 'model' },
       ownerReferences: [owner],
     });
 
@@ -219,12 +197,6 @@ describe('createConvenienceClients', () => {
       uid: 'run-uid-1',
     };
 
-    await clients.tools.createOperation({
-      name: 'tool-options',
-      toolRef: { apiVersion: 'tools.memeloop.io/v1alpha1', kind: 'ToolClass', name: 'shell' },
-      effect: 'execute',
-      timeoutMs: 1_500,
-    });
     await clients.models.createCallRecord({
       name: 'model-options',
       modelClassRef: { apiVersion: 'models.memeloop.io/v1alpha1', kind: 'ModelClass', name: 'model' },
@@ -261,7 +233,6 @@ describe('createConvenienceClients', () => {
     });
 
     expect(fake.applied).toMatchObject([
-      { manifest: { spec: { timeoutMs: 1_500 } } },
       {
         manifest: { spec: { runRef: owner, inputClassification: 'restricted' } },
         options: { idempotencyKey: 'model-key' },
@@ -287,42 +258,25 @@ describe('createConvenienceClients', () => {
   it('deletes all resource types', async () => {
     const fake = makeFakeClient();
     const clients = createConvenienceClients(fake);
-    await clients.tools.deleteOperation('op-1');
     await clients.models.deleteCallRecord('call-1');
     await clients.networks.deleteAttachment('net-1');
     await clients.storage.deleteVolumeClaim('vol-1');
     await clients.credentials.deleteGrant('cred-1');
     await clients.artifacts.deleteRecord('art-1');
-    expect(fake.deleted).toHaveLength(6);
-  });
-
-  it('passes idempotencyKey through to apply', async () => {
-    const fake = makeFakeClient();
-    const clients = createConvenienceClients(fake);
-    await clients.tools.createOperation({
-      name: 'op-1',
-      toolRef: { apiVersion: 'tools.memeloop.io/v1alpha1', kind: 'ToolClass', name: 'shell' },
-      effect: 'execute',
-      idempotencyKey: 'stable-key-1',
-    });
-    expect(fake.applied[0]).toMatchObject({
-      manifest: { spec: { idempotencyKey: 'stable-key-1' } },
-      options: { idempotencyKey: 'stable-key-1' },
-    });
+    expect(fake.deleted).toHaveLength(5);
   });
 
   it('preserves generateName for server-side allocation without random local names', async () => {
     const fake = makeFakeClient();
     const clients = createConvenienceClients(fake, 'default');
-    await clients.tools.createOperation({
-      generateName: 'operation-',
-      toolRef: { apiVersion: 'tools.memeloop.io/v1alpha1', kind: 'ToolClass', name: 'shell' },
-      effect: 'execute',
+    await clients.models.createCallRecord({
+      generateName: 'call-',
+      modelClassRef: { apiVersion: 'models.memeloop.io/v1alpha1', kind: 'ModelClass', name: 'model' },
     });
 
     expect(fake.applied[0]).toMatchObject({
       manifest: {
-        metadata: { generateName: 'operation-', namespace: 'default' },
+        metadata: { generateName: 'call-', namespace: 'default' },
       },
     });
     expect(fake.applied[0]?.manifest.metadata).not.toHaveProperty('name');

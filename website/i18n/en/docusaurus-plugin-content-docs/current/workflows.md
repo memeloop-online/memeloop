@@ -70,7 +70,7 @@ The model request still puts all `system` messages first, including retained com
 
 The default workflow checks the estimated input budget before each request. At the threshold (85% by default), it appends summary instructions to the exact compiled prefix being replaced. Recent messages and tool receipts are excluded from the summary and retained verbatim. Manual compaction prefers the host's title model. Both store summaries in the conversation, never in the Wiki.
 
-Enable `noteHandoff` and select `knowledgeWorkspaceId` on the executor to prompt the agent earlier. The agent searches, classifies and updates small linked notes, reusing current ones. It reads the entry back with `wiki-read` and, once ready, ends that script with `return {resumeFrom: title}`. The workflow checks the actual read result and title. The next context contains recovery instructions and required original messages, without a separate summary request. Note maintenance and retrieval still cost tokens. If verification fails, normal compaction applies at the threshold without switching Wikis.
+Enable `noteHandoff` to prompt the agent earlier. Set `knowledgeWorkspaceId` to specify a Wiki or omit it to use the conversation's default note tools. The agent searches, classifies and updates small linked notes, reusing current ones. It reads the entry back with `tiddler-read` and, once ready, ends that script with `return {resumeFrom: title}`. The workflow verifies the read result and title and uses the returned Wiki ID to resume without a separate summary request. Note maintenance and retrieval still cost tokens. If verification fails, normal compaction applies at the threshold without switching Wikis.
 
 The general Persona has three conditional trees in `contributions.promptTrees`: `beforeContextReset` for organization, `afterContextReset` for recovery and `compaction` for summary priorities. They are not part of the stable request prefix. Plugins can add reminders at `agent.beforeContextReset@1`:
 
@@ -133,7 +133,7 @@ export default async ({ tools }) => {
 };
 ```
 
-This script only reads instructions. To run a published query without variables, check that `wiki-run-query` is available, then use `await tools.call('wiki-run-query', { title })`. For ordinary notes use the host's `wiki-read`. See the [catalog arguments](./wiki.md#wiki-directory) and the [two-turn offline example](./embed.md#session-bridge).
+This script only reads instructions. To run a published query without variables, check that `wiki-run-query` is available, then use `await tools.call('wiki-run-query', { title })`. For ordinary notes use the host's `tiddler-read`. See the [catalog arguments](./wiki.md#wiki-directory) and the [two-turn offline example](./embed.md#session-bridge).
 
 ## Delegate to subagents
 

@@ -2,7 +2,7 @@ import type { ConversationEventStore } from './ports.js';
 
 /**
  * 下一条消息的 Lamport 时钟：取会话内持久化索引的最大 lamportClock + 1。
- * Depends only on the narrow ConversationEventStore port (plan 24.41).
+ * Depends only on the narrow ConversationEventStore port.
  */
 export async function nextLamportClockForConversation(
   storage: ConversationEventStore,

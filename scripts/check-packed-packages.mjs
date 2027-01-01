@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
+import { build } from 'esbuild';
 import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { bundledVendor, coreVendorEdges, coreVendorImport } from './check-portable-boundaries.mjs';
@@ -137,6 +138,8 @@ async function verifyPackedWiki(archive, cwd, destination) {
   const unpacked = await mkdtemp(path.join(destination, 'wiki-'));
   await execFileAsync('tar', ['-xzf', archive, '-C', unpacked]);
   const extracted = path.join(unpacked, 'package');
+  // Bundle the published portable graph without Node polyfills or workspace dependencies.
+  await build({ entryPoints: [path.join(extracted, 'dist/web.js')], bundle: true, platform: 'browser', write: false });
   // Node self-references resolve through the tarball's own exports map. Only
   // dependencies are reused from the workspace, not the built entry points.
   await symlink(path.join(cwd, 'node_modules'), path.join(extracted, 'node_modules'), 'junction');
@@ -146,12 +149,18 @@ async function verifyPackedWiki(archive, cwd, destination) {
     const assert = require('node:assert/strict');
     const wiki = require('@memeloop/tiddlywiki');
     const node = require('@memeloop/tiddlywiki/node');
+    const web = require('@memeloop/tiddlywiki/web');
+    assert.deepEqual(Object.keys(web), ['wikiWebRpc']);
+    assert.equal(web.wikiWebRpc, node.wikiWebRpc);
+    assert.equal(web.wikiWebRpc.method, 'memeloop.wiki.request');
+    for (const name of ['serveWikiRequest', 'packWikiResponse', 'unpackWikiResponse']) assert.equal(typeof node[name], 'function');
     assert.equal(typeof wiki.createWikiHost, 'function');
     assert.equal(typeof wiki.createWikiDirectory, 'function');
     assert.equal(typeof node.bootWiki, 'function');
     assert.ok(!('bootWiki' in wiki), 'Keep Node-only wiki boot out of the portable root');
-    Promise.all([import('@memeloop/tiddlywiki'), import('@memeloop/tiddlywiki/node')])
-      .then(([root, host]) => {
+    Promise.all([import('@memeloop/tiddlywiki'), import('@memeloop/tiddlywiki/node'), import('@memeloop/tiddlywiki/web')])
+      .then(([root, host, portable]) => {
+        assert.equal(portable.wikiWebRpc, host.wikiWebRpc);
         assert.equal(root.createWikiHost, wiki.createWikiHost);
         assert.equal(root.createWikiDirectory, wiki.createWikiDirectory);
         assert.equal(host.bootWiki, node.bootWiki);
@@ -232,13 +241,10 @@ async function inspectPackedPackage(packageDirectory, destination, manifests) {
   };
 }
 
-async function verifyBuiltExports() {
-  const [core, cli] = await Promise.all([
-    import(new URL('../packages/memeloop/dist/index.js', import.meta.url)),
-    import(new URL('../packages/memeloop-cli/dist/index.js', import.meta.url)),
-  ]);
+export function assertBuiltExports(core, cli) {
   for (
     const name of [
+      'createMemeLoopRuntime',
       'createNamespacedOrchestrationClient',
       'createDeviceOrchestrationTransport',
       'createRemoteOrchestrationClient',
@@ -249,8 +255,9 @@ async function verifyBuiltExports() {
   for (
     const name of [
       'createNodeRuntime',
-      'createOrdinaryPeerOrchestrationHandler',
-      'ordinaryPeerNamespace',
+      'createCliDeviceNetworkService',
+      'ToolRegistry',
+      'SQLiteControlStore',
     ]
   ) {
     if (typeof cli[name] !== 'function') throw new Error(`memeloop-cli: missing built export '${name}'`);
@@ -267,8 +274,32 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }
     assertPackedCliDependencies(manifests);
     assertAdapterDependencies(manifests);
+    const coreVersion = manifests.get('memeloop').version;
+    for (const name of ['@memeloop/tiddlywiki', '@memeloop/react-ui']) {
+      if (manifests.get(name).peerDependencies?.memeloop !== '^' + coreVersion) throw new Error(`${name}: wrong Core peer`);
+    }
+    if (manifests.get('@memeloop/protocol').dependencies?.memeloop !== coreVersion) throw new Error('Protocol needs the matching Core');
+    const minor = coreVersion.split('.').slice(0, 2).join('.');
+    if (!manifests.get('@memeloop/libp2p').peerDependencies.memeloop.split(' || ').includes(`^${minor}.0`)) {
+      throw new Error('libp2p peer range does not include this Core minor');
+    }
     await verifyAdapters(destination, manifests);
-    await verifyBuiltExports();
+    const [core, cli] = await Promise.all([
+      import('../packages/memeloop/dist/index.js'),
+      import('../packages/memeloop-cli/dist/index.js'),
+    ]);
+    assertBuiltExports(core, cli);
+    const mobile = await import('../packages/memeloop/dist/mobile.js');
+    for (const api of [core, mobile]) {
+      if (api.conversationGetTool?.toolId !== 'conversation-get' || api.conversationUpdateTool?.toolId !== 'conversation-update') {
+        throw new Error('Desktop and mobile must share conversation tool contracts');
+      }
+    }
+    for (const api of [await import('../packages/memeloop/dist/device-network.js'), await import('../packages/memeloop/dist/device-network-portable.js')]) {
+      if (typeof api.createPairedScriptDevices !== 'function' || typeof api.createScriptToolsRpcHandler !== 'function') {
+        throw new Error('Both device network entries must expose paired script tools');
+      }
+    }
     console.log(JSON.stringify({ ok: true, packages: inspected }, null, 2));
   } finally {
     await rm(destination, { recursive: true, force: true });

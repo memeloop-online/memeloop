@@ -5,7 +5,7 @@ import { createControlStoreAuditTelemetryAdapter } from '../drivers/controlStore
 import { DRIVER_REQUEST_API_VERSION, type DriverRequestEnvelope } from '../drivers/driverRequest.js';
 import { AUDIT_RECORD_API_VERSION, AUDIT_RECORD_KIND, type AuditRecordResource } from '../resources.js';
 import { createAuditRecordAuthorizer } from '../security/auditRecordAuthorizer.js';
-import { QuorumControlStore } from '../stores/quorumControlStore.js';
+import { TestControlStore } from './testControlStore.js';
 
 const now = () => new Date('2026-07-26T12:00:00.000Z');
 
@@ -40,16 +40,12 @@ function request<T>(
   };
 }
 
-function store(memberId: string): QuorumControlStore {
-  return new QuorumControlStore({
-    memberId,
-    voters: [memberId],
-    authorizer: { authorize: createAuditRecordAuthorizer() },
-  });
+function store() {
+  return new TestControlStore(createAuditRecordAuthorizer());
 }
 
 function driver(
-  controlStore: QuorumControlStore,
+  controlStore: TestControlStore,
   name = 'node-audit',
   maxRecordsPerResource = 10_000,
 ) {
@@ -68,13 +64,12 @@ function driver(
   });
 }
 
-// QuorumControlStore normally returns everything. Model the SQLite default page
-// size and opaque cursors, with storage order different from sequence order.
-class PagedStore extends QuorumControlStore {
+// Model SQLite's default page size and opaque cursors, with storage order different from sequence order.
+class PagedStore extends TestControlStore {
   fault?: 'digest' | 'cycle' | 'snapshot' | 'empty';
 
   override async list<TSpec, TStatus>(
-    query: Parameters<QuorumControlStore['list']>[0],
+    query: Parameters<TestControlStore['list']>[0],
     options: import('../client.js').OrchestrationListOptions = {},
   ) {
     const result = await super.list<TSpec, TStatus>(query);
@@ -98,18 +93,14 @@ class PagedStore extends QuorumControlStore {
 
 describe('ControlStore production Audit/Telemetry adapter', () => {
   it('verifies the entire snapshot across default pages before append and filtered reads', async () => {
-    const controlStore = new PagedStore({
-      memberId: 'paged',
-      voters: ['paged'],
-      authorizer: { authorize: createAuditRecordAuthorizer() },
-    });
+    const controlStore = new PagedStore(createAuditRecordAuthorizer());
     const managed = driver(controlStore);
     const append = (key: string) =>
       managed.appendAudit(request('audit.append', {
         policyDigest: 'sha256:' + 'a'.repeat(64),
         effect: 'security' as const,
         provenance: { source: 'controller' as const, producer: 'paging-test' },
-        action: 'worker.request',
+        action: 'model.request',
         outcome: 'success' as const,
       }, key));
     for (let i = 1; i <= 102; i++) await append('paged-' + String(i));
@@ -128,8 +119,8 @@ describe('ControlStore production Audit/Telemetry adapter', () => {
   }, 30_000);
 
   it('passes the durable management conformance suite', async () => {
-    const durableStore = store('audit-durable');
-    const quotaStore = store('audit-quota');
+    const durableStore = store();
+    const quotaStore = store();
     const suite = createAuditTelemetryConformanceSuite({
       createRequest: request,
       recreate: () => driver(durableStore),
@@ -153,7 +144,7 @@ describe('ControlStore production Audit/Telemetry adapter', () => {
   });
 
   it('rejects direct mutation and an invalid managed capability', async () => {
-    const controlStore = store('audit-protection');
+    const controlStore = store();
     const managed = driver(controlStore);
     await expect(managed.appendAudit({
       ...request(
@@ -163,9 +154,9 @@ describe('ControlStore production Audit/Telemetry adapter', () => {
           effect: 'security' as const,
           provenance: {
             source: 'gateway' as const,
-            producer: 'worker-gateway',
+            producer: 'model-gateway',
           },
-          action: 'worker.request',
+          action: 'model.request',
           outcome: 'success' as const,
         },
         'bad-capability',
@@ -180,9 +171,9 @@ describe('ControlStore production Audit/Telemetry adapter', () => {
         effect: 'security' as const,
         provenance: {
           source: 'gateway' as const,
-          producer: 'worker-gateway',
+          producer: 'model-gateway',
         },
-        action: 'worker.request',
+        action: 'model.request',
         outcome: 'success' as const,
       },
       'protected',
@@ -206,7 +197,7 @@ describe('ControlStore production Audit/Telemetry adapter', () => {
   });
 
   it('serializes concurrent appenders sharing a durable stream', async () => {
-    const controlStore = store('audit-concurrency');
+    const controlStore = store();
     const first = driver(controlStore, 'shared-audit');
     const second = driver(controlStore, 'shared-audit');
     const common = {

@@ -2,7 +2,6 @@ export interface RuntimeLifecyclePlan {
   /** Ingress fence: reject new work and drain active runs first. */
   disposeRuntime(): Promise<void>;
   unloadPlugins?(): Promise<void> | undefined;
-  stopControllers: readonly (() => Promise<void> | undefined)[];
   disposeComponents: readonly (() => void)[];
   closeControlStore?(): Promise<void> | undefined;
   closeStorage?(): void;
@@ -14,7 +13,7 @@ export interface RuntimeLifecycle {
 
 /**
  * Compose runtime shutdown once. The ordering is explicit and reusable for
- * every host embedding: ingress fence, plugin/controller drains, synchronous
+ * every host embedding: ingress fence, plugin drains, synchronous
  * registries, durable stores. A second stop observes the same promise.
  */
 export function createRuntimeLifecycle(plan: RuntimeLifecyclePlan): RuntimeLifecycle {
@@ -33,12 +32,6 @@ export function createRuntimeLifecycle(plan: RuntimeLifecyclePlan): RuntimeLifec
       const failures: unknown[] = [];
       await settle(plan.disposeRuntime(), failures);
       await settle(plan.unloadPlugins?.(), failures);
-      const controllerResults: PromiseSettledResult<void>[] = await Promise.allSettled(
-        plan.stopControllers.map(stopController => Promise.resolve(stopController())),
-      );
-      for (const result of controllerResults) {
-        if (result.status === 'rejected') failures.push(result.reason as unknown);
-      }
       for (const disposeComponent of plan.disposeComponents) {
         try {
           disposeComponent();

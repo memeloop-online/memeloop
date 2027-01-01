@@ -1,6 +1,5 @@
 /**
- * Script admission policy and checkpoint identity enforcement (plan 24.17,
- * 24.19).
+ * Script admission policy and checkpoint identity enforcement.
  *
  * - Admission: trust class, author, imports, resource limits, approval
  * - Checkpoint identity: exact script digest/API/schema binding
@@ -51,7 +50,7 @@ interface TrustProfile {
 const TRUST_PROFILES: Record<ScriptTrustClass, TrustProfile> = {
   trusted: {
     maxScriptBytes: 1_048_576, // 1 MiB
-    allowedInterfaces: ['resource', 'loop-runtime', 'tool-execution', 'model-provider', 'network', 'storage', 'credential-broker', 'artifact'],
+    allowedInterfaces: ['resource', 'loop-runtime', 'model-provider', 'network', 'storage', 'credential-broker', 'artifact'],
     forbiddenImports: [],
     requireDefaultExport: true,
     allowUntrustedInputs: false,

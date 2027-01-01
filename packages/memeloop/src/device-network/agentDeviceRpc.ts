@@ -11,6 +11,7 @@ import {
   isAttachmentReference,
   isConversationDisabledTools,
   isConversationEvent,
+  isConversationResourceList,
   MAX_CONVERSATION_EVENT_BYTES,
 } from '../conversation/events.js';
 import { isConversationLifecycle } from '../conversation/lifecycle.js';
@@ -392,6 +393,8 @@ export interface AgentDeviceRpcTurnAcceptedResponse {
 
 export interface AgentDeviceRpcGetRunStatusRequest {
   runId: string;
+  /** Older clients strictly validate the original status shape. */
+  includeProgress?: true;
 }
 
 export interface AgentDeviceRpcGetRunStatusResponse {
@@ -922,6 +925,10 @@ export function assertAgentDeviceRpcRequest<M extends AgentDeviceRpcMethod>(
       }
       return;
     case AGENT_DEVICE_RPC_METHODS.getRunStatus:
+      assertOnlyKeys(record, ['runId', 'includeProgress'], 'request');
+      assertIdentifier(record.runId, 'request.runId');
+      if (record.includeProgress !== undefined && record.includeProgress !== true) fail('request.includeProgress');
+      return;
     case AGENT_DEVICE_RPC_METHODS.cancel:
       assertOnlyKeys(record, ['runId'], 'request');
       assertIdentifier(record.runId, 'request.runId');
@@ -2294,6 +2301,7 @@ function assertConversationMeta(value: unknown, field: string): asserts value is
   if (record.avatar !== undefined && record.avatar !== null && !isAttachmentReference(record.avatar)) fail(`${field}.avatar`);
   if (record.executionPeerId !== undefined) assertIdentifier(record.executionPeerId, `${field}.executionPeerId`);
   if (record.disabledTools !== undefined && !isConversationDisabledTools(record.disabledTools)) fail(`${field}.disabledTools`);
+  if (record.resources !== undefined && !isConversationResourceList(record.resources)) fail(`${field}.resources`);
   if (
     typeof record.title !== 'string' || record.title.length > 512 ||
     (record.shortName !== undefined && (typeof record.shortName !== 'string' || record.shortName.length > 256)) ||
@@ -2359,6 +2367,7 @@ function nullableRunStatus(value: unknown, field: string): void {
     'startedAt',
     'finishedAt',
     'cancelRequestedAt',
+    'progress',
     'error',
   ], field);
   assertIdentifier(record.runId, `${field}.runId`);
@@ -2374,6 +2383,12 @@ function nullableRunStatus(value: unknown, field: string): void {
   optionalBoundedInteger(record.startedAt, `${field}.startedAt`, 0, Number.MAX_SAFE_INTEGER);
   optionalBoundedInteger(record.finishedAt, `${field}.finishedAt`, 0, Number.MAX_SAFE_INTEGER);
   optionalBoundedInteger(record.cancelRequestedAt, `${field}.cancelRequestedAt`, 0, Number.MAX_SAFE_INTEGER);
+  if (record.progress !== undefined) {
+    const progress = asRecord(record.progress, `${field}.progress`);
+    assertOnlyKeys(progress, ['phase', 'outputTokens'], `${field}.progress`);
+    if (record.state !== 'running' || !['waiting', 'generating', 'tool'].includes(progress.phase as string)) fail(`${field}.progress.phase`);
+    optionalBoundedInteger(progress.outputTokens, `${field}.progress.outputTokens`, 0, Number.MAX_SAFE_INTEGER);
+  }
   if (record.error !== undefined) {
     try {
       normalizeAgentRunError(record.error);

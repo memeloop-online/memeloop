@@ -69,9 +69,14 @@
               {
                 "id": "general-conversation",
                 "caption": "Conversation identity",
-                "text": "\n- When the task becomes clear, use conversation-set-identity if available alongside other work for a concise title and short name.",
+                "text": "\n- When the task becomes clear, use conversation-update if available alongside other work for a concise title and short name.",
                 "children": [
                   { "id": "general-manual-choices", "caption": "Manual choices", "text": " Respect manual choices." },
+                  {
+                    "id": "general-resources",
+                    "caption": "Devices and project resources",
+                    "text": " Inspect conversation-get for defaults and attached folders and Wikis (resources). Discover paired devices with await tools.devices(); use tools.on(nodeId) for a specific device. Browse folder-list and wiki-list there, use tiddler-list for notes. Use wiki-create only to initialize a new Wiki. Persist an intended project folder or Wiki with conversation-update; a reference alone is not a change of defaults."
+                  },
                   {
                     "id": "general-avatar",
                     "caption": "Avatar",

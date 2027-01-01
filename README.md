@@ -16,7 +16,7 @@ Follow the [embedding tutorial](website/i18n/en/docusaurus-plugin-content-docs/c
 
 ## Run a script without a model
 
-When you know the steps, run `npm install memeloop@0.10.0`, save this as `total.mjs` and run `node total.mjs`:
+When you know the steps, run `npm install memeloop@0.11.0`, save this as `total.mjs` and run `node total.mjs`:
 
 ```js
 import { runScript } from "memeloop/scripts";
@@ -44,11 +44,11 @@ In a conversation, the default workflow can expose `run-tool-script` to the mode
 | Package                                          | Use it for                                                               |
 | ------------------------------------------------ | ------------------------------------------------------------------------ |
 | [memeloop](packages/memeloop)                    | Workflows, scripts, provider routing and conversation storage interfaces |
-| [@memeloop/ai-sdk](packages/memeloop-ai-sdk)     | Vendor models and account factories (0.1.0)                             |
+| [@memeloop/ai-sdk](packages/memeloop-ai-sdk)     | Vendor models and account factories (0.2.0)                             |
 | [@memeloop/mcp](packages/memeloop-mcp)           | MCP client tools for hosts (0.1.0)                                     |
 | [@memeloop/acp](packages/memeloop-acp)           | ACP client and agent over stdio (0.1.0)                                 |
-| [@memeloop/tiddlywiki](packages/memeloop-tiddlywiki) | Live Wiki integration (0.4.0)                                        |
-| [memeloop-cli](packages/memeloop-cli)            | Running a Node.js 24+ host from the command line (0.9.0)                             |
+| [@memeloop/tiddlywiki](packages/memeloop-tiddlywiki) | Live Wiki integration (0.5.0)                                        |
+| [memeloop-cli](packages/memeloop-cli)            | Running a Node.js 24+ host from the command line (0.10.0)                            |
 | [@memeloop/react-ui](packages/memeloop-react-ui) | React and React Native chat and agent controls                           |
 | [@memeloop/protocol](packages/memeloop-protocol) | Portable orchestration clients                                           |
 | [@memeloop/libp2p](packages/memeloop-libp2p)     | Optional device networking and pairing                                   |

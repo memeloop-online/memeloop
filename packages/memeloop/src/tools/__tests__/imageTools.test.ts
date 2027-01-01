@@ -143,7 +143,6 @@ describe('portable image tools', () => {
         messageIdentity: 'message',
         calls: [call],
         parallel: false,
-        recentToolCalls: [],
       })
     ) { /* drain */ }
     expect(imageTools.generateImage).toHaveBeenCalledWith({ conversationId: 'conversation', prompt: 'draw a cat' }, { signal: undefined });

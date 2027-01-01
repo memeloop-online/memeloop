@@ -15,7 +15,6 @@ const shared: Options = {
     '@memeloop/tiddlywiki',
     '@napi-rs/keyring',
     'better-sqlite3',
-    'etcd3',
     'ink',
     'react',
     'react-reconciler',

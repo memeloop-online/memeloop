@@ -104,7 +104,6 @@ export type AgentOrchestrationOperation = 'apply' | 'get' | 'list' | 'watch' | '
 export type AgentInfrastructureInterface =
   | 'resource'
   | 'loop-runtime'
-  | 'tool-execution'
   | 'model-provider'
   | 'network'
   | 'storage'

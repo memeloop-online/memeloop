@@ -135,8 +135,7 @@ export function validateNodeSpec(spec: NodeSpec): void {
 
 /**
  * Check whether a node with the given trust class is allowed to perform
- * a sensitive role. This is a pure function for use by schedulers and
- * admission controllers outside the ControlStore authorizer.
+ * a sensitive role. Hosts can also use this check outside the ControlStore authorizer.
  */
 export function isNodeAllowedForRole(trustClass: NodeTrustClass, role: string): boolean {
   if (trustClass === 'trusted') return true;

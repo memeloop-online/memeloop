@@ -3,8 +3,15 @@
 Connect a **running TiddlyWiki** to a MemeLoop workflow. TiddlyWiki loads plugins; this adapter discovers their guides, actions, filters, JavaScript tools and hooks. It does not need a second plugin registry or a public Wiki server.
 
 ```sh
-npm install memeloop@^0.8.0 @memeloop/tiddlywiki@^0.2.1 tiddlywiki
+npm install memeloop@^0.11.0 @memeloop/tiddlywiki@^0.5.0 tiddlywiki
 ```
+
+For a browser or React Native client, import `wikiWebRpc`, `type WikiWebRequest` and
+`type WikiWebResponse` from `@memeloop/tiddlywiki/web`. This entry has no Node dependencies.
+Use `wikiWebRpc.assertParameters(request)` before sending a request. Paths must start
+with a single slash and contain no backslash, CR, LF or NUL. A `gzip: true` response
+contains a base64-encoded gzip body. The Node entry re-exports the same contract
+alongside `serveWikiRequest`, `packWikiResponse` and `unpackWikiResponse`.
 
 ## Browse a live Wiki
 
@@ -76,7 +83,7 @@ The compatibility tools `wiki-run-query` (`{ title }`) and `wiki-run-action` (`{
 const [reader] = createWikiTools({
   workspaceSelection: 'single',
   handlers: {
-    'wiki-read': ({ title }, invocation) => {
+    'tiddler-read': ({ title }, invocation) => {
       if (invocation?.conversationId !== 'demo' || title !== 'Calendar/Help') {
         throw new Error('Not allowed');
       }
@@ -87,7 +94,11 @@ const [reader] = createWikiTools({
 console.log(await reader.execute({ title: 'Calendar/Help' }, scope));
 ```
 
-Both `createWikiTools` and `createWikiToolSchemas` default to `workspaceSelection: 'selectable'`. Omission uses the host default; handlers must resolve explicit IDs against authorized existing workspaces for reads and writes, never as paths. CLI `read` and `trusted` control operations, not workspace selection. For strict single-project hosts only, with `'single'`, schemas omit the top-level `workspaceId` and tools reject it before calling handlers. The host binds the workspace through `instance` above. No workspace listing is provided unless you implement `wiki-list-workspaces`.
+Both `createWikiTools` and `createWikiToolSchemas` default to `workspaceSelection: 'selectable'`. An explicit `workspaceId` wins. With `createWikiTools({ handlers, resolveWiki })`, an omitted ID is resolved by `await resolveWiki(conversationId)` at invocation time. Return `undefined` to use the handler's default. Handlers must check authorized IDs, never treat them as paths. In `'single'` mode the host binds the workspace, `workspaceId` is rejected and the resolver is not called.
+
+Implement `wiki-list({})` to discover knowledge bases and `wiki-create({ folder })` for explicit creation. Neither takes a workspace ID. Use `tiddler-list` to list notes inside one Wiki. Note tools use the `tiddler-` prefix (`search`, `read`, `put`, `patch`, `delete`, `backlinks`, `recent`, `tree`, `errors`); `wiki-list-plugins`, `wiki-reindex` and the publication APIs retain their names.
+
+The CLI uses `<dataDir>/wikis/default` for private agent notes when no Wiki root is configured. An empty read does not create a folder. The first `tiddler-put` initializes only `default`. For other Wikis, `wiki-create({ folder })` accepts a folder name under the Wiki root or an explicit absolute path such as `/repo/.memeloop/wiki`. It initializes an absent or empty folder, or opens an existing `tiddlywiki.info` without replacing it. It returns `{ workspaceId, title }` without changing the conversation selection. External IDs are absolute paths: store the ID with the owning node to reopen it directly after restart. `wiki-list` combines direct children of the configured root with currently loaded Wikis; it never searches for projects. Writes use the TiddlyWiki filesystem adaptor (`.tid` for ordinary notes). An explicitly configured Wiki root defaults to read-only access.
 
 Return the authorized reader alongside the published tools in your session resolver. `createWikiTools` validates inputs but does not grant access, select storage or implement reads and writes. `createWikiToolSchemas()` returns schemas only. Restrict `searchModes` (keyword by default) and `listOptions` to capabilities your host supports. Do not enable arbitrary filters on an untrusted Wiki.
 

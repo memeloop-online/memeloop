@@ -83,8 +83,11 @@ describe('main conversation tool selection', () => {
       shortName: 'Chat',
       definitionId: 'assistant',
       executionPeerId: 'executor',
+      folder: { nodeId: 'executor', path: '/projects/sample' },
+      wiki: { nodeId: 'desktop', workspaceId: 'notes' },
+      resources: [{ nodeId: 'other', type: 'wiki' as const, workspaceId: 'notes', name: 'Other notes' }],
       isUserInitiated: true,
-      disabledTools: ['wiki-search'],
+      disabledTools: ['tiddler-search'],
     };
     const patch = {
       ...shared,
@@ -95,7 +98,11 @@ describe('main conversation tool selection', () => {
     const projected = mainConversationEvent(metadata(1, patch));
     expect(projected).toEqual(metadata(1, shared));
     shared.disabledTools.push('later-edit');
-    expect(projected).toEqual(metadata(1, { ...shared, disabledTools: ['wiki-search'] }));
+    expect(projected).toEqual(metadata(1, { ...shared, disabledTools: ['tiddler-search'] }));
+    shared.resources[0].name = 'Changed';
+    expect(projected).toMatchObject({ patch: { resources: [{ name: 'Other notes' }] } });
+    const reset = metadata(2, { wiki: null, folder: null, resources: [] });
+    expect(mainConversationEvent(reset)).toEqual(reset);
   });
 
   it('relays only the top-level selection, preserving origin identity and a later explicit clear', async () => {
@@ -107,7 +114,7 @@ describe('main conversation tool selection', () => {
     const to = mainConversationSyncStorage(executor);
     const created = metadata(1, { definitionId: 'assistant', isUserInitiated: true, executionPeerId: 'executor' });
     const instanceDelta = { toolPolicy: { disabledTools: ['local'] }, contributions: { prompts: [{ id: 'test', text: 'private' }] }, modelConfig: { providerId: 'private' } };
-    const selection = metadata(3, { disabledTools: ['wiki-search'] });
+    const selection = metadata(3, { disabledTools: ['tiddler-search'], resources: [{ type: 'folder', nodeId: 'executor', path: '/project' }] });
     await desktop.insertEventsIfAbsent([created, metadata(2, { instanceDelta }), metadata(3, { ...selection.patch, instanceDelta })]);
     await pull(from, via);
     await pull(via, to);
@@ -115,15 +122,16 @@ describe('main conversation tool selection', () => {
     for (const storage of [relay, executor]) {
       expect(storage.state.events).toEqual([created, { ...identity, kind: 'omitted' }, selection]);
       const meta = await storage.getConversationMeta(conversationId);
-      expect(meta?.disabledTools).toEqual(['wiki-search']);
+      expect(meta?.disabledTools).toEqual(['tiddler-search']);
+      expect(meta?.resources).toEqual(selection.patch.resources);
       expect(meta?.instanceDelta).toBeUndefined();
     }
-    const clear = metadata(4, { disabledTools: [] });
+    const clear = metadata(4, { disabledTools: [], resources: [] });
     await desktop.insertEventsIfAbsent([clear, metadata(5, { title: 'Renamed' })]);
     await pull(from, via);
     await pull(via, to);
     expect(executor.state.events.slice(3)).toEqual([clear, metadata(5, { title: 'Renamed' })]);
-    expect(await executor.getConversationMeta(conversationId)).toMatchObject({ disabledTools: [], title: 'Renamed' });
+    expect(await executor.getConversationMeta(conversationId)).toMatchObject({ disabledTools: [], resources: [], title: 'Renamed' });
   });
 
   it('chooses a whole list by field clock, origin and event ID, independent of delivery order, messages and title updates', async () => {

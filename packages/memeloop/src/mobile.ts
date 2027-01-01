@@ -8,6 +8,8 @@
 export * from './agent-management/index.js';
 export type { ScheduledTaskPage, ScheduledTaskPageSource } from './agent-management/types.js';
 export type * from './agent/agentProfiles.js';
+export { effectiveToolPolicy, resolvePromptSource } from './agent/promptSource.js';
+export { upgradeToolExclusions } from './agent/storedToolExclusions.js';
 export type * from './agent/types.js';
 export { assertAgentModelConfig, reasoningEfforts, resolveAgentModelConfig, sameModelSelection } from './agent/types.js';
 export { effectiveConversationHistory, getContextCompactionBoundary, isContextCompactionSummary } from './conversation/compactionBoundary.js';
@@ -62,13 +64,11 @@ export { prepareAgentModelRequest } from './loopAPI/agent-tool-loop/modelMessage
 export { resolveAgentToolLoopTerminalState, runAgentToolLoopTurn, type RunAgentToolLoopTurnCallbacks, type RunAgentToolLoopTurnResult } from './loopAPI/agent-tool-loop/runner.js';
 export type { ContextSlice, WorkflowCompactionPolicy } from './loopAPI/agent-tool-loop/workflowCompaction.js';
 export { AgentLoopModuleImportUnavailableError } from './loopAPI/mobileAgentLoopModuleImporter.js';
+export { assertPersona, assertPersonaContributions, assertToolPolicy, assertWorkflowReference, type Persona, toPersona, workflowHostId } from './loopAPI/persona.js';
 export type * from './loopAPI/types.js';
 export { resolveWorkflowSettings } from './loopAPI/workflowCapabilities.js';
-export { assertPersona, assertPersonaContributions, assertToolPolicy, assertWorkflowReference, type Persona, toPersona, workflowHostId } from './loopAPI/persona.js';
 export { getBuiltinPersona, getBuiltinPersonas } from './personas/loadBuiltins.js';
 export * from './personas/resolveCapabilities.js';
-export { effectiveToolPolicy, resolvePromptSource } from './agent/promptSource.js';
-export { upgradeToolExclusions } from './agent/storedToolExclusions.js';
 export type * from './promptUtilities/types.js';
 export * from './runState.js';
 export { createMemeLoopRuntime, resolveAgentLoopCapabilities } from './runtime.js';
@@ -158,7 +158,7 @@ export type {
 } from './storage/ports.js';
 export { readConversationToolActivity } from './storage/toolActivity.js';
 export type { ConversationToolActivity } from './storage/toolActivity.js';
-export { conversationIdentityTool } from './tools/conversationIdentity.js';
+export { conversationGetTool, conversationUpdateTool } from './tools/conversationSettings.js';
 export type { WorkflowContext } from './types.js';
 export type * from './types.js';
 export * from './userMessageAdmission.js';

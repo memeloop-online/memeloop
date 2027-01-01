@@ -1,4 +1,5 @@
-import { type WorkflowContext, checkPermission, disabledBuiltinToolIds, evaluateToolAdmission, mergePermissionSets, type ToolAdmissionPolicy, upgradeToolExclusions } from 'memeloop';
+import { checkPermission, disabledBuiltinToolIds, mergePermissionSets, type ToolAdmissionPolicy, upgradeToolExclusions, type WorkflowContext } from 'memeloop';
+import { localToolDecision } from './localToolExecution.js';
 
 const readTool = 'file-read';
 
@@ -13,9 +14,7 @@ export async function assertArtifactReadAllowed(
 ): Promise<void> {
   const denied = new Error('Artifact import requires file-read permission');
   signal?.throwIfAborted();
-  if (admission && evaluateToolAdmission(admission, {
-    spec: { toolRef: { kind: 'Tool', name: readTool }, effect: context.tools.getToolEffect?.(readTool) ?? 'execute' },
-  }).action !== 'allow') throw denied;
+  if (admission && localToolDecision(admission, readTool, context.tools.getToolEffect?.(readTool) ?? 'execute').action !== 'allow') throw denied;
   const conversation = await context.storage.getConversationMeta(conversationId);
   if (!conversation?.definitionId || upgradeToolExclusions(conversation.disabledTools).includes(readTool)) throw denied;
   const { definitionId } = conversation;
@@ -36,7 +35,9 @@ export async function assertArtifactReadAllowed(
   if (checkPermission(readTool, merged) !== 'allow') throw denied;
   if (context.hooks?.hasHooks('PreToolUse')) {
     const result = await context.hooks.executeHooks('PreToolUse', { ...context, operationSignal: signal }, {
-      toolId: readTool, parameters: { path }, conversationId,
+      toolId: readTool,
+      parameters: { path },
+      conversationId,
     });
     if (!result.allowed || result.modified || result.permissionAction === 'ask' || result.permissionAction === 'deny') throw denied;
   }

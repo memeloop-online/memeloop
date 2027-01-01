@@ -1,16 +1,17 @@
 import type { BackgroundTaskService, FullAgentStorage, IToolRegistry } from 'memeloop';
+import path from 'node:path';
 
 import type { IWikiManager } from '../knowledge/wikiManager.js';
 import { ToolRegistry } from '../runtime/toolRegistry.js';
 import type { SQLiteAgentStorage } from '../storage/sqliteStorage.js';
 import type { ITerminalSessionManager } from '../terminal/index.js';
+import { registerConversationTools } from './conversationSettings.js';
 import { registerFileTools } from './fileSystem.js';
 import { registerGenericNodeTools } from './genericNodeTools.js';
 import { type InvokeEnvironmentTool, requireOwnedToolRegistry } from './ownedToolRegistry.js';
 import { registerCoreNodeTools } from './registerCoreNodeTools.js';
 import { registerScreenshotTool } from './screenshot.js';
 import { registerTerminalTools } from './terminal.js';
-import { registerConversationIdentityTool } from './updateConversationIdentity.js';
 import { registerVscodeTools } from './vscodeCli.js';
 import { registerWikiTools } from './wikiTools.js';
 
@@ -23,7 +24,7 @@ export interface RegisterNodeEnvironmentToolsOptions {
   nodeId: string;
   /** CLI registries opt in their own environment tools. Embedders keep their existing grants. */
   scriptAccess?: 'trusted' | 'disabled' | 'host';
-  /** Bind dispatch to the current requester and run lifetime, including managed ToolOperations. */
+  /** Bind dispatch to the current requester and run lifetime. */
   invoke?: InvokeEnvironmentTool;
   /** When set, registers `terminal-*` tools. */
   terminalManager?: ITerminalSessionManager;
@@ -42,7 +43,7 @@ export interface RegisterNodeEnvironmentToolsOptions {
    */
   includeVscodeCli?: boolean;
   /** Terminal persistence and, only when supported, atomic current-conversation naming. */
-  storage?: FullAgentStorage & Partial<Pick<SQLiteAgentStorage, 'updateConversationIdentityFromTool'>>;
+  storage?: FullAgentStorage & Partial<Pick<SQLiteAgentStorage, 'updateConversationFromTool'>>;
   /** For `terminal-start` interactive mode (host UI / IM bridge). */
   terminalAskQuestion?: (question: string, signal?: AbortSignal) => Promise<string>;
 }
@@ -80,8 +81,14 @@ export function registerNodeEnvironmentTools(
     // Workspace operations and managed processes bind separately to their host resources.
     additionalCleanup.push(registerCoreNodeTools(ownedRegistry));
 
-    if (options.storage?.updateConversationIdentityFromTool) {
-      additionalCleanup.push(registerConversationIdentityTool(ownedRegistry, options.nodeId, options.storage.updateConversationIdentityFromTool.bind(options.storage)));
+    const fileBase = path.resolve(options.fileBaseDir ?? process.cwd());
+    const defaults = { folder: fileBase, ...(options.wikiManager && { wiki: options.wikiDefaultId ?? 'default' }) };
+    const resolveFolder = async (conversationId?: string) => {
+      const folder = conversationId && (await options.storage?.getConversationMeta(conversationId))?.folder;
+      return folder && folder.nodeId === options.nodeId ? folder.path : fileBase;
+    };
+    if (options.storage) {
+      registerConversationTools(ownedRegistry, options.nodeId, options.storage, defaults, additionalCleanup, resolveFolder);
     }
     if (options.terminalManager) {
       additionalCleanup.push(registerTerminalTools(ownedRegistry, options.terminalManager, {
@@ -89,17 +96,20 @@ export function registerNodeEnvironmentTools(
         storage: options.storage,
         nodeId: options.nodeId,
         askQuestion: options.terminalAskQuestion,
+        resolveFolder,
       }));
     }
-    const fileBase = options.fileBaseDir ?? process.cwd();
-    additionalCleanup.push(registerFileTools(ownedRegistry, fileBase, { nodeId: options.nodeId }));
+    additionalCleanup.push(registerFileTools(ownedRegistry, fileBase, { nodeId: options.nodeId, resolveFolder }));
     if (options.wikiManager) {
-      additionalCleanup.push(registerWikiTools(ownedRegistry, options.wikiManager, options.wikiDefaultId ?? 'default', options.wikiAccess));
+      additionalCleanup.push(registerWikiTools(ownedRegistry, options.wikiManager, options.wikiDefaultId ?? 'default', options.wikiAccess, async conversationId => {
+        const wiki = (await options.storage?.getConversationMeta(conversationId))?.wiki;
+        return wiki?.nodeId === options.nodeId ? wiki.workspaceId : undefined;
+      }, resolveFolder));
     }
     if (options.includeVscodeCli !== false) {
       additionalCleanup.push(registerVscodeTools(ownedRegistry));
     }
-    additionalCleanup.push(registerGenericNodeTools(ownedRegistry));
+    additionalCleanup.push(registerGenericNodeTools(ownedRegistry, resolveFolder));
     additionalCleanup.push(registerScreenshotTool(ownedRegistry));
     return () => {
       disposeRegistrations();

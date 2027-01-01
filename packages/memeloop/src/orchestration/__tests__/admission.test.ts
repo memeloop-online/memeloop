@@ -1,25 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { buildLayeredPermissions } from '../../loopAPI/agent-tool-loop/toolUseGate.js';
 import { checkPermission } from '../../permission/index.js';
-import type { BuiltinToolContext } from '../../tools/builtins/types.js';
-import type { IToolRegistry } from '../../types.js';
-import { createInProcessToolExecutionDriver } from '../drivers/toolExecutionDriver.js';
-import { createSecurityProfileManifest, createToolOperationManifest, type ToolOperationResource } from '../resources.js';
-import {
-  defaultAdmissionPolicyForTrustClass,
-  defaultPermissionActionForTrustClass,
-  evaluateToolAdmission,
-  resolveAdmissionPolicy,
-  type ToolAdmissionPolicy,
-} from '../security/admission.js';
-
-function operationOf(toolName: string, effect: 'read' | 'execute' | 'delete' = 'execute'): ToolOperationResource {
-  return createToolOperationManifest(`op-${toolName}`, {
-    toolRef: { kind: 'BuiltinTool', name: toolName },
-    effect,
-  }) as ToolOperationResource;
-}
+import { createSecurityProfileManifest } from '../resources.js';
+import { defaultAdmissionPolicyForTrustClass, defaultPermissionActionForTrustClass, resolveAdmissionPolicy } from '../security/admission.js';
 
 describe('tool admission policy', () => {
   it('maps trust classes to default admission postures', () => {
@@ -33,119 +17,6 @@ describe('tool admission policy', () => {
     expect(defaultPermissionActionForTrustClass(undefined)).toBe('allow');
     expect(defaultPermissionActionForTrustClass('restricted')).toBe('deny');
     expect(defaultPermissionActionForTrustClass('quarantine')).toBe('deny');
-  });
-
-  it('evaluates rules first-match-wins with effect filtering', () => {
-    const policy: ToolAdmissionPolicy = {
-      defaultAction: 'deny',
-      rules: [
-        { toolPattern: 'file-*', effects: ['read'], action: 'allow' },
-        { toolPattern: 'file-*', action: 'require-approval', reason: 'writes need approval' },
-        { toolPattern: '*', effects: ['read'], action: 'allow' },
-      ],
-    };
-
-    const readDecision = evaluateToolAdmission(policy, operationOf('file-read', 'read'));
-    expect(readDecision.action).toBe('allow');
-    expect(readDecision.source).toBe('rule');
-
-    const writeDecision = evaluateToolAdmission(policy, operationOf('file-write', 'execute'));
-    expect(writeDecision.action).toBe('require-approval');
-    expect(writeDecision.reason).toBe('writes need approval');
-
-    const otherRead = evaluateToolAdmission(policy, operationOf('web.search', 'read'));
-    expect(otherRead.action).toBe('allow');
-
-    const denied = evaluateToolAdmission(policy, operationOf('terminal.exec', 'execute'));
-    expect(denied.action).toBe('deny');
-    expect(denied.source).toBe('default');
-  });
-
-  it('driver denies operations rejected by trusted admission and audits the denial', async () => {
-    const echo = vi.fn().mockResolvedValue({ summary: 'should-not-run' });
-    const registry = {
-      getTool: vi.fn().mockReturnValue(echo),
-      listTools: vi.fn().mockReturnValue(['echo']),
-      registerTool: vi.fn(),
-    } as unknown as IToolRegistry;
-    const auditor = vi.fn();
-    const driver = createInProcessToolExecutionDriver(registry, {
-      context: {
-        storage: {} as unknown as BuiltinToolContext['storage'],
-        llmProvider: { name: 'mock', chat: vi.fn() },
-        tools: registry,
-        syncAdapters: [],
-        network: { start: vi.fn(), stop: vi.fn() },
-      },
-      admission: { defaultAction: 'deny', rules: [] },
-      auditor,
-    });
-
-    const result = await driver.execute(operationOf('echo'));
-
-    expect(result.status?.phase).toBe('Failed');
-    expect(result.status?.result?.error?.code).toBe('FORBIDDEN');
-    expect(echo).not.toHaveBeenCalled();
-    expect(auditor).toHaveBeenCalledTimes(1);
-    expect(auditor.mock.calls[0][1].error?.code).toBe('FORBIDDEN');
-  });
-
-  it('driver executes operations allowed by an admission rule', async () => {
-    const echo = vi.fn().mockResolvedValue({ summary: 'echoed' });
-    const registry = {
-      getTool: vi.fn().mockReturnValue(echo),
-      listTools: vi.fn().mockReturnValue(['echo']),
-      registerTool: vi.fn(),
-    } as unknown as IToolRegistry;
-    const driver = createInProcessToolExecutionDriver(registry, {
-      context: {
-        storage: {} as unknown as BuiltinToolContext['storage'],
-        llmProvider: { name: 'mock', chat: vi.fn() },
-        tools: registry,
-        syncAdapters: [],
-        network: { start: vi.fn(), stop: vi.fn() },
-      },
-      admission: {
-        defaultAction: 'deny',
-        rules: [{ toolPattern: 'echo', action: 'allow' }],
-      },
-    });
-
-    const result = await driver.execute(operationOf('echo'));
-
-    expect(result.status?.phase).toBe('Completed');
-    expect(echo).toHaveBeenCalledTimes(1);
-  });
-
-  it('driver fails require-approval admission decisions when no approval broker exists', async () => {
-    const echo = vi.fn().mockResolvedValue({ summary: 'should-not-run' });
-    const registry = {
-      getTool: vi.fn().mockReturnValue(echo),
-      listTools: vi.fn().mockReturnValue(['echo']),
-      registerTool: vi.fn(),
-    } as unknown as IToolRegistry;
-    const driver = createInProcessToolExecutionDriver(registry, {
-      context: {
-        storage: {} as unknown as BuiltinToolContext['storage'],
-        llmProvider: { name: 'mock', chat: vi.fn() },
-        tools: registry,
-        syncAdapters: [],
-        network: { start: vi.fn(), stop: vi.fn() },
-      },
-      admission: {
-        defaultAction: 'allow',
-        rules: [{ toolPattern: 'terminal.*', action: 'require-approval', reason: 'terminal needs approval' }],
-      },
-    });
-
-    const result = await driver.execute(operationOf('terminal.exec'));
-
-    expect(result.status?.phase).toBe('Failed');
-    expect(result.status?.result?.error?.code).toBe('FORBIDDEN');
-    expect(result.status?.result?.error?.message).toBe(
-      'terminal needs approval; no trusted approval broker is configured',
-    );
-    expect(echo).not.toHaveBeenCalled();
   });
 });
 
@@ -166,7 +37,7 @@ describe('resolveAdmissionPolicy from SecurityProfile', () => {
     expect(resolveAdmissionPolicy(profile, 'restricted').defaultAction).toBe('deny');
   });
 
-  it('lets profile rules allow specific tools on quarantine nodes', () => {
+  it('preserves explicit profile rules with a deny default on quarantine nodes', () => {
     const profile = {
       spec: {
         trustClass: 'quarantine' as const,
@@ -177,8 +48,8 @@ describe('resolveAdmissionPolicy from SecurityProfile', () => {
       },
     };
     const policy = resolveAdmissionPolicy(profile, 'quarantine');
-    expect(evaluateToolAdmission(policy, operationOf('asset.scan')).action).toBe('allow');
-    expect(evaluateToolAdmission(policy, operationOf('terminal.exec')).action).toBe('deny');
+    expect(policy.rules).toEqual(profile.spec.toolAdmission.rules);
+    expect(policy.defaultAction).toBe('deny');
   });
 
   it('honors the profile default for trusted nodes', () => {

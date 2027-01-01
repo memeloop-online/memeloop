@@ -1,16 +1,8 @@
-import { matchPattern } from '../../permission/engine.js';
 import type { PermissionAction } from '../../permission/types.js';
 
-import type { NodeTrustClass, SecurityProfileResource, ToolAdmissionAction, ToolAdmissionPolicy, ToolAdmissionRule, ToolOperationResource } from '../resources.js';
+import type { NodeTrustClass, SecurityProfileResource, ToolAdmissionPolicy } from '../resources.js';
 
 export type { NodeTrustClass, ToolAdmissionAction, ToolAdmissionPolicy, ToolAdmissionRule } from '../resources.js';
-
-export interface ToolAdmissionDecision {
-  action: ToolAdmissionAction;
-  source: 'rule' | 'default';
-  reason?: string;
-  matchedRule?: ToolAdmissionRule;
-}
 
 /**
  * Default trusted admission posture per node trust class. Trusted nodes keep
@@ -54,23 +46,4 @@ export function resolveAdmissionPolicy(
  */
 export function defaultPermissionActionForTrustClass(trustClass: NodeTrustClass | undefined): PermissionAction {
   return trustClass === 'restricted' || trustClass === 'quarantine' ? 'deny' : 'allow';
-}
-
-export function evaluateToolAdmission(
-  policy: ToolAdmissionPolicy,
-  operation: Pick<ToolOperationResource, 'spec'>,
-): ToolAdmissionDecision {
-  const toolName = operation.spec.toolRef.name;
-  const effect = operation.spec.effect;
-  for (const rule of policy.rules ?? []) {
-    if (!matchPattern(toolName, rule.toolPattern)) continue;
-    if (rule.effects && !rule.effects.includes(effect)) continue;
-    return {
-      action: rule.action,
-      source: 'rule',
-      reason: rule.reason,
-      matchedRule: rule,
-    };
-  }
-  return { action: policy.defaultAction, source: 'default' };
 }

@@ -35,6 +35,7 @@ export * from './device-network/reconcileCloudDeviceDirectory.js';
 export * from './device-network/registeredDeviceRpc.js';
 export * from './device-network/scheduledTaskCursor.js';
 export * from './device-network/scheduledTaskRpc.js';
+export * from './device-network/scriptToolsRpc.js';
 export * from './device-network/sharedModelDirectory.js';
 export * from './device-network/standardDeviceCloudConnectionAdapter.js';
 export * from './device-network/types.js';

@@ -4,7 +4,7 @@
  * - RuntimeClass: declares module isolation, resource limits, cancellation,
  *   and supported trust classes for generated scripts.
  * - Sandbox selection: maps script trust class to appropriate RuntimeClass.
- * - Remote deployment: script declares placement desires; scheduler picks node.
+ * - Deployment descriptors carry an artifact reference and runtime requirements.
  *
  * Scripts cannot silently run in an unrestricted controller process.
  */
@@ -64,8 +64,7 @@ export const BUILTIN_RUNTIME_CLASSES: Record<string, RuntimeClassSpec> = {
   'quarantine-process': {
     isolation: 'process',
     cpuLimitMillis: 500,
-    // A Node VM plus the trusted worker bootstrap needs more than 32 MiB RSS;
-    // the Linux host enforces this value as cgroup MemoryMax, not only V8 heap.
+    // The limit includes runtime overhead, not just the JavaScript heap.
     memoryLimitBytes: 96 * 1024 * 1024, // 96 MiB
     timeLimitMs: 30_000, // 30 sec
     supportsCancellation: true,
@@ -116,10 +115,9 @@ export function selectRuntimeClass(trustClass: ScriptTrustClass, available: stri
 // ─── Remote Deployment Descriptor ──────────────────────────────────────
 
 /**
- * Reference to a content-addressed ArtifactRecord holding the script source
- * (plan 24.15/24.47). Remote deployments never carry raw script source
- * strings; the target node resolves the artifact by identity and verifies
- * it against `contentDigest` before loading.
+ * Reference to a content-addressed ArtifactRecord holding the script source.
+ * A host must resolve the artifact and verify it against `contentDigest`
+ * before loading. The descriptor never carries raw script source.
  */
 export interface ScriptArtifactReference {
   /** API version of the artifact resource (`artifacts.memeloop.io/v1alpha1`). */
@@ -147,24 +145,13 @@ export interface RemoteDeploymentRequest {
   /** Trust class assigned by admission. */
   trustClass: ScriptTrustClass;
   /** Desired lifecycle. */
-  lifecycle: 'run-once' | 'service' | 'schedule';
+  lifecycle: 'run-once' | 'service';
   /** Runtime class to use. */
   runtimeClass: string;
-  /** Node selector for scheduling. */
-  nodeSelector?: Record<string, string>;
   /** Environment variables (never credentials). */
   env?: Record<string, string>;
   /** Network attachment requirements enforced before the script starts. */
   networkPolicy?: import('../resources.js').AgentWorkloadNetworkPolicy;
   /** Existing claims to publish before the script starts. */
   storagePolicy?: import('../resources.js').AgentWorkloadStoragePolicy;
-}
-
-export interface RemoteDeploymentResult {
-  /** Workload name created on the target node. */
-  workloadName: string;
-  /** Node the workload was placed on. */
-  nodeName: string;
-  /** When the deployment was requested. */
-  requestedAt: string;
 }

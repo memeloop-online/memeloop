@@ -27,11 +27,13 @@ import {
   createConversationBranchPrefixEvent,
   createConversationBranchReplacement,
   createSqliteBackgroundTaskStore,
+  deduplicateConversationResources,
   digestAtomicAgentRetryPayload,
   erasedConversationEvent,
   eraseEventPayloadsSql,
   isContextCompactionSummary,
   isConversationDisabledTools,
+  isConversationResourceList,
   lifecycleConversationIds,
   MAX_CONVERSATION_EVENT_BYTES,
   MAX_CONVERSATION_MESSAGE_WINDOW_BYTES,
@@ -130,6 +132,9 @@ interface ConversationRow {
   avatarJson?: string | null;
   shortNameJson?: string | null;
   executionPeerIdJson?: string | null;
+  folderJson?: string | null;
+  wikiJson?: string | null;
+  resourcesJson?: string | null;
   disabledToolsJson?: string | null;
   lifecycleJson?: string | null;
   instanceDeltaBytes?: number | null;
@@ -481,6 +486,12 @@ const CONVERSATION_COLUMNS = `
    WHERE avatar.conversationId = conversations.conversationId AND avatar.field = 'avatar') AS avatarJson,
   (SELECT host.valueJson FROM conversation_metadata_fields AS host
    WHERE host.conversationId = conversations.conversationId AND host.field = 'executionPeerId') AS executionPeerIdJson,
+  (SELECT valueJson FROM conversation_metadata_fields
+   WHERE conversationId = conversations.conversationId AND field = 'folder') AS folderJson,
+  (SELECT valueJson FROM conversation_metadata_fields
+   WHERE conversationId = conversations.conversationId AND field = 'wiki') AS wikiJson,
+  (SELECT valueJson FROM conversation_metadata_fields
+   WHERE conversationId = conversations.conversationId AND field = 'resources') AS resourcesJson,
   (SELECT tools.valueJson FROM conversation_metadata_fields AS tools
    WHERE tools.conversationId = conversations.conversationId AND tools.field = 'disabledTools') AS disabledToolsJson,
   (SELECT valueJson FROM conversation_metadata_fields
@@ -950,6 +961,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       title: row.title,
       ...(row.shortNameJson ? { shortName: JSON.parse(row.shortNameJson) as string } : {}),
       ...(row.executionPeerIdJson ? { executionPeerId: JSON.parse(row.executionPeerIdJson) as string } : {}),
+      ...(row.folderJson ? { folder: JSON.parse(row.folderJson) as ConversationMeta['folder'] } : {}),
+      ...(row.wikiJson ? { wiki: JSON.parse(row.wikiJson) as ConversationMeta['wiki'] } : {}),
+      ...(row.resourcesJson ? { resources: JSON.parse(row.resourcesJson) as ConversationMeta['resources'] } : {}),
       ...(row.disabledToolsJson != null ? { disabledTools: JSON.parse(row.disabledToolsJson) as string[] } : {}),
       ...(row.lifecycleJson ? { lifecycle: JSON.parse(row.lifecycleJson) as ConversationMeta['lifecycle'] } : {}),
       ...(row.avatarJson ? { avatar: JSON.parse(row.avatarJson) as ConversationMeta['avatar'] } : {}),
@@ -3001,8 +3015,11 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
       });
     }
     const definitionId = existing?.definitionId ?? explicitDefinitionId as string;
-    const messageTurn = event.kind === 'message' ? event.message.turnId
-      : event.kind === 'compaction' ? event.summary?.turnId : undefined;
+    const messageTurn = event.kind === 'message'
+      ? event.message.turnId
+      : event.kind === 'compaction'
+      ? event.summary?.turnId
+      : undefined;
     const liveMessage = messageTurn !== undefined && !this.turnIsTombstoned.get(event.conversationId, messageTurn);
     this.ensureConversationForEvent.run(
       event.conversationId,
@@ -3167,10 +3184,10 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
   }
 
   /** Recheck each metadata winner in the same transaction that appends the tool patch. */
-  updateConversationIdentityFromTool(
+  updateConversationFromTool(
     conversationId: string,
     originNodeId: string,
-    input: { title?: string; shortName?: string },
+    input: Partial<Pick<ConversationMeta, 'title' | 'shortName' | 'folder' | 'wiki' | 'resources'>>,
     signal?: AbortSignal,
   ) {
     signal?.throwIfAborted();
@@ -3182,14 +3199,23 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
           WHERE conversationId = conversations.conversationId AND field = 'lifecycle' AND json_extract(valueJson, '$.state') IS NOT 'active'
         )
       `).get(conversationId) as { title: string } | undefined;
-      if (!conversation) throw new Error('Conversation is unavailable for naming');
+      if (!conversation) throw new Error('Conversation is unavailable');
       const winners = this.db.prepare(`
         SELECT field, eventId, valueJson FROM conversation_metadata_fields
-        WHERE conversationId = ? AND field IN ('title', 'shortName')
+        WHERE conversationId = ? AND field IN ('title', 'shortName', 'folder', 'wiki', 'resources')
       `).all(conversationId) as Array<{ field: string; eventId: string; valueJson: string }>;
       const toolPrefix = 'metadata:identity-tool:';
       const updated: typeof input = {};
       const protectedFields: Array<keyof typeof input> = [];
+      if (input.resources !== undefined) {
+        const resources = deduplicateConversationResources(input.resources);
+        if (winners.find(row => row.field === 'resources')?.valueJson !== canonicalJson(resources)) updated.resources = resources;
+      }
+      for (const field of ['folder', 'wiki'] as const) {
+        if (input[field] === undefined || winners.find(row => row.field === field)?.valueJson === canonicalJson(input[field])) continue;
+        if (field === 'folder') updated.folder = input.folder;
+        else updated.wiki = input.wiki;
+      }
       for (const field of ['title', 'shortName'] as const) {
         const value = input[field];
         if (value === undefined) continue;
@@ -3407,6 +3433,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
     if (meta.disabledTools !== undefined && !isConversationDisabledTools(meta.disabledTools)) {
       throw new OrchestrationError({ code: 'INVALID', message: 'invalid conversation disabledTools', retryable: false });
     }
+    if (meta.resources !== undefined && !isConversationResourceList(meta.resources)) {
+      throw new OrchestrationError({ code: 'INVALID', message: 'invalid conversation resources', retryable: false });
+    }
     if (
       typeof meta.definitionId !== 'string' || meta.definitionId.length === 0 ||
       Buffer.byteLength(meta.definitionId, 'utf8') > 512
@@ -3450,17 +3479,19 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         meta.isUserInitiated ? 1 : 0,
         meta.sourceChannel ? JSON.stringify(meta.sourceChannel) : null,
       );
-      if (meta.disabledTools !== undefined && !this.isPurged.get(meta.conversationId)) {
+      for (const field of ['disabledTools', 'folder', 'wiki', 'resources'] as const) {
+        if (meta[field] === undefined || this.isPurged.get(meta.conversationId)) continue;
+        const value = field === 'resources' && meta.resources ? deduplicateConversationResources(meta.resources) : meta[field];
         // Directory snapshots have no per-field event identity. Seed only a
         // fallback at clock zero; every canonical event has a positive clock.
         // An IM retag or stale snapshot must never supersede a synced choice.
         this.db.prepare(`
           INSERT INTO conversation_metadata_fields (conversationId, field, valueJson, lamportClock, originNodeId, eventId)
-          VALUES (?, 'disabledTools', ?, 0, ?, '')
+          VALUES (?, ?, ?, 0, ?, '')
           ON CONFLICT(conversationId, field) DO UPDATE SET
             valueJson = excluded.valueJson, originNodeId = excluded.originNodeId
           WHERE conversation_metadata_fields.lamportClock = 0
-        `).run(meta.conversationId, canonicalJson(meta.disabledTools), meta.originNodeId);
+        `).run(meta.conversationId, field, canonicalJson(value), meta.originNodeId);
       }
       this.bumpConversationListRevision();
     })();
@@ -3705,6 +3736,9 @@ export class SQLiteAgentStorage implements FullAgentStorage, AtomicAgentRetrySto
         patch: {
           definitionId: parent.definitionId,
           ...(parent.executionPeerId === undefined ? {} : { executionPeerId: parent.executionPeerId }),
+          ...(parent.folder === undefined ? {} : { folder: parent.folder }),
+          ...(parent.wiki === undefined ? {} : { wiki: parent.wiki }),
+          ...(parent.resources === undefined ? {} : { resources: parent.resources }),
           ...(parent.disabledTools === undefined ? {} : { disabledTools: parent.disabledTools }),
           title: parent.title,
           ...(parent.avatar === undefined ? {} : { avatar: parent.avatar }),
