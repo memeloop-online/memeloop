@@ -138,7 +138,7 @@ export interface ModelProviderDriverOptions {
   toDelta?: (chunk: PortableLlmStreamPart) => string | undefined;
 }
 
-/** Canonical resource name used by local ModelClass registration and routing. */
+/** Canonical resource name used by provider routes. */
 export function modelClassNameForSpec(model: Pick<ModelClassSpec, 'provider' | 'model'>): string {
   return `${model.provider}-${model.model}`
     .toLowerCase()
@@ -147,8 +147,7 @@ export function modelClassNameForSpec(model: Pick<ModelClassSpec, 'provider' | '
 }
 
 /**
- * Adapt an `ILLMProvider` to the portable `ModelProviderDriver` contract so
- * runtimes can be scheduled and policy-enforced through the canonical route.
+ * Adapt an `ILLMProvider` to the portable `ModelProviderDriver` contract.
  * Classification is enforced before the provider is invoked.
  */
 export function createModelProviderDriverFromLLMProvider(

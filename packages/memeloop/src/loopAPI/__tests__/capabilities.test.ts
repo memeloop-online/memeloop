@@ -111,7 +111,7 @@ describe('selected MJS workflow capabilities', () => {
     expect(await defaults.decide(facts)).toMatchObject({ type: 'replace', target: 0.6 });
     const custom = createDefaultCompactionPolicy({ threshold: 0.5, noteHandoff: true, knowledgeWorkspaceId: 'project' });
     const unavailable = createDefaultCompactionPolicy({ threshold: 0.5, noteHandoff: true, knowledgeWorkspaceId: 'project' });
-    expect(await unavailable.decide({ ...facts, used: 45, hasTool: name => name !== 'wiki-read' })).toBeUndefined();
+    expect(await unavailable.decide({ ...facts, used: 45, hasTool: name => name !== 'tiddler-read' })).toBeUndefined();
     expect(await unavailable.decide({ ...facts, used: 50, fits: () => false })).toMatchObject({ type: 'replace', target: 0.35 });
     expect(await custom.decide({ ...facts, used: 45 })).toMatchObject({ type: 'append', text: expect.stringContaining('project') });
     expect(await custom.decide({ ...facts, used: 45 })).toBeUndefined();
@@ -120,18 +120,42 @@ describe('selected MJS workflow capabilities', () => {
 
   it.each(['explicit', 'mixed', 'readonly', 'open', 'unknown'])('falls back to summary for %s Wiki binding', async mode => {
     const policy = createDefaultCompactionPolicy({ noteHandoff: true, ...(mode === 'explicit' ? { knowledgeWorkspaceId: 'chosen' } : {}) });
-    expect(await policy.decide({
-      used: 85, budget: 100, fits: () => true, prompt: () => '',
-      hasTool: name => mode !== 'readonly' || name !== 'wiki-put',
-      toolInputSchema: name => mode === 'unknown' ? undefined : {
-        type: 'object', additionalProperties: mode === 'open',
-        properties: mode === 'mixed' && name === 'wiki-search' ? { workspaceId: {} } : {},
-      },
-    })).toMatchObject({ type: 'replace', target: 0.6 });
+    expect(
+      await policy.decide({
+        used: 85,
+        budget: 100,
+        fits: () => true,
+        prompt: () => '',
+        hasTool: name => mode !== 'readonly' || name !== 'tiddler-put',
+        toolInputSchema: name =>
+          mode === 'unknown' ? undefined : {
+            type: 'object',
+            additionalProperties: mode === 'open',
+            properties: mode === 'mixed' && name === 'tiddler-search' ? { workspaceId: {} } : {},
+          },
+      }),
+    ).toMatchObject({ type: 'replace', target: 0.6 });
   });
 
   describe('Wiki handoff grace', () => {
     const facts = { used: 86, budget: 100, hasTool: () => true, fits: () => true, prompt: () => '' };
+
+    it('can use the current conversation Wiki and retains the exact resolved ID for recovery', async () => {
+      const policy = createDefaultCompactionPolicy({ noteHandoff: true });
+      const state = { ...facts, toolInputSchema: () => ({ type: 'object', properties: { workspaceId: {} }, additionalProperties: false }) };
+      expect(await policy.decide(state)).toMatchObject({ type: 'append' });
+      policy.onToolResult!({
+        type: 'tool-result',
+        toolName: 'tiddler-read',
+        parentCallId: 'script',
+        parameters: { title: 'Index' },
+        result: JSON.stringify({ workspaceId: 'project', tiddler: { title: 'Index', text: '[[Next]]' } }),
+      });
+      policy.onToolResult!({ type: 'tool-result', toolName: 'run-tool-script', toolCallId: 'script', result: '{"resumeFrom":"Index"}' });
+      const decision = await policy.decide(state);
+      expect(decision).toMatchObject({ type: 'replace', target: 0 });
+      if (decision?.type === 'replace') expect(await decision.render({} as never)).toContain('"workspaceId":"project"');
+    });
 
     async function start() {
       const policy = createDefaultCompactionPolicy({ noteHandoff: true, knowledgeWorkspaceId: 'project' });
@@ -140,7 +164,9 @@ describe('selected MJS workflow capabilities', () => {
       return (toolName: string, payload: object, claim = {}) => {
         const toolCallId = String(++batch);
         policy.onToolResult!({
-          type: 'tool-result', toolName, parentCallId: toolCallId,
+          type: 'tool-result',
+          toolName,
+          parentCallId: toolCallId,
           result: JSON.stringify({ workspaceId: 'project', ...payload }),
         });
         policy.onToolResult!({ type: 'tool-result', toolName: 'run-tool-script', toolCallId, result: JSON.stringify(claim) });
@@ -150,29 +176,29 @@ describe('selected MJS workflow capabilities', () => {
 
     it('allows separate search and write batches before a verified read', async () => {
       const step = await start();
-      expect(await step('wiki-search', { tiddlers: [] })).toMatchObject({ type: 'append' });
-      expect(await step('wiki-put', { ok: true, title: 'Entry' })).toMatchObject({ type: 'append' });
-      expect(await step('wiki-read', { tiddler: { title: 'Entry', text: '[[Work]]' } }, { resumeFrom: 'Entry' }))
+      expect(await step('tiddler-search', { tiddlers: [] })).toMatchObject({ type: 'append' });
+      expect(await step('tiddler-put', { ok: true, title: 'Entry' })).toMatchObject({ type: 'append' });
+      expect(await step('tiddler-read', { tiddler: { title: 'Entry', text: '[[Work]]' } }, { resumeFrom: 'Entry' }))
         .toMatchObject({ type: 'replace', target: 0, render: expect.any(Function) });
     });
 
     it('does not grant grace for another Wiki', async () => {
       const step = await start();
-      expect(await step('wiki-search', { workspaceId: 'other', tiddlers: [] })).toMatchObject({ type: 'replace', target: 0.6 });
+      expect(await step('tiddler-search', { workspaceId: 'other', tiddlers: [] })).toMatchObject({ type: 'replace', target: 0.6 });
     });
 
     it('does not renew grace for repeated searches', async () => {
       const step = await start();
-      expect(await step('wiki-search', { tiddlers: [] })).toMatchObject({ type: 'append' });
-      expect(await step('wiki-search', { tiddlers: [] })).toMatchObject({ type: 'replace', target: 0.6 });
+      expect(await step('tiddler-search', { tiddlers: [] })).toMatchObject({ type: 'append' });
+      expect(await step('tiddler-search', { tiddlers: [] })).toMatchObject({ type: 'replace', target: 0.6 });
     });
 
     it('caps grace at four batches even for distinct writes', async () => {
       const step = await start();
       for (let i = 0; i < 4; i++) {
-        expect(await step('wiki-put', { ok: true, title: String(i) })).toMatchObject({ type: 'append' });
+        expect(await step('tiddler-put', { ok: true, title: String(i) })).toMatchObject({ type: 'append' });
       }
-      expect(await step('wiki-put', { ok: true, title: 'Extra' })).toMatchObject({ type: 'replace', target: 0.6 });
+      expect(await step('tiddler-put', { ok: true, title: 'Extra' })).toMatchObject({ type: 'replace', target: 0.6 });
     });
   });
 
@@ -183,7 +209,7 @@ describe('selected MJS workflow capabilities', () => {
     if (reason !== 'claim alone') {
       policy.onToolResult!({
         type: 'tool-result',
-        toolName: 'wiki-read',
+        toolName: 'tiddler-read',
         parentCallId: reason === 'other script' ? 'x' : 'a',
         isError: reason === 'failed',
         result: JSON.stringify({

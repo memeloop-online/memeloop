@@ -66,7 +66,7 @@ export interface ManagedCredentialMaterialization {
   expiresAt: string;
 }
 
-/** §10.7 broker surface. No method returns raw credential material. */
+/** Broker surface. No method returns raw credential material. */
 export interface CredentialManagementDriver {
   getCapabilities(): Promise<CredentialManagementCapabilities>;
   issue(
@@ -408,10 +408,10 @@ export function createCredentialManagementConformanceSuite(options: {
               uid: 'run-uid-1',
             },
             workerKey: 'ed25519:worker-1',
-            target: 'tool/filesystem',
+            target: 'storage/filesystem',
             targetMethod: 'read',
-            targetDriver: 'tool-execution/local',
-            audience: 'tool-execution/local',
+            targetDriver: 'storage/local',
+            audience: 'storage/local',
             policyDigest: `sha256:${'b'.repeat(64)}`,
             ttlMs: 10_000,
             exposure: 'worker-visible' as const,

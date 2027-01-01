@@ -622,10 +622,10 @@ describe('LoopRegistry', () => {
           yield {
             type: 'message',
             data: {
-              alias: tools.canCallFromScript('wiki-search'),
+              alias: tools.canCallFromScript('tiddler-search'),
               unrelated: tools.canCallFromScript('other-tool'),
               names: tools.listTools(),
-              direct: tools.getTool('wiki-search') !== undefined,
+              direct: tools.getTool('tiddler-search') !== undefined,
             },
           };
         },
@@ -637,9 +637,9 @@ describe('LoopRegistry', () => {
     const runner = registry.createRunnerForProfile(profile, {
       tools: {
         getTool: () => vi.fn(),
-        listTools: () => ['wikiSearch', 'wiki-search', 'other-tool'],
+        listTools: () => ['wikiSearch', 'tiddler-search', 'other-tool'],
         hasTool: () => true,
-        getToolCallNames: (id: string) => id === 'wikiSearch' ? ['wiki-search'] : [],
+        getToolCallNames: (id: string) => id === 'wikiSearch' ? ['tiddler-search'] : [],
         canCallFromScript: () => true,
       },
     });
@@ -648,7 +648,7 @@ describe('LoopRegistry', () => {
     expect(steps[0]?.data).toEqual({
       alias: !disabled,
       unrelated: false,
-      names: disabled ? [] : ['wikiSearch', 'wiki-search'],
+      names: disabled ? [] : ['wikiSearch', 'tiddler-search'],
       direct: !disabled,
     });
   });

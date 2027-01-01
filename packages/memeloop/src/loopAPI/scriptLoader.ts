@@ -102,11 +102,11 @@ export interface LoadedScriptMetadata {
   digest: string;
   /** True when the digest matched the builtin allowlist (first-party code). */
   builtin: boolean;
-  /** Trust class assigned by admission (plan 24.17). */
+  /** Trust class assigned by admission. */
   trustClass?: string;
   /** RuntimeClass name the host must enforce for this script. */
   runtimeClass?: string;
-  /** Whether the script may resume its expected checkpoint (plan 24.19). */
+  /** Whether the script may resume its expected checkpoint. */
   checkpointAccepted?: boolean;
   /** Optional stable checkpoint boundary exported by the `.mjs` module. */
   checkpoint?: LoopScriptCheckpointDeclaration;

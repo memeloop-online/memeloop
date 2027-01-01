@@ -18,6 +18,9 @@ code,pre{font-family:ui-monospace,monospace}
 
 interface MessageHtmlFrameProps {
   html: string;
+  /** Only supplied for independently rendered WikiText blocks. */
+  appendFrom?: string;
+  hidden?: boolean;
   title: string;
   isUser: boolean;
   onInternalLink?: (title: string) => void;
@@ -25,13 +28,14 @@ interface MessageHtmlFrameProps {
   onRenderError?: (error: unknown) => void;
 }
 
-export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRenderError, links }: MessageHtmlFrameProps) {
+export function MessageHtmlFrame({ html, appendFrom, hidden, title, isUser, onInternalLink, onRenderError, links }: MessageHtmlFrameProps) {
   const theme = useTheme();
   const foreground = isUser ? theme.palette.primary.contrastText : theme.palette.text.primary;
   const linkColor = isUser ? foreground : theme.palette.mode === 'dark' ? theme.palette.primary.light : theme.palette.primary.main;
   const [height, setHeight] = useState(24);
   const [content, setContent] = useState<HTMLElement | null>(null);
   const linkHandlers = useRef({ onInternalLink, onRenderError, links });
+  const applied = useRef<{ content: HTMLElement; html: string; links?: MessageLinks } | undefined>(undefined);
 
   useLayoutEffect(() => {
     linkHandlers.current = { onInternalLink, onRenderError, links };
@@ -80,9 +84,15 @@ export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRender
   }, [content, foreground, linkColor]);
 
   useLayoutEffect(() => {
-    if (!content) return;
+    if (!content || hidden) return;
+    const previous = applied.current;
+    const sameTarget = previous?.content === content && previous.links === links;
+    if (sameTarget && previous.html === html) return;
+    // React can skip intermediate previews, and the frame can load late.
+    // Only append if this exact prefix has actually reached this document.
+    const append = sameTarget && appendFrom !== undefined && previous.html === appendFrom;
     const template = content.ownerDocument.createElement('template');
-    template.innerHTML = html;
+    template.innerHTML = append ? html.slice(appendFrom.length) : html;
     if (links) {
       for (const anchor of template.content.querySelectorAll('a[href]')) {
         const destination = links.resolve(anchor.getAttribute('href') ?? '');
@@ -94,18 +104,24 @@ export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRender
         }
       }
     }
-    const nextContent = template.content.ownerDocument.createElement('main');
-    nextContent.append(template.content);
     try {
-      morphdom(content, nextContent, {
-        childrenOnly: true,
-        getNodeKey: () => undefined,
-        onBeforeElUpdated: (current, next) => !current.isEqualNode(next),
-      });
+      if (append) {
+        content.append(template.content);
+      } else {
+        const nextContent = template.content.ownerDocument.createElement('main');
+        nextContent.append(template.content);
+        morphdom(content, nextContent, {
+          childrenOnly: true,
+          getNodeKey: () => undefined,
+          onBeforeElUpdated: (current, next) => !current.isEqualNode(next),
+        });
+      }
+      applied.current = { content, html, links };
     } catch (error) {
+      applied.current = undefined;
       linkHandlers.current.onRenderError?.(error);
     }
-  }, [content, html, links]);
+  }, [content, html, appendFrom, hidden, links]);
 
   return (
     <Box
@@ -118,7 +134,7 @@ export function MessageHtmlFrame({ html, title, isUser, onInternalLink, onRender
       onLoad={event => {
         setContent(event.currentTarget.contentDocument?.getElementById('message-body') ?? null);
       }}
-      sx={{ display: 'block', border: 0, width: '100%', minWidth: 0, height, bgcolor: 'transparent', colorScheme: 'normal' }}
+      sx={{ display: hidden ? 'none' : 'block', border: 0, width: '100%', minWidth: 0, height, bgcolor: 'transparent', colorScheme: 'normal' }}
     />
   );
 }

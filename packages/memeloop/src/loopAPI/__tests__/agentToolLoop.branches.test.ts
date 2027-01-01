@@ -460,12 +460,12 @@ describe('agentToolLoop branch coverage', () => {
   ])('completes mixed native batches before continuing ($fallbackRegistryTools/$human/$unhandled)', async ({ fallbackRegistryTools, human, unhandled }) => {
     const calls = [
       { toolName: 'mcp-ui_evaluate', toolCallId: 'call-mcp', input: {} },
-      { toolName: 'wiki-search', toolCallId: 'call-wiki', input: {} },
+      { toolName: 'tiddler-search', toolCallId: 'call-wiki', input: {} },
       { toolName: 'wiki-operation', toolCallId: 'call-operation-1', input: {} },
       { toolName: 'wiki-operation', toolCallId: 'call-operation-2', input: {} },
     ];
     const executed: string[] = [];
-    for (const name of ['mcp-ui_evaluate', 'wiki-search', 'wiki-operation']) {
+    for (const name of ['mcp-ui_evaluate', 'tiddler-search', 'wiki-operation']) {
       if ((fallbackRegistryTools || unhandled) && name === 'mcp-ui_evaluate') continue;
       defineTool({
         toolId: name,
@@ -480,7 +480,7 @@ describe('agentToolLoop branch coverage', () => {
             executed.push(id);
             return { success: true, data: id };
           });
-          if (human && name === (fallbackRegistryTools ? 'wiki-search' : 'mcp-ui_evaluate')) ctx.yieldToHuman();
+          if (human && name === (fallbackRegistryTools ? 'tiddler-search' : 'mcp-ui_evaluate')) ctx.yieldToHuman();
         },
       });
     }

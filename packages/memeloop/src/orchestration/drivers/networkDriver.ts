@@ -3,8 +3,8 @@ import type { NetworkAttachmentResource, NetworkAttachmentStatus, NetworkClassRe
 /**
  * NetworkDriver: the CNI-like contract between the runtime and node network
  * implementations (process env, proxy, netns, firewall, eBPF, ...). Drivers
- * declare what they can enforce; the control plane validates a NetworkClass
- * against driver capabilities before scheduling, and never starts a workload
+ * declare what they can enforce; the host must validate a NetworkClass
+ * against driver capabilities before execution and never start a workload
  * whose `enforcement: required` class cannot be fully enforced.
  */
 

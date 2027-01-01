@@ -37,7 +37,7 @@ function resourceFromManifest(
 }
 
 describe('orchestration .mjs examples', () => {
-  it('creates a policy-scoped workload, schedules and waits through ctx.tools', async () => {
+  it('creates a policy-scoped workload and waits for its run through ctx.tools', async () => {
     const applied: Array<{ manifest: OrchestrationResourceManifest; options: Record<string, unknown> | undefined }> = [];
     const resources = new Map<string, OrchestrationResource>();
     const orchestration = {
@@ -70,8 +70,7 @@ describe('orchestration .mjs examples', () => {
     expect(applied[0]?.manifest.spec).toMatchObject({
       profileId: 'worker:auditor',
       trust: 'restricted',
-      placement: { nodeSelector: { 'memeloop.io/worker-pool': 'restricted' } },
-      toolPolicy: { defaultAction: 'deny', allowedToolClasses: ['read-only'] },
+      toolPolicy: { defaultAction: 'deny', rules: [{ pattern: 'file-read', action: 'allow' }] },
       networkPolicy: { networkClass: 'restricted-egress', egress: 'restricted' },
     });
     expect(applied.map(({ options }) => options?.idempotencyKey)).toEqual([
@@ -84,7 +83,7 @@ describe('orchestration .mjs examples', () => {
     );
     expect(steps).toContainEqual({
       type: 'message',
-      data: 'scheduled child-acceptance-1-workload/child-acceptance-1-run',
+      data: 'created child-acceptance-1-workload/child-acceptance-1-run',
     });
   });
 

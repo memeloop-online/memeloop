@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -69,10 +70,10 @@ describe('registerNodeEnvironmentTools', () => {
     );
     expect(mocks.registerFileTools).toHaveBeenCalledWith(
       expect.anything(),
-      '/tmp/x',
-      expect.objectContaining({ nodeId: 'node-a' }),
+      resolve('/tmp/x'),
+      expect.objectContaining({ nodeId: 'node-a', resolveFolder: expect.any(Function) }),
     );
-    expect(mocks.registerWikiTools).toHaveBeenCalledWith(expect.anything(), wikiManager, 'wk', undefined);
+    expect(mocks.registerWikiTools).toHaveBeenCalledWith(expect.anything(), wikiManager, 'wk', undefined, expect.any(Function), expect.any(Function));
     expect(mocks.registerVscodeTools).not.toHaveBeenCalled();
   });
 

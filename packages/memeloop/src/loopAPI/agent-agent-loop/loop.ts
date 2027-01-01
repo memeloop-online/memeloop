@@ -16,11 +16,20 @@ import type { AgentOrchestrationClient } from '../../orchestration/client.js';
 import { OrchestrationError } from '../../orchestration/errors.js';
 import { createScriptDeploymentClient, type ScriptDeploymentClient } from '../../orchestration/scripts/scriptDeploymentPipeline.js';
 import type { ScriptContext } from '../../scripts.js';
+import { type Persona, toPersona } from '../persona.js';
 import { getLoadedScriptCapabilities, getLoadedScriptCheckpointBinding } from '../scriptLoader.js';
 import { type AgentLoopScriptResult, messageStep } from '../scriptRuntime.js';
-import type { AgentDefinition, AgentLoopDefinition, AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, WorkflowReference } from '../types.js';
+import type {
+  AgentDefinition,
+  AgentLoopDefinition,
+  AgentLoopGenerator,
+  AgentLoopInput,
+  AgentLoopRuntime,
+  AgentLoopScriptPolicy,
+  AgentLoopStep,
+  WorkflowReference,
+} from '../types.js';
 import { workflowRunSettings } from '../workflowCapabilities.js';
-import { type Persona, toPersona } from '../persona.js';
 import { loadAgentAgentLoopScript, resolveCompaction } from './scriptLoader.js';
 import { createWorkflowSteps } from './workflowSteps.js';
 import { bindWorkflowTools, createAgentWorkflowTools, workflowCancelled } from './workflowTools.js';
@@ -55,9 +64,8 @@ export interface AgentAgentScriptContext {
   /** Typed resource lifecycle operations, including workload lookup and deletion. */
   agentClient?: AgentClient;
   /**
-   * Declarative generated-script deployment (plan 24.14). The script declares
-   * placement and lifecycle; trust, interface ceilings, and persistence are
-   * host-bound. Undefined when the host provides no deployment configuration.
+   * Generated-script packaging. The script declares its lifecycle; the host
+   * binds trust, interface ceilings, and persistence. Undefined without a host configuration.
    */
   scriptClient?: ScriptDeploymentClient;
   /** Explicit completion/block decisions for the current persistent goal. */

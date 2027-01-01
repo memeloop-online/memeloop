@@ -48,15 +48,16 @@ const wiki = {
   exports: {
     '.': { types: './dist/index.d.ts', import: './dist/index.js', require: './dist/index.js' },
     './node': { types: './dist/node.d.ts', import: './dist/node.js', require: './dist/node.js' },
+    './web': { types: './dist/web.d.ts', import: './dist/web.js', require: './dist/web.js' },
   },
 };
 
-test('TiddlyWiki requires separate public root and Node runtimes and declarations', () => {
+test('TiddlyWiki requires separate public root, web and Node runtimes and declarations', () => {
   assertWikiEntries(wiki);
   assert.throws(() => assertWikiEntries({ ...wiki, private: true }), /public/);
   assert.throws(() => assertWikiEntries({ ...wiki, publishConfig: {} }), /public/);
   const files = collectLocalTargets(wiki.exports);
-  for (const subpath of ['.', './node']) {
+  for (const subpath of ['.', './node', './web']) {
     const missing = structuredClone(wiki);
     delete missing.exports[subpath];
     assert.throws(() => assertWikiEntries(missing), /needs local/);
@@ -76,8 +77,8 @@ test('TiddlyWiki requires separate public root and Node runtimes and declaration
   }
 });
 
-test('both wiki require conditions must point to their corresponding ESM file for Node 24', () => {
-  for (const subpath of ['.', './node']) {
+test('wiki require conditions must point to their corresponding ESM file for Node 24', () => {
+  for (const subpath of ['.', './node', './web']) {
     for (const target of [undefined, './dist/other.cjs']) {
       const broken = structuredClone(wiki);
       broken.exports[subpath].require = target;

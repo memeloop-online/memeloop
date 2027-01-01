@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ComposerSelector, type ComposerSelectorProps } from './ComposerSelector.js';
 import { arcGeometry, pickerGeometry } from './SelectorRings/geometry.js';
@@ -9,6 +9,7 @@ const labels = { selectorRings: 'Pick workspace', close: 'Dismiss', open: 'Show 
 function selector(overrides: Partial<ComposerSelectorProps<string>>) {
   return (
     <ComposerSelector<string>
+      key={overrides.testId}
       testId='workspace'
       label='Workspace'
       labels={labels}
@@ -107,6 +108,88 @@ describe('ComposerSelector', () => {
     expect(onChoose).not.toHaveBeenCalled();
     await waitFor(() => {
       expect(onChoose).toHaveBeenCalledWith('gamma');
+    });
+    expect(onChoose).toHaveBeenCalledTimes(1);
+  });
+
+  it('accumulates native wheel events in a single paint, including coalesced notches, without moving a neighbor', async () => {
+    const onChoose = vi.fn();
+    const neighbor = vi.fn();
+    const options = ['alpha', 'beta', 'gamma', 'delta', 'epsilon'];
+    render(
+      <SelectorRings>
+        {selector({ testId: 'device', label: 'Device', disableClearable: true, onChoose: neighbor })}
+        {selector({ options, onChoose })}
+      </SelectorRings>,
+    );
+    fireEvent.click(screen.getByTestId('agent-selector-trigger'));
+    const wheel = screen.getByTestId('workspace-wheel');
+    const stop = within(wheel).getByRole('option', { selected: true });
+    act(() => {
+      for (const deltaY of [100, 200, 100]) stop.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY }));
+    });
+    const active = document.getElementById(wheel.getAttribute('aria-activedescendant')!);
+    expect(active?.textContent).toBe('epsilon');
+    expect(onChoose).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(onChoose).toHaveBeenCalledWith('epsilon');
+    });
+    expect(onChoose).toHaveBeenCalledTimes(1);
+    expect(neighbor).not.toHaveBeenCalled();
+    expect(within(screen.getByTestId('device-wheel')).getByRole('option', { selected: true }).textContent).toBe('alpha');
+  });
+
+  it('keeps the wheel under the pointer while a dependent stage reloads, then compacts a permanent removal', async () => {
+    const onChoose = vi.fn();
+    const rings = (workflow: boolean) => (
+      <SelectorRings>
+        {selector({ testId: 'model' })}
+        {workflow && selector({ testId: 'workflow' })}
+        {selector({ testId: 'device' })}
+        {selector({ testId: 'workspace', onChoose })}
+      </SelectorRings>
+    );
+    const view = render(rings(true));
+    fireEvent.click(screen.getByTestId('agent-selector-trigger'));
+    const wheel = screen.getByTestId('workspace-wheel');
+    const track = () => wheel.querySelector('.track')?.getAttribute('d');
+    const original = track();
+    fireEvent.wheel(wheel, { deltaY: 100 });
+    view.rerender(rings(false));
+    expect(screen.queryByTestId('workflow-wheel')).toBeNull();
+    expect(track()).toBe(original);
+    fireEvent.wheel(wheel, { deltaY: 100 });
+    view.rerender(rings(true));
+    expect(track()).toBe(original);
+    await waitFor(() => {
+      expect(onChoose).toHaveBeenCalledWith('gamma');
+    });
+    view.rerender(rings(false));
+    await waitFor(() => {
+      expect(track()).not.toBe(original);
+    });
+    expect(screen.getByTestId('workspace-wheel')).toBe(wheel);
+  });
+
+  it('discards partial deltas on reversal and cancels the pending stop when disabled', async () => {
+    const onChoose = vi.fn();
+    const rings = (disabled: boolean) => <SelectorRings>{selector({ disabled, onChoose })}</SelectorRings>;
+    const view = render(rings(false));
+    fireEvent.click(screen.getByTestId('agent-selector-trigger'));
+    const wheel = screen.getByTestId('workspace-wheel');
+    const active = () => document.getElementById(wheel.getAttribute('aria-activedescendant')!)?.textContent;
+    fireEvent.wheel(wheel, { deltaY: 100, ctrlKey: true });
+    fireEvent.wheel(wheel, { deltaY: 25 });
+    expect(active()).toBe('alpha');
+    fireEvent.wheel(wheel, { deltaY: -16 });
+    fireEvent.wheel(wheel, { deltaY: -16 });
+    expect(active()).toBe('gamma');
+    view.rerender(rings(true));
+    expect(active()).toBe('alpha');
+    view.rerender(rings(false));
+    fireEvent.wheel(wheel, { deltaY: 1, deltaMode: 1 });
+    await waitFor(() => {
+      expect(onChoose).toHaveBeenCalledWith('beta');
     });
     expect(onChoose).toHaveBeenCalledTimes(1);
   });

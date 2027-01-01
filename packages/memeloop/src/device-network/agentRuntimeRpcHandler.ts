@@ -580,7 +580,7 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
       }
       case AGENT_DEVICE_RPC_METHODS.getRunStatus: {
         const request = parameters as AgentDeviceRpcGetRunStatusRequest;
-        return validatedResponse(method, { status: durableRun ?? null }, request);
+        return validatedResponse(method, { status: request.includeProgress ? durableRun ?? null : withoutProgress(durableRun) }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.cancel: {
         const request = parameters as AgentDeviceRpcGetRunStatusRequest;
@@ -599,7 +599,7 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         }
         const ok = durableRun ? await options.runtime.cancelRun(request.runId) || pausedGoal : false;
         const status = durableRun ? await options.runtime.getRunStatus(request.runId) ?? durableRun : null;
-        return validatedResponse(method, { ok, status }, request);
+        return validatedResponse(method, { ok, status: withoutProgress(status) }, request);
       }
       case AGENT_DEVICE_RPC_METHODS.deleteTurn: {
         const request = parameters as AgentDeviceRpcDeleteTurnRequest;
@@ -790,7 +790,7 @@ export function createAgentRuntimeDeviceRpcHandler(options: AgentRuntimeDeviceRp
         if (page.reset) throw new Error('conversation_message_page_unexpected_reset');
         return validatedResponse(
           method,
-          buildBoundedRunLogResponse(request, page, durableRun),
+          buildBoundedRunLogResponse(request, page, withoutProgress(durableRun) ?? undefined),
           request,
         );
       }
@@ -932,6 +932,12 @@ function assertMessageDetailRange(
     range.offset + range.bytes.byteLength > range.totalBytes ||
     (range.offset < range.totalBytes && range.bytes.byteLength === 0)
   ) throw new Error('invalid_message_detail_range');
+}
+
+function withoutProgress(run: MemeLoopRunStatus | null | undefined) {
+  if (!run) return null;
+  const { progress: _progress, ...status } = run;
+  return status;
 }
 
 async function resolveDurableRunForRequest(

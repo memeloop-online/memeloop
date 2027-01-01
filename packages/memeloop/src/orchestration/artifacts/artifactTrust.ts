@@ -2,7 +2,7 @@ import { OrchestrationError } from '../errors.js';
 import type { ArtifactDestination, ArtifactRecordResource, ArtifactReviewEvidence, ArtifactReviewKind, ArtifactTrust } from '../resources.js';
 
 /**
- * Artifact trust propagation and destination gating (plan 24.47).
+ * Artifact trust propagation and destination gating.
  *
  * Derived content inherits the LOWEST trust of its inputs. Untrusted or
  * unverified artifacts cannot enter trusted prompts, volumes, backups, or

@@ -53,8 +53,8 @@ async function withStore(
 }
 
 /**
- * Backend-neutral §10.1 contract. Every test creates an isolated client/store
- * instance so the exact same suite can run against Quorum, SQLite, and etcd.
+ * Backend-neutral contract. Every test creates an isolated client/store
+ * instance so the same suite can run against any host's ControlStore.
  */
 export function createControlStoreConformanceSuite(
   factory: ControlStoreConformanceFactory,

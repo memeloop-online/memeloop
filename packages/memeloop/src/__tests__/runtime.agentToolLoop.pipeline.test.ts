@@ -130,6 +130,44 @@ describe('createMemeLoopRuntime + createAgentToolLoopRunner pipeline', () => {
     return { context, storage, llmRounds, requests, toolCalls };
   }
 
+  it('projects live phases before tool dispatch and resets provider usage on the next call', async () => {
+    const { context, toolCalls } = buildContextWithEchoTool();
+    const run = context.runAgentToolLoop!;
+    const observations: unknown[] = [];
+    context.runAgentToolLoop = async function*(input) {
+      const sample = async () => {
+        const status = await runtime.getRunStatus(input.runId!);
+        observations.push([status?.progress, toolCalls.value]);
+      };
+      for await (const step of run(input)) {
+        yield step;
+        await sample();
+        if (step.type === 'thinking' && observations.length === 1) {
+          yield { type: 'message', data: { type: 'reasoning-delta', text: 'private reasoning', id: 'private' } };
+          await sample();
+        }
+        if (step.type === 'message' && !toolCalls.value && (step.data as PortableLlmStreamPart).type === 'text-delta') {
+          yield { type: 'message', data: { type: 'usage', outputTokens: 43, reasoningTokens: 7 } };
+        }
+      }
+    };
+    const runtime = createMemeLoopRuntime(context, { allowEphemeralRunState: true });
+    try {
+      const { conversationId } = await runtime.createAgent({ definitionId: 'memeloop:general-assistant' });
+      const { runId } = await runtime.sendMessage({ conversationId, message: 'use echo' });
+      await vi.waitFor(async () => {
+        expect((await runtime.getRunStatus(runId))?.state).toBe('completed');
+      });
+      expect(observations.slice(0, 2)).toEqual([[{ phase: 'waiting' }, 0], [{ phase: 'generating' }, 0]]);
+      expect(observations).toContainEqual([{ phase: 'tool', outputTokens: 43 }, 0]);
+      expect(observations).toContainEqual([{ phase: 'waiting' }, 1]);
+      expect(JSON.stringify(observations)).not.toMatch(/private|reasoning|pipeline/);
+      expect(await runtime.getRunStatus(runId)).not.toHaveProperty('progress');
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
   it('pins the selected peer through tool calls and distinguishes a changed owner from an acknowledgement retry', async () => {
     const { context, requests, toolCalls } = buildContextWithEchoTool();
     const selection = { ownerPeerId: 'windows', providerId: 'scripted', modelId: 'test-model', parameters: { temperature: 0.3 } };

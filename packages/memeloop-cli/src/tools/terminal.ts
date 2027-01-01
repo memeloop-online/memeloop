@@ -9,6 +9,7 @@ import {
   parseBackground,
   type ToolInvocationContext,
 } from 'memeloop';
+import path from 'node:path';
 
 import { terminalReceiptToBackgroundResult } from '../terminal/backgroundResult.js';
 import type { ITerminalSessionManager, StartSessionOptions } from '../terminal/index.js';
@@ -28,6 +29,7 @@ export const DEFAULT_INTERACTIVE_PROMPT_PATTERNS: { name: string; regex: RegExp 
 ];
 
 export interface RegisterTerminalToolsOptions {
+  resolveFolder?: (conversationId?: string) => Promise<string | undefined>;
   backgroundTasks?: BackgroundTaskService;
   storage?: FullAgentStorage;
   nodeId?: string;
@@ -44,7 +46,8 @@ export interface NormalizedTerminalCommandRequest {
 
 export const terminalStartSchema = {
   type: 'object',
-  description: 'Start one command. With a task service, defaults to a background receipt (read .taskId). Otherwise waits. Mode is independent of waiting.',
+  description:
+    'Start one command. Background (default with task service) returns {taskId, sessionId, state} on admission. Use background-task-read({taskId}) for durable status/result. Foreground waits and returns {sessionId, exitCode, stdout, stderr, ...}.',
   properties: {
     command: { type: 'string', minLength: 1, pattern: '\\S', description: 'Literal executable (no splitting), or Bash text only with shell:"bash".' },
     args: { type: 'array', items: { type: 'string' }, maxItems: 256, description: 'Literal argv. Use [] for an executable path with spaces. Not valid with shell.' },
@@ -129,8 +132,8 @@ function launch(
   return manager.start({
     ...request,
     async prepare(sessionId) {
-      const sink = storage && nodeId ? await prepareTerminalSessionStorage(storage, nodeId, sessionId) : undefined;
       await bindResource?.(sessionId);
+      const sink = storage && nodeId ? await prepareTerminalSessionStorage(storage, nodeId, sessionId) : undefined;
       if (!terminalWsNotify) return sink;
       const notify = createThrottledTerminalOutputNotify((method, payload) => {
         try {
@@ -200,6 +203,10 @@ export function createTerminalRestartWork(
   });
 }
 
+// A concurrent retry may be admitted between ledger registration and binding.
+// Share only the in-flight write; persisted bindings belong to the task service.
+const pendingBindings = new Map<string, Promise<string>>();
+
 /** Only an owning task service can admit background work. Identity is never a model argument. */
 export async function runTerminalStart(
   input: Record<string, unknown>,
@@ -207,7 +214,7 @@ export async function runTerminalStart(
   options: RegisterTerminalToolsOptions = {},
   signal?: AbortSignal,
   invocation?: ToolInvocationContext,
-): Promise<unknown> {
+) {
   signal?.throwIfAborted();
   const error = validateOptions(input);
   if (error) return { error };
@@ -219,9 +226,12 @@ export async function runTerminalStart(
   if (storage && !nodeId) throw new Error('Terminal persistence requires a stable nodeId');
   const interactive = input.mode === 'interactive';
   const label = typeof input.label === 'string' ? input.label : input.shell ? 'Bash' : normalized.value.command;
+  const cwd = input.cwd as string | undefined;
+  const base = cwd && path.isAbsolute(cwd) ? undefined : await options.resolveFolder?.(invocation?.conversationId);
+  signal?.throwIfAborted();
   const request: StartSessionOptions = {
     ...normalized.value,
-    cwd: input.cwd as string | undefined,
+    cwd: base ? path.resolve(base, cwd ?? '.') : cwd,
     label,
     mode: interactive ? 'interactive' : input.mode === 'service' ? 'service' : background ? 'background' : 'await',
     parentConversationId: invocation?.conversationId,
@@ -239,6 +249,7 @@ export async function runTerminalStart(
     const restart = { command: request.command, args: normalized.value.args, cwd: request.cwd };
     const canRestart = input.safeToRestart === true && !input.shell && !input.env && !interactive &&
       !request.timeoutMs && !request.idleTimeoutMs && portableArgv(restart);
+    const work = terminalWork(manager, options, request);
     const receipt = await backgroundTasks.start({
       conversationId,
       runId,
@@ -248,37 +259,66 @@ export async function runTerminalStart(
       background,
       signal,
       ...(canRestart ? { restart } : {}),
-    }, terminalWork(manager, options, request));
-    return { result: receipt };
+    }, job =>
+      work({
+        ...job,
+        async bindResource(id) {
+          const binding = job.bindResource(id).then(() => id);
+          pendingBindings.set(job.taskId, binding);
+          try {
+            await binding;
+          } finally {
+            pendingBindings.delete(job.taskId);
+          }
+        },
+      }));
+    // A deduplicated call never runs the work callback. Reuse its binding,
+    // never allocate another session or wait for the process to finish.
+    const sessionId = await pendingBindings.get(receipt.taskId) ?? (await backgroundTasks.get(conversationId, receipt.taskId)).resourceId;
+    if (!sessionId) return { error: `No bound terminal session; check background-task-read with taskId ${receipt.taskId} (${receipt.state})` };
+    return { result: { ...receipt, sessionId } };
   }
 
   const { sessionId } = await launch(manager, options, { ...request, signal });
   const terminalConversationId = `terminal:${sessionId}`;
-  const detailReference = { type: 'terminal-session', sessionId, nodeId };
+  const detailReference = { type: 'terminal-session', sessionId, ...(nodeId ? { nodeId } : {}) };
   const receipt = await manager.waitForCompletion(sessionId);
   signal?.throwIfAborted();
   const result = terminalReceiptToBackgroundResult(receipt);
   const chunks = manager.getChunksSince(sessionId);
+  // Two stream tails plus the 2k summary must fit the 64 KiB JSON budget
+  // even for escaped control characters. Full pages stay in get-output.
+  const tailLimit = invocation?.toolCallId ? 4000 : 8000;
   const tail = (stream: 'stdout' | 'stderr') => {
     let text = '';
-    for (let index = chunks.length - 1; index >= 0 && text.length < 8000; index--) {
+    for (let index = chunks.length - 1; index >= 0 && text.length < tailLimit; index--) {
       if (chunks[index].stream === stream) text = chunks[index].data + text;
     }
-    return text.slice(-8000);
+    const start = Math.max(0, text.length - tailLimit);
+    return text.slice(start + (/[\uDC00-\uDFFF]/u.test(text.charAt(start)) ? 1 : 0));
   };
-  return {
+  const completed = {
     ...result,
     sessionId,
     terminalConversationId,
     done: true,
     status: receipt.status,
-    errorCode: receipt.errorCode,
-    signal: receipt.signal,
+    ...(receipt.errorCode === undefined ? {} : { errorCode: receipt.errorCode }),
+    ...(receipt.signal === undefined ? {} : { signal: receipt.signal }),
     timedOut: receipt.timedOut ?? false,
     stdout: tail('stdout'),
     stderr: tail('stderr'),
+  };
+  // A structured summary alone becomes a string in tools.call(). Keep the
+  // direct host API intact, but give tool calls a JSON payload like background.
+  if (invocation?.toolCallId) return { result: completed };
+  return {
+    ...completed,
     output: receipt.truncatedOutput,
-    [MEMELOOP_STRUCTURED_TOOL_KEY]: { summary: result.summary, detailRef: { ...detailReference, exitCode: receipt.exitCode ?? undefined } },
+    [MEMELOOP_STRUCTURED_TOOL_KEY]: {
+      summary: result.summary,
+      detailRef: { ...detailReference, ...(receipt.exitCode == null ? {} : { exitCode: receipt.exitCode }) },
+    },
   };
 }
 
@@ -287,18 +327,49 @@ export async function runTerminalSignal(input: Record<string, unknown>, manager:
   if (!sessionId || typeof sessionId !== 'string') return { error: 'Missing sessionId' };
   if (signal !== 'SIGINT' && signal !== 'SIGTERM' && signal !== 'SIGKILL') return { error: 'Invalid signal (use SIGINT, SIGTERM, SIGKILL)' };
   await manager.signal(sessionId, signal);
-  return { ok: true, sessionId, signal };
+  return { result: { ok: true, sessionId, signal } };
 }
 
 export async function runTerminalGetOutput(input: Record<string, unknown>, manager: ITerminalSessionManager) {
-  const { sessionId, tailLines, tailChars } = input;
+  const { sessionId } = input;
   if (!sessionId || typeof sessionId !== 'string') return { error: 'Missing sessionId' };
+  return { result: outputPage(sessionId, manager.getOutputText(sessionId), input) };
+}
+
+function outputPage(sessionId: string, output: string, input: Record<string, unknown>) {
+  let text = output;
+  if (typeof input.tailChars === 'number') text = text.slice(-input.tailChars);
+  if (typeof input.tailLines === 'number') text = text.split('\n').slice(-input.tailLines).join('\n');
+  const offset = typeof input.offset === 'number' ? input.offset : 0;
+  // Allow for JSON escaping (six bytes per code unit) within the 64 KiB tool result.
+  let end = Math.min(text.length, offset + (typeof input.limit === 'number' ? input.limit : 8000));
+  if (end < text.length && end > offset && text.charCodeAt(end - 1) >= 0xD800 && text.charCodeAt(end - 1) <= 0xDBFF) {
+    end += end === offset + 1 ? 1 : -1;
+  }
+  return { sessionId, output: text.slice(offset, end), offset, total: text.length, ...(end < text.length && { nextOffset: end }) };
+}
+
+async function savedOutput(id: string, input: Record<string, unknown>, options: RegisterTerminalToolsOptions, conversationId?: string) {
+  const { storage, backgroundTasks } = options;
+  if (!conversationId || !storage || !backgroundTasks || typeof input.taskId !== 'string') {
+    return { error: 'No live terminal session (not ready, expired or restarted). For background work pass taskId and sessionId, or use background-task-read with taskId.' };
+  }
+  // A terminal log ID is not authorization to read another conversation.
+  const task = await backgroundTasks.get(conversationId, input.taskId);
+  if (task.kind !== 'terminal' || task.resourceId !== id) {
+    return { error: `No matching session for this task (${task.issue ?? task.state}). Check background-task-read with taskId.` };
+  }
+  const receipt = await readTerminalSessionReceipt(storage, id);
+  if (!receipt) return { error: `No confirmed terminal receipt (${task.issue ?? task.state}). Check background-task-read with taskId.` };
   return {
-    sessionId,
-    output: manager.getOutputText(sessionId, {
-      tailLines: typeof tailLines === 'number' ? tailLines : undefined,
-      tailChars: typeof tailChars === 'number' ? tailChars : undefined,
-    }),
+    result: {
+      ...outputPage(id, receipt.truncatedOutput, input),
+      source: 'receipt',
+      taskId: task.taskId,
+      status: receipt.status,
+      exitCode: receipt.exitCode,
+      outputComplete: receipt.outputComplete,
+    },
   };
 }
 
@@ -341,10 +412,14 @@ export const terminalSignalSchema = {
   properties: { sessionId, signal: { type: 'string', enum: ['SIGINT', 'SIGTERM', 'SIGKILL'] } },
 } as const;
 export const terminalGetOutputSchema = {
-  description: 'Read captured output from a terminal session.',
+  description:
+    'Read retained output. Repeat with offset=nextOffset. Tail filters apply before paging. After restart pass both sessionId and taskId for the saved exit receipt (bounded output, not the full live buffer).',
   ...sessionSchema,
   properties: {
     sessionId,
+    taskId: { type: 'string', minLength: 1 },
+    offset: { type: 'integer', minimum: 0 },
+    limit: { type: 'integer', minimum: 1, maximum: 10000, default: 8000 },
     tailLines: { type: 'integer', minimum: 1, maximum: 100_000 },
     tailChars: { type: 'integer', minimum: 1, maximum: 1_000_000 },
   },
@@ -369,7 +444,9 @@ export function registerTerminalTools(
         const id = input.sessionId;
         if (!id || typeof id !== 'string') return { error: 'Missing sessionId' };
         const session = manager.get(id);
+        if (!session && name === 'terminal-get-output') return savedOutput(id, input, options, invocation?.conversationId);
         if (!session || session.parentConversationId !== invocation?.conversationId) return { error: 'Session not found' };
+        if (input.taskId !== undefined && input.taskId !== session.backgroundTaskId) return { error: 'Session not found' };
         return action(id, input, invocation);
       },
       schema,
@@ -388,7 +465,11 @@ export function registerTerminalTools(
     cleanups.push(registry.registerOwnedTool(
       'terminal-list',
       async (_input, invocation) => ({
-        sessions: (await manager.list()).filter(info => info.parentConversationId === invocation?.conversationId),
+        result: {
+          sessions: (await manager.list())
+            .filter(info => info.parentConversationId === invocation?.conversationId)
+            .map(info => Object.fromEntries(Object.entries(info).filter(([, value]) => value !== undefined))),
+        },
       }),
       terminalListSchema,
       'read',
@@ -396,15 +477,16 @@ export function registerTerminalTools(
     registerSession('terminal-respond', terminalRespondSchema, 'execute', async (id, { input }) => {
       if (typeof input !== 'string') return { error: 'Missing input' };
       await manager.respond(id, input);
-      return { ok: true };
+      return { result: { ok: true, sessionId: id } };
     });
-    registerSession('terminal-follow', terminalFollowSchema, 'read', (id, input, invocation) =>
-      manager.follow(id, {
+    registerSession('terminal-follow', terminalFollowSchema, 'read', async (id, input, invocation) => ({
+      result: await manager.follow(id, {
         fromSeq: typeof input.fromSeq === 'number' ? input.fromSeq : 1,
         maxWaitMs: typeof input.maxWaitMs === 'number' ? input.maxWaitMs : 30_000,
         untilExit: input.untilExit === true,
         signal: invocation?.signal,
-      }));
+      }),
+    }));
     registerSession('terminal-cancel', terminalCancelSchema, 'execute', async (id, _input, invocation) => {
       const taskId = manager.get(id)?.backgroundTaskId;
       if (taskId) {
@@ -414,7 +496,7 @@ export function registerTerminalTools(
         await manager.cancel(id);
       }
       const status = manager.get(id)?.status;
-      return { ok: status === 'killed' || status === 'exited' || status === 'failed', sessionId: id, finalStatus: status };
+      return { result: { ok: status === 'killed' || status === 'exited' || status === 'failed', sessionId: id, finalStatus: status } };
     });
     registerSession('terminal-signal', terminalSignalSchema, 'execute', (_id, input) => runTerminalSignal(input, manager));
     registerSession('terminal-get-output', terminalGetOutputSchema, 'read', (_id, input) => runTerminalGetOutput(input, manager));

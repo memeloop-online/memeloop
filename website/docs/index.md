@@ -9,7 +9,7 @@ title: MemeLoop 使用指南
 
 ## 直接执行脚本
 
-步骤确定时，无需先请求模型。安装 `npm install memeloop@0.10.0`，把下面的代码保存为 `total.mjs`，再用 `node total.mjs` 运行：
+步骤确定时，无需先请求模型。安装 `npm install memeloop@0.11.0`，把下面的代码保存为 `total.mjs`，再用 `node total.mjs` 运行：
 
 ```js
 import { runScript } from 'memeloop/scripts';

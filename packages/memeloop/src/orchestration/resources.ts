@@ -19,6 +19,9 @@ export type AgentTrustLevel = NodeTrustClass;
 /** Ordered data classifications; higher ranks are more sensitive. */
 export type DataClassification = 'public' | 'internal' | 'confidential' | 'restricted';
 
+/** Effect declared when registering a tool. */
+export type ToolOperationEffect = 'read' | 'create' | 'update' | 'delete' | 'execute' | 'unknown';
+
 export type ToolAdmissionAction = 'allow' | 'deny' | 'require-approval';
 
 /**
@@ -50,9 +53,6 @@ export interface AgentWorkloadModelPolicy {
 }
 
 export interface AgentWorkloadToolPolicy {
-  allowedToolClasses?: string[];
-  /** Tool classes that must have a healthy executor on the selected node. */
-  requiredToolClasses?: string[];
   allowedToolIds?: string[];
   defaultAction?: 'allow' | 'ask' | 'deny';
   rules?: Array<{ pattern: string; action: 'allow' | 'ask' | 'deny' }>;
@@ -61,7 +61,7 @@ export interface AgentWorkloadToolPolicy {
 export interface AgentWorkloadNetworkPolicy {
   networkClass?: string;
   egress?: 'none' | 'same-node' | 'restricted' | 'open';
-  /** Minimum boundary that must enforce this policy before the workload binds. */
+  /** Minimum boundary that must enforce this policy before execution. */
   minimumEnforcement?: 'none' | 'process' | 'namespace' | 'host' | 'external';
 }
 
@@ -75,54 +75,8 @@ export interface AgentWorkloadStoragePolicy {
   volumes?: AgentWorkloadVolumeClaim[];
 }
 
-export interface AgentWorkloadCredentialPolicy {
-  /** Credential broker class required on the selected node. */
-  brokerClass?: string;
-  /** Audiences for which the node must be able to request scoped grants. */
-  audiences?: string[];
-  /** Target classes for which scoped grants may be issued. */
-  targets?: string[];
-}
-
-export interface AgentWorkloadResourceRequirements {
-  cpuMillicores?: number;
-  memoryBytes?: number;
-  gpuCount?: number;
-  diskBytes?: number;
-  bandwidthKbps?: number;
-}
-
 export interface AgentWorkloadPlacement {
-  /**
-   * Registered external-orchestrator driver name. When set, the external
-   * orchestration controller owns placement and the local node binder skips
-   * this workload. External placement is always explicit; there is no silent
-   * spillover from the local runtime.
-   */
-  orchestrator?: string;
-  nodeSelector?: Record<string, string>;
-  requiredNode?: string;
-  antiAffinity?: string[];
-  /** Soft co-location preference; never overrides a hard security filter. */
-  preferredNode?: string;
-  /** Taints the workload tolerates. Nodes with taints not listed here are filtered out. */
-  tolerations?: string[];
-  /**
-   * Maximum data classification the workload may carry. Nodes with a lower
-   * `maxDataClassification` than the workload's effective classification are
-   * filtered out. Quarantine nodes are always treated as `public`-only.
-   */
-  dataClassification?: DataClassification;
-  /** Allowed residency labels (for example `local`, `cn`, or `eu-west`). */
-  dataResidency?: string[];
-  /** Require a currently verified node attestation. */
-  requireAttestation?: boolean;
-  /** Fleet batch constraints enforced before a target binds. */
-  rollout?: {
-    batchId: string;
-    excludedFaultDomains?: string[];
-    maxConcurrentPerFaultDomain?: number;
-  };
+  requiredNode: string;
 }
 
 export type AgentWorkloadCompletionPolicy = 'complete' | 'detach' | 'daemon';
@@ -134,12 +88,7 @@ export interface AgentWorkloadSpec {
   trust?: AgentTrustLevel;
   /** RuntimeClass selected for script workloads; declarative only. */
   runtimeClass?: string;
-  /**
-   * Non-secret environment variables for the workload (plan 24.14 `env`).
-   * Secret-shaped values are rejected at admission (deployGeneratedScript)
-   * and stripped again at launch (plan 24.35), so specs persisted in the
-   * ControlStore never carry provider keys.
-   */
+  /** Non-secret environment variables. Generated scripts reject secret-shaped values at admission. */
   env?: Record<string, string>;
   /** Name of a SecurityProfile resource governing admission and model access. */
   securityProfileRef?: string;
@@ -148,30 +97,14 @@ export interface AgentWorkloadSpec {
   toolPolicy?: AgentWorkloadToolPolicy;
   networkPolicy?: AgentWorkloadNetworkPolicy;
   storagePolicy?: AgentWorkloadStoragePolicy;
-  credentialPolicy?: AgentWorkloadCredentialPolicy;
-  resources?: AgentWorkloadResourceRequirements;
-  /** Content-addressed artifacts whose locality may influence placement. */
-  artifactReferences?: string[];
-  /** Durable checkpoint whose locality may influence placement. */
-  checkpointReference?: string;
   completionPolicy?: AgentWorkloadCompletionPolicy;
   ownerReferences?: OrchestrationOwnerReference[];
 }
 
 export interface AgentWorkloadStatus extends OrchestrationResourceStatus {
-  phase?: 'Pending' | 'Scheduling' | 'Running' | 'Completed' | 'Failed';
-  /** Node the binding controller scheduled this workload onto. */
+  phase?: 'Pending' | 'Running' | 'Completed' | 'Failed';
+  /** Execution node reported by the host. */
   assignedNode?: string;
-  /** Durable trusted policy decision that authorized the current binding. */
-  placementDecisionRef?: string;
-  /** Policy snapshot digest bound to placementDecisionRef. */
-  placementPolicyDigest?: string;
-  /** External driver selected for this workload, when any. */
-  assignedDriver?: string;
-  /** Opaque native workload identifier returned by the external driver. */
-  externalId?: string;
-  /** Non-secret, string-only backend metadata used for diagnostics/adoption. */
-  externalMetadata?: Record<string, string>;
   runs?: Array<{
     apiVersion: string;
     kind: string;
@@ -210,15 +143,6 @@ export interface AgentRunSpec {
 
 export interface AgentRunStatus extends OrchestrationResourceStatus {
   phase?: 'Pending' | 'Starting' | 'Running' | 'Completed' | 'Failed' | 'Cancelled';
-  /**
-   * Durable claim written before invoking a LoopRuntimeDriver. A different
-   * daemon instance that observes Starting/Running must adopt through a
-   * managed driver or fail UNKNOWN_EFFECT; it must never blindly start again.
-   */
-  runtimeExecutionClaim?: {
-    controllerInstanceId: string;
-    claimedAt: string;
-  };
   /** Independently selected serving endpoint for this run's model calls. */
   assignedModelEndpoint?: {
     apiVersion: string;
@@ -227,38 +151,6 @@ export interface AgentRunStatus extends OrchestrationResourceStatus {
     namespace?: string;
     uid: string;
   };
-  /** Fences the model binding decision to the controller leadership epoch. */
-  modelBinding?: {
-    leaseEpoch: string;
-    endpointResourceVersion: string;
-    boundAt: string;
-  };
-  /** NetworkAttachment that must reach Attached before this run starts. */
-  networkAttachmentRef?: {
-    apiVersion: string;
-    kind: string;
-    name: string;
-    namespace?: string;
-    uid: string;
-  };
-  volumePhase?: 'Pending' | 'Publishing' | 'Ready' | 'Releasing' | 'Released' | 'Failed';
-  volumePublishClaim?: {
-    leaseEpoch: string;
-    claimedAt: string;
-  };
-  volumeBindings?: Array<{
-    name: string;
-    claimRef: { name: string; uid: string };
-    volumeRef: { name: string; uid: string };
-    assignedDriver: string;
-    assignedNode: string;
-    /** Managed node-stage handle used for ordered publish cleanup. */
-    stageHandle?: string;
-    publishHandle: string;
-    readOnly: boolean;
-  }>;
-  volumeReleaseRequestedAt?: string;
-  volumeError?: OrchestrationErrorData;
   outputReference?: string;
   summary?: string;
   exitCode?: number;
@@ -317,121 +209,6 @@ export function agentWorkloadReference(name: string, namespace?: string): {
   };
 }
 
-export const TOOL_OPERATION_API_VERSION = 'execution.memeloop.io/v1alpha1';
-export const TOOL_OPERATION_KIND = 'ToolOperation';
-
-export type ToolOperationEffect = 'read' | 'create' | 'update' | 'delete' | 'execute' | 'unknown';
-
-export interface ToolOperationToolReference {
-  apiVersion?: string;
-  kind: string;
-  name: string;
-  namespace?: string;
-  /** Expected input/output schema digest; executors with another digest are rejected. */
-  schemaDigest?: string;
-}
-
-export interface ToolOperationRetryPolicy {
-  maxAttempts?: number;
-  nonRetryable?: boolean;
-  fencingToken?: string;
-}
-
-export interface ToolOperationPolicy {
-  requireApproval?: boolean;
-  auditLevel?: 'none' | 'metadata' | 'payload';
-}
-
-export interface ToolOperationSpec {
-  toolRef: ToolOperationToolReference;
-  arguments?: Record<string, unknown>;
-  /** Runtime-owned identity of the conversation turn invoking this tool. */
-  invocation?: {
-    conversationId: string;
-    runId?: string;
-    toolCallId?: string;
-  };
-  effect: ToolOperationEffect;
-  idempotencyKey?: string;
-  timeoutMs?: number;
-  retry?: ToolOperationRetryPolicy;
-  policy?: ToolOperationPolicy;
-  /** Explicit registered external-orchestrator driver selection. */
-  placement?: {
-    orchestrator?: string;
-    requiredNode?: string;
-    preferredNode?: string;
-    nodeSelector?: Record<string, string>;
-    minimumTrust?: NodeTrustClass;
-  };
-}
-
-export interface ToolOperationResult {
-  value?: unknown;
-  error?: OrchestrationErrorData;
-  evidenceRef?: string;
-}
-
-export interface ToolOperationApprovalEvidence {
-  approvalId: string;
-  decision: 'allow' | 'deny';
-  /** Trusted human/service identity. Model-provided identities are invalid. */
-  actor: string;
-  decidedAt: string;
-  reason?: string;
-}
-
-export interface ToolOperationStatus extends OrchestrationResourceStatus {
-  phase?: 'Pending' | 'Running' | 'Completed' | 'Failed' | 'Cancelled';
-  result?: ToolOperationResult;
-  attempts?: number;
-  startedAt?: string;
-  completedAt?: string;
-  /** Trusted approval evidence returned by the host-bound approval driver. */
-  approval?: ToolOperationApprovalEvidence;
-  assignedDriver?: string;
-  assignedNode?: string;
-  assignedExecutor?: {
-    apiVersion: string;
-    kind: string;
-    name: string;
-    namespace?: string;
-    uid?: string;
-  };
-  /**
-   * Durable claim written before a local effect starts. A different fencing
-   * epoch observing Running must reconcile unknown effect instead of blindly
-   * repeating the operation.
-   */
-  executionClaim?: {
-    leaseEpoch: string;
-    claimedAt: string;
-  };
-  externalId?: string;
-  externalMetadata?: Record<string, string>;
-}
-
-export type ToolOperationManifest = OrchestrationResourceManifest<ToolOperationSpec>;
-
-export interface ToolOperationResource extends OrchestrationTypeMeta {
-  metadata: OrchestrationObjectMetadata;
-  spec: ToolOperationSpec;
-  status?: ToolOperationStatus;
-}
-
-export function createToolOperationManifest(name: string, spec: ToolOperationSpec): ToolOperationManifest {
-  return {
-    apiVersion: TOOL_OPERATION_API_VERSION,
-    kind: TOOL_OPERATION_KIND,
-    metadata: { name },
-    spec,
-  };
-}
-
-export function isToolOperation(resource: { apiVersion?: string; kind?: string }): resource is ToolOperationResource {
-  return resource.apiVersion === TOOL_OPERATION_API_VERSION && resource.kind === TOOL_OPERATION_KIND;
-}
-
 export function agentRunReference(name: string, namespace?: string): {
   apiVersion: string;
   kind: string;
@@ -444,109 +221,6 @@ export function agentRunReference(name: string, namespace?: string): {
     name,
     namespace,
   };
-}
-
-export const TOOL_CLASS_API_VERSION = 'tool.memeloop.io/v1alpha1';
-export const TOOL_CLASS_KIND = 'ToolClass';
-
-export const TOOL_EXECUTOR_API_VERSION = 'tool.memeloop.io/v1alpha1';
-export const TOOL_EXECUTOR_KIND = 'ToolExecutor';
-
-export type ToolRiskLevel = 'none' | 'low' | 'medium' | 'high' | 'critical';
-
-export interface ToolClassSchema {
-  input: Record<string, unknown>;
-  output?: Record<string, unknown>;
-  required?: string[];
-}
-
-export interface ToolClassSpec {
-  description?: string;
-  version?: string;
-  schema: ToolClassSchema;
-  schemaDigest?: string;
-  risk?: ToolRiskLevel;
-  effects?: ToolOperationEffect[];
-  allowedTargets?: string[];
-  categories?: string[];
-}
-
-export interface ToolClassStatus extends OrchestrationResourceStatus {
-  endpointCount?: number;
-  healthyEndpointCount?: number;
-}
-
-export type ToolClassManifest = OrchestrationResourceManifest<ToolClassSpec>;
-
-export interface ToolClassResource extends OrchestrationTypeMeta {
-  metadata: OrchestrationObjectMetadata;
-  spec: ToolClassSpec;
-  status?: ToolClassStatus;
-}
-
-export interface ToolExecutorCapability {
-  toolClassRef: {
-    apiVersion: string;
-    kind: string;
-    name: string;
-  };
-  schemaDigest: string;
-  effects?: ToolOperationEffect[];
-  endpoint: string;
-  capacity?: {
-    maxConcurrent?: number;
-    queueDepth?: number;
-  };
-  health?: {
-    lastHeartbeat?: string;
-    healthy: boolean;
-  };
-}
-
-export interface ToolExecutorSpec {
-  nodeId?: string;
-  selectors?: Record<string, string>;
-  capabilities: ToolExecutorCapability[];
-  trust?: 'trusted' | 'restricted' | 'quarantine';
-}
-
-export interface ToolExecutorStatus extends OrchestrationResourceStatus {
-  heartbeat?: string;
-  healthy?: boolean;
-}
-
-export type ToolExecutorManifest = OrchestrationResourceManifest<ToolExecutorSpec>;
-
-export interface ToolExecutorResource extends OrchestrationTypeMeta {
-  metadata: OrchestrationObjectMetadata;
-  spec: ToolExecutorSpec;
-  status?: ToolExecutorStatus;
-}
-
-export function createToolClassManifest(name: string, spec: ToolClassSpec): ToolClassManifest {
-  return {
-    apiVersion: TOOL_CLASS_API_VERSION,
-    kind: TOOL_CLASS_KIND,
-    metadata: { name },
-    spec,
-  };
-}
-
-export function createToolExecutorManifest(name: string, spec: ToolExecutorSpec): ToolExecutorManifest {
-  return {
-    apiVersion: TOOL_EXECUTOR_API_VERSION,
-    kind: TOOL_EXECUTOR_KIND,
-    metadata: { name },
-    spec,
-  };
-}
-
-export function isToolClass(resource: { apiVersion?: string; kind?: string }): resource is ToolClassResource {
-  return resource.apiVersion === TOOL_CLASS_API_VERSION && resource.kind === TOOL_CLASS_KIND;
-}
-
-export function isToolExecutor(resource: { apiVersion?: string; kind?: string }): resource is ToolExecutorResource {
-  return resource.apiVersion === TOOL_EXECUTOR_API_VERSION && resource.kind === TOOL_EXECUTOR_KIND;
 }
 
 export const MODEL_CLASS_API_VERSION = 'models.memeloop.io/v1alpha1';
@@ -791,8 +465,6 @@ export const POLICY_DECISION_KIND = 'PolicyDecision';
 
 export type PersistedPolicyDecisionKind =
   | 'resource-admission'
-  | 'placement'
-  | 'tool-operation'
   | 'approval'
   | 'transition';
 
@@ -1035,23 +707,6 @@ export interface NetworkAttachmentSpec {
 
 export interface NetworkAttachmentStatus extends OrchestrationResourceStatus {
   phase?: 'Pending' | 'Preparing' | 'Attached' | 'Failed' | 'Detached';
-  /** Node and driver selected independently from workload execution. */
-  assignedNode?: string;
-  assignedDriver?: string;
-  /** Fences the placement decision and the NetworkClass version it validated. */
-  binding?: {
-    leaseEpoch: string;
-    networkClassResourceVersion: string;
-    boundAt: string;
-  };
-  /**
-   * Durable claim written before prepare() may create host-side state.
-   * A new lease epoch must not blindly repeat an unconfirmed prepare.
-   */
-  executionClaim?: {
-    leaseEpoch: string;
-    claimedAt: string;
-  };
   /** Opaque driver handle; consumers must never parse it. */
   handle?: string;
   addresses?: string[];
@@ -1119,12 +774,8 @@ export interface StorageClassSpec {
   /** StorageDriver name responsible for this class. */
   driver: string;
   replication?: {
-    /** Desired replica count across fault domains (1 = no replication). */
+    /** Replica count required of the storage driver (1 = no replication). */
     factor?: number;
-    /** Fault-domain labels replicas must be spread across (e.g. `node`, `zone`). */
-    faultDomains?: string[];
-    /** Rebuild replicas automatically after loss. */
-    autoRebuild?: boolean;
   };
   encryption?: {
     enabled?: boolean;
@@ -1134,7 +785,7 @@ export interface StorageClassSpec {
   allowedAccessModes?: VolumeAccessMode[];
   snapshotSupport?: boolean;
   backup?: {
-    /** Cron-like schedule expression evaluated by the backup controller. */
+    /** Cron-like expression for hosts that support scheduled backups. */
     schedule?: string;
     retentionCount?: number;
   };
@@ -1177,17 +828,6 @@ export interface AgentVolumeClaimSpec {
 
 export interface AgentVolumeClaimStatus extends OrchestrationResourceStatus {
   phase?: 'Pending' | 'Provisioning' | 'Bound' | 'Lost' | 'Failed';
-  assignedNode?: string;
-  assignedDriver?: string;
-  binding?: {
-    leaseEpoch: string;
-    storageClassResourceVersion: string;
-    boundAt: string;
-  };
-  provisionClaim?: {
-    leaseEpoch: string;
-    claimedAt: string;
-  };
   volumeRef?: {
     apiVersion: string;
     kind: string;
@@ -1203,14 +843,6 @@ export interface AgentVolumeClaimResource extends OrchestrationTypeMeta {
   metadata: OrchestrationObjectMetadata;
   spec: AgentVolumeClaimSpec;
   status?: AgentVolumeClaimStatus;
-}
-
-export interface AgentVolumeReplicaStatus {
-  nodeId: string;
-  state: 'healthy' | 'degraded' | 'rebuilding' | 'offline';
-  /** Verified content hash of this replica (must equal the volume contentHash). */
-  contentHash?: string;
-  updatedAt?: string;
 }
 
 /** PV-like provisioned volume. `driverHandle` is opaque and never parsed by consumers. */
@@ -1233,13 +865,8 @@ export interface AgentVolumeSpec {
 
 export interface AgentVolumeStatus extends OrchestrationResourceStatus {
   phase?: 'Pending' | 'Available' | 'Bound' | 'Published' | 'Failed';
-  replicas?: AgentVolumeReplicaStatus[];
-  /** Last verified content hash; the replication source of truth. */
+  /** Last verified content hash. */
   contentHash?: string;
-  /** Current primary replica node; transfers originate only from the primary. */
-  primaryNodeId?: string;
-  /** Monotonically increasing fencing epoch, bumped on every primary change. */
-  primaryEpoch?: number;
   publishedTo?: Array<{
     nodeId?: string;
     workloadRef?: OrchestrationOwnerReference;
@@ -1338,7 +965,7 @@ export const CREDENTIAL_GRANT_API_VERSION = 'security.memeloop.io/v1alpha1';
 export const CREDENTIAL_GRANT_KIND = 'CredentialGrant';
 
 /**
- * JIT credential authorization (plan 24.46). The resource records grant
+ * JIT credential authorization. The resource records grant
  * metadata only — the opaque handle lives in the credential domain and raw
  * secret material never appears in spec or status.
  */
@@ -1370,16 +997,6 @@ export interface CredentialGrantSpec {
 
 export interface CredentialGrantStatus extends OrchestrationResourceStatus {
   phase?: 'Pending' | 'Issuing' | 'Issued' | 'Renewed' | 'Revoked' | 'Expired' | 'Failed';
-  assignedNode?: string;
-  assignedBroker?: string;
-  binding?: {
-    leaseEpoch: string;
-    boundAt: string;
-  };
-  issuanceClaim?: {
-    leaseEpoch: string;
-    claimedAt: string;
-  };
   /** Opaque handle reference in the credential domain — never the handle itself. */
   handleRef?: string;
   issuedAt?: string;
@@ -1436,7 +1053,7 @@ export interface ArtifactReviewEvidence {
 }
 
 /**
- * Content-addressed artifact with provenance and trust (plan 24.47). Derived
+ * Content-addressed artifact with provenance and trust. Derived
  * content inherits the lowest trust of its inputs; untrusted or unverified
  * content cannot enter trusted prompts, volumes, backups, or knowledge
  * ingestion without explicit policy and a verifier pass.
@@ -1498,8 +1115,6 @@ export const DRIVER_MANIFEST_KIND = 'DriverManifest';
 export type InfrastructureDriverType =
   | 'control-store'
   | 'loop-runtime'
-  | 'tool-catalog'
-  | 'tool-execution'
   | 'model-provider'
   | 'network'
   | 'storage'
@@ -1507,8 +1122,7 @@ export type InfrastructureDriverType =
   | 'artifact'
   | 'identity-attestation'
   | 'policy-approval'
-  | 'audit-telemetry'
-  | 'external-orchestrator';
+  | 'audit-telemetry';
 
 export type DriverManifestConformance =
   | {
@@ -1546,10 +1160,7 @@ export interface DriverManifestAdmissionBinding {
 }
 
 /**
- * Control-plane representation of a registered driver (plan §11, 24.62).
- * A RuntimeClass/NetworkClass/ModelClass/scheduler can only reference a
- * driver whose manifest is registered and conformance-checked; external
- * orchestrator drivers register through the CLI discovery loader.
+ * Capabilities and conformance evidence for a registered infrastructure driver.
  */
 export interface DriverManifestSpec {
   driverType: InfrastructureDriverType;
@@ -1557,7 +1168,7 @@ export interface DriverManifestSpec {
   version: string;
   execution: {
     location: 'controller' | 'node' | 'worker' | 'external';
-    transport: 'in-process' | 'stdio' | 'utility-process' | 'http' | 'peer-rpc' | 'container-api' | 'other';
+    transport: 'in-process' | 'stdio' | 'utility-process' | 'http' | 'peer-rpc' | 'other';
   };
   supportedTrustClasses: NodeTrustClass[];
   resourceKinds: string[];
@@ -1588,10 +1199,6 @@ export interface DriverManifestSpec {
   supportsBackpressure: boolean;
   supportsAdoption: boolean;
   supportsFencing: boolean;
-  /** External orchestrators: the resource kinds this driver manages. */
-  manages?: Array<'AgentWorkload' | 'ToolOperation'>;
-  /** External orchestrators: co-located scheduling support. */
-  supportsColocation?: boolean;
 }
 
 export interface DriverManifestStatus extends OrchestrationResourceStatus {

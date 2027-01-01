@@ -9,7 +9,7 @@ Versions here target the repository checkout. If a version is missing from your 
 
 ## Run a standalone script
 
-When you know the steps, you don't need a model request. Run `npm install memeloop@0.10.0`, save the following as `total.mjs` and run `node total.mjs`:
+When you know the steps, you don't need a model request. Run `npm install memeloop@0.11.0`, save the following as `total.mjs` and run `node total.mjs`:
 
 ```js
 import { runScript } from 'memeloop/scripts';

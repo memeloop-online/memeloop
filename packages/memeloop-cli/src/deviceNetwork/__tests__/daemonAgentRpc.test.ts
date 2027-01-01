@@ -33,8 +33,6 @@ describe('CLI daemon workflow inspection RPC', () => {
       localNodeId: 'cli',
       projectMemory: 'test',
       includeVscodeCli: false,
-      workloadExecution: { enabled: false },
-      modelEndpointRegistration: { enabled: false },
       llmProvider: { name: 'unused', chat },
       config: {
         providers: [],
@@ -90,11 +88,17 @@ describe('CLI daemon workflow inspection RPC', () => {
       definitions: node.agentDefinitions.map(({ id, name, description }) => ({ id, name, description })),
     });
     await storage.appendLocalEvent({
-      kind: 'metadataPatch', conversationId, eventId: 'mode', originNodeId: 'cli', timestamp: Date.now(),
+      kind: 'metadataPatch',
+      conversationId,
+      eventId: 'mode',
+      originNodeId: 'cli',
+      timestamp: Date.now(),
       patch: { instanceDelta: { contributions: { settings: { defaultSendMode: 'queue' } } } },
     });
     await expect(owner.getConversationWorkflowCapabilities({ conversationId })).resolves.toStrictEqual({
-      goal: false, sendModes, defaultSendMode: 'queue',
+      goal: false,
+      sendModes,
+      defaultSendMode: 'queue',
     });
     expect((await storage.getAgentDefinition('custom'))?.contributions?.settings).toEqual({ defaultSendMode: 'interrupt' });
     expect(chat).not.toHaveBeenCalled();
@@ -110,7 +114,9 @@ describe('CLI daemon workflow inspection RPC', () => {
     expect(getWorkflowSettings).not.toHaveBeenCalled();
     await expect(inspect('owner')).resolves.toMatchObject({ goal: false });
     expect(getWorkflowSettings).toHaveBeenCalledWith(expect.objectContaining({
-      id: role.id, contributions: role.contributions, permissions: role.permissions,
+      id: role.id,
+      contributions: role.contributions,
+      permissions: role.permissions,
     }));
     expect(getWorkflowSettings).not.toHaveBeenCalledWith(expect.objectContaining({ type: role.type }));
     expect(node.context.agentToolLoop?.toolPermissions?.perAgent?.[role.id]).toMatchObject({ default: 'deny' });

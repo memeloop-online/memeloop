@@ -1,9 +1,10 @@
 import { type ILLMProvider, type PortableLlmStreamPart, ProviderRegistry } from 'memeloop';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createCliAgentRunner } from '../../chat/types.js';
-import type { WikiHost } from '../../knowledge/wikiManager.js';
 import type { ToolPermissionConfig } from '../../config.js';
+import type { WikiHost } from '../../knowledge/wikiManager.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
+import type { LocalToolApprovalBroker } from '../localToolExecution.js';
 import { createNodeRuntime, type NodeRuntimeOptions } from '../nodeRuntime.js';
 
 async function setup(options: NodeRuntimeOptions = {}) {
@@ -14,9 +15,6 @@ async function setup(options: NodeRuntimeOptions = {}) {
     llmProvider: { name: 'test', chat: async () => 'ok' },
     includeVscodeCli: false,
     projectMemory: '',
-    workloadExecution: { enabled: false },
-    workerGateway: { enabled: false },
-    modelEndpointRegistration: { enabled: false },
     modelGateway: { enabled: false, routeLoops: false },
     ...options,
   });
@@ -26,6 +24,63 @@ async function setup(options: NodeRuntimeOptions = {}) {
   });
   return node;
 }
+
+const write = { toolId: 'file-write', conversationId: 'chat', parameters: { path: 'notes.txt', content: 'hello' } };
+const admission = {
+  defaultAction: 'deny',
+  rules: [{ toolPattern: 'file-*', effects: ['update'], action: 'require-approval' }],
+} satisfies NonNullable<NodeRuntimeOptions['toolPolicy']>['admission'];
+const grant = { approvalId: 'approval-1', actor: 'reviewer', decision: 'allow', decidedAt: '2026-01-01T00:00:00Z' } as const;
+
+it.each(['restricted', 'quarantine'] as const)('denies ordinary tools by default on a %s node', async trustClass => {
+  const { context } = await setup({ trustClass });
+  expect(context.tools.getTool(write.toolId)).toBeTypeOf('function');
+  expect(await context.hooks!.executeHooks('PreToolUse', context, write)).toMatchObject({ allowed: false });
+});
+
+it('requires a trusted broker for an approval-only local call', async () => {
+  const { context } = await setup({ toolPolicy: { admission } });
+  expect(await context.hooks!.executeHooks('PreToolUse', context, write)).toMatchObject({
+    allowed: false,
+    reason: 'No trusted tool approval broker configured',
+  });
+});
+
+it('checks the current effect and schema before approval and rejects invalid evidence', async () => {
+  const requestApproval = vi.fn<LocalToolApprovalBroker['requestApproval']>()
+    .mockResolvedValueOnce({ ...grant, actor: ' ' })
+    .mockResolvedValueOnce({ ...grant, decidedAt: 'invalid' })
+    .mockResolvedValueOnce(grant);
+  const { context } = await setup({ toolPolicy: { admission, approvalBroker: { requestApproval } } });
+  const check = (data: Record<string, unknown>) => context.hooks!.executeHooks('PreToolUse', context, data);
+  expect(await check({ ...write, toolId: 'file-read', parameters: { path: 'notes.txt' } })).toMatchObject({ allowed: false });
+  expect(await check({ ...write, parameters: { path: 'notes.txt' } })).toMatchObject({ allowed: false });
+  expect(requestApproval).not.toHaveBeenCalled();
+  expect(await check(write)).toMatchObject({ allowed: false });
+  expect(await check(write)).toMatchObject({ allowed: false });
+  expect(await check(write)).toMatchObject({ allowed: true });
+  expect(requestApproval).toHaveBeenCalledTimes(3);
+  expect(requestApproval).toHaveBeenLastCalledWith(expect.objectContaining({
+    toolName: write.toolId,
+    effect: 'update',
+    conversationId: write.conversationId,
+    parameters: write.parameters,
+  }));
+  expect(requestApproval.mock.calls[2][0].parameters).not.toBe(write.parameters);
+});
+
+it('does not accept a late local approval after cancellation', async () => {
+  const controller = new AbortController();
+  const requestApproval = vi.fn<LocalToolApprovalBroker['requestApproval']>(async ({ signal }) => {
+    expect(signal).toBe(controller.signal);
+    controller.abort();
+    return grant;
+  });
+  const { context } = await setup({ toolPolicy: { admission, approvalBroker: { requestApproval } } });
+  await expect(context.hooks!.executeHooks('PreToolUse', { ...context, operationSignal: controller.signal }, write))
+    .rejects.toMatchObject({ name: 'AbortError' });
+  expect(requestApproval).toHaveBeenCalledOnce();
+});
 
 const names = ['run-tool-script', 'agent-delegate', 'local_wiki'];
 const blocked = [...names, 'background-task-read'];

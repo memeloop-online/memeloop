@@ -29,7 +29,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
-    // Several suites boot real SQLite-backed NodeRuntime controllers and use
+    // Several suites boot real SQLite-backed NodeRuntime instances and use
     // explicit 10–15 second protocol deadlines. Running one worker per CPU
     // makes those independent runtimes contend for disk and timers, while the
     // Vitest 5 second default can expire before their own bounded deadline.

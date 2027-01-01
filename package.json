@@ -17,6 +17,8 @@
     "test:ci": "pnpm test && pnpm --filter memeloop-cli run test:e2e",
     "test:coverage": "pnpm -r run test:coverage",
     "test:acceptance-tools-unit": "node --test scripts/__tests__/*.test.mjs",
+    "accept:runtime": "pnpm run build && pnpm run check:boundaries && pnpm run check:packages && pnpm run test:ci && cargo test --locked --quiet --manifest-path packages/memeloop-protocol-rust/Cargo.toml && pnpm run check:host",
+    "check:host": "node scripts/accept-host-integration.mjs && node scripts/accept-sqlite-recovery.mjs",
     "check:packages": "node scripts/check-packed-packages.mjs",
     "check:zod-boundary": "pnpm --filter memeloop run check:zod-boundary",
     "check:network-contract": "node scripts/check-v2-network-contract.mjs",

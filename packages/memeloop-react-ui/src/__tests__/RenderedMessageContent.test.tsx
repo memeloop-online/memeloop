@@ -187,6 +187,45 @@ describe('rich message rendering', () => {
     expect(screen.queryByTestId('message-render-toggle')).not.toBeInTheDocument();
   });
 
+  it('updates a Wiki frame in place across a delayed workspace switch, but never carries it into another message', async () => {
+    const requests: { signal: AbortSignal; resolve: (html: string) => void }[] = [];
+    const delayed = () => (_text: string, signal: AbortSignal) => new Promise<string>(resolve => requests.push({ signal, resolve }));
+    const view = render(<RenderedMessageContent message={message} renderHtml={async () => '<p>first</p>'} />);
+    const frame = await screen.findByTestId<HTMLIFrameElement>('rendered-message');
+    const document = frame.contentDocument!;
+    document.body.innerHTML = '<main id="message-body"></main>';
+    fireEvent.load(frame);
+    view.rerender(<RenderedMessageContent message={message} renderHtml={delayed()} />);
+    view.rerender(<RenderedMessageContent message={message} renderHtml={delayed()} />);
+    expect(requests[0].signal.aborted).toBe(true);
+    await act(async () => {
+      requests[0].resolve('<p>stale</p>');
+    });
+    expect(screen.getByTestId('rendered-message')).toBe(frame);
+    expect(document.body.textContent).toBe('first');
+    await act(async () => {
+      requests[1].resolve('<p>last</p>');
+    });
+    expect(screen.getByTestId('rendered-message')).toBe(frame);
+    expect(document.body.textContent).toBe('last');
+    view.rerender(<RenderedMessageContent message={{ ...message, conversationId: 'other' }} renderHtml={delayed()} />);
+    expect(screen.queryByTestId('rendered-message')).toBeNull();
+    expect(screen.getByText(message.content)).toBeVisible();
+  });
+
+  it('drops a previous Wiki frame when detached or when its replacement is unavailable', async () => {
+    const initial = async () => '<p>first</p>';
+    const view = render(<RenderedMessageContent message={message} renderHtml={initial} />);
+    await screen.findByTestId('rendered-message');
+    view.rerender(<RenderedMessageContent message={message} renderHtml={async () => undefined} />);
+    expect(await screen.findByText(message.content)).toBeVisible();
+    view.rerender(<RenderedMessageContent message={message} renderHtml={initial} />);
+    await screen.findByTestId('rendered-message');
+    view.rerender(<RenderedMessageContent message={message} />);
+    expect(screen.queryByTestId('rendered-message')).toBeNull();
+    expect(screen.getByText(message.content)).toBeVisible();
+  });
+
   it('ignores a stale workspace result and falls back on unavailable workspaces', async () => {
     let finish: ((html: string) => void) | undefined;
     const oldRenderer = () =>

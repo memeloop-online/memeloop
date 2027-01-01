@@ -665,7 +665,7 @@ export function createIdentityAttestationConformanceSuite(options: {
           {
             identityHandle: identity.identityHandle,
             domain: identity.domain,
-            audience: 'worker-gateway',
+            audience: 'model-gateway',
             channelBinding: 'tls-exporter:channel-1',
             ttlMs: 60_000,
           },
@@ -722,7 +722,7 @@ export function createIdentityAttestationConformanceSuite(options: {
           {
             identityHandle: identity.identityHandle,
             domain: identity.domain,
-            audience: 'worker-gateway',
+            audience: 'model-gateway',
             channelBinding: 'tls-exporter:channel-1',
             ttlMs: 60_000,
           },

@@ -48,8 +48,6 @@ async function setup(
     llmProvider: provider,
     providerRegistry: registry,
     includeVscodeCli: false,
-    workloadExecution: { enabled: false },
-    modelEndpointRegistration: { enabled: false },
     projectMemory: 'Private project context',
     config: {
       defaultModelConfig: { providerId: 'test', modelId: 'model' },

@@ -4,9 +4,9 @@ import type { ResolvedAgentModelRoute } from '../../llm/prepareModelRequest.js';
 import type { ScriptContext } from '../../scripts.js';
 import type { WorkflowContext } from '../../types.js';
 import type { AgentStopData } from '../hooks/types.js';
+import type { Persona } from '../persona.js';
 import type { AgentLoopGenerator, AgentLoopInput, AgentLoopRuntime, AgentLoopScriptPolicy, AgentLoopStep, WorkflowReference, WorkflowSettings } from '../types.js';
 import type { WorkflowHooks } from '../workflowHooks.js';
-import type { Persona } from '../persona.js';
 import type { ToolProgressGuardState } from './toolProgressGuard.js';
 import type { WorkflowCompactionPolicy } from './workflowCompaction.js';
 
@@ -26,7 +26,6 @@ export interface AgentToolLoopState {
   compaction?: WorkflowCompactionPolicy;
   toolProgress?: (facts: { repeatedCalls: number; unchangedResults: number; exactThreshold?: number; sameToolThreshold?: number }) => string | undefined;
   iteration: number;
-  recentToolCalls: string[];
   toolProgressGuard: ToolProgressGuardState;
   agentStarted: boolean;
   agentStopped: boolean;

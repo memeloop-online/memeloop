@@ -26,7 +26,6 @@ async function setup(options: Partial<NodeRuntimeOptions> = {}) {
       dataDir,
       localNodeId: 'local',
       includeVscodeCli: false,
-      workloadExecution: { enabled: false },
       providerRegistry: registry,
       llmProvider: provider,
       config: {
@@ -106,7 +105,9 @@ it.each(['', 'Injected note'])('honors an explicit projectMemory override (%s) i
 
 it('does not leak the CLI working directory into live host definitions', async () => {
   const host: AgentDefinition = {
-    id: 'host', name: 'Host', description: 'Host',
+    id: 'host',
+    name: 'Host',
+    description: 'Host',
     contributions: { prompts: [{ id: 'system', role: 'system', text: 'Host policy' }] },
   };
   const { node } = await setup({ getAgentDefinition: async () => host });

@@ -1,11 +1,12 @@
 import { createWikiHost } from '@memeloop/tiddlywiki';
 import { bootWiki } from '@memeloop/tiddlywiki/node';
-import { type AgentRunRecord, type ILLMProvider, ProviderRegistry } from 'memeloop';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { type AgentRunRecord, type ILLMProvider, ProviderRegistry, SCRIPT_TOOLS_RPC_METHODS, type TrustedDeviceRecord } from 'memeloop';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createCliAgentRunner } from '../../chat/types.js';
+import { createCliScriptToolsRpcHandler } from '../../deviceNetwork/scriptTools.js';
 import { TiddlyWikiWikiManager, type WikiHost } from '../../knowledge/wikiManager.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
 import { createLocalWikiHost, restrictPairedWikiTools } from '../localWikiHost.js';
@@ -19,9 +20,6 @@ async function setup(options: NodeRuntimeOptions = {}) {
     llmProvider: { name: 'test', chat: async () => 'ok' },
     includeVscodeCli: false,
     projectMemory: '',
-    workloadExecution: { enabled: false },
-    workerGateway: { enabled: false },
-    modelEndpointRegistration: { enabled: false },
     modelGateway: { enabled: false, routeLoops: false },
     ...options,
   });
@@ -41,6 +39,118 @@ it('does not install resolvers on an unconfigured node', async () => {
   expect(node.wikiManager).toBeUndefined();
   expect(node.context.resolveConversationTools).toBeUndefined();
   expect(node.context.resolveWorkflowHookHandlers).toBeUndefined();
+});
+
+it('provides a lazy standalone agent Wiki without trusting executable Wiki content', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'cli-wiki-lazy-'));
+  onTestFinished(() => {
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  const node = await setup({ dataDir });
+  const call = (name: string, input: Record<string, unknown>) => {
+    const tool = node.toolRegistry.getTool(name) as (input: Record<string, unknown>, invocation: { conversationId: string }) => Promise<unknown>;
+    return tool(input, { conversationId: 'chat' });
+  };
+  await expect(call('tiddler-read', { title: 'Note' })).resolves.toMatchObject({ result: { found: false, workspaceId: 'default' } });
+  expect(existsSync(join(dataDir, 'wikis'))).toBe(false);
+  await call('tiddler-put', { title: 'Note', text: 'private' });
+  expect(existsSync(join(dataDir, 'wikis', 'default', 'tiddlywiki.info'))).toBe(true);
+  expect(await node.context.resolveConversationTools!('chat')).toEqual([]);
+  expect(node.refreshWikiAgentDefinitions).toBeUndefined();
+});
+
+it('reopens a project Wiki from persisted conversation metadata without discovering other projects', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'cli-wiki-restart-'));
+  onTestFinished(() => {
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  const folder = join(dataDir, 'repo', '.memeloop', 'wiki');
+  const start = async () => {
+    // Let the runtime own and close the on-disk SQLite storage.
+    const node = await setup({ dataDir, storage: undefined });
+    const call = (name: string, args: Record<string, unknown> = {}) => {
+      const handler = node.toolRegistry.getTool(name) as (input: Record<string, unknown>, scope: { conversationId: string }) => Promise<unknown>;
+      return handler(args, { conversationId: 'project' });
+    };
+    return { node, call };
+  };
+  const first = await start();
+  await first.node.runtime.createAgent({ conversationId: 'project', definitionId: 'memeloop:general-assistant' });
+  await expect(first.call('conversation-get')).resolves.toMatchObject({ result: { defaults: { wiki: 'default' } } });
+  await first.call('wiki-create', { folder });
+  await first.call('conversation-update', { wiki: folder });
+  await first.call('tiddler-put', { title: 'Task', text: 'persisted' });
+  await first.node.stop();
+
+  const next = await start();
+  await expect(next.call('wiki-list')).resolves.toMatchObject({ result: { workspaces: [] } });
+  await expect(next.call('tiddler-read', { title: 'Task' })).resolves.toMatchObject({
+    result: { found: true, workspaceId: folder, tiddler: { text: 'persisted' } },
+  });
+  await expect(next.call('wiki-list')).resolves.toMatchObject({ result: { workspaces: [{ workspaceId: folder }] } });
+  await expect(next.call('tiddler-read', { title: 'Task', workspaceId: 'default' })).resolves.toMatchObject({ result: { found: false } });
+  expect(existsSync(join(dataDir, 'wikis'))).toBe(false);
+});
+
+it('keeps local Wiki tools callable through tools.on() for a paired conversation without a Wiki binding', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'cli-wiki-rpc-'));
+  onTestFinished(() => {
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+  const peer: TrustedDeviceRecord = {
+    peerId: 'caller',
+    deviceName: 'caller',
+    platform: 'cli',
+    publicKeyMultibase: 'key',
+    createdAt: 1,
+    trustMode: 'local-pairing',
+  };
+  const getTrustedDevice = (id: string) => id === peer.peerId ? peer : undefined;
+  const sendRpc = vi.fn();
+  const node = await setup({ dataDir, fileBaseDir: dataDir, pairedConversationTools: { getTrustedDevice, sendRpc } });
+  const rpc = createCliScriptToolsRpcHandler({ context: node.context, getTrustedDevice });
+  const call = (name: string, args: Record<string, unknown>, remotePeerId = 'caller') =>
+    rpc({
+      remotePeerId,
+      method: SCRIPT_TOOLS_RPC_METHODS.call,
+      parameters: { version: 1, requestId: `request-${name}`, conversationId: 'remote-chat', name, args },
+    });
+  for (const name of ['wiki-list', 'wiki-create', 'tiddler-list', 'tiddler-read', 'tiddler-put', 'tiddler-patch', 'tiddler-delete']) {
+    expect(node.toolRegistry.getTool(name)).toBeTypeOf('function');
+  }
+  await expect(call('wiki-create', { folder: 'rejected' }, 'stranger')).rejects.toThrow('rpc_permission_denied');
+  await expect(call('wiki-list', {})).resolves.toMatchObject({ value: { workspaces: [] } });
+  await expect(call('tiddler-list', {})).resolves.toMatchObject({ value: { workspaceId: 'default', count: 0 } });
+  expect(existsSync(join(dataDir, 'wikis'))).toBe(false);
+  const workspaceId = join(dataDir, 'notes');
+  await expect(call('wiki-create', { folder: 'notes' })).resolves.toMatchObject({ value: { workspaceId } });
+  await call('tiddler-put', { title: 'Note', text: 'mine' });
+  await expect(call('tiddler-read', { title: 'Note' })).resolves.toMatchObject({ value: { workspaceId: 'default', tiddler: { text: 'mine' } } });
+  await expect(call('tiddler-read', { title: 'Note', workspaceId })).resolves.toMatchObject({ value: { found: false } });
+  expect(sendRpc).not.toHaveBeenCalled();
+});
+
+it('uses only this node’s current conversation Wiki for ordinary scoped tools', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cli-wiki-local-'));
+  onTestFinished(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  const manager = new TiddlyWikiWikiManager(root, { agentWiki: true });
+  const getConversationMeta = vi.fn().mockResolvedValue({ wiki: { nodeId: 'local', workspaceId: 'notes' } });
+  const host = createLocalWikiHost(() => manager.getWikiHost('default', 'trusted'), { get: async () => undefined }, 'local', true, undefined, { getConversationMeta });
+  const tools = await host.resolveConversationTools('chat');
+  const call = (name: string, input: Record<string, unknown>) => tools.find(tool => tool.name === name)!.execute(input, { conversationId: 'chat' });
+  await call('wiki-create', { folder: 'notes' });
+  await call('tiddler-read', { title: 'Note', workspaceId: 'explicit' });
+  expect(getConversationMeta).not.toHaveBeenCalled();
+  await call('tiddler-put', { title: 'Note', text: 'mine' });
+  expect(getConversationMeta).toHaveBeenCalledWith('chat');
+  await expect(call('tiddler-read', { title: 'Note' })).resolves.toMatchObject({ result: { found: true, workspaceId: 'notes' } });
+  for (const wiki of [null, { nodeId: 'peer', workspaceId: 'notes' }]) {
+    getConversationMeta.mockResolvedValue({ wiki });
+    await expect(call('tiddler-read', { title: 'Note' })).resolves.toMatchObject({ result: { found: false, workspaceId: 'default' } });
+  }
+  expect(existsSync(join(root, 'default'))).toBe(false);
 });
 
 it('requests only the default Wiki and only grants execution with an explicit trusted config', async () => {
@@ -112,7 +222,7 @@ it.each(['restricted', 'quarantine'] as const)('does not bind or boot a Wiki on 
   expect(node.context.resolveWorkflowHookHandlers).toBeUndefined();
   expect(node.wikiManager).toBeUndefined();
   expect(node.refreshWikiAgentDefinitions).toBeUndefined();
-  expect(node.toolRegistry.getTool('wiki-put')).toBeUndefined();
+  expect(node.toolRegistry.getTool('tiddler-put')).toBeUndefined();
 });
 
 it('uses the embedded host and its conversation policy without opening a second Wiki or inheriting paired-rpc', async () => {
@@ -303,7 +413,7 @@ it('routes active local SQLite runs to the local Wiki even with pairing, never r
   expect(host.resolveWorkflowHookHandlers).toHaveBeenCalledOnce();
 });
 
-it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a local CLI agent with a real dataDir: %s', async mode => {
+it.each(['standalone', 'paired-node'] as const)('reads the default Wiki in a local CLI agent with a real dataDir: %s', async mode => {
   const root = mkdtempSync(join(tmpdir(), 'cli-agent-wiki-'));
   onTestFinished(() => {
     rmSync(root, { recursive: true, force: true });
@@ -326,8 +436,8 @@ it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a 
             const groups = await Promise.all((await tools.tree()).map(({root}) => tools.tree(root, {limit: 100})));
             const names = groups.flat().map(tool => tool.name);
             const page = await tools.call('wiki-catalog', { operation: 'read', title: 'Guide' });
-            const search = await tools.call('wiki-search', { query: 'Unpublished' });
-            const note = await tools.call('wiki-read', { title: search.tiddlers[0].title });
+            const search = await tools.call('tiddler-search', { query: 'Unpublished' });
+            const note = await tools.call('tiddler-read', { title: search.tiddlers[0].title });
             return { names, page, note: note.tiddler };
           }`,
         },
@@ -348,17 +458,16 @@ it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a 
     dataDir: root,
     llmProvider: provider,
     providerRegistry,
-    agentToolLoop: mode === 'local' ? { toolExecutionRoute: 'local' } : undefined,
     pairedConversationTools: mode === 'paired-node' ? paired : undefined,
-    config: { wikiPath, tools: { blocklist: ['wiki-recent'] }, defaultModelConfig: { providerId: provider.name, modelId: 'demo' } },
+    config: { wikiPath, tools: { blocklist: ['tiddler-recent'] }, defaultModelConfig: { providerId: provider.name, modelId: 'demo' } },
   });
   const resolve = node.context.resolveConversationTools!;
   expect(node.toolRegistry.getTool('wiki-catalog')).toBeUndefined();
-  expect(node.toolRegistry.getTool('wiki-put')).toBeUndefined();
+  expect(node.toolRegistry.getTool('tiddler-put')).toBeUndefined();
   if (mode === 'paired-node') {
     expect(resolve.executionRoute).toBeUndefined();
     expect(await resolve('chat')).toEqual([]);
-    expect(node.toolRegistry.getTool('wiki-read')).toBeUndefined();
+    expect(node.toolRegistry.getTool('tiddler-read')).toBeTypeOf('function');
     await node.runtime.createAgent({ conversationId: 'chat', definitionId: 'memeloop:general-assistant' });
     const { runId } = await node.runtime.sendMessage({ conversationId: 'chat', message: 'Read the guide' });
     await vi.waitFor(async () => {
@@ -374,13 +483,13 @@ it.each(['auto', 'local', 'paired-node'] as const)('reads the default Wiki in a 
   expect(chat).toHaveBeenCalledTimes(2);
   const results = JSON.stringify(chat.mock.calls[1][0].messages.filter(message => message.role === 'tool'));
   expect(results).toContain('wiki-catalog');
-  expect(results).toContain('wiki-read');
-  expect(results).toContain('wiki-search');
+  expect(results).toContain('tiddler-read');
+  expect(results).toContain('tiddler-search');
   expect(results).toContain('Test instructions');
   expect(results).toContain('Ordinary note');
   expect(results).toContain('Unpublished notes');
   expect(results).not.toContain('knowledge.');
-  expect(results).not.toContain('wiki-recent');
-  expect(results).not.toContain('wiki-put');
+  expect(results).not.toContain('tiddler-recent');
+  expect(results).not.toContain('tiddler-put');
   expect(results).not.toContain('wiki-run-action');
 });

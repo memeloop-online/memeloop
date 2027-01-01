@@ -10,6 +10,7 @@ import { runScript, type ScriptTools } from '../../scripts.js';
 import { createHooksWithPlugins, runResponseCompleteHooks } from '../../tools/pluginRegistry.js';
 import { canonicalizeScriptResult } from '../../tools/structuredToolResult.js';
 import { disabledToolNames, isToolDisabled } from '../../tools/toolPolicy.js';
+import { scriptDeviceScope } from '../../tools/toolScript/deviceAccess.js';
 import { scriptToolParent, scriptToolSource } from '../../tools/toolScript/discovery.js';
 import { RUN_TOOL_SCRIPT_ID, runToolScriptSchema } from '../../tools/toolScript/schema.js';
 import type { DefineToolWorkflowContext } from '../../tools/types.js';
@@ -88,12 +89,11 @@ export function createToolScriptExecutor(options: {
   scriptTools?: ReadonlySet<string>;
   /** Shared by all levels of one script tree. Already-dispatched parallel calls may settle. */
   interaction?: { awaitingAnswer: boolean; failed?: boolean };
-  recentToolCalls: string[];
   validators?: Map<string, ValidateFunction>;
   ancestors?: readonly string[];
   rootStorage?: DefineToolWorkflowContext['storage'];
 }): (call: PendingToolCall, invocation: ToolInvocationContext) => Promise<ToolRunRow> {
-  const { context, definition, recentToolCalls } = options;
+  const { context, definition } = options;
   const rootStorage = options.rootStorage ?? context.storage;
   const extensions = scopedTools(context, options.parentMessage.conversationId);
   const disabled = disabledToolNames(definition.toolPolicy, context.tools);
@@ -138,7 +138,7 @@ export function createToolScriptExecutor(options: {
     if (isToolDisabled(disabled, call.toolId)) return { text: `Tool is disabled: ${call.toolId}`, isError: true };
     const scoped = extensions?.has(call.toolId);
     if (!scoped && call.toolId !== RUN_TOOL_SCRIPT_ID) {
-      return executeWithGuards(context, invocation.conversationId, recentToolCalls, call, invocation);
+      return executeWithGuards(context, invocation.conversationId, call, invocation);
     }
     const scriptAttachments = new Map<string, AttachmentReference>();
     try {
@@ -153,10 +153,22 @@ export function createToolScriptExecutor(options: {
       if (callIndex < 0) throw new Error('Script parent call is unavailable');
       let childSequence = 0;
       const tools: ScriptTools = {
+        localNodeId: context.localNodeId,
+        scriptDevices: context.scriptDevices,
+        deviceScope: context.scriptDevices && scriptDeviceScope(
+          context,
+          definition.id,
+          invocation.conversationId,
+          disabled,
+          (name, parameters) => !options.interaction?.awaitingAnswer && (!context.tools.hasTool?.(name) || canCall(name, parameters)),
+          invocation,
+        ),
         list: () =>
           catalog.filter(tool => (!scoped || tool.name !== call.toolId) && canCall(tool.name))
             .map(({ name, description }) => ({
-              name, description, searchContext: extensions?.get(name)?.searchContext,
+              name,
+              description,
+              searchContext: extensions?.get(name)?.searchContext,
               ...scriptToolSource(extensions?.get(name)?.source),
             })),
         get: name => {
@@ -259,7 +271,7 @@ export function createToolScriptExecutor(options: {
                     allowed,
                     childInvocation,
                   )
-                  : await executeWithGuards(childContext, invocation.conversationId, recentToolCalls, allowed, childInvocation);
+                  : await executeWithGuards(childContext, invocation.conversationId, allowed, childInvocation);
                 await persist(row);
               }
             }
@@ -289,7 +301,7 @@ export function createToolScriptExecutor(options: {
         return await withSiblingTools(
           tools,
           invocation.signal,
-          siblings => executeWithGuards(context, invocation.conversationId, recentToolCalls, call, { ...invocation, tools: siblings }),
+          siblings => executeWithGuards(context, invocation.conversationId, call, { ...invocation, tools: siblings }),
         );
       }
       const { source } = runToolScriptSchema.parse(call.parameters);

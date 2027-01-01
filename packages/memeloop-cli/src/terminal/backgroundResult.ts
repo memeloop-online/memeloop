@@ -6,7 +6,9 @@ import type { TerminalSessionReceipt } from './types.js';
 /** The same bounded result is used at completion and when replaying a durable receipt. */
 export function terminalReceiptToBackgroundResult(receipt: TerminalSessionReceipt): BackgroundResult {
   const { sessionId, status, exitCode, errorCode, timedOut, truncatedOutput } = receipt;
-  const output = truncatedOutput.length > 1800 ? `[... truncated ...]\n${truncatedOutput.slice(-1800)}` : truncatedOutput;
+  const output = truncatedOutput.length > 1800
+    ? `${truncatedOutput.slice(0, 750)}\n[... truncated ...] terminal-get-output sessionId: ${sessionId}\n${truncatedOutput.slice(-1000)}`
+    : truncatedOutput;
   const outcome = errorCode ?? (timedOut ? 'timed out' : status);
   const incomplete = receipt.outputComplete ? '' : '\n[output incomplete]';
   return {

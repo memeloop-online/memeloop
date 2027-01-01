@@ -16,7 +16,7 @@ title: 在应用中嵌入智能体
 
 ```sh
 npm init -y
-npm install memeloop@0.10.0
+npm install memeloop@0.11.0
 node embed.mjs
 ```
 
@@ -95,7 +95,7 @@ console.log(first.state, page.items.map(m => m.role));
 
 ## 5. 可选：接入真实提供方
 
-下面的替换会把对话和工具结果发给上游，可能产生费用。仅在可信宿主中安装 `npm install @memeloop/ai-sdk@0.1.0`，通过密钥管理器或宿主环境提供 `OPENAI_API_KEY`。用下面的代码替换从 `const route` 到本地 `provider` 定义结束的部分，保留注册和运行时代码：
+下面的替换会把对话和工具结果发给上游，可能产生费用。仅在可信宿主中安装 `npm install @memeloop/ai-sdk@0.2.0`，通过密钥管理器或宿主环境提供 `OPENAI_API_KEY`。用下面的代码替换从 `const route` 到本地 `provider` 定义结束的部分，保留注册和运行时代码：
 
 ```js
 import { createLLMProviderFromAccount } from '@memeloop/ai-sdk';
@@ -132,7 +132,7 @@ try {
 这个独立测试不需要模型、Desktop 或库存示例。在第 1 步的空目录里安装两个包和 TW。接口详见 [Wiki 适配器 TypeScript API](pathname:///wiki-api/index.html)。
 
 ```sh
-npm install memeloop@0.10.0 @memeloop/tiddlywiki@0.4.0 tiddlywiki@^5.3.8
+npm install memeloop@0.11.0 @memeloop/tiddlywiki@0.5.0 tiddlywiki@^5.3.8
 ```
 
 将以下代码保存为 `wiki-check.mjs`，运行 `node wiki-check.mjs`。`bootWiki` 在启动前载入普通条目。这里的查询和写入都由 TW 执行，没有模拟过滤器或动作。
@@ -159,7 +159,7 @@ const host = createWikiHost({ instance, workspaceId: 'picnic', access: 'trusted'
 const scope = { conversationId: 'demo', runId: 'check' };
 const notes = createWikiTools({
   handlers: {
-    'wiki-read': ({ title, workspaceId = 'picnic' }, invocation) => {
+    'tiddler-read': ({ title, workspaceId = 'picnic' }, invocation) => {
       if (invocation?.conversationId !== 'demo' || workspaceId !== 'picnic' || title !== 'Picnic/Map') {
         throw new Error('Not allowed');
       }
@@ -189,7 +189,7 @@ await call('wiki-run-action', { title: action.title, variables: { reviewer: 'Pip
 const done = await call('wiki-run-query', query);
 assert.equal(done.items.length, 1);
 assert.equal(done.items[0], 'Picnic/Map');
-assert.equal((await call('wiki-read', { title: done.items[0] })).reviewer, 'Pip');
+assert.equal((await call('tiddler-read', { title: done.items[0] })).reviewer, 'Pip');
 console.log(done.items);
 ```
 
@@ -199,7 +199,7 @@ console.log(done.items);
 
 `createWikiHost` 发现带协议标签的条目；`wiki-catalog` 用 `{}` 列分组，用 `local.next`（本例为 `{ operation: 'browse', root: 'local' }`）展开，再按 `title` 读说明。执行查询或动作只传条目 ID 和对应参数，不传 `root`、过滤器或动作源码。目录为空时不提供目录工具。
 
-`Picnic/Map` 是普通笔记，不是目录条目。示例用 `createWikiTools({ handlers })` 只提供 `wiki-read`，并只允许读取这一张卡。这个工厂校验参数、调用宿主实现，不负责授权或存储。`createWikiToolSchemas()` 只返回参数定义。宿主还可实现 `wiki-search`（默认关键词）、`wiki-list`、`wiki-put`、`wiki-patch` 等；只声明已支持的 `searchModes` 和 `listOptions`，不要给不可信 Wiki 开放任意过滤器。用 `tools.describe` 核对本轮实际参数。
+`Picnic/Map` 是普通笔记，不是目录条目。示例用 `createWikiTools({ handlers })` 只提供 `tiddler-read`，并只允许读取这一张卡。这个工厂校验参数、调用宿主实现，不负责授权或存储。`createWikiToolSchemas()` 只返回参数定义。宿主还可实现 `tiddler-search`（默认关键词）、`tiddler-list`、`tiddler-put`、`tiddler-patch` 等；只声明已支持的 `searchModes` 和 `listOptions`，不要给不可信 Wiki 开放任意过滤器。用 `tools.describe` 核对本轮实际参数。
 
 ### 将已有的 `$tw` 接入会话
 

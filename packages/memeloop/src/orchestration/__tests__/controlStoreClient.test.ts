@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ControlStore, ControlStoreActor } from '../controlStore.js';
 import { createControlStoreOrchestrationClient } from '../controlStoreClient.js';
-import { QuorumControlStore } from '../stores/quorumControlStore.js';
+import { TestControlStore } from './testControlStore.js';
 
 const actor: ControlStoreActor = { id: 'controller/test', kind: 'controller' };
 
@@ -14,7 +14,7 @@ const workloadManifest = {
 };
 
 function makeClient() {
-  const store = new QuorumControlStore({ memberId: 'n1', voters: ['n1'] });
+  const store = new TestControlStore();
   return { store, client: createControlStoreOrchestrationClient(store, actor) };
 }
 
@@ -87,7 +87,7 @@ describe('createControlStoreOrchestrationClient', () => {
         creationTimestamp: '2026-01-01T00:00:00.000Z',
       },
     };
-    const store = new QuorumControlStore({ memberId: 'n1', voters: ['n1'] });
+    const store = new TestControlStore();
     const get = vi.spyOn(store, 'get').mockResolvedValue(resource);
     const list = vi.spyOn(store, 'list').mockResolvedValue({
       items: [resource],
@@ -123,7 +123,7 @@ describe('createControlStoreOrchestrationClient', () => {
         creationTimestamp: '2026-01-01T00:00:00.000Z',
       },
     };
-    const store = new QuorumControlStore({ memberId: 'n1', voters: ['n1'] });
+    const store = new TestControlStore();
     vi.spyOn(store, 'get').mockResolvedValue(resource);
     const apply = vi.spyOn(store, 'apply').mockResolvedValue(resource);
     const client = createControlStoreOrchestrationClient(store, actor);
@@ -169,7 +169,7 @@ describe('createControlStoreOrchestrationClient', () => {
         creationTimestamp: '2026-01-01T00:00:00.000Z',
       },
     };
-    const store = new QuorumControlStore({ memberId: 'n1', voters: ['n1'] });
+    const store = new TestControlStore();
     vi.spyOn(store, 'get').mockResolvedValue(resource);
     const apply = vi.spyOn(store, 'apply').mockResolvedValue(resource);
     const client = createControlStoreOrchestrationClient(store, actor);
@@ -193,7 +193,7 @@ describe('createControlStoreOrchestrationClient', () => {
   });
 
   it('cancels an in-flight ControlStore apply without publishing a late result', async () => {
-    const store: ControlStore = new QuorumControlStore({ memberId: 'n1', voters: ['n1'] });
+    const store: ControlStore = new TestControlStore();
     const get = vi.spyOn(store, 'get').mockImplementation(async (_reference, options) => {
       return await new Promise<null>((resolve) => {
         options?.signal?.addEventListener('abort', () => {

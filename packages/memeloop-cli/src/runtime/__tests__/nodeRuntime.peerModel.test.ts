@@ -34,7 +34,6 @@ it('mediates borrowed calls without registering an endpoint or requiring local c
     resolvePeerModelRoute: async () => remote,
   });
   try {
-    expect(host.modelEndpointRegistrar).toBeUndefined();
     expect(host.providerRegistry.list()).toEqual([]);
     const route = await resolveExecutionModelRoute(host.context, {});
     const { request } = prepareModelRequest({ route, messages: [{ role: 'user', content: 'hello' }] });

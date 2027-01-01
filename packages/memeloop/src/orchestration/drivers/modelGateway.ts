@@ -9,18 +9,18 @@ import type { ModelProviderHealth } from './modelProviderDriver.js';
 import { generationOptions, type ModelGenerateRequest, type ModelStreamChunk } from './modelProviderDriver.js';
 
 /**
- * ModelGateway (plan §12, §21.3): the trusted model path.
+ * ModelGateway: the trusted model path.
  *
  * The gateway holds no provider credential itself — it guards an
  * `ModelGatewayExecutor` (host-provided provider route)
  * that performs the actual call with host-held keys. Workers present a
- * short-lived `ModelAccessHandle` (24.34) instead of a provider key; the
+ * short-lived `ModelAccessHandle` instead of a provider key; the
  * gateway verifies Run/model/audience/expiry/proof-of-possession and
  * enforces per-Run token, cost, concurrency, and request-rate budgets at
- * the gateway (§12.4 — not only in the worker). Every call produces a
- * `ModelCallRecord` (24.32) via the injected recorder.
+ * the gateway. Every call produces a
+ * `ModelCallRecord` via the injected recorder.
  *
- * Secret discipline (§12.4): handle tokens, prompts, and model output are
+ * Secret discipline: handle tokens, prompts, and model output are
  * never written to records, logs, or thrown error details.
  */
 
@@ -52,7 +52,7 @@ export interface ModelGatewayExecutor {
 }
 
 export interface ModelGatewayOptions {
-  /** Handle issuer/verifier (24.34). */
+  /** Handle issuer/verifier. */
   broker: ModelAccessHandleBroker;
   /** Host provider executor holding the real credentials. */
   executor: ModelGatewayExecutor;
@@ -92,7 +92,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
 
   /** In-flight calls by callId. */
   const inFlight = new Map<string, { handleId: string }>();
-  /** handleId → run name, for revokeRunHandles (§12.1 step 6). */
+  /** handleId → run name, for revokeRunHandles. */
   const seenHandles = new Map<string, string | undefined>();
   /** Per-handle request timestamps for the sliding-window rate limit. */
   const requestLog = new Map<string, number[]>();
@@ -177,7 +177,7 @@ export function createModelGateway(options: ModelGatewayOptions): ModelGateway {
         uid: claims.runRef.uid ?? '',
       }
       : undefined;
-    // §12.4: the record carries identity, policy, usage, and latency — never
+    // The record carries identity, policy, usage, and latency — never
     // the handle token, prompts, or model output.
     return {
       callId: request.callId,
@@ -366,11 +366,11 @@ export interface GatewayBackedProviderOptions {
 }
 
 /**
- * Route loop model calls through the ModelGateway (plan §12.1, 24.35): loops
+ * Route loop model calls through the ModelGateway: loops
  * use the canonical `ILLMProvider` surface, and every `chat()` issues a
  * short-lived handle, streams through the gateway's verification, budget
- * enforcement, and audit, and revokes the handle when the call ends (§12.1
- * step 6). No provider key exists on this path by construction.
+ * enforcement, and audit, and revokes the handle when the call ends.
+ * No provider key exists on this path by construction.
  */
 export function createGatewayMediatedLLMProvider(options: GatewayBackedProviderOptions): ILLMProvider {
   let sequence = 0;
@@ -437,7 +437,7 @@ export function createGatewayMediatedLLMProvider(options: GatewayBackedProviderO
           }
           yield { type: 'finish', finishReason };
         } finally {
-          // §12.1 step 6: the handle dies with the call.
+          // The handle dies with the call.
           options.broker.revokeModelAccessHandle(handle.claims.handleId);
         }
       })();

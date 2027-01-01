@@ -4,7 +4,7 @@ title: Model providers and ACP agents
 
 Versions here target the repository checkout. If a version is missing from your registry, use the matching local package.
 
-Use `memeloop@0.10.0` for the runtime. For vendor accounts add `@memeloop/ai-sdk@0.1.0`. For agent sessions use `@memeloop/acp@0.1.0` or `memeloop-cli@0.9.0` on Node.js 24+.
+Use `memeloop@0.11.0` for the runtime. For vendor accounts add `@memeloop/ai-sdk@0.2.0`. For agent sessions use `@memeloop/acp@0.1.0` or `memeloop-cli@0.10.0` on Node.js 24+.
 
 ## Custom or built-in model?
 
@@ -91,7 +91,7 @@ Permissions use local IDs. `allowlist: undefined` adds no restriction; `allowlis
 
 The example permits direct host calls only. To use `tools.call("catalog-lookup", input)` from the default workflow, also allow `run-tool-script`. Reapprove script access after replacing a tool. When using the default registry, `createNodeRuntime` also accepts `registry.registerTool(descriptor)` in its `configureTools` callback to install the description, parameters and implementation together.
 
-`tools.call("wiki-read", { title: "Progress" })` reads the default Wiki. Passing `{ workspaceId: "notes", title: "Progress" }` reads `notes` without changing the default for later calls. Use `tools.call("wiki-list-workspaces", {})` to discover IDs. CLI `read` and `trusted` control operations, not selection.
+`tools.call("tiddler-read", { title: "Progress" })` reads the default Wiki. Passing `{ workspaceId: "notes", title: "Progress" }` reads `notes` without changing the default for later calls. Use `tools.call("wiki-list", {})` to discover IDs. CLI `read` and `trusted` control operations, not selection.
 
 Use `single` only for applications that expose just one project. Bind `readAuthorizedTitle` to that project. The tool then neither advertises nor accepts `workspaceId`. Choosing a default Wiki does not require this option.
 
@@ -101,10 +101,32 @@ import { createWikiTools } from "@memeloop/tiddlywiki";
 export function wikiReaders(readAuthorizedTitle) {
   return createWikiTools({
     workspaceSelection: "single",
-    handlers: { "wiki-read": ({ title }) => readAuthorizedTitle(title) },
+    handlers: { "tiddler-read": ({ title }) => readAuthorizedTitle(title) },
   });
 }
 ```
+
+## Discover a project from a new conversation
+
+Start with `await tools.devices()` in `run-tool-script`. The device marked `local: true` runs this workflow; it may not be the computer displaying the conversation. Choose a returned `nodeId` to address that device directly:
+
+```js
+export default async ({ tools }) => {
+  const devices = await tools.devices();
+  const target = devices.find(device => device.displayName === "Build Mac");
+  if (!target) return devices;
+  const host = tools.on(target.nodeId);
+  const [folders, wikis] = await Promise.all([
+    host.call("folder-list", {}),
+    host.call("wiki-list", {}),
+  ]);
+  return { folders, wikis };
+};
+```
+
+Omit `path` in `folder-list` to start at the working directory. Pass `parent` as `path` to go up and `nextOffset` as `offset` to page. `wiki-list` lists Wikis; `tiddler-list` lists notes inside a Wiki. Inspect the target with `host.tree()`, `host.search()` and `host.describe()`. A lost connection never reroutes a command to another machine.
+
+Use `await tools.call("conversation-get", {})` to inspect selections and device defaults on the executor. An attached reference is only a hint. To keep a project selected, use `await tools.call("conversation-update", { folder, wiki: workspaceId })` with the device's folder and Wiki ID. To create a Wiki explicitly, call `wiki-create` with `{ folder }` and bind the returned `workspaceId`. Omitted fields stay unchanged; `null` restores the device default. `cwd` on a command and `workspaceId` on a tiddler call override the selection for that call only.
 
 ## Connect a live Wiki
 

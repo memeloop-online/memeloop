@@ -49,7 +49,7 @@ function modelHost({ ownedStorage = false } = {}) {
     await controlStore.close();
     storage?.close();
   });
-  return { storage, controlStore, workloadExecution: { enabled: false }, workerGateway: { enabled: false } };
+  return { storage, controlStore };
 }
 const configuredModel = {
   defaultModelConfig: { providerId: 'oai', modelId: 'test-model' },

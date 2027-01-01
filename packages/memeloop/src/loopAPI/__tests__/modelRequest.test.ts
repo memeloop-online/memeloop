@@ -22,10 +22,46 @@ function policyPrompts(text: string, nested: boolean): PromptNode[] {
 }
 
 describe('prepareModelRequest', () => {
+  it('projects the sender-selected reply format through the workflow without changing the transcript', async () => {
+    const context = { storage: createTestStorage(), promptPlugins: new Map(), tools: {} } as unknown as WorkflowContext;
+    const definition: AgentDefinition = {
+      id: 'definition',
+      name: 'Definition',
+      description: '',
+      version: '1',
+      contributions: { prompts: [{ id: 'workflow:reply-format', role: 'system', text: 'Local format' }] },
+      toolPolicy: { allowedTools: [] },
+    };
+    const user: ChatMessage = {
+      messageId: 'turn',
+      turnId: 'turn',
+      conversationId: 'chat',
+      originNodeId: 'desktop',
+      originSequence: 1,
+      lamportClock: 1,
+      timestamp: 1,
+      role: 'user',
+      content: 'Hello',
+      parts: [{ type: 'text', text: 'Hello' }],
+      metadata: { replyFormat: 'wikitext' },
+    };
+    const messages = await buildLlmMessages(context, definition, [user]);
+    expect(messages).toContainEqual({ role: 'system', content: expect.stringContaining('TiddlyWiki WikiText') });
+    expect(messages).not.toContainEqual({ role: 'system', content: 'Local format' });
+    expect(messages).toContainEqual({ role: 'user', content: 'Hello' });
+    for (const replyFormat of ['markdown', 'not a prompt', 'constructor']) {
+      const next = await buildLlmMessages(context, definition, [{ ...user, metadata: { replyFormat } }]);
+      expect(next).toContainEqual({ role: 'system', content: replyFormat === 'markdown' ? expect.stringContaining('Markdown') : 'Local format' });
+    }
+    expect(user.content).toBe('Hello');
+  });
+
   it.each(['image', 'file'] as const)('budgets a Buffer-backed %s exactly like Uint8Array without expanding its bytes', type => {
-    const estimate = (bytes: Uint8Array) => estimateMessageTokens({
-      role: 'user', content: [{ type, mediaType: 'image/png', data: { type: 'bytes', bytes } }],
-    });
+    const estimate = (bytes: Uint8Array) =>
+      estimateMessageTokens({
+        role: 'user',
+        content: [{ type, mediaType: 'image/png', data: { type: 'bytes', bytes } }],
+      });
     const buffer = Buffer.alloc(4096, 255);
     const toJSON = vi.spyOn(buffer, 'toJSON');
     expect(estimate(buffer)).toBe(estimate(new Uint8Array(buffer)));
@@ -63,10 +99,10 @@ describe('prepareModelRequest', () => {
     const result = (id: string, name: string) => ({ type: 'tool-result' as const, toolCallId: id, toolName: name, result: 'done' });
     const history = [
       message('orphan', 'tool', [result('compacted-call', 'search')]),
-      message('partial', 'assistant', [{ type: 'text', text: 'working' }, call('mcp', 'mcp-ui_evaluate'), call('wiki', 'wiki-search'), call('operation', 'wiki-operation')]),
+      message('partial', 'assistant', [{ type: 'text', text: 'working' }, call('mcp', 'mcp-ui_evaluate'), call('wiki', 'tiddler-search'), call('operation', 'wiki-operation')]),
       message('partial-result', 'tool', [result('mcp', 'mcp-ui_evaluate')]),
       message('retry', 'user', [{ type: 'text', text: 'continue' }]),
-      message('late-result', 'tool', [result('wiki', 'wiki-search')]),
+      message('late-result', 'tool', [result('wiki', 'tiddler-search')]),
       message('empty-batch', 'assistant', [call('missing', 'search')]),
       message('text-protocol', 'assistant', [{ type: 'text', text: '<tool>search</tool>' }]),
       message('valid', 'assistant', [call('operation-1', 'wiki-operation'), call('operation-2', 'wiki-operation')]),
@@ -449,7 +485,9 @@ describe('prepareModelRequest', () => {
     if (name === 'mcp-read') {
       const conflict = { ...definition, toolPolicy: { ...definition.toolPolicy, allowedTools: [name] } };
       await expect(prepareAgentModelRequest(context, conflict, [], {
-        route, conversationId: 'native-conflict', stream: true,
+        route,
+        conversationId: 'native-conflict',
+        stream: true,
       })).rejects.toThrow('Dynamic model tool conflicts with configured tool');
     }
   });

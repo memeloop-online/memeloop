@@ -326,7 +326,7 @@ export type MemeLoopProtocol =
 - `/memeloop/pairing/2.0.0` 只用于本地配对确认。
 - `/memeloop/rpc/2.0.0` 承载通用 JSON-RPC，也是远端 Agent 执行的唯一入口。
 - `/memeloop/sync/2.0.0` 承载 `ChatSyncEngine` 所需同步调用。
-- `/memeloop/orchestration/2.0.0` 承载资源式编排请求与 watch。
+- `/memeloop/orchestration/2.0.0` 在宿主提供资源后端并授权时承载资源请求与 watch；协议本身不负责执行任务。
 - `/memeloop/relay-admission/2.0.0` 承载私有 relay reservation admission。
 
 ## 对现有同步层的要求

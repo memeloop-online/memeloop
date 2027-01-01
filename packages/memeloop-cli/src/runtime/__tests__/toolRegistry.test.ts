@@ -1,4 +1,3 @@
-import { createManagedToolDescriptors } from 'memeloop';
 import { describe, expect, it } from 'vitest';
 import { fileToolSchemas, registerFileTools } from '../../tools/fileSystem.js';
 import { registerCoreNodeTools } from '../../tools/registerCoreNodeTools.js';
@@ -33,7 +32,7 @@ describe('ToolRegistry', () => {
     expect(r.listTools().sort()).toEqual(['b', 'c']);
   });
 
-  it('never advertises tools outside the effective permission intersection', async () => {
+  it('never advertises tools outside the effective permission intersection', () => {
     const r = new ToolRegistry({
       allowlist: ['allowed', 'blocked'],
       blocklist: ['blocked'],
@@ -47,12 +46,14 @@ describe('ToolRegistry', () => {
     r.registerTool('blocked', () => false, schema);
     r.registerTool('unlisted', () => false, schema);
 
-    const descriptors = await createManagedToolDescriptors(r, 'permission-node');
-    expect(new Set(descriptors.map((descriptor) => descriptor.name))).toEqual(
-      new Set(['allowed']),
-    );
-    expect(descriptors).toHaveLength(1);
-    expect(descriptors[0]?.effect).toBe('execute');
+    expect(r.listTools()).toEqual(['allowed']);
+    expect(r.getToolEffect('allowed')).toBe('execute');
+    expect(r.getToolParameterSchema('allowed')).toBe(schema);
+    for (const name of ['blocked', 'unlisted']) {
+      r.setToolScriptAccess(name, true);
+      expect(r.getTool(name)).toBeUndefined();
+      expect(r.canCallFromScript(name)).toBe(false);
+    }
   });
 });
 

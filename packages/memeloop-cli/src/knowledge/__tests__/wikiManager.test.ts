@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TiddlyWikiWikiManager } from '../wikiManager.js';
 
 const bootWiki = vi.hoisted(() => vi.fn());
-vi.mock('@memeloop/tiddlywiki/node', () => ({ bootWiki }));
+vi.mock('@memeloop/tiddlywiki/node', () => ({
+  bootWiki,
+  openWikiFileSystem: ({ wiki }: { wiki: { addTiddler: () => void } }) => ({ save: wiki.addTiddler, refresh: vi.fn(), close: vi.fn() }),
+}));
 
 type Fields = Record<string, unknown> & { title?: string; type?: string; text?: string; tags?: any };
 
@@ -70,9 +73,29 @@ describe('wikiManager', () => {
   it('does not boot an incidental directory without a Wiki', async () => {
     fs.mkdirSync(path.join(basePath, 'default'));
     const manager = new TiddlyWikiWikiManager(basePath);
-    expect(await manager.getWikiHost('default')).toBeUndefined();
+    const host = await manager.getWikiHost('default');
+    expect((await host!.resolveConversationTools('chat')).map(tool => tool.name)).not.toContain('wiki-catalog');
     expect(await manager.listAgentDefinitionsFromWiki('default')).toEqual([]);
     expect(bootWiki).not.toHaveBeenCalled();
+  });
+
+  it('rejects unsafe relative IDs, preserves existing files and does not follow junctions', async () => {
+    const manager = new TiddlyWikiWikiManager(basePath);
+    const folder = path.join(basePath, 'notes');
+    fs.mkdirSync(folder);
+    fs.symlinkSync(folder, path.join(basePath, 'alias'), 'junction');
+    for (const id of ['', ' ', '.', '..', '../outside', 'a/b', 'a\\b', 'alias', 'CON', 'aux.txt', 'unsafe:stream']) {
+      await expect(manager.createWiki(id)).rejects.toThrow();
+    }
+    expect(fs.readdirSync(folder)).toEqual([]);
+    bootWiki.mockResolvedValue(makeMockTiddlyWiki({ getTiddlerMap: {}, filterTiddlersImpl: () => [] }).instance);
+    await expect(manager.createWiki(folder)).resolves.toEqual({ workspaceId: 'notes', title: 'notes' });
+    await expect(manager.createWiki('notes')).resolves.toEqual({ workspaceId: 'notes', title: 'notes' });
+    fs.mkdirSync(path.join(basePath, 'default'));
+    fs.writeFileSync(path.join(basePath, 'default', 'existing.txt'), 'original');
+    await expect(manager.setTiddler('default', { title: 'X', text: 'text' })).rejects.toThrow('not empty');
+    expect(fs.readdirSync(path.join(basePath, 'default'))).toEqual(['existing.txt']);
+    expect(bootWiki).toHaveBeenCalledOnce();
   });
 
   it('boots wiki, caches, and supports get/set/list/search/agentDefinitions', async () => {
@@ -104,14 +127,14 @@ describe('wikiManager', () => {
 
     // getTiddler found / not found
     const t1 = await manager.getTiddler(wikiId, 't1');
-    expect(bootWiki).toHaveBeenCalledWith({ path: wikiDir });
+    expect(bootWiki).toHaveBeenCalledWith({ path: wikiDir, filesystem: true });
     expect(t1?.title).toBe('t1');
 
     const missing = await manager.getTiddler(wikiId, 'missing');
     expect(missing).toBeNull();
 
-    // setTiddler defaults title to "" when missing (branch)
-    await manager.setTiddler(wikiId, { text: 'x', type: 'text/plain', tags: [] } as any);
+    await expect(manager.setTiddler(wikiId, { text: 'x' })).rejects.toThrow('title');
+    await manager.setTiddler(wikiId, { title: 'new', text: 'x', type: 'text/plain', tags: [] });
     expect((mock.wiki.addTiddler as any).mock.calls.length).toBe(1);
 
     // listTiddlers branches: default/tag/type

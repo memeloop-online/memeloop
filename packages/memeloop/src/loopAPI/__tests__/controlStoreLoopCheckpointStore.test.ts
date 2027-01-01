@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { TestControlStore } from '../../orchestration/__tests__/testControlStore.js';
 import type { OrchestrationResource } from '../../orchestration/client.js';
 import type { ControlLeaseIdentity, ControlStore } from '../../orchestration/controlStore.js';
 import { OrchestrationError } from '../../orchestration/errors.js';
-import { QuorumControlStore } from '../../orchestration/stores/quorumControlStore.js';
 import { createControlStoreLoopCheckpointStore, type LoopCheckpointSpec } from '../controlStoreLoopCheckpointStore.js';
 
 describe('createControlStoreLoopCheckpointStore', () => {
-  it('can revisit a previous value using the real idempotent ControlStore', async () => {
-    const store = new QuorumControlStore({ memberId: 'local', voters: ['local'] });
+  it('can revisit a previous value without reusing an earlier checkpoint write', async () => {
+    const store = new TestControlStore();
     const checkpoints = createControlStoreLoopCheckpointStore(store, { id: 'test', kind: 'controller' });
     for (const result of [false, true, false, true]) {
       await checkpoints.saveCheckpoint('conversation-1', 'state:flag', result);

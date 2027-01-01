@@ -45,7 +45,8 @@ const pathProperty = {
 export const fileToolSchemas = {
   [FILE_READ_ID]: {
     type: 'object',
-    description: 'Read UTF-8 text as [path#hash] and numbered lines for file-edit. For scripts use format:"json": concatenate raw content pages using byteOffset=nextByteOffset while truncated before parsing.',
+    description:
+      'Read UTF-8 text as [path#hash] and numbered lines for file-edit. For scripts use format:"json": concatenate raw content pages using byteOffset=nextByteOffset while truncated before parsing.',
     properties: {
       path: pathProperty,
       mode: { type: 'string', enum: ['content', 'reference'], description: 'Default: content. Use reference to obtain just the file link.' },
@@ -157,6 +158,7 @@ export const fileToolSchemas = {
 } as const;
 
 export interface RegisterFileToolsOptions {
+  resolveFolder?: (conversationId?: string) => Promise<string | undefined>;
   /** Stable, globally unique identity used in cross-device detail references. */
   nodeId: string;
 }
@@ -170,53 +172,82 @@ export function registerFileTools(
   const nodeId = options.nodeId.trim();
   if (!nodeId) throw new Error('registerFileTools requires a stable nodeId');
   const pages: FileContext['pages'] = new Map();
-  const context = (invocation?: ToolInvocationContext) => ({
-    root,
+  const directory = async (invocation?: ToolInvocationContext) => (await options.resolveFolder?.(invocation?.conversationId)) ?? root;
+  const context = async (invocation?: ToolInvocationContext) => ({
+    root: await directory(invocation),
     pages,
     signal: invocation?.signal,
   });
 
   const cleanups: Array<() => boolean> = [];
   try {
+    if (options.resolveFolder) {
+      cleanups.push(registry.registerOwnedTool('folder-list', async (input, invocation) => {
+        const current = path.resolve(await directory(invocation), typeof input.path === 'string' ? input.path : '.');
+        const parent = path.dirname(current);
+        const offset = typeof input.offset === 'number' ? input.offset : 0;
+        const limit = typeof input.limit === 'number' ? input.limit : 100;
+        const folders = (await fs.promises.readdir(current, { withFileTypes: true })).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+        return {
+          result: {
+            path: current,
+            parent: current === parent ? null : parent,
+            folders: folders.slice(offset, offset + limit),
+            total: folders.length,
+            offset,
+            ...(offset + limit < folders.length && { nextOffset: offset + limit }),
+          },
+        };
+      }, {
+        type: 'object',
+        description: 'Browse folders on this device. Omit path to start at the conversation folder. Pass parent or an absolute path to navigate elsewhere.',
+        properties: {
+          path: { type: 'string' },
+          offset: { type: 'integer', minimum: 0 },
+          limit: { type: 'integer', minimum: 1 },
+        },
+        additionalProperties: false,
+      }, 'read'));
+    }
     cleanups.push(registry.registerOwnedTool(
       FILE_READ_ID,
-      (parameters, invocation) => fileReadImpl(parameters, context(invocation), nodeId),
+      async (parameters, invocation) => fileReadImpl(parameters, await context(invocation), nodeId),
       fileToolSchemas[FILE_READ_ID],
       'read',
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_WRITE_ID,
-      (parameters, invocation) => fileWriteImpl(parameters, context(invocation)),
+      async (parameters, invocation) => fileWriteImpl(parameters, await context(invocation)),
       fileToolSchemas[FILE_WRITE_ID],
       'update',
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_EDIT_ID,
-      (parameters, invocation) => fileWriteImpl(parameters, context(invocation), true),
+      async (parameters, invocation) => fileWriteImpl(parameters, await context(invocation), true),
       fileToolSchemas[FILE_EDIT_ID],
       'update',
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_LIST_ID,
-      (arguments_: Record<string, unknown>) => listImpl(arguments_, root),
+      async (parameters, invocation) => listImpl(parameters, await directory(invocation)),
       fileToolSchemas[FILE_LIST_ID],
       'read',
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_SEARCH_ID,
-      (parameters, invocation) => searchTool(parameters, root, invocation?.signal),
+      async (parameters, invocation) => searchTool(parameters, await directory(invocation), invocation?.signal),
       fileToolSchemas[FILE_SEARCH_ID],
       'read',
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_TAIL_ID,
-      (arguments_: Record<string, unknown>) => tailImpl(arguments_, root),
+      async (parameters, invocation) => tailImpl(parameters, await directory(invocation)),
       fileToolSchemas[FILE_TAIL_ID],
       'read',
     ));
     cleanups.push(registry.registerOwnedTool(
       FILE_FIND_ID,
-      (parameters, invocation) => findFiles(parameters, root, invocation?.signal),
+      async (parameters, invocation) => findFiles(parameters, await directory(invocation), invocation?.signal),
       fileToolSchemas[FILE_FIND_ID],
       'read',
     ));

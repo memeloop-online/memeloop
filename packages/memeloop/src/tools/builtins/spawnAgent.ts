@@ -43,7 +43,7 @@ async function createSpawnMetadata(context: Partial<BuiltinToolContext>, request
   void generateTaskConversationTitle({ ...context, storage, operationSignal: signal }, conversationId, request.prompt);
 }
 
-/** A workload owns a single fresh conversation, and its controller creates the canonical run. */
+/** A workload owns a single fresh conversation, and the host creates its canonical run. */
 export function prepareWorkload(
   context: Partial<BuiltinToolContext>,
   request: ChildRequest,
@@ -83,7 +83,7 @@ export function prepareWorkload(
         const { uid, namespace } = workload.metadata;
         const stop = async (confirmation: AbortSignal) => {
           if (!uid || workload.metadata.name !== name) return false;
-          // The workload controller observes the delete event; acceptance alone is not a stop receipt.
+          // The host must confirm cancellation; accepting a deletion is not a stop receipt.
           const deleted = await client.delete(agentWorkloadReference(name, namespace), { signal: confirmation, preconditions: { uid } });
           if (!deleted.accepted) return false;
           const stopped = await waitForChildRun(agents, runName, confirmation);
@@ -101,7 +101,7 @@ export function prepareWorkload(
         throw new Error(run.status?.summary || `Sub-agent ${run.status?.phase}`);
       }
       const storage = !nodeId && context.storage;
-      // The workload has a fresh conversation, but a follow-up turn may already exist by the time the controller reports completion.
+      // The workload has a fresh conversation, but a follow-up turn may already exist by the time the host reports completion.
       const first = storage && await storage.getConversationEventPage(conversationId, { limit: 8, direction: 'forward', signal });
       const root = first && first.items.find(event => event.kind === 'message' && event.message.role === 'user');
       const turnId = root && root.kind === 'message' ? root.message.turnId : undefined;

@@ -9,20 +9,18 @@
  *   memeloop start    Launch node daemon / 启动节点守护进程
  */
 
-import { registerAcp } from './acp/command.js';
+import { packWikiResponse, serveWikiRequest, type WikiWebRequest, wikiWebRpc } from '@memeloop/tiddlywiki/node';
 import { Command } from 'commander';
 import { Cron } from 'croner';
-import type { Server } from 'node:http';
+import { registerAcp } from './acp/command.js';
 
 import {
-  type ControlStore,
   CONVERSATION_TOOLS_RPC_REGISTRATIONS,
   createAgentDeviceRpcClient,
   type createAgentRuntimeDeviceRpcHandler,
-  createAuditRecordAuthorizer,
   createBackgroundNode,
   createPairedConversationToolsBridge,
-  createPolicyDecisionAuthorizer,
+  createPairedScriptDevices,
   createScheduledTaskRpcHandler,
   DEVICE_PAIRING_INVITE_TTL_MS,
   type DeviceAuthorizer,
@@ -47,7 +45,6 @@ import {
   CliCloudConnection,
   CloudDeviceAuthorizer,
   createCliDeviceNetworkService,
-  createOrdinaryPeerOrchestrationHandler,
   createSignedDevicePairingInvite,
   DeviceCloudClient,
   getDefaultDeviceIdentityPath,
@@ -56,6 +53,7 @@ import {
   MutableDeviceAuthorizer,
   pairWithInviteFile,
 } from './deviceNetwork/index.js';
+import { createCliScriptToolsRpcHandler } from './deviceNetwork/scriptTools.js';
 import { type CliCloudDirectorySnapshotTrustStore, deviceTrustStorePath, FileDeviceTrustStore } from './deviceNetwork/trustStore.js';
 import { MEMELOOP_CLI_VERSION } from './remote/bootstrap.js';
 import { PROVIDER_CREDENTIAL_RESOLVED_CAPABILITY } from './runtime/providerPreflight.js';
@@ -337,29 +335,6 @@ program
     'Pair with one identity-bound signed device invite after the node starts',
   )
   .option('--mode <mode>', 'Worker mode: ordinary, restricted, or quarantine', 'ordinary')
-  .option('--worker-gateway-public-url <url>', 'HTTPS URL advertised to external workers')
-  .option(
-    '--worker-gateway-listen <host:port>',
-    'Bind the dedicated worker gateway (for example 0.0.0.0:9443)',
-  )
-  .option('--worker-gateway-tls-cert <path>', 'PEM certificate for an HTTPS worker gateway')
-  .option('--worker-gateway-tls-key <path>', 'PEM private key for an HTTPS worker gateway')
-  .option(
-    '--worker-gateway-ca-cert <path>',
-    'PEM CA sent to workers when the HTTPS gateway uses private PKI',
-  )
-  .option('--control-store <mode>', 'ControlStore mode: sqlite or etcd', 'sqlite')
-  .option('--etcd-endpoints <urls>', 'Comma-separated etcd client URLs')
-  .option('--etcd-namespace <prefix>', 'etcd key namespace', '/memeloop/control/v1/')
-  .option('--etcd-username <name>', 'etcd username')
-  .option(
-    '--etcd-password-env <name>',
-    'Environment variable containing the etcd password',
-    'MEMELOOP_ETCD_PASSWORD',
-  )
-  .option('--etcd-ca-cert <path>', 'PEM CA for etcd TLS')
-  .option('--etcd-client-cert <path>', 'PEM client certificate for etcd mTLS')
-  .option('--etcd-client-key <path>', 'PEM client private key for etcd mTLS')
   .action(
     withDaemonControl(async (options: {
       config: string;
@@ -370,19 +345,6 @@ program
       interactivePairing?: boolean;
       shareModelsWith: string[];
       mode: string;
-      workerGatewayPublicUrl?: string;
-      workerGatewayListen?: string;
-      workerGatewayTlsCert?: string;
-      workerGatewayTlsKey?: string;
-      workerGatewayCaCert?: string;
-      controlStore: string;
-      etcdEndpoints?: string;
-      etcdNamespace: string;
-      etcdUsername?: string;
-      etcdPasswordEnv: string;
-      etcdCaCert?: string;
-      etcdClientCert?: string;
-      etcdClientKey?: string;
     }, reserve) => {
       const config = loadConfig(options.config);
       const pathMod = await import('node:path');
@@ -413,93 +375,13 @@ program
       const trustClass = trustClassForWorkerMode(workerMode.mode);
       const sharedPeers = new Set(options.shareModelsWith);
       if (sharedPeers.size && workerMode.mode !== 'ordinary') throw new Error('Model sharing requires ordinary mode');
-      if (Boolean(options.workerGatewayPublicUrl) !== Boolean(options.workerGatewayListen)) {
-        throw new Error(
-          '--worker-gateway-public-url and --worker-gateway-listen must be configured together',
-        );
-      }
-      if (options.workerGatewayCaCert && !options.workerGatewayPublicUrl) {
-        throw new Error('--worker-gateway-ca-cert requires --worker-gateway-public-url');
-      }
-      const workerGatewayCaCertificate = options.workerGatewayCaCert
-        ? (await import('node:fs')).readFileSync(
-          pathMod.resolve(options.workerGatewayCaCert),
-          'utf8',
-        )
-        : undefined;
-      let configuredControlStore: ControlStore | undefined;
-      if (options.controlStore !== 'sqlite' && options.controlStore !== 'etcd') {
-        throw new Error('--control-store must be sqlite or etcd');
-      }
-      if (options.controlStore === 'etcd') {
-        const endpoints = options.etcdEndpoints
-          ?.split(',')
-          .map((value) => value.trim())
-          .filter(Boolean);
-        if (!endpoints?.length) {
-          throw new Error('--etcd-endpoints is required when --control-store=etcd');
-        }
-        if (Boolean(options.etcdClientCert) !== Boolean(options.etcdClientKey)) {
-          throw new Error('--etcd-client-cert and --etcd-client-key must be configured together');
-        }
-        const fs = await import('node:fs');
-        const rootCertificate = options.etcdCaCert
-          ? fs.readFileSync(pathMod.resolve(options.etcdCaCert))
-          : undefined;
-        const clientCertificate = options.etcdClientCert
-          ? fs.readFileSync(pathMod.resolve(options.etcdClientCert))
-          : undefined;
-        const clientKey = options.etcdClientKey
-          ? fs.readFileSync(pathMod.resolve(options.etcdClientKey))
-          : undefined;
-        const password = process.env[options.etcdPasswordEnv];
-        if (options.etcdUsername && !password) {
-          throw new Error(`etcd username requires a password in ${options.etcdPasswordEnv}`);
-        }
-        if (!options.etcdUsername && password) {
-          throw new Error(`set --etcd-username when ${options.etcdPasswordEnv} is present`);
-        }
-        const { EtcdControlStore } = await import('./orchestration/etcdControlStore.js');
-        const authorizePolicyDecision = createPolicyDecisionAuthorizer();
-        const authorizeAuditRecord = createAuditRecordAuthorizer();
-        configuredControlStore = new EtcdControlStore({
-          connection: {
-            hosts: endpoints,
-            dialTimeout: 10_000,
-            defaultCallOptions: (context) => context.isStream ? {} : { deadline: Date.now() + 10_000 },
-            ...(rootCertificate
-              ? {
-                credentials: {
-                  rootCertificate,
-                  ...(clientCertificate && clientKey
-                    ? { certChain: clientCertificate, privateKey: clientKey }
-                    : {}),
-                },
-              }
-              : {}),
-            ...(options.etcdUsername
-              ? { auth: { username: options.etcdUsername, password: password! } }
-              : {}),
-          },
-          namespace: options.etcdNamespace,
-          authorizer: {
-            authorize(request) {
-              authorizePolicyDecision(request);
-              authorizeAuditRecord(request);
-            },
-          },
-        });
-      }
       const capabilities: DeviceCapabilities = {
         tools: [],
         mcpServers: config.mcpServers?.map((server) => server.name) ?? [],
-        hasWiki: Boolean(config.wikiPath),
+        hasWiki: trustClass === 'trusted',
         agentLoop: true,
         imChannels: config.im?.channels?.map((channel) => channel.channelId) ?? [],
-        wikis: wikiBasePath ? [{ wikiId: 'default', pathHint: wikiBasePath }] : [],
-        ...(options.workerGatewayPublicUrl
-          ? { workerGateway: { publicUrl: options.workerGatewayPublicUrl } }
-          : {}),
+        wikis: trustClass === 'trusted' ? [{ wikiId: 'default', ...(wikiBasePath && { pathHint: wikiBasePath }) }] : [],
       };
       const trustStore = new CachedCliDeviceTrustStore(new FileDeviceTrustStore(deviceTrustStorePath(identity.peerId, workerMode)));
       const cloudClient = config.cloudUrl && config.cloudAccessToken
@@ -559,17 +441,12 @@ program
         // The run's authenticated requester is the only possible Wiki owner.
         // Do not use the generic peer enumeration or Cloud grant resolver here.
         pairedConversationTools,
-        ...(configuredControlStore ? { controlStore: configuredControlStore } : {}),
-        ...(options.workerGatewayPublicUrl
-          ? {
-            workerGateway: {
-              publicUrl: options.workerGatewayPublicUrl,
-              ...(workerGatewayCaCertificate
-                ? { caCertificate: workerGatewayCaCertificate }
-                : {}),
-            },
-          }
-          : {}),
+        scriptDevices: pairedConversationTools && createPairedScriptDevices({
+          ...pairedConversationTools,
+          localNodeId: identity.peerId,
+          listDevices: () => deviceNetwork.listDevices(),
+          permits: name => !config.tools?.blocklist?.includes(name) && (!config.tools?.allowlist || config.tools.allowlist.includes(name)),
+        }),
         wikiAgentDefinitionWikiIds: config.wikiAgentDefinitionWikiIds,
         builtinToolContext: {
           getPeers: async () => deviceNetwork.listDevices(),
@@ -583,52 +460,6 @@ program
         },
       });
       capabilities.tools = nodeRuntime.toolRegistry.listTools();
-      let workerGatewayServer: Server | undefined;
-      if (options.workerGatewayPublicUrl && options.workerGatewayListen) {
-        if (!nodeRuntime.workerGateway) {
-          throw new Error('worker gateway was not initialized');
-        }
-        const publicUrl = new URL(options.workerGatewayPublicUrl);
-        const listenUrl = new URL(`tcp://${options.workerGatewayListen}`);
-        const port = Number(listenUrl.port);
-        if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-          throw new Error('--worker-gateway-listen must include a valid TCP port');
-        }
-        if (publicUrl.protocol === 'https:') {
-          if (!options.workerGatewayTlsCert || !options.workerGatewayTlsKey) {
-            throw new Error(
-              'HTTPS worker gateway requires --worker-gateway-tls-cert and --worker-gateway-tls-key',
-            );
-          }
-          const [{ createServer }, fs] = await Promise.all([
-            import('node:https'),
-            import('node:fs'),
-          ]);
-          workerGatewayServer = createServer(
-            {
-              cert: fs.readFileSync(pathMod.resolve(options.workerGatewayTlsCert)),
-              key: fs.readFileSync(pathMod.resolve(options.workerGatewayTlsKey)),
-            },
-            nodeRuntime.workerGateway.handler,
-          );
-        } else {
-          const loopback = publicUrl.hostname === '127.0.0.1' ||
-            publicUrl.hostname === '::1' ||
-            publicUrl.hostname === 'localhost';
-          if (publicUrl.protocol !== 'http:' || !loopback) {
-            throw new Error('worker gateway must use HTTPS outside loopback');
-          }
-          const { createServer } = await import('node:http');
-          workerGatewayServer = createServer(nodeRuntime.workerGateway.handler);
-        }
-        await new Promise<void>((resolve, reject) => {
-          workerGatewayServer?.once('error', reject);
-          workerGatewayServer?.listen(port, listenUrl.hostname, () => {
-            workerGatewayServer?.off('error', reject);
-            resolve();
-          });
-        });
-      }
       if (
         typeof nodeRuntime.storage.getMessageIdentity !== 'function' ||
         typeof nodeRuntime.storage.readMessageDetailRange !== 'function' ||
@@ -832,8 +663,23 @@ program
         authorizer,
         syncStorage: nodeRuntime.storage,
         artifactStream: createDaemonArtifactStream(rpcStorage, authorizer),
-        rpcMethods: pairedConversationTools ? CONVERSATION_TOOLS_RPC_REGISTRATIONS : undefined,
+        rpcMethods: pairedConversationTools ? [...CONVERSATION_TOOLS_RPC_REGISTRATIONS, wikiWebRpc] : undefined,
+        wikiRpc: pairedConversationTools && (async request => {
+          const peer = locallyPairedRecord(trustStore.getTrustedDevice(request.remotePeerId));
+          if (!peer || peer.revokedAt !== undefined || request.presentedGrant) throw new Error('device_not_trusted');
+          const manager = nodeRuntime.wikiManager;
+          if (!manager?.withWikiInstance) throw new Error('wiki_host_unavailable');
+          const input = request.parameters as WikiWebRequest;
+          if (config.wikiAccess === 'read' && (input.method === 'PUT' || input.method === 'DELETE')) throw new Error('wiki_read_only');
+          const result = await manager.withWikiInstance(input.workspaceId, instance => serveWikiRequest(instance, input));
+          return packWikiResponse(result);
+        }),
         conversationToolChildRpc: pairedConversationTools?.childRpc,
+        scriptToolsRpc: pairedConversationTools && createCliScriptToolsRpcHandler({
+          context: nodeRuntime.context,
+          getTrustedDevice: id => pairedConversationTools.getTrustedDevice(id),
+          tools: config.tools,
+        }),
         rpcHandler: createDaemonAgentRpcHandler(nodeRuntime.context, authorizer, {
           runtime: nodeRuntime.runtime,
           storage: rpcStorage,
@@ -858,9 +704,6 @@ program
             definitionId: run.definitionId,
           };
         },
-        orchestrationHandler: nodeRuntime.context.orchestration
-          ? createOrdinaryPeerOrchestrationHandler(nodeRuntime.context.orchestration)
-          : undefined,
         ...(cloudClient
           ? {
             getRelayAdmissionVerificationPublicKeyMultibase: () => cloudGrantVerificationPublicKeyMultibase,
@@ -940,20 +783,12 @@ program
         for (const peerId of sharedPeers) trustStore.onRevoke?.(peerId);
         scheduledTaskCoordinator.stopAll();
         await cloudConnection?.stop();
-        if (workerGatewayServer) {
-          await new Promise<void>((resolve) =>
-            workerGatewayServer?.close(() => {
-              resolve();
-            })
-          );
-        }
         try {
           await nodeRuntime.stop();
         } finally {
           inspection?.dispose();
         }
         await deviceNetwork.stop();
-        await configuredControlStore?.close();
         await control?.close();
         process.exit(0);
       };
@@ -975,7 +810,7 @@ program
         'Providers:',
         config.providers?.length ?? 0,
         '| Wiki:',
-        config.wikiPath ?? '(none)',
+        nodeRuntime.wikiManager ? wikiBasePath ?? '(agent Wiki, initialized on first write)' : '(none)',
       );
       console.log(
         'Runtime ready | Agents:',
@@ -983,10 +818,6 @@ program
         '| File base:',
         nodeRuntime.fileBaseDirResolved,
       );
-      console.log('ControlStore:', options.controlStore);
-      if (options.workerGatewayPublicUrl) {
-        console.log('Worker gateway ready | Public URL:', options.workerGatewayPublicUrl);
-      }
       if (process.env.NODE_ENV !== 'test') {
         await new Promise(() => {});
       }

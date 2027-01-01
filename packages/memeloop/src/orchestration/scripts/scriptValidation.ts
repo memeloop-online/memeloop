@@ -1,7 +1,7 @@
 /**
- * Generated-script validation and normalization (plan 24.16).
+ * Generated-script validation and normalization.
  *
- * Validates Agent-generated .mjs scripts before they are scheduled:
+ * Validates Agent-generated .mjs scripts before admission:
  * - Syntax check via a real JavaScript parser (Acorn) — regexes could be
  *   fooled by comments/strings/regex literals; an AST cannot.
  * - Required export shape: the default export must be an async generator
@@ -15,8 +15,7 @@
  *   NORMALIZED source (see {@link normalizeScript}), so semantically
  *   identical scripts with different line endings share one digest.
  *
- * Security note: this runs in the controller process, but never executes
- * the script. Execution is delegated to the sandbox from plan 24.48.
+ * Validation parses the source without executing it.
  */
 
 import { parse } from 'acorn';

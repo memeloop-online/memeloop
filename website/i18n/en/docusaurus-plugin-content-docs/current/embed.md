@@ -16,7 +16,7 @@ Use Node.js 24 or later. Copy [`website/examples/embed.mjs`](https://github.com/
 
 ```sh
 npm init -y
-npm install memeloop@0.10.0
+npm install memeloop@0.11.0
 node embed.mjs
 ```
 
@@ -95,7 +95,7 @@ Across a process boundary, the UI sends only the question and a conversation ref
 
 ## 5. Optional: connect a real provider
 
-This change sends conversation data and tool results upstream and may incur charges. In the trusted host only, run `npm install @memeloop/ai-sdk@0.1.0` and supply `OPENAI_API_KEY` through the host environment or a secret manager. Replace the block from `const route` through the end of the local `provider` definition. Keep the registry and runtime setup:
+This change sends conversation data and tool results upstream and may incur charges. In the trusted host only, run `npm install @memeloop/ai-sdk@0.2.0` and supply `OPENAI_API_KEY` through the host environment or a secret manager. Replace the block from `const route` through the end of the local `provider` definition. Keep the registry and runtime setup:
 
 ```js
 import { createLLMProviderFromAccount } from '@memeloop/ai-sdk';
@@ -132,7 +132,7 @@ This one-shot example still uses the short-session store. Before opening it to u
 This standalone check needs no model, Desktop or inventory demo. Install the two packages and TW in the directory from step 1. See the [Wiki adapter TypeScript API](pathname:///wiki-api/index.html) for the full interface.
 
 ```sh
-npm install memeloop@0.10.0 @memeloop/tiddlywiki@0.4.0 tiddlywiki@^5.3.8
+npm install memeloop@0.11.0 @memeloop/tiddlywiki@0.5.0 tiddlywiki@^5.3.8
 ```
 
 Save this as `wiki-check.mjs` and run `node wiki-check.mjs`. `bootWiki` preloads ordinary tiddlers before startup. TW itself runs the filter and the action.
@@ -159,7 +159,7 @@ const host = createWikiHost({ instance, workspaceId: 'picnic', access: 'trusted'
 const scope = { conversationId: 'demo', runId: 'check' };
 const notes = createWikiTools({
   handlers: {
-    'wiki-read': ({ title, workspaceId = 'picnic' }, invocation) => {
+    'tiddler-read': ({ title, workspaceId = 'picnic' }, invocation) => {
       if (invocation?.conversationId !== 'demo' || workspaceId !== 'picnic' || title !== 'Picnic/Map') {
         throw new Error('Not allowed');
       }
@@ -189,7 +189,7 @@ await call('wiki-run-action', { title: action.title, variables: { reviewer: 'Pip
 const done = await call('wiki-run-query', query);
 assert.equal(done.items.length, 1);
 assert.equal(done.items[0], 'Picnic/Map');
-assert.equal((await call('wiki-read', { title: done.items[0] })).reviewer, 'Pip');
+assert.equal((await call('tiddler-read', { title: done.items[0] })).reviewer, 'Pip');
 console.log(done.items);
 ```
 
@@ -199,7 +199,7 @@ Expect `[ 'Picnic/Map' ]`. The action receives the named string variable `<<revi
 
 `createWikiHost` discovers tagged contributions. Call `wiki-catalog` with `{}` to list groups, pass `local.next` (here `{ operation: 'browse', root: 'local' }`) to expand one, then read instructions by `title`. To run a query or action, pass the entry ID and its arguments, not `root`, filter text or action code. An empty directory exposes no catalog tool.
 
-`Picnic/Map` is an ordinary note, not a catalog entry. The example uses `createWikiTools({ handlers })` to expose only `wiki-read` and permits just that card. The factory validates arguments and calls your handlers. The host owns authorization and storage. `createWikiToolSchemas()` returns schemas only. Hosts can also implement `wiki-search` (keyword by default), `wiki-list`, `wiki-put`, `wiki-patch` and others. Advertise only supported `searchModes` and `listOptions`. Do not enable arbitrary filters on untrusted Wikis. Check `tools.describe` for the current turn's actual parameters.
+`Picnic/Map` is an ordinary note, not a catalog entry. The example uses `createWikiTools({ handlers })` to expose only `tiddler-read` and permits just that card. The factory validates arguments and calls your handlers. The host owns authorization and storage. `createWikiToolSchemas()` returns schemas only. Hosts can also implement `tiddler-search` (keyword by default), `tiddler-list`, `tiddler-put`, `tiddler-patch` and others. Advertise only supported `searchModes` and `listOptions`. Do not enable arbitrary filters on untrusted Wikis. Check `tools.describe` for the current turn's actual parameters.
 
 ### Connect a live `$tw` to conversations
 

@@ -1,10 +1,10 @@
 /**
- * Plan 24.61: record/replay fixtures, capability negotiation, cancel/backpressure,
+ * Record/replay fixtures, capability negotiation, cancel/backpressure,
  * crash/adoption, idempotency/fencing, downgrade, and security conformance tests.
  *
  * These helpers are interface-agnostic: each takes the small set of driver
  * operations it needs, so the same suites apply to network, model-provider,
- * tool-execution, storage, and credential drivers.
+ * storage, and credential drivers.
  */
 
 import { safeErrorMessageFromUnknown } from '../../safeError.js';

@@ -7,11 +7,9 @@ import {
   type ControlStoreAuthorizationRequest,
   createControlStoreConformanceSuite,
   createControlStoreLoopCheckpointStore,
+  listControlStoreSnapshot,
   OrchestrationError,
   type OrchestrationResourceManifest,
-  resolveStoredToolOperation,
-  TOOL_OPERATION_API_VERSION,
-  TOOL_OPERATION_KIND,
   runConformanceSuite,
 } from 'memeloop';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -66,22 +64,21 @@ describe('SQLiteControlStore', () => {
     });
   }
 
-  it('resolves live ToolOperations beyond two SQLite pages and rejects mismatched identities', async () => {
+  it('preserves resource identities across multiple snapshot pages and rejects a mismatched delete', async () => {
     const store = createStore();
     try {
-      const operations = [];
+      const resources = [];
       for (let i = 0; i < 111; i++) {
-        const name = 'tool-' + String(i).padStart(3, '0');
-        operations.push(await store.create(CONTROLLER, {
-          ...manifest(name), apiVersion: TOOL_OPERATION_API_VERSION, kind: TOOL_OPERATION_KIND,
-        }, { idempotencyKey: name }));
+        const name = 'item-' + String(i).padStart(3, '0');
+        resources.push(await store.create(CONTROLLER, manifest(name), { idempotencyKey: name }));
       }
-      const last = operations[110];
-      expect(await resolveStoredToolOperation(store, last.metadata.uid)).toEqual(last);
-      for (const { metadata } of operations) {
-        expect((await resolveStoredToolOperation(store, metadata.uid, metadata))?.metadata.uid).toBe(metadata.uid);
-      }
-      expect(await resolveStoredToolOperation(store, operations[0].metadata.uid, last.metadata)).toBeUndefined();
+      const { apiVersion, kind, metadata } = resources[110];
+      expect(await listControlStoreSnapshot(store, { apiVersion, kind })).toEqual(resources);
+      const reference = { apiVersion, kind, name: metadata.name };
+      await expect(store.delete(CONTROLLER, reference, {
+        preconditions: { uid: resources[0].metadata.uid },
+      })).rejects.toMatchObject({ code: 'CONFLICT' });
+      expect(await store.get(reference)).toEqual(resources[110]);
     } finally {
       await store.close();
     }

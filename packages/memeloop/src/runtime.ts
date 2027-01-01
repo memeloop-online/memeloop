@@ -105,7 +105,41 @@ export interface MemeLoopRunHandle {
   state: 'accepted';
 }
 
-export type MemeLoopRunStatus = Omit<AgentRunRecord, 'pendingSend'>;
+export type MemeLoopRunStatus = Omit<AgentRunRecord, 'pendingSend'> & {
+  /** Live only. Never persist stream parts, tool arguments or reasoning in a run record. */
+  progress?: {
+    phase: 'waiting' | 'generating' | 'tool';
+    /** Provider-reported output usage for this model call, not an estimate or turn total. */
+    outputTokens?: number;
+  };
+};
+
+type RunProgress = NonNullable<MemeLoopRunStatus['progress']>;
+
+function observeRunStep(previous: RunProgress | undefined, step: AgentLoopStep): RunProgress | undefined {
+  const data = step.data;
+  if (step.type === 'thinking' && data && typeof data === 'object' && 'status' in data) {
+    if (data.status === 'calling-llm') return { phase: 'waiting' };
+    if (data.status === 'executing-tools') return { ...previous, phase: 'tool' };
+  }
+  if (step.type !== 'message') return previous;
+  if (typeof data === 'string') return data ? { phase: 'generating' } : previous;
+  if (!data || typeof data !== 'object' || !('type' in data)) return previous;
+  switch (data.type) {
+    case 'text-delta':
+    case 'reasoning-delta':
+    case 'tool-input-start':
+    case 'tool-input-delta':
+    case 'tool-call':
+    case 'structured-output':
+      return previous?.phase === 'generating' ? previous : { phase: 'generating' };
+    case 'usage':
+      if ('outputTokens' in data && typeof data.outputTokens === 'number' && Number.isSafeInteger(data.outputTokens) && data.outputTokens >= 0) {
+        return { phase: previous?.phase ?? 'generating', outputTokens: data.outputTokens };
+      }
+  }
+  return previous;
+}
 
 export interface MemeLoopRetryTurnResult {
   handle: MemeLoopRunHandle;
@@ -249,8 +283,15 @@ async function drainAgentLoop(
     const iterator = gen[Symbol.asyncIterator]();
     lifecycle?.opened?.(iterator);
     for (;;) {
-      if (lifecycle?.owned && !(await lifecycle.owned())) return;
+      if (lifecycle?.owned && !(await lifecycle.owned())) {
+        await iterator.return?.();
+        return;
+      }
       const item = await iterator.next();
+      if (lifecycle?.owned && !(await lifecycle.owned())) {
+        await iterator.return?.();
+        return;
+      }
       if (item.done) break;
       const step = item.value;
       await lifecycle?.acceptStep?.(step);
@@ -414,12 +455,19 @@ export function createMemeLoopRuntime(
   const runWorkflowSettings = new Map<string, WorkflowSettings>();
   const runDrains = new Map<string, Promise<void>>();
   const runGenerators = new Map<string, AsyncIterator<AgentLoopStep>>();
+  const runProgress = new Map<string, RunProgress>();
   const runProfiles = new Map<string, AgentDefinition>();
   const runModelRoutes = new Map<string, ResolvedAgentModelRoute>();
   const runAbortControllers = new Map<string, AbortController>();
-  const runExecutionLeases = new Map<string, AgentRunExecutionLease>();
-  const checkpointExecutionLeases = new Map<string, ControlLeaseIdentity>();
-  const runExecutionLeaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  type Execution = {
+    lease: AgentRunExecutionLease;
+    fence?: ControlLeaseIdentity;
+    expiresAt: number;
+    timer?: ReturnType<typeof setTimeout>;
+    renewal?: Promise<boolean>;
+  };
+  const executions = new Map<string, Execution>();
+  const executionLost = new Error('Run execution lease lost');
   const acceptedCheckpoints = new Map<string, MemeLoopCheckpoint>();
   // Retain only a bounded idempotency window for acknowledgements. The key
   // includes the durable revision, so an acknowledgement of revision N never
@@ -636,76 +684,80 @@ export function createMemeLoopRuntime(
     if (pending.length > 0) await Promise.allSettled(pending);
   }
 
-  function clearExecutionLeaseRenewal(runId: string): void {
-    const timer = runExecutionLeaseTimers.get(runId);
-    if (timer !== undefined) clearTimeout(timer);
-    runExecutionLeaseTimers.delete(runId);
+  function loseRunExecution(execution: Execution, reason: string): false {
+    const { runId } = execution.lease;
+    if (executions.get(runId) !== execution) return false;
+    clearTimeout(execution.timer);
+    executions.delete(runId);
+    // Only stop this executor. Cancellation is an unfenced user command and
+    // would also terminate a successor that has already taken over.
+    runAbortControllers.get(runId)?.abort(executionLost);
+    void releaseCheckpointExecutionLease(runId, execution.fence);
+    const run = runs.get(runId);
+    if (run && !isTerminalState(run.state) && !runCancellation.has(runId)) {
+      context.logger?.warn?.('[runtime] execution lease lost', { runId, reason });
+      notify(run.conversationId, { type: 'agent-error', runId, error: agentRunErrorFromUnknown(executionLost) });
+    }
+    return false;
   }
 
-  function loseRunExecution(runId: string): void {
-    clearExecutionLeaseRenewal(runId);
-    runExecutionLeases.delete(runId);
-    void releaseCheckpointExecutionLease(runId);
-    // A loop may currently be awaiting an I/O boundary. Abort it so it cannot
-    // make another effect after its next durable-fence check fails.
-    runCancellation.add(runId);
-    runAbortControllers.get(runId)?.abort();
-  }
-
-  function scheduleExecutionLeaseRenewal(lease: AgentRunExecutionLease): void {
-    clearExecutionLeaseRenewal(lease.runId);
+  function scheduleExecutionLeaseRenewal(execution: Execution): void {
+    clearTimeout(execution.timer);
     if (shuttingDown || disposed) return;
-    const delayMs = Math.max(25, Math.floor(executionLeaseMs / 3));
-    const timer = setTimeout(() => {
-      void renewRunExecution(lease.runId).catch(() => {
-        loseRunExecution(lease.runId);
-      });
-    }, delayMs);
-    runExecutionLeaseTimers.set(lease.runId, timer);
+    const delay = execution.expiresAt - Date.now() - Math.ceil(2 * executionLeaseMs / 3);
+    execution.timer = setTimeout(() => void renewRunExecution(execution), Math.max(0, delay));
   }
 
-  async function renewRunExecution(runId: string): Promise<boolean> {
-    const current = runExecutionLeases.get(runId);
-    if (!current) return false;
-    const checkpointFence = checkpointExecutionLeases.get(runId);
-    if (checkpointFence) {
-      if (!checkpointFenceStore) {
-        loseRunExecution(runId);
-        return false;
-      }
-      let renewedCheckpointFence: ControlLeaseIdentity;
+  // The timer and the generator gate must share one CAS against lease.expiresAt.
+  function renewRunExecution(execution: Execution): Promise<boolean> {
+    return execution.renewal ??= renewBoth(execution).finally(() => {
+      delete execution.renewal;
+    });
+  }
+
+  async function renewBoth(execution: Execution): Promise<boolean> {
+    const { lease } = execution;
+    const current = () => executions.get(lease.runId) === execution;
+    clearTimeout(execution.timer);
+    execution.timer = setTimeout(() => loseRunExecution(execution, 'expired'), execution.expiresAt - Date.now());
+    const start = Date.now();
+    let phase = execution.fence ? 'checkpoint' : 'run';
+    for (let attempt = 0; current(); attempt++) {
+      if (Date.now() >= execution.expiresAt) return loseRunExecution(execution, 'expired');
       try {
-        renewedCheckpointFence = await checkpointFenceStore.renewCheckpointFence(
-          checkpointFence,
-          executionLeaseMs,
-        );
-      } catch {
-        loseRunExecution(runId);
-        return false;
+        if (phase === 'checkpoint') {
+          execution.fence = await checkpointFenceStore!.renewCheckpointFence(execution.fence!, executionLeaseMs);
+          if (!current()) return false;
+          if (Date.now() >= execution.expiresAt) return loseRunExecution(execution, 'expired');
+          phase = 'run';
+        }
+        const renewed = await runStateStore.renewExecution(lease, Date.now(), executionLeaseMs);
+        if (!current()) return false;
+        if (!renewed) return loseRunExecution(execution, 'run-stale');
+        if (Date.now() >= Math.min(execution.expiresAt, renewed.expiresAt)) return loseRunExecution(execution, 'expired');
+        execution.lease = renewed;
+        execution.expiresAt = Math.min(start + executionLeaseMs, renewed.expiresAt);
+        scheduleExecutionLeaseRenewal(execution);
+        return true;
+      } catch (error) {
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        const busy = code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED';
+        if (!busy || attempt > 0 || !current() || Date.now() + 50 >= execution.expiresAt) {
+          return loseRunExecution(execution, `${phase}:${busy || code === 'STALE_EPOCH' ? code : 'error'}`);
+        }
+        // Yield once for a contending writer. Never re-claim or replay work.
+        await new Promise(resolve => setTimeout(resolve, 50));
       }
-      if (runExecutionLeases.get(runId) !== current || checkpointExecutionLeases.get(runId) !== checkpointFence) {
-        return false;
-      }
-      checkpointExecutionLeases.set(runId, renewedCheckpointFence);
     }
-    const renewed = await runStateStore.renewExecution(
-      current,
-      Date.now(),
-      executionLeaseMs,
-    );
-    if (runExecutionLeases.get(runId) !== current) return false;
-    if (!renewed) {
-      loseRunExecution(runId);
-      return false;
-    }
-    runExecutionLeases.set(runId, renewed);
-    scheduleExecutionLeaseRenewal(renewed);
-    return true;
+    return false;
   }
 
   async function claimRunExecution(runId: string): Promise<boolean> {
-    const existing = runExecutionLeases.get(runId);
-    if (existing) return renewRunExecution(runId);
+    const existing = executions.get(runId);
+    if (existing) return renewRunExecution(existing);
+    // The checkpoint identity carries no expiry. Its TTL starts no earlier
+    // than this call, potentially well before the run-state write completes.
+    const deadline = Date.now() + executionLeaseMs;
     let checkpointFence: ControlLeaseIdentity | undefined;
     if (checkpointFenceStore) {
       try {
@@ -732,19 +784,22 @@ export function createMemeLoopRuntime(
       }
       return false;
     }
-    runExecutionLeases.set(runId, lease);
-    if (checkpointFence) checkpointExecutionLeases.set(runId, checkpointFence);
-    scheduleExecutionLeaseRenewal(lease);
+    const execution = { lease, fence: checkpointFence, expiresAt: Math.min(deadline, lease.expiresAt) };
+    executions.set(runId, execution);
+    if (Date.now() >= execution.expiresAt) return loseRunExecution(execution, 'claim-expired');
+    scheduleExecutionLeaseRenewal(execution);
     return true;
   }
 
   async function ownsRunExecution(runId: string): Promise<boolean> {
-    const lease = runExecutionLeases.get(runId);
-    if (!lease) return false;
+    const execution = executions.get(runId);
+    if (!execution) return false;
+    if (Date.now() >= execution.expiresAt) return loseRunExecution(execution, 'expired');
+    if (execution.renewal) return execution.renewal;
     // The timer is the normal renewal path. This synchronous execution gate
     // closes the race before a generator advances into its next effect.
-    if (lease.expiresAt - Date.now() > Math.floor(executionLeaseMs / 3)) return true;
-    return renewRunExecution(runId);
+    if (execution.expiresAt - Date.now() > Math.floor(executionLeaseMs / 3)) return true;
+    return renewRunExecution(execution);
   }
 
   /** Do not skip a fenced head on restart. The other owner may still be
@@ -768,9 +823,7 @@ export function createMemeLoopRuntime(
     return false;
   }
 
-  async function releaseCheckpointExecutionLease(runId: string): Promise<void> {
-    const fence = checkpointExecutionLeases.get(runId);
-    checkpointExecutionLeases.delete(runId);
+  async function releaseCheckpointExecutionLease(runId: string, fence?: ControlLeaseIdentity): Promise<void> {
     if (!fence || !checkpointFenceStore) return;
     await checkpointFenceStore.releaseCheckpointFence(fence).catch(() => {
       context.logger?.warn?.('[runtime] failed to release checkpoint execution lease', { runId });
@@ -778,15 +831,15 @@ export function createMemeLoopRuntime(
   }
 
   function releaseRunExecution(runId: string): void {
-    clearExecutionLeaseRenewal(runId);
-    const lease = runExecutionLeases.get(runId);
-    runExecutionLeases.delete(runId);
+    const execution = executions.get(runId);
+    if (!execution) return;
+    clearTimeout(execution.timer);
+    executions.delete(runId);
     // Release the mutation fence first: no checkpoint can commit after this
     // point, even while the ordinary run-state release is still in flight.
     void (async () => {
-      await releaseCheckpointExecutionLease(runId);
-      if (!lease) return;
-      await runStateStore.releaseExecution(lease).catch(() => {
+      await releaseCheckpointExecutionLease(runId, execution.fence);
+      await runStateStore.releaseExecution(execution.lease).catch(() => {
         context.logger?.warn?.('[runtime] failed to release run execution lease', { runId });
       });
     })();
@@ -860,9 +913,7 @@ export function createMemeLoopRuntime(
     runtimeCancellationMarkers.clear();
     runCancellation.clear();
     runAbortControllers.clear();
-    for (const runId of [...runExecutionLeases.keys()]) releaseRunExecution(runId);
-    for (const timer of runExecutionLeaseTimers.values()) clearTimeout(timer);
-    runExecutionLeaseTimers.clear();
+    for (const runId of [...executions.keys()]) releaseRunExecution(runId);
     for (const waiter of checkpointWaiters) {
       cleanup(() => {
         waiter.cleanup();
@@ -875,6 +926,7 @@ export function createMemeLoopRuntime(
     acceptedCheckpoints.clear();
     acknowledgedCheckpoints.clear();
     runGenerators.clear();
+    runProgress.clear();
     runProfiles.clear();
     runWorkflowSettings.clear();
     runModelRoutes.clear();
@@ -1243,7 +1295,7 @@ export function createMemeLoopRuntime(
       let executionLease: AgentRunExecutionLease | undefined;
       if (state !== 'cancelled') {
         if (!(await ownsRunExecution(runId))) return false;
-        executionLease = runExecutionLeases.get(runId);
+        executionLease = executions.get(runId)?.lease;
         if (!executionLease) return false;
       }
       if (current.state === state) return true;
@@ -1293,10 +1345,14 @@ export function createMemeLoopRuntime(
         owned: () => ownsRunExecution(runId),
         running: async () => transitionRun(runId, 'running'),
         acceptStep: (step: AgentLoopStep) => {
+          const previous = runProgress.get(runId);
+          const progress = observeRunStep(previous, step);
+          if (progress && progress !== previous) runProgress.set(runId, progress);
           return output.accept(step);
         },
         completed: async () => {
           await output.flush();
+          if (input.signal?.reason === executionLost) return false;
           if (shuttingDown || runCancellation.has(runId)) {
             await transitionRun(runId, 'cancelled');
             return false;
@@ -1305,6 +1361,7 @@ export function createMemeLoopRuntime(
         },
         failed: async (error: unknown) => {
           await output.flush();
+          if (input.signal?.reason === executionLost) return false;
           if (shuttingDown || runCancellation.has(runId)) {
             await transitionRun(runId, 'cancelled');
             return false;
@@ -1341,8 +1398,8 @@ export function createMemeLoopRuntime(
                     checkpoint,
                   });
                 },
-                runId === undefined ? undefined : runExecutionLeases.get(runId)?.fencingEpoch,
-                runId === undefined ? undefined : () => checkpointExecutionLeases.get(runId),
+                runId === undefined ? undefined : executions.get(runId)?.lease.fencingEpoch,
+                runId === undefined ? undefined : () => executions.get(runId)?.fence,
                 output,
               ),
             );
@@ -1366,6 +1423,7 @@ export function createMemeLoopRuntime(
         }
       } finally {
         if (runId) {
+          runProgress.delete(runId);
           runDrains.delete(runId);
           cleanupRunResources(runId);
         }
@@ -1595,7 +1653,7 @@ export function createMemeLoopRuntime(
       state: 'queued',
       updatedAt: now,
     };
-    const claimed = await persistRun(queued, 'accepted', runExecutionLeases.get(runId));
+    const claimed = await persistRun(queued, 'accepted', executions.get(runId)?.lease);
     if (claimed) runs.set(runId, queued);
     else await canonicalRun(runId);
     return claimed;
@@ -1604,7 +1662,8 @@ export function createMemeLoopRuntime(
   function preserveOnShutdown(run: AgentRunRecord): boolean {
     // A failed append leaves a queued background outbox with no execution lease.
     // The same applies to records this node was fenced out of during recovery.
-    return !runExecutionLeases.has(run.runId) && (
+    return !executions.has(run.runId) && (
+      runAbortControllers.get(run.runId)?.signal.reason === executionLost ||
       (run.state === 'accepted' && !!run.pendingSend) || !!run.pendingSend?.backgroundDelivery ||
       (!!context.backgroundTasks && !runProcesses.has(run.runId))
     );
@@ -2391,6 +2450,8 @@ export function createMemeLoopRuntime(
         else runs.delete(runId);
         if (!status) return undefined;
         const { pendingSend: _private, ...publicStatus } = status;
+        const progress = status.state === 'running' && executions.has(runId) ? runProgress.get(runId) : undefined;
+        if (progress) return { ...publicStatus, progress: { ...progress } };
         return publicStatus;
       });
     },

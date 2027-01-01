@@ -1,5 +1,5 @@
 /**
- * Stable script helper wrappers (plan 24.12).
+ * Stable script helper wrappers.
  *
  * Each convenience client compiles down to the same `AgentOrchestrationClient`
  * facade, adds stable owner/idempotency metadata, and cannot request
@@ -27,9 +27,6 @@ import type {
   ModelCallRecordResource,
   NetworkAttachmentManifest,
   NetworkAttachmentResource,
-  ToolOperationEffect,
-  ToolOperationManifest,
-  ToolOperationResource,
   VolumeAccessMode,
 } from './resources.js';
 import {
@@ -41,7 +38,6 @@ import {
   isCredentialGrant,
   isModelCallRecord,
   isNetworkAttachment,
-  isToolOperation,
   isVolumeClaim,
   MODEL_CALL_RECORD_API_VERSION,
   MODEL_CALL_RECORD_KIND,
@@ -49,31 +45,9 @@ import {
   NETWORK_ATTACHMENT_KIND,
   STORAGE_CLASS_API_VERSION,
   STORAGE_CLASS_KIND,
-  TOOL_OPERATION_API_VERSION,
-  TOOL_OPERATION_KIND,
   VOLUME_CLAIM_API_VERSION,
   VOLUME_CLAIM_KIND,
 } from './resources.js';
-
-// ─── Tool Operation Client ─────────────────────────────────────────────
-
-export interface CreateToolOperationOptions {
-  name?: string;
-  generateName?: string;
-  namespace?: string;
-  toolRef: { apiVersion: string; kind: string; name: string };
-  effect: ToolOperationEffect;
-  arguments?: Record<string, unknown>;
-  timeoutMs?: number;
-  idempotencyKey?: string;
-  ownerReferences?: OrchestrationOwnerReference[];
-}
-
-export interface ToolClient {
-  createOperation(options: CreateToolOperationOptions): Promise<ToolOperationResource>;
-  getOperation(name: string, namespace?: string): Promise<ToolOperationResource | null>;
-  deleteOperation(name: string, namespace?: string): Promise<void>;
-}
 
 // ─── Model Call Record Client ──────────────────────────────────────────
 
@@ -182,7 +156,6 @@ export interface ArtifactClient {
 // ─── Combined Convenience Clients ──────────────────────────────────────
 
 export interface ConvenienceClients {
-  tools: ToolClient;
   models: ModelClient;
   networks: NetworkClient;
   storage: StorageClient;
@@ -231,7 +204,7 @@ function createMetadata(
  * Each client adds stable owner/idempotency metadata and validates `apply`
  * results are the expected kind.
  *
- * Cluster-scoped Class resources (ToolClass, ModelClass, NetworkClass,
+ * Cluster-scoped Class resources (ModelClass, NetworkClass,
  * StorageClass) and Secret resources cannot be created through these clients —
  * they require host-level administration, not script-level creation.
  */
@@ -239,25 +212,6 @@ export function createConvenienceClients(
   client: AgentOrchestrationClient,
   defaultNamespace?: string,
 ): ConvenienceClients {
-  const tools = bindResourceCrud<CreateToolOperationOptions, ToolOperationResource>(client, defaultNamespace, {
-    apiVersion: TOOL_OPERATION_API_VERSION,
-    kind: TOOL_OPERATION_KIND,
-    fieldManager: 'memeloop-tool-client',
-    label: 'ToolOperation',
-    buildManifest: options => ({
-      apiVersion: TOOL_OPERATION_API_VERSION,
-      kind: TOOL_OPERATION_KIND,
-      metadata: createMetadata(options, defaultNamespace, 'ToolOperation'),
-      spec: {
-        toolRef: options.toolRef,
-        effect: options.effect,
-        ...(options.arguments === undefined ? {} : { arguments: options.arguments }),
-        ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
-        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-      },
-    } satisfies ToolOperationManifest),
-    isResource: isToolOperation,
-  });
   const models = bindResourceCrud<CreateModelCallOptions, ModelCallRecordResource>(client, defaultNamespace, {
     apiVersion: MODEL_CALL_RECORD_API_VERSION,
     kind: MODEL_CALL_RECORD_KIND,
@@ -357,13 +311,6 @@ export function createConvenienceClients(
     isResource: isArtifactRecord,
   });
   return {
-    // ── Tools ──
-    tools: {
-      createOperation: options => tools.create(options),
-      getOperation: (name, namespace) => tools.get(name, namespace),
-      deleteOperation: (name, namespace) => tools.delete(name, namespace),
-    },
-
     // ── Models ──
     models: {
       createCallRecord: options => models.create(options),

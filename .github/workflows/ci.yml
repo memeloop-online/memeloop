@@ -60,5 +60,7 @@ jobs:
         run: pnpm run check:boundaries
       - name: Packed package manifests
         run: pnpm run check:packages
+      - name: Host resource access, offline cache and SQLite crash recovery
+        run: pnpm run check:host
       - name: memeloop-cli production-boundary E2E
         run: pnpm --filter memeloop-cli run test:e2e

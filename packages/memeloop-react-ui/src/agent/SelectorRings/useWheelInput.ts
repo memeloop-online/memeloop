@@ -53,8 +53,13 @@ export function useWheelInput({ keys, selected, stepHeight, disabled, commit }: 
 
   function step(delta: number, scrolling: boolean) {
     if (!keys.length || disabled) return;
-    const start = active < 0 && delta < 0 ? 0 : active;
-    setPreview({ key: keys[wrapIndex(start + delta, keys.length)], scrolling });
+    // Several wheel events can arrive before React paints the first stop.
+    setPreview(previous => {
+      const index = previous ? keys.indexOf(previous.key) : -1;
+      const from = index < 0 ? selected : index;
+      const start = from < 0 && delta < 0 ? 0 : from;
+      return { key: keys[wrapIndex(start + delta, keys.length)], scrolling };
+    });
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -85,9 +90,17 @@ export function useWheelInput({ keys, selected, stepHeight, disabled, commit }: 
   function onWheel(event: WheelEvent) {
     if (!event.deltaY || disabled || drag.current || event.ctrlKey) return;
     event.stopPropagation();
+    if (event.deltaMode !== 0) {
+      wheelDelta.current = 0;
+      step(Math.sign(event.deltaY), true);
+      return;
+    }
+    if (Math.sign(wheelDelta.current) !== Math.sign(event.deltaY)) wheelDelta.current = 0;
     wheelDelta.current += event.deltaY;
-    if (event.deltaMode === 0 && Math.abs(wheelDelta.current) < 32) return;
-    step(Math.sign(wheelDelta.current), true);
+    if (Math.abs(wheelDelta.current) < 32) return;
+    // Chromium may coalesce several mouse notches (typically 100–120px each).
+    const notches = Math.max(1, Math.floor(Math.abs(wheelDelta.current) / 100));
+    step(Math.sign(wheelDelta.current) * notches, true);
     wheelDelta.current = 0;
   }
 
@@ -127,6 +140,7 @@ export function useWheelInput({ keys, selected, stepHeight, disabled, commit }: 
 
   return {
     active,
+    scrolling: preview?.scrolling,
     fraction: preview?.fraction,
     choose,
     handlers: {

@@ -144,7 +144,7 @@ export interface InMemoryModelAccessHandleBrokerOptions {
 /**
  * In-memory reference CredentialBroker for model access. Suitable for tests
  * and single-process hosts; multi-node deployments replace it with a broker
- * backed by the control plane's signing key (see plan 24.34/24.35).
+ * backed by the control plane's signing key.
  */
 export function createInMemoryModelAccessHandleBroker(
   options: InMemoryModelAccessHandleBrokerOptions,

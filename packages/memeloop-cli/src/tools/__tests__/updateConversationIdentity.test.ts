@@ -4,7 +4,7 @@ import { ToolRegistry } from '../../runtime/toolRegistry.js';
 import { SQLiteAgentStorage } from '../../storage/sqliteStorage.js';
 import { registerNodeEnvironmentTools } from '../registerNodeEnvironmentTools.js';
 
-const id = 'conversation-set-identity';
+const id = 'conversation-update';
 const conversationId = 'current';
 const invocation = { conversationId };
 
@@ -33,7 +33,7 @@ it('updates only defaults and tool writes, preserving independent manual names i
   expect(registry.hasTool('updateConversationIdentity')).toBe(false);
   expect(registry.canCallFromScript(id)).toBe(true);
   expect(registry.getToolEffect(id)).toBe('update');
-  expect(call({ title: 'x'.repeat(60), shortName: 'y'.repeat(15) }, invocation)).toEqual({
+  expect(await call({ title: 'x'.repeat(60), shortName: 'y'.repeat(15) }, invocation)).toEqual({
     updated: { title: `${'x'.repeat(47)}…`, shortName: `${'y'.repeat(11)}…` },
     protectedFields: [],
   });
@@ -45,12 +45,12 @@ it('updates only defaults and tool writes, preserving independent manual names i
     timestamp: 2,
     patch: { shortName: 'User' },
   });
-  expect(call({ title: ' “New task”\nignored', shortName: 'Ignored' }, invocation)).toEqual({
+  expect(await call({ title: ' “New task”\nignored', shortName: 'Ignored' }, invocation)).toEqual({
     updated: { title: 'New task' },
     protectedFields: ['shortName'],
   });
-  expect(call({ title: 'New task' }, invocation)).toEqual({ updated: {}, protectedFields: [] });
-  expect(call({ shortName: 'Again' }, invocation)).toEqual({ updated: {}, protectedFields: ['shortName'] });
+  expect(await call({ title: 'New task' }, invocation)).toEqual({ updated: {}, protectedFields: [] });
+  expect(await call({ shortName: 'Again' }, invocation)).toEqual({ updated: {}, protectedFields: ['shortName'] });
   const page = await storage.getConversationEventPage(conversationId, { limit: 20, direction: 'forward' });
   expect(page.items).toHaveLength(4);
   const renamed = page.items.find(event => event.kind === 'metadataPatch' && event.patch.title === 'New task');
@@ -68,10 +68,10 @@ it('updates only defaults and tool writes, preserving independent manual names i
 
 it('rejects missing, inactive or cancelled contexts without creating or renaming a conversation', async () => {
   const { call, storage } = await setup();
-  expect(() => call({ title: 'No context' })).toThrow();
-  expect(() => call({ title: 'Missing' }, { conversationId: 'missing' })).toThrow();
+  await expect(call({ title: 'No context' })).rejects.toThrow();
+  await expect(call({ title: 'Missing' }, { conversationId: 'missing' })).rejects.toThrow();
   const signal = AbortSignal.abort(new Error('cancelled'));
-  expect(() => call({ title: 'Too late' }, { conversationId, signal })).toThrow('cancelled');
+  await expect(call({ title: 'Too late' }, { conversationId, signal })).rejects.toThrow('cancelled');
   await storage.appendLocalEvent({
     kind: 'metadataPatch',
     conversationId,
@@ -80,7 +80,7 @@ it('rejects missing, inactive or cancelled contexts without creating or renaming
     timestamp: 2,
     patch: { lifecycle: { state: 'trash', at: 2 } },
   });
-  expect(() => call({ title: 'Closed' }, invocation)).toThrow();
+  await expect(call({ title: 'Closed' }, invocation)).rejects.toThrow();
   expect((await storage.getConversationEventPage(conversationId, { limit: 10, direction: 'forward' })).items).toHaveLength(2);
   expect(await storage.getConversationMeta('missing')).toBeNull();
 });

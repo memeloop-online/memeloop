@@ -85,7 +85,7 @@ export interface ManagedVolumeStats {
   availableBytes: number;
 }
 
-/** Complete §10.6 CSI-like controller and node management surface. */
+/** Complete CSI-like controller and node management surface. */
 export interface StorageManagementDriver {
   getCapabilities(): Promise<StorageManagementCapabilities>;
   provision(request: DriverRequestEnvelope<StorageProvisionPayload>): Promise<ManagedVolume>;

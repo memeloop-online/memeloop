@@ -1,14 +1,7 @@
 import { Libp2pDeviceNetworkService } from '@memeloop/libp2p';
-import { CONVERSATION_TOOLS_RPC_METHODS } from 'memeloop';
-import type {
-  DeviceAuthorizer,
-  DeviceCapabilities,
-  DeviceOrchestrationStreamHandler,
-  DeviceRpcHandler,
-  DeviceRpcMethodRegistration,
-  DeviceTrustStore,
-  FullAgentStorage,
-} from 'memeloop';
+import { wikiWebRpc } from '@memeloop/tiddlywiki/node';
+import { CONVERSATION_TOOLS_RPC_METHODS, isScriptToolsRpcMethod, SCRIPT_TOOLS_RPC_REGISTRATIONS } from 'memeloop';
+import type { DeviceAuthorizer, DeviceCapabilities, DeviceRpcHandler, DeviceRpcMethodRegistration, DeviceTrustStore, FullAgentStorage } from 'memeloop';
 import type { CliDeviceIdentity } from './identity.js';
 import { deviceTrustStorePath, FileDeviceTrustStore } from './trustStore.js';
 
@@ -34,21 +27,40 @@ export { syncCliCloudDirectory } from './cloudDirectory.js';
 export type { CliCloudDirectoryNetwork } from './cloudDirectory.js';
 export { getDefaultDeviceIdentityPath, loadOrCreateDeviceIdentity, signDeviceBinding } from './identity.js';
 export type { CliDeviceIdentity, DeviceIdentitySecretStore, LoadOrCreateDeviceIdentityOptions } from './identity.js';
-export { createOrdinaryPeerOrchestrationHandler, ordinaryPeerNamespace } from './ordinaryPeerOrchestration.js';
 export { pairWithInviteFile } from './pairingInviteFile.js';
 export type { PairingInviteEvidence, PairingInviteNetwork } from './pairingInviteFile.js';
 export { deviceTrustStorePath, FileDeviceTrustStore, getDefaultDeviceTrustStorePath } from './trustStore.js';
 export type { CliCloudDirectorySnapshotTrustStore } from './trustStore.js';
 
-export function createCliDeviceNetworkService(input: {
+interface CliDeviceRpcOptions {
+  wikiRpc?: DeviceRpcHandler;
+  rpcHandler?: DeviceRpcHandler;
+  conversationToolChildRpc?: DeviceRpcHandler;
+  scriptToolsRpc?: DeviceRpcHandler;
+  rpcMethods?: readonly DeviceRpcMethodRegistration[];
+}
+
+export function createCliDeviceRpcRouter(input: CliDeviceRpcOptions): Pick<CliDeviceRpcOptions, 'rpcHandler' | 'rpcMethods'> {
+  const { scriptToolsRpc, conversationToolChildRpc, rpcHandler, rpcMethods } = input;
+  if (!scriptToolsRpc && !conversationToolChildRpc && !input.wikiRpc) return { rpcHandler, rpcMethods };
+  return {
+    rpcMethods: scriptToolsRpc ? [...rpcMethods ?? [], ...SCRIPT_TOOLS_RPC_REGISTRATIONS] : rpcMethods,
+    rpcHandler(request) {
+      if (input.wikiRpc && request.method === wikiWebRpc.method) return input.wikiRpc(request);
+      if (scriptToolsRpc && isScriptToolsRpcMethod(request.method)) return scriptToolsRpc(request);
+      if (conversationToolChildRpc && request.method === CONVERSATION_TOOLS_RPC_METHODS.child) return conversationToolChildRpc(request);
+      if (!rpcHandler) throw new Error('rpc_method_not_found');
+      return rpcHandler(request);
+    },
+  };
+}
+
+interface CliDeviceNetworkOptions extends CliDeviceRpcOptions {
   identity: CliDeviceIdentity;
   capabilities?: DeviceCapabilities;
   trustStore?: DeviceTrustStore;
   authorizer?: DeviceAuthorizer;
   syncStorage?: FullAgentStorage;
-  rpcHandler?: DeviceRpcHandler;
-  conversationToolChildRpc?: DeviceRpcHandler;
-  rpcMethods?: readonly DeviceRpcMethodRegistration[];
   modelHandler?: ConstructorParameters<typeof Libp2pDeviceNetworkService>[0]['modelHandler'];
   artifactStream?: ConstructorParameters<typeof Libp2pDeviceNetworkService>[0]['artifactStream'];
   resolveRunGrantResources?: (
@@ -61,9 +73,10 @@ export function createCliDeviceNetworkService(input: {
       definitionId: string;
     } | undefined
   >;
-  orchestrationHandler?: DeviceOrchestrationStreamHandler;
   getRelayAdmissionVerificationPublicKeyMultibase?: () => string | undefined;
-}): Libp2pDeviceNetworkService {
+}
+
+export function createCliDeviceNetworkService(input: CliDeviceNetworkOptions): Libp2pDeviceNetworkService {
   const trustStore = input.trustStore ?? new FileDeviceTrustStore(deviceTrustStorePath(input.identity.peerId));
   return new Libp2pDeviceNetworkService({
     identity: input.identity,
@@ -72,18 +85,10 @@ export function createCliDeviceNetworkService(input: {
     authorizer: input.authorizer,
     enableMdns: true,
     syncStorage: input.syncStorage,
-    rpcHandler: input.conversationToolChildRpc
-      ? request => {
-        if (request.method === CONVERSATION_TOOLS_RPC_METHODS.child) return input.conversationToolChildRpc!(request);
-        if (!input.rpcHandler) throw new Error('rpc_method_not_found');
-        return input.rpcHandler(request);
-      }
-      : input.rpcHandler,
-    rpcMethods: input.rpcMethods,
+    ...createCliDeviceRpcRouter(input),
     modelHandler: input.modelHandler,
     artifactStream: input.artifactStream,
     resolveRunGrantResources: input.resolveRunGrantResources,
-    orchestrationHandler: input.orchestrationHandler,
     ...(input.getRelayAdmissionVerificationPublicKeyMultibase
       ? {
         relayReservationVerification: {

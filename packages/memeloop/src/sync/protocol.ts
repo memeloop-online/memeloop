@@ -1,4 +1,4 @@
-import { isConversationDisabledTools, isExecutionPeerId } from '../conversation/events.js';
+import { type ConversationResources, isConversationDisabledTools, isConversationResources, isExecutionPeerId } from '../conversation/events.js';
 import type { ConversationEvent, ConversationEventCursor } from '../conversation/index.js';
 import { type ConversationLifecycle, isConversationLifecycle } from '../conversation/lifecycle.js';
 import type { AttachmentReference } from '../conversation/types.js';
@@ -35,7 +35,7 @@ export function parseVersionVectorKey(
   }
 }
 
-export interface ConversationMeta {
+export interface ConversationMeta extends ConversationResources {
   lifecycle?: ConversationLifecycle;
   conversationId: string;
   /** Selected host's durable device identity. Never inferred from a sync sender. */
@@ -68,6 +68,7 @@ export function isConversationMeta(value: unknown): value is ConversationMeta {
     typeof o.conversationId === 'string' &&
     (o.lifecycle === undefined || isConversationLifecycle(o.lifecycle)) &&
     (o.executionPeerId === undefined || isExecutionPeerId(o.executionPeerId)) &&
+    isConversationResources(o) &&
     (o.disabledTools === undefined || isConversationDisabledTools(o.disabledTools)) &&
     typeof o.title === 'string' &&
     (o.shortName === undefined || (typeof o.shortName === 'string' && o.shortName.length <= 256)) &&

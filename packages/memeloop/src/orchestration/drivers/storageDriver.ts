@@ -5,14 +5,14 @@ export interface StorageDriverCapabilities {
   accessModes: VolumeAccessMode[];
   snapshots: boolean;
   encryption: boolean;
-  /** The host stack has a wired replica transport/controller. */
+  /** The storage backend supports replicated volumes. */
   replication?: boolean;
   /** The host stack has a wired durable backup implementation. */
   backup?: boolean;
   maxVolumeBytes?: number;
 }
 
-/** Shared claim/class capability gate used at binding and immediately pre-effect. */
+/** Check storage requirements against driver capabilities before provisioning. */
 export function storageDriverSatisfiesClass(
   capability: StorageDriverCapabilities,
   claim: AgentVolumeClaimResource,

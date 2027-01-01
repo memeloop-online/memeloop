@@ -20,9 +20,8 @@ export function createUnconfiguredLLMProvider(): ILLMProvider {
 }
 
 /**
- * A fresh remote node must be able to start its device-network and
- * orchestration services before the owner selects an LLM provider. Do not
- * advertise a fake ModelEndpoint or start a ModelGateway in that state.
+ * A fresh node can start its device network and local services before the
+ * owner selects an LLM provider. Keep the model gateway disabled until then.
  */
 export function resolveUnconfiguredDaemonModelRuntime(
   config: Pick<NodeConfig, 'providers'>,
@@ -30,7 +29,6 @@ export function resolveUnconfiguredDaemonModelRuntime(
   if ((config.providers?.length ?? 0) > 0) return undefined;
   return {
     llmProvider: createUnconfiguredLLMProvider(),
-    modelEndpointRegistration: { enabled: false },
     modelGateway: { enabled: false },
   } as const;
 }

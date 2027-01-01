@@ -100,7 +100,7 @@ export interface ManagedServiceResolution {
   resolvedAt: string;
 }
 
-/** Complete §10.5 managed CNI-like surface. */
+/** Complete managed CNI-like surface. */
 export interface NetworkManagementDriver {
   getCapabilities(): Promise<NetworkManagementCapabilities>;
   prepareNetwork(

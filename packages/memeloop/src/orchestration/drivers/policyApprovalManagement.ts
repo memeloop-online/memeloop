@@ -1,5 +1,5 @@
 import { OrchestrationError } from '../errors.js';
-import type { NodeTrustClass, ToolOperationEffect } from '../resources.js';
+import type { PersistedPolicyDecisionKind } from '../resources.js';
 
 import type { DriverConformanceSuite } from './driverConformance.js';
 import { canonicalDriverValue, type DriverRequestEnvelope } from './driverRequest.js';
@@ -12,12 +12,8 @@ import {
   requireManagementString,
 } from './managementDriverFramework.js';
 
-export type PolicyDecisionKind =
-  | 'resource-admission'
-  | 'placement'
-  | 'tool-operation'
-  | 'approval'
-  | 'transition';
+export type PolicyDecisionKind = PersistedPolicyDecisionKind;
+const POLICY_DECISIONS: readonly PolicyDecisionKind[] = ['resource-admission', 'approval', 'transition'];
 export type PolicyDecisionOutcome = 'allow' | 'deny' | 'pending';
 
 export interface PolicyApprovalCapabilities {
@@ -66,29 +62,10 @@ export interface PolicyApprovalManagementDriver {
       resourceKind: string;
     }>,
   ): Promise<PolicyDecision>;
-  authorizePlacement(
-    request: DriverRequestEnvelope<{
-      policyDigest: string;
-      nodeId: string;
-      nodeTrustClass: NodeTrustClass;
-      requiredTrustClass: NodeTrustClass;
-      attested: boolean;
-      driverConformancePassed: boolean;
-    }>,
-  ): Promise<PolicyDecision>;
-  authorizeToolOperation(
-    request: DriverRequestEnvelope<{
-      policyDigest: string;
-      toolName: string;
-      effect: ToolOperationEffect;
-      operationDigest: string;
-      approvalDecisionHandle?: string;
-    }>,
-  ): Promise<PolicyDecision>;
   requestApproval(
     request: DriverRequestEnvelope<{
       policyDigest: string;
-      subjectKind: 'tool-operation' | 'resource' | 'placement' | 'transition';
+      subjectKind: 'resource' | 'transition';
       subjectDigest: string;
       reason: string;
       ttlMs: number;
@@ -134,11 +111,6 @@ export function createFakePolicyApprovalState(): FakePolicyApprovalState {
 }
 
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
-const TRUST_RANK: Record<NodeTrustClass, number> = {
-  quarantine: 0,
-  restricted: 1,
-  trusted: 2,
-};
 
 function requiredString(value: unknown, field: string): string {
   return requireManagementString(value, field, 'policy');
@@ -162,7 +134,6 @@ export function createFakePolicyApprovalManagementDriver(options: {
   state?: FakePolicyApprovalState;
   now?: () => Date;
   admittedResourceTypes?: Array<{ apiVersion: string; kind: string }>;
-  allowedTools?: string[];
   allowedTransitions?: string[];
 } = {}): PolicyApprovalManagementDriver {
   const state = options.state ?? createFakePolicyApprovalState();
@@ -170,10 +141,8 @@ export function createFakePolicyApprovalManagementDriver(options: {
   const admittedResourceTypes = new Set(
     (options.admittedResourceTypes ?? [
       { apiVersion: 'workload.memeloop.io/v1alpha1', kind: 'AgentWorkload' },
-      { apiVersion: 'execution.memeloop.io/v1alpha1', kind: 'ToolOperation' },
     ]).map(({ apiVersion, kind }) => `${apiVersion}/${kind}`),
   );
-  const allowedTools = new Set(options.allowedTools ?? ['fs.read', 'fs.write']);
   const allowedTransitions = new Set(
     options.allowedTransitions ?? [
       'ArtifactRecord:quarantined->verified',
@@ -255,13 +224,7 @@ export function createFakePolicyApprovalManagementDriver(options: {
     async getCapabilities() {
       return {
         name: 'fake-policy-approval',
-        decisions: [
-          'resource-admission',
-          'placement',
-          'tool-operation',
-          'approval',
-          'transition',
-        ],
+        decisions: [...POLICY_DECISIONS],
         defaultOutcome: 'deny',
         supportsDurableApproval: true,
         supportsExplanation: true,
@@ -290,74 +253,12 @@ export function createFakePolicyApprovalManagementDriver(options: {
         ],
       );
     },
-    async authorizePlacement(request) {
-      validate(request, 'policy.authorize-placement', ['controller', 'admin']);
-      const policyDigest = requiredString(request.payload, 'policyDigest');
-      const nodeId = requiredString(request.payload, 'nodeId');
-      const trust = request.payload.nodeTrustClass;
-      const required = request.payload.requiredTrustClass;
-      if (!(trust in TRUST_RANK) || !(required in TRUST_RANK)) {
-        invalid('placement trust class is invalid');
-      }
-      const allowed = request.payload.attested &&
-        request.payload.driverConformancePassed &&
-        TRUST_RANK[trust] >= TRUST_RANK[required];
-      const reasons = allowed
-        ? [`node '${nodeId}' satisfies attestation, conformance, and trust requirements`]
-        : [`node '${nodeId}' fails attestation, conformance, or trust requirements`];
-      return decide(
-        request,
-        'authorize-placement',
-        'placement',
-        allowed ? 'allow' : 'deny',
-        policyDigest,
-        reasons,
-        allowed ? ['scheduler must revalidate the decision before binding'] : [],
-      );
-    },
-    async authorizeToolOperation(request) {
-      validate(request, 'policy.authorize-tool-operation', ['controller', 'admin']);
-      const policyDigest = requiredString(request.payload, 'policyDigest');
-      const toolName = requiredString(request.payload, 'toolName');
-      const operationDigest = requiredString(request.payload, 'operationDigest');
-      const effect = request.payload.effect;
-      if (!SHA256.test(operationDigest)) invalid('tool operationDigest is invalid');
-      if (!['read', 'create', 'update', 'delete', 'execute', 'unknown'].includes(effect)) {
-        invalid('tool operation effect is invalid');
-      }
-      let approval: PolicyDecision | undefined;
-      if (request.payload.approvalDecisionHandle) {
-        approval = owned(request.payload.approvalDecisionHandle, request.resource.uid);
-      }
-      const needsApproval = effect !== 'read';
-      const approvalValid = !needsApproval ||
-        (approval?.kind === 'approval' &&
-          approval.outcome === 'allow' &&
-          approval.policyDigest === policyDigest &&
-          approval.approval?.subjectDigest === operationDigest &&
-          Date.parse(approval.approval.expiresAt) > now().getTime());
-      const allowed = allowedTools.has(toolName) && approvalValid;
-      return decide(
-        request,
-        'authorize-tool-operation',
-        'tool-operation',
-        allowed ? 'allow' : 'deny',
-        policyDigest,
-        [
-          !allowedTools.has(toolName)
-            ? `tool '${toolName}' is not allowed by trusted policy`
-            : !approvalValid
-            ? `effect '${effect}' requires an approved decision under the same policy`
-            : `tool '${toolName}' and effect '${effect}' are authorized`,
-        ],
-        allowed ? ['worker-local permission and capability checks remain required'] : [],
-      );
-    },
     async requestApproval(request) {
       validate(request, 'policy.request-approval', ['controller', 'admin']);
       const policyDigest = requiredString(request.payload, 'policyDigest');
       const subjectDigest = requiredString(request.payload, 'subjectDigest');
       requiredString(request.payload, 'reason');
+      if (!['resource', 'transition'].includes(request.payload.subjectKind)) invalid('approval subjectKind is invalid');
       if (!SHA256.test(subjectDigest)) invalid('approval subjectDigest is invalid');
       if (
         !Number.isSafeInteger(request.payload.ttlMs) ||
@@ -488,7 +389,8 @@ export function createPolicyApprovalConformanceSuite(options: {
         const capabilities = await (value as PolicyApprovalManagementDriver)
           .getCapabilities();
         if (
-          capabilities.decisions.length !== 5 ||
+          capabilities.decisions.length !== POLICY_DECISIONS.length ||
+          !POLICY_DECISIONS.every((kind) => capabilities.decisions.includes(kind)) ||
           capabilities.defaultOutcome !== 'deny' ||
           !capabilities.supportsDurableApproval ||
           !capabilities.supportsExplanation ||
@@ -497,7 +399,7 @@ export function createPolicyApprovalConformanceSuite(options: {
       },
     },
     {
-      name: 'resource and placement admission are trusted and default deny',
+      name: 'resource admission is trusted and defaults to deny',
       description: 'Caller data cannot self-authorize unsupported work',
       run: async (value) => {
         const driver = value as PolicyApprovalManagementDriver;
@@ -515,36 +417,21 @@ export function createPolicyApprovalConformanceSuite(options: {
           { policyDigest, resourceApiVersion: 'evil/v1', resourceKind: 'AgentWorkload' },
           'deny',
         ));
-        const placement = await driver.authorizePlacement(options.createRequest(
-          'policy.authorize-placement',
-          {
-            policyDigest,
-            nodeId: 'node-1',
-            nodeTrustClass: 'restricted' as const,
-            requiredTrustClass: 'trusted' as const,
-            attested: true,
-            driverConformancePassed: true,
-          },
-          'placement',
-        ));
-        if (
-          admitted.outcome !== 'allow' || denied.outcome !== 'deny' ||
-          placement.outcome !== 'deny'
-        ) throw new Error('admission did not fail closed');
+        if (admitted.outcome !== 'allow' || denied.outcome !== 'deny') throw new Error('admission did not fail closed');
       },
     },
     {
-      name: 'approval is durable, immutable, and binds tool authorization',
-      description: 'Only authenticated approval under the same policy unlocks effects',
+      name: 'approval survives restart and preserves its subject',
+      description: 'An authenticated administrator can resolve a pending resource approval after restart',
       run: async (value) => {
         let driver = value as PolicyApprovalManagementDriver;
         const approval = await driver.requestApproval(options.createRequest(
           'policy.request-approval',
           {
             policyDigest,
-            subjectKind: 'tool-operation' as const,
+            subjectKind: 'resource' as const,
             subjectDigest: `sha256:${'b'.repeat(64)}`,
-            reason: 'write requested',
+            reason: 'workload creation requested',
             ttlMs: 60_000,
           },
           'approval',
@@ -563,37 +450,14 @@ export function createPolicyApprovalConformanceSuite(options: {
           'policy-uid-1',
           'admin',
         ));
-        const replayedForAnotherOperation = await driver.authorizeToolOperation(
-          options.createRequest(
-            'policy.authorize-tool-operation',
-            {
-              policyDigest,
-              toolName: 'fs.write',
-              effect: 'update' as const,
-              operationDigest: `sha256:${'e'.repeat(64)}`,
-              approvalDecisionHandle: resolved.decisionHandle,
-            },
-            'tool-replay',
-          ),
-        );
-        const authorization = await driver.authorizeToolOperation(options.createRequest(
-          'policy.authorize-tool-operation',
-          {
-            policyDigest,
-            toolName: 'fs.write',
-            effect: 'update' as const,
-            operationDigest: `sha256:${'b'.repeat(64)}`,
-            approvalDecisionHandle: resolved.decisionHandle,
-          },
-          'tool',
-        ));
         if (
-          replayedForAnotherOperation.outcome !== 'deny' ||
-          authorization.outcome !== 'allow' ||
+          resolved.outcome !== 'allow' ||
+          resolved.policyDigest !== policyDigest ||
+          resolved.approval?.subjectDigest !== approval.approval?.subjectDigest ||
           !resolved.approval?.decidedBy ||
           !resolved.approval.resolutionInputDigest
         ) {
-          throw new Error('approval did not authorize the operation');
+          throw new Error('approval resolution did not preserve the subject or administrator evidence');
         }
       },
     },
@@ -668,7 +532,7 @@ export function createPolicyApprovalConformanceSuite(options: {
         if (first.decisionHandle !== retry.decisionHandle) throw new Error('retry diverged');
         await driver.admitResource({
           ...request,
-          payload: { ...request.payload, resourceKind: 'ToolOperation' },
+          payload: { ...request.payload, resourceKind: 'AgentRun' },
         }).then(
           () => {
             throw new Error('idempotency drift was accepted');

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createNodeRuntime } from '../nodeRuntime.js';
 
-it('runs runChildAgent through the real workload scheduler and persists navigable child conversations', async () => {
+it('runs child agents locally and persists navigable child conversations', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'node-spawn-host-'));
   const chat = vi.fn<ILLMProvider['chat']>(async function*(request) {
     if (!request.conversationId) {
@@ -31,9 +31,6 @@ it('runs runChildAgent through the real workload scheduler and persists navigabl
     dataDir,
     localNodeId: 'desktop',
     includeVscodeCli: false,
-    workloadExecution: { processIsolation: false },
-    modelEndpointRegistration: { enabled: false },
-    externalDrivers: { enabled: false },
     auditTelemetry: { enabled: false },
     llmProvider: provider,
     providerRegistry: registry,
@@ -71,9 +68,8 @@ it('runs runChildAgent through the real workload scheduler and persists navigabl
       expect(canonical.summary).toContain('Final delegated answer');
       expect(canonical.detailRef).toMatchObject({
         type: 'agent-run',
-        conversationId: expect.stringMatching(/^looprun:default:spawn:/),
+        conversationId: expect.stringMatching(/^spawn:/),
         title: 'Hand edited title',
-        messageId: expect.any(String),
         runId: expect.any(String),
       });
       return canonical.detailRef!;
@@ -89,7 +85,7 @@ it('runs runChildAgent through the real workload scheduler and persists navigabl
       expect(page.reset).toBe(false);
       if (page.reset) throw new Error('unexpected reset');
       expect(page.items.find(message => message.role === 'user')?.content).toBe('First task line\nFull detailed task');
-      expect(page.items.find(message => message.messageId === reference.messageId)?.role).toBe('assistant');
+      expect(page.items.find(message => message.role === 'assistant')?.content).toBe('Final delegated answer');
     }
     for (const reference of references) {
       const eventId = 'result:' + reference.conversationId!;
@@ -116,8 +112,6 @@ it('runs runChildAgent through the real workload scheduler and persists navigabl
     dataDir,
     localNodeId: 'desktop',
     includeVscodeCli: false,
-    workloadExecution: { enabled: false },
-    modelEndpointRegistration: { enabled: false },
     llmProvider: provider,
     providerRegistry: registry,
     modelGateway: { enabled: false, routeLoops: false },
@@ -160,9 +154,6 @@ it('creates and executes children before deferred free-model titles complete, pr
     dataDir,
     localNodeId: 'desktop',
     includeVscodeCli: false,
-    workloadExecution: { processIsolation: false },
-    modelEndpointRegistration: { enabled: false },
-    externalDrivers: { enabled: false },
     auditTelemetry: { enabled: false },
     llmProvider: provider,
     providerRegistry: registry,

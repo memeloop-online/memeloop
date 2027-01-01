@@ -73,7 +73,7 @@ interface ContinueToken {
 
 /**
  * Reads from a ControlStore are deliberately keyset paged.  The public page
- * limit is capped independently from the SQL/etcd batch size so a caller
+ * limit is capped independently from the SQLite batch size so a caller
  * cannot turn a large `limit` into one large in-memory result.
  */
 export const MAX_CONTROL_STORE_PAGE_SIZE = 50;

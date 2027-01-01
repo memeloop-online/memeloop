@@ -6,7 +6,7 @@ import type { ArtifactReviewWriter } from './artifactTrust.js';
 import { createVerifierOnlyAuthorizer } from './verifierOnlyTransitions.js';
 
 /**
- * ControlStore-backed ArtifactReviewWriter (plan 24.47).
+ * ControlStore-backed ArtifactReviewWriter.
  *
  * Every review append or quarantine goes through ControlStore.updateStatus,
  * protected by the verifier-only authorizer. The authorizer is injected so

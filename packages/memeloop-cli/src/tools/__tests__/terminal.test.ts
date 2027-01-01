@@ -1,4 +1,4 @@
-import { BackgroundTaskService, MemoryBackgroundTaskStore, type ToolInvocationContext } from 'memeloop';
+import { BackgroundTaskService, canonicalizeToolResult, MemoryBackgroundTaskStore, type ToolInvocationContext } from 'memeloop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ToolRegistry } from '../../runtime/toolRegistry.js';
@@ -15,7 +15,7 @@ import {
 } from '../../terminal/index.js';
 
 const context = { conversationId: 'parent', runId: 'run-1', toolCallId: 'script:1' };
-type Accepted = { result: { taskId: string } };
+type Accepted = { result: { taskId: string; sessionId: string } };
 const node = (text: string) => ({ command: process.execPath, args: ['-e', text] });
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -50,6 +50,27 @@ afterEach(async () => {
 });
 
 describe('terminal-start', () => {
+  it('pages long output without splitting Unicode or losing the session reference', async () => {
+    const { call } = setup();
+    const full = 'A'.repeat(7999) + '🌐' + '条目'.repeat(12000);
+    const { result: receipt } = await call('start', {
+      ...node(`process.stdout.write('A'.repeat(7999)+'🌐'+'条目'.repeat(12000))`),
+      background: false,
+    }) as { result: { sessionId: string; summary: string } };
+    expect(receipt.summary).toContain(`terminal-get-output sessionId: ${receipt.sessionId}`);
+    let offset = 0;
+    let output = '';
+    do {
+      const { result } = await call('get-output', { sessionId: receipt.sessionId, offset }) as {
+        result: { output: string; nextOffset?: number };
+      };
+      expect(Buffer.from(result.output).toString('utf8')).toBe(result.output);
+      output += result.output;
+      offset = result.nextOffset ?? 0;
+    } while (offset);
+    expect(output).toBe(full);
+  });
+
   it('exposes one command schema with no model-supplied parent, and preserves replacement registrations', () => {
     const backgroundTasks = new BackgroundTaskService({ store: new MemoryBackgroundTaskStore(), nodeId: 'local' });
     const { registry, dispose } = setup({ backgroundTasks, nodeId: 'local', storage: storageFixture() });
@@ -103,8 +124,20 @@ describe('terminal-start', () => {
     const start = vi.spyOn(manager, 'start');
     const result = await call('start', node('console.log("progress");setTimeout(()=>console.log("finished"),100)'));
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ mode: 'await' }));
-    expect(result).toMatchObject({ done: true, exitCode: 0, stdout: 'progress\nfinished\n' });
-    expect(result).not.toHaveProperty('taskId');
+    const { payload } = canonicalizeToolResult(result);
+    expect(payload).toMatchObject({ done: true, exitCode: 0, stdout: 'progress\nfinished\n' });
+    expect(payload).not.toHaveProperty('taskId');
+  });
+
+  it('keeps escaped foreground stream tails within the script JSON budget', async () => {
+    const { call } = setup();
+    const raw = await call('start', node(`process.stdout.write('\\x01'.repeat(12000));process.stderr.write('\\x02'.repeat(12000))`));
+    expect(canonicalizeToolResult(raw).payload).toMatchObject({
+      stdout: '\x01'.repeat(4000),
+      stderr: '\x02'.repeat(4000),
+      done: true,
+      sessionId: expect.any(String),
+    });
   });
 
   it('waits past progress for the last output and exit; argv, metacharacters and env stay literal', async () => {
@@ -114,7 +147,7 @@ describe('terminal-start', () => {
       console.log(JSON.stringify(process.argv.slice(1))); console.error(process.env.MEME_TEST); process.exitCode = 7;
     }, 100)`);
     input.args.push(...literal);
-    expect(await call('start', { ...input, background: false, env: { MEME_TEST: 'final stderr' } })).toMatchObject({
+    expect(canonicalizeToolResult(await call('start', { ...input, background: false, env: { MEME_TEST: 'final stderr' } })).payload).toMatchObject({
       done: true,
       exitCode: 7,
       ok: false,
@@ -132,7 +165,7 @@ describe('terminal-start', () => {
       await manager.waitForCompletion(launched.sessionId);
       return launched;
     });
-    expect(await call('start', node('console.log("fast")'))).toMatchObject({ done: true, status: 'exited', exitCode: 0, stdout: 'fast\n' });
+    expect(await call('start', node('console.log("fast")'))).toMatchObject({ result: { done: true, status: 'exited', exitCode: 0, stdout: 'fast\n' } });
   });
 
   it('persists metadata before spawn; a stopped caller in that window cannot launch the command', async () => {
@@ -168,13 +201,18 @@ describe('terminal-start', () => {
       return append(event);
     });
     const request = node('console.log("fast");console.error("stderr-tail");process.exitCode=13');
-    const envelope = await call('start', request, { ...context, signal: owner.signal }) as Accepted;
+    const [envelope, duplicate] = await Promise.all([
+      call('start', request, { ...context, signal: owner.signal }) as Promise<Accepted>,
+      call('start', request),
+    ]);
     const accepted = envelope.result;
     try {
       owner.abort();
       expect(Object.keys(envelope)).toEqual(['result']);
       expect(accepted).toMatchObject({ kind: 'terminal', state: 'active', conversationId: 'parent' });
-      expect(await call('start', { ...request, background: true })).toMatchObject({ result: { taskId: accepted.taskId } });
+      expect(accepted.sessionId).toBeTruthy();
+      expect(duplicate).toEqual(envelope);
+      expect(await call('start', { ...request, background: true })).toMatchObject({ result: { taskId: accepted.taskId, sessionId: accepted.sessionId } });
       expect(await manager.list()).toEqual([]);
     } finally {
       unblock();
@@ -188,7 +226,7 @@ describe('terminal-start', () => {
       });
     }, { timeout: 15_000 });
     const { resourceId } = await backgroundTasks.get('parent', accepted.taskId);
-    expect(resourceId).toBeTruthy();
+    expect(resourceId).toBe(accepted.sessionId);
     expect(resourceId).not.toBe(accepted.taskId);
     expect(await manager.list()).toHaveLength(1);
     expect(await readTerminalSessionReceipt(storage, resourceId!)).toMatchObject({ exitCode: 13, outputComplete: true });
@@ -205,7 +243,7 @@ describe('terminal-start', () => {
     });
     const { sessionId } = (await manager.list())[0];
     const other = { conversationId: 'other' };
-    expect(await call('list', {}, other)).toEqual({ sessions: [] });
+    expect(await call('list', {}, other)).toEqual({ result: { sessions: [] } });
     for (const name of ['follow', 'get-output', 'respond', 'signal', 'cancel']) {
       expect(await call(name, { sessionId, input: 'stop' }, other)).toEqual({ error: 'Session not found' });
     }
@@ -214,8 +252,36 @@ describe('terminal-start', () => {
     observer.abort();
     await expect(observing).rejects.toMatchObject({ name: 'AbortError' });
     expect(manager.get(sessionId)?.status).toBe('running');
-    expect(await call('cancel', { sessionId })).toMatchObject({ ok: true, finalStatus: 'killed' });
+    expect(await call('cancel', { sessionId })).toMatchObject({ result: { ok: true, finalStatus: 'killed' } });
     expect(await service.get('parent', taskId)).toMatchObject({ state: 'cancelled' });
+  });
+
+  it('reads a bounded receipt after restart only through the owning task, without relaunching', async () => {
+    const storage = storageFixture();
+    const options = { store: storage.backgroundTaskStore, nodeId: 'local' };
+    const service = new BackgroundTaskService(options);
+    const first = setup({ storage, nodeId: 'local', backgroundTasks: service });
+    const command = node('console.log("saved");process.exitCode=7');
+    const { result: { taskId, sessionId } } = await first.call('start', command) as Accepted;
+    await vi.waitFor(async () => {
+      expect((await service.get('parent', taskId)).state).toBe('finished');
+    }, { timeout: 15_000 });
+    await service.shutdown();
+    const restarted = new BackgroundTaskService(options);
+    const { call, manager } = setup({ storage, nodeId: 'local', backgroundTasks: restarted });
+    const start = vi.spyOn(manager, 'start');
+    expect(await call('start', command)).toMatchObject({ result: { taskId, sessionId, state: 'finished' } });
+    expect(await call('get-output', { sessionId })).toMatchObject({ error: expect.stringContaining('background-task-read') });
+    expect(await call('get-output', { sessionId, taskId, limit: 3 })).toMatchObject({
+      result: { source: 'receipt', sessionId, taskId, output: 'sav', nextOffset: 3, exitCode: 7 },
+    });
+    const read = vi.spyOn(storage, 'getMessageById');
+    expect(await call('get-output', { sessionId: 'different', taskId })).toHaveProperty('error');
+    await expect(call('get-output', { sessionId, taskId }, { conversationId: 'other' })).rejects.toThrow('background_task_not_found');
+    expect(read).not.toHaveBeenCalled();
+    read.mockResolvedValueOnce(null);
+    expect(await call('get-output', { sessionId, taskId })).toMatchObject({ error: expect.stringContaining('No confirmed terminal receipt') });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('only wakes explicitly and persists before delivery, including a failed command', async () => {
@@ -303,7 +369,7 @@ describe('terminal-start', () => {
         mode: 'interactive',
         timeoutMs: 15_000,
       }),
-    ).toMatchObject({ stdout: expect.stringContaining('answer'), exitCode: 0 });
+    ).toMatchObject({ result: { stdout: expect.stringContaining('answer'), exitCode: 0 } });
   });
 
   it('only saves explicitly replayable plain argv and reuses the managed, bound execution path', async () => {

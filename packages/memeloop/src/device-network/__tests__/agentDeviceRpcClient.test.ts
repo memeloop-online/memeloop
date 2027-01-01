@@ -78,13 +78,24 @@ describe('Agent device RPC contract', () => {
     const sendRpc = vi.fn().mockResolvedValue({ definitions: [entry] });
     const client = createAgentDeviceRpcClient({ peerId: 'host', sendRpc });
     await expect(client.getDefinitions()).resolves.toEqual({ definitions: [entry] });
-    for (const extra of [
-      { systemPrompt: 'private', tools: [], version: '1' },
-      { agentFrameworkConfig: {} }, { scriptReference: { kind: 'builtin', id: 'old' } }, { loopId: 'agent-tool-loop' },
-      { workflow: { kind: 'source', source: 'private' } }, { contributions: { prompts: [] } }, { version: '2' },
-      { toolPolicy: { allowedTools: [] } }, { workflowInputs: {} }, { modelConfig: {} }, { metadata: { secret: 'local' } },
-      { id: ' ' }, { name: '' }, { description: 1 },
-    ]) {
+    for (
+      const extra of [
+        { systemPrompt: 'private', tools: [], version: '1' },
+        { agentFrameworkConfig: {} },
+        { scriptReference: { kind: 'builtin', id: 'old' } },
+        { loopId: 'agent-tool-loop' },
+        { workflow: { kind: 'source', source: 'private' } },
+        { contributions: { prompts: [] } },
+        { version: '2' },
+        { toolPolicy: { allowedTools: [] } },
+        { workflowInputs: {} },
+        { modelConfig: {} },
+        { metadata: { secret: 'local' } },
+        { id: ' ' },
+        { name: '' },
+        { description: 1 },
+      ]
+    ) {
       sendRpc.mockResolvedValueOnce({ definitions: [{ ...entry, ...extra }] });
       await expect(client.getDefinitions()).rejects.toThrow('response.definitions');
     }
@@ -99,14 +110,25 @@ describe('Agent device RPC contract', () => {
     const client = createAgentDeviceRpcClient({ peerId: 'host', sendRpc });
     const request = { requestId: 'request', turnId: 'turn', conversationId: 'chat', definitionId: 'assistant', message: 'hi' };
     const meta = {
-      conversationId: 'chat', definitionId: 'assistant', title: 'Chat', lastMessagePreview: '', lastMessageTimestamp: 0,
-      messageCount: 0, originNodeId: 'desktop', originClock: 1, isUserInitiated: true,
+      conversationId: 'chat',
+      definitionId: 'assistant',
+      title: 'Chat',
+      lastMessagePreview: '',
+      lastMessageTimestamp: 0,
+      messageCount: 0,
+      originNodeId: 'desktop',
+      originClock: 1,
+      isUserInitiated: true,
     };
-    for (const field of [
-      { instanceDelta: { workflowInputs: { secret: 'private' } } }, { toolPolicy: {} }, { agentFrameworkConfig: {} },
-      { lifecycle: { state: 'active' as const, at: 1, toolPolicy: {} } },
-      { avatar: { contentHash: `sha256:${'0'.repeat(64)}`, filename: 'a', mimeType: 'image/png', size: 1, token: 'private' } },
-    ]) {
+    for (
+      const field of [
+        { instanceDelta: { workflowInputs: { secret: 'private' } } },
+        { toolPolicy: {} },
+        { agentFrameworkConfig: {} },
+        { lifecycle: { state: 'active' as const, at: 1, toolPolicy: {} } },
+        { avatar: { contentHash: `sha256:${'0'.repeat(64)}`, filename: 'a', mimeType: 'image/png', size: 1, token: 'private' } },
+      ]
+    ) {
       const conversation = { ...meta, ...field };
       await expect(client.runTurn({ ...request, conversation })).rejects.toThrow('request.conversation');
       expect(() => parseAgentDeviceRpcResponse(AGENT_DEVICE_RPC_METHODS.getConversationMeta, { meta: conversation })).toThrow('response.meta');
@@ -117,20 +139,37 @@ describe('Agent device RPC contract', () => {
     expect(sendRpc).not.toHaveBeenCalled();
   });
 
-  it('validates the synced tool selection on every conversation metadata envelope', () => {
+  it('validates synced tool selections and attached resources on every conversation metadata envelope', () => {
     const meta = {
-      conversationId: 'chat', definitionId: 'assistant', title: 'Chat', lastMessagePreview: '', lastMessageTimestamp: 0,
-      messageCount: 0, originNodeId: 'desktop', originClock: 1, isUserInitiated: true,
+      conversationId: 'chat',
+      definitionId: 'assistant',
+      title: 'Chat',
+      lastMessagePreview: '',
+      lastMessageTimestamp: 0,
+      messageCount: 0,
+      originNodeId: 'desktop',
+      originClock: 1,
+      isUserInitiated: true,
     };
     const request = { requestId: 'request', turnId: 'turn', conversationId: 'chat', definitionId: 'assistant', message: 'hi' };
     const methods = AGENT_DEVICE_RPC_METHODS;
-    for (const disabledTools of [[], ['wiki-search']]) {
-      const conversation = { ...meta, disabledTools };
+    const folder = { type: 'folder', nodeId: 'desktop', path: '/project' };
+    for (const selection of [{ disabledTools: [], resources: [] }, { disabledTools: ['tiddler-search'], resources: [folder] }]) {
+      const conversation = { ...meta, ...selection };
       assertAgentDeviceRpcRequest(methods.runTurn, { ...request, conversation });
       expect(parseAgentDeviceRpcResponse(methods.getConversationMeta, { meta: conversation }).meta).toEqual(conversation);
     }
-    for (const disabledTools of [null, ['valid', 0], ['x'.repeat(513)]]) {
-      const conversation = { ...meta, disabledTools };
+    for (
+      const selection of [
+        { disabledTools: null },
+        { disabledTools: ['valid', 0] },
+        { disabledTools: ['x'.repeat(513)] },
+        { resources: null },
+        { resources: [{ ...folder, type: 'wiki' }] },
+        { resources: [{ ...folder, nodeId: '' }] },
+      ]
+    ) {
+      const conversation = { ...meta, ...selection };
       expect(() => {
         assertAgentDeviceRpcRequest(methods.runTurn, { ...request, conversation });
       }).toThrow(AgentDeviceRpcProtocolError);
@@ -176,6 +215,21 @@ describe('Agent device RPC contract', () => {
         definitionId: 'must-not-be-smuggled',
       });
     }).toThrow(AgentDeviceRpcProtocolError);
+  });
+
+  it('rejects unrecognized phases, invalid usage and private content in run progress', () => {
+    for (
+      const progress of [
+        { phase: 'private text' },
+        { phase: 'generating', outputTokens: -1 },
+        { phase: 'generating', outputTokens: 1.5 },
+        { phase: 'tool', parameters: {} },
+        { phase: 'generating', reasoning: 'secret' },
+      ]
+    ) {
+      expect(() => parseAgentDeviceRpcResponse(AGENT_DEVICE_RPC_METHODS.getRunStatus, { status: { ...status(), progress } }))
+        .toThrow(AgentDeviceRpcProtocolError);
+    }
   });
 
   it('preserves structured durable run errors and rejects secret-shaped or executable fields', () => {

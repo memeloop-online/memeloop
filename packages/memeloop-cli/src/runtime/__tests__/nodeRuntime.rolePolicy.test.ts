@@ -36,8 +36,6 @@ it('applies conversation exclusions to real file calls on an existing registry-o
     localNodeId: 'local',
     projectMemory: '',
     includeVscodeCli: false,
-    workloadExecution: { enabled: false },
-    modelEndpointRegistration: { enabled: false },
     modelGateway: { routeLoops: false },
     providerRegistry,
     llmProvider: provider,
@@ -49,7 +47,11 @@ it('applies conversation exclusions to real file calls on an existing registry-o
   expect(node.context.agentProfiles?.getAgentProfile(definitionId)?.permissions).toEqual(planAgent.permissions);
   const select = async (eventId: string, disabledTools: string[]) => {
     await node.storage.appendLocalEvent({
-      kind: 'metadataPatch', conversationId, eventId, originNodeId: 'local', timestamp: Date.now(),
+      kind: 'metadataPatch',
+      conversationId,
+      eventId,
+      originNodeId: 'local',
+      timestamp: Date.now(),
       patch: { definitionId, disabledTools, instanceDelta: { toolPolicy: { allowedTools: ['file-read'] } } },
     });
   };
@@ -72,7 +74,10 @@ it('applies conversation exclusions to real file calls on an existing registry-o
   await select('disable', ['file-read']);
   expect(await read('read-2')).toMatchObject({ toolName: 'file-read', isError: true, result: expect.stringContaining('not available') });
   const preview = await prepareAgentExecutionModelRequest(node.context, {
-    conversationId, inputText: 'Read', stream: false, signal: new AbortController().signal,
+    conversationId,
+    inputText: 'Read',
+    stream: false,
+    signal: new AbortController().signal,
   });
   expect(preview.prepared.acceptsCall('file-read')).toBe(false);
   expect(preview.prepared.executionTools.map(tool => tool.name)).not.toContain('file-read');

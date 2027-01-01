@@ -28,6 +28,7 @@ export * from './reconcileCloudDeviceDirectory.js';
 export * from './rpcContractBinder.js';
 export * from './scheduledTaskCursor.js';
 export * from './scheduledTaskRpc.js';
+export * from './scriptToolsRpc.js';
 export * from './settingsSelection.js';
 export * from './settingsTransfer.js';
 export * from './sharedModelDirectory.js';

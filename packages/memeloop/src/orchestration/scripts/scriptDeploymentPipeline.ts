@@ -1,5 +1,5 @@
 /**
- * Generated-script deployment pipeline (plans 24.14–24.19, 24.47).
+ * Generated-script validation and packaging.
  *
  * Connects the full security chain for remote/generated scripts:
  *
@@ -14,25 +14,11 @@
  * trustClass/RuntimeClass before any `import()` executes.
  *
  * Everything here is pure and portable; artifact persistence sits behind the
- * {@link ScriptArtifactStore} port so the CLI can back it with real storage.
+ * {@link ScriptArtifactStore} port supplied by the host.
  */
 
 import type { ScriptLoadGate, ScriptLoadGateDecision } from '../../loopAPI/types.js';
-import { waitForCondition, type WaitForConditionOptions } from '../agentClient.js';
-import type { AgentOrchestrationClient, OrchestrationOwnerReference } from '../client.js';
-import { OrchestrationError } from '../errors.js';
-import {
-  AGENT_WORKLOAD_API_VERSION,
-  AGENT_WORKLOAD_KIND,
-  type AgentWorkloadCompletionPolicy,
-  type AgentWorkloadManifest,
-  type AgentWorkloadNetworkPolicy,
-  type AgentWorkloadResource,
-  type AgentWorkloadStoragePolicy,
-  type ArtifactRecordManifest,
-  createAgentWorkloadManifest,
-  createArtifactRecordManifest,
-} from '../resources.js';
+import { type AgentWorkloadNetworkPolicy, type AgentWorkloadStoragePolicy, type ArtifactRecordManifest, createArtifactRecordManifest } from '../resources.js';
 import { containsSecrets } from '../security/secretRedaction.js';
 import { admitScript, defaultRequestedInterfacesForTrustClass, type ScriptAdmissionDecision, type ScriptTrustClass } from './scriptAdmission.js';
 import { type RemoteDeploymentRequest, type SandboxSelectionResult, selectRuntimeClass } from './scriptRuntime.js';
@@ -42,7 +28,7 @@ import { normalizeScript, type ScriptValidationResult, validateScript } from './
 
 /**
  * Port: persists a script ArtifactRecord manifest plus its normalized
- * content. Implementations (e.g. CLI storage) must store content addressed
+ * content. Implementations must store content addressed
  * by `manifest.spec.contentHash` and must not trust content whose hash does
  * not match the manifest.
  */
@@ -61,9 +47,7 @@ export interface ScriptDeploymentRequest {
   /** Interfaces the script requests (loop-runtime, model-provider, ...). */
   requestedInterfaces: string[];
   /** Desired lifecycle for the remote workload. */
-  lifecycle: 'run-once' | 'service' | 'schedule';
-  /** Node selector for scheduling. */
-  nodeSelector?: Record<string, string>;
+  lifecycle: RemoteDeploymentRequest['lifecycle'];
   /** Environment variables (never credentials). */
   env?: Record<string, string>;
   /** Network attachment requirements for the deployed workload. */
@@ -72,9 +56,9 @@ export interface ScriptDeploymentRequest {
   storagePolicy?: AgentWorkloadStoragePolicy;
   /** Optional checkpoint digest the script expects to resume from. */
   expectedCheckpointDigest?: string;
-  /** API version of the expected checkpoint (plan 24.19). */
+  /** API version of the expected checkpoint. */
   checkpointApiVersion?: string;
-  /** Schema version of the expected checkpoint (plan 24.19). */
+  /** Schema version of the expected checkpoint. */
   checkpointSchemaVersion?: string;
   /** Namespace for the ArtifactRecord and deployment. */
   namespace?: string;
@@ -104,51 +88,6 @@ export interface ScriptDeploymentResult {
   runtimeClass?: SandboxSelectionResult;
   /** Deployment request referencing the artifact by digest (present when deployed). */
   deployment?: RemoteDeploymentRequest;
-  /** Applied AgentWorkload (present when deployed through an orchestration facade). */
-  workload?: AgentWorkloadResource;
-}
-
-// ─── Scheduler consumption (plan 24.14) ────────────────────────────────
-
-/** Lifecycle declared by the script → workload completion policy. */
-const LIFECYCLE_TO_COMPLETION_POLICY: Record<RemoteDeploymentRequest['lifecycle'], AgentWorkloadCompletionPolicy> = {
-  'run-once': 'complete',
-  service: 'daemon',
-  schedule: 'detach',
-};
-
-export interface RemoteDeploymentWorkloadOptions {
-  /** Workload name (defaults to the content-addressed artifact name). */
-  name?: string;
-  namespace?: string;
-  ownerReferences?: OrchestrationOwnerReference[];
-}
-
-/**
- * Translate a {@link RemoteDeploymentRequest} into an AgentWorkload manifest
- * the binding controller (24.56) can schedule. The script declares placement
- * and lifecycle; the scheduler — never the script — selects the node.
- */
-export function remoteDeploymentToWorkloadManifest(
-  deployment: RemoteDeploymentRequest,
-  options: RemoteDeploymentWorkloadOptions = {},
-): AgentWorkloadManifest {
-  const manifest = createAgentWorkloadManifest(options.name ?? deployment.artifactRef.name, {
-    scriptReference: deployment.artifactRef.contentDigest,
-    trust: deployment.trustClass,
-    runtimeClass: deployment.runtimeClass,
-    completionPolicy: LIFECYCLE_TO_COMPLETION_POLICY[deployment.lifecycle],
-    ...(deployment.nodeSelector ? { placement: { nodeSelector: deployment.nodeSelector } } : {}),
-    ...(deployment.env ? { env: deployment.env } : {}),
-    ...(deployment.networkPolicy ? { networkPolicy: deployment.networkPolicy } : {}),
-    ...(deployment.storagePolicy ? { storagePolicy: deployment.storagePolicy } : {}),
-    ...(options.ownerReferences ? { ownerReferences: options.ownerReferences } : {}),
-  });
-  const namespace = options.namespace ?? deployment.artifactRef.namespace;
-  if (namespace !== undefined) {
-    manifest.metadata.namespace = namespace;
-  }
-  return manifest;
 }
 
 /**
@@ -156,7 +95,7 @@ export function remoteDeploymentToWorkloadManifest(
  * deployment request. Never throws for script-content problems — invalid or
  * inadmissible scripts yield `deployed: false` with a structured reason.
  *
- * Checkpoint identity (plan 24.19) is enforced here: when the caller expects
+ * Checkpoint identity is enforced here: when the caller expects
  * to resume a checkpoint and admission rejects its exact identity, no
  * deployment is produced.
  */
@@ -174,7 +113,7 @@ export async function deployGeneratedScript(
     };
   }
 
-  // 2. Admission (trust-class policy, plan 24.17/24.19).
+  // 2. Admission (trust-class policy).
   const admission = admitScript({
     script: validation,
     authorTrust: request.authorTrust,
@@ -185,6 +124,11 @@ export async function deployGeneratedScript(
   });
   if (!admission.admitted) {
     return { deployed: false, reason: admission.reason, validation, admission };
+  }
+  // JavaScript callers do not pass through TypeScript's lifecycle check.
+  const lifecycle = request.lifecycle;
+  if (lifecycle !== 'run-once' && lifecycle !== 'service') {
+    return { deployed: false, reason: 'Unsupported script lifecycle', validation, admission };
   }
   if (
     (request.expectedCheckpointDigest !== undefined ||
@@ -199,20 +143,19 @@ export async function deployGeneratedScript(
     };
   }
 
-  // 2b. env guard (plan 24.35): workload env is persisted in the ControlStore
-  // spec, so secret-shaped values are rejected here rather than redacted.
+  // Hosts may persist the descriptor, so reject secret-shaped values rather than redacting them.
   for (const [name, value] of Object.entries(request.env ?? {})) {
     if (containsSecrets(value)) {
       return {
         deployed: false,
-        reason: `Environment variable '${name}' carries a secret-shaped value; workload env must never contain credentials (plan 24.35)`,
+        reason: `Environment variable '${name}' carries a secret-shaped value; workload env must never contain credentials`,
         validation,
         admission,
       };
     }
   }
 
-  // 3. Content-addressed ArtifactRecord manifest (plan 24.15/24.47).
+  // 3. Content-addressed ArtifactRecord manifest.
   const contentDigest = `sha256:${validation.digest}`;
   const artifactName = `script-${validation.digest}`;
   const artifact = createArtifactRecordManifest(artifactName, {
@@ -240,9 +183,8 @@ export async function deployGeneratedScript(
       contentDigest,
     },
     trustClass: request.authorTrust,
-    lifecycle: request.lifecycle,
+    lifecycle,
     runtimeClass: runtimeClass.runtimeClass,
-    nodeSelector: request.nodeSelector,
     env: request.env,
     networkPolicy: request.networkPolicy,
     storagePolicy: request.storagePolicy,
@@ -263,7 +205,7 @@ export async function deployGeneratedScript(
 
 /** Configuration for {@link createScriptLoadGate}. */
 export interface ScriptLoadGateConfig {
-  /** Trust class to assign admitted scripts (plan 24.17). */
+  /** Trust class to assign admitted scripts. */
   authorTrust: ScriptTrustClass;
   /** Interfaces admitted scripts may request. */
   requestedInterfaces: string[];
@@ -271,9 +213,9 @@ export interface ScriptLoadGateConfig {
   availableRuntimeClasses?: string[];
   /** Optional checkpoint digest admitted scripts expect to resume from. */
   expectedCheckpointDigest?: string;
-  /** API version of the expected checkpoint (plan 24.19). */
+  /** API version of the expected checkpoint. */
   checkpointApiVersion?: string;
-  /** Schema version of the expected checkpoint (plan 24.19). */
+  /** Schema version of the expected checkpoint. */
   checkpointSchemaVersion?: string;
 }
 
@@ -327,7 +269,7 @@ export function createScriptLoadGate(config: ScriptLoadGateConfig): ScriptLoadGa
   };
 }
 
-// ─── Agent-facing deployment client (plan 24.14) ───────────────────────
+// ─── Agent-facing deployment client ───────────────────────
 
 /**
  * Host-bound configuration for {@link createScriptDeploymentClient}.
@@ -350,15 +292,6 @@ export interface ScriptDeploymentClientConfig {
   artifactStore?: ScriptArtifactStore;
   /** Default namespace for produced ArtifactRecords and deployments. */
   namespace?: string;
-  /**
-   * Orchestration facade. When present, `deploy` also applies an
-   * AgentWorkload so the scheduler binds a node (plan 24.14); when absent,
-   * `deploy` only produces the deployment request and the readiness/deletion
-   * methods reject with UNSUPPORTED.
-   */
-  orchestration?: AgentOrchestrationClient;
-  /** Field manager for applied workloads (default `memeloop/script-deployment`). */
-  fieldManager?: string;
 }
 
 /** Request a script makes through the deployment client. */
@@ -366,11 +299,9 @@ export interface ScriptDeploymentClientRequest {
   /** Raw generated `.mjs` source (normalized internally). */
   source: string;
   /** Desired lifecycle for the remote workload. */
-  lifecycle: 'run-once' | 'service' | 'schedule';
+  lifecycle: RemoteDeploymentRequest['lifecycle'];
   /** Optional narrower interface subset (must stay within the host ceiling). */
   requestedInterfaces?: string[];
-  /** Node selector for scheduling. */
-  nodeSelector?: Record<string, string>;
   /** Environment variables (never credentials). */
   env?: Record<string, string>;
   /** Network attachment requirements for the deployed workload. */
@@ -379,66 +310,42 @@ export interface ScriptDeploymentClientRequest {
   storagePolicy?: AgentWorkloadStoragePolicy;
   /** Optional checkpoint digest the script expects to resume from. */
   expectedCheckpointDigest?: string;
-  /** API version of the expected checkpoint (plan 24.19). */
+  /** API version of the expected checkpoint. */
   checkpointApiVersion?: string;
-  /** Schema version of the expected checkpoint (plan 24.19). */
+  /** Schema version of the expected checkpoint. */
   checkpointSchemaVersion?: string;
   /** Namespace override (defaults to the configured namespace). */
   namespace?: string;
 }
 
-/** Agent-facing handle for declarative script deployment (plan 24.14). */
+/** Agent-facing handle for declarative script deployment. */
 export interface ScriptDeploymentClient {
   /**
    * Validate, admit, persist, and package a generated script as a
    * {@link RemoteDeploymentRequest} referencing its ArtifactRecord by
-   * digest. When an orchestration facade is configured, also applies the
-   * AgentWorkload so the scheduler binds a node. Never throws for
+   * digest. This does not start the script. Never throws for
    * script-content problems — inadmissible scripts yield `deployed: false`
    * with a structured reason.
    */
   deploy(request: ScriptDeploymentClientRequest): Promise<ScriptDeploymentResult>;
-  /**
-   * Wait until the scheduler has bound the deployment's workload
-   * (`Scheduled=True` condition written by the binding controller).
-   */
-  waitForScheduled(
-    name: string,
-    options?: WaitForConditionOptions & { namespace?: string },
-  ): Promise<{ observedResourceVersion: string; matched: true }>;
-  /** Delete the deployment's workload. */
-  deleteDeployment(name: string, namespace?: string): Promise<void>;
 }
 
 /**
  * Create the Agent-facing deployment client injected into `.mjs` scripts
- * as `ctx.scriptClient` (plan 24.14). The script declares placement and
- * lifecycle; trust, interface ceilings, and persistence are bound by the
- * host. The scheduler — not the script — selects the target node.
+ * as `ctx.scriptClient`. The script declares its lifecycle; the host
+ * supplies trust, interface ceilings, and optional persistence.
  */
 export function createScriptDeploymentClient(config: ScriptDeploymentClientConfig): ScriptDeploymentClient {
   const interfaceCeiling = config.requestedInterfaces ?? defaultRequestedInterfacesForTrustClass(config.authorTrust);
 
-  function requireOrchestration(): AgentOrchestrationClient {
-    if (!config.orchestration) {
-      throw new OrchestrationError({
-        code: 'UNSUPPORTED',
-        message: 'script deployment scheduling requires a host-configured orchestration facade',
-        retryable: false,
-      });
-    }
-    return config.orchestration;
-  }
-
   return {
-    async deploy(request) {
-      const result = await deployGeneratedScript(
+    deploy(request) {
+      return deployGeneratedScript(
         {
           source: request.source,
           authorTrust: config.authorTrust,
           requestedInterfaces: request.requestedInterfaces ?? interfaceCeiling,
           lifecycle: request.lifecycle,
-          nodeSelector: request.nodeSelector,
           env: request.env,
           networkPolicy: request.networkPolicy,
           storagePolicy: request.storagePolicy,
@@ -452,44 +359,6 @@ export function createScriptDeploymentClient(config: ScriptDeploymentClientConfi
           availableRuntimeClasses: config.availableRuntimeClasses,
         },
       );
-
-      if (result.deployed && result.deployment && config.orchestration) {
-        const manifest = remoteDeploymentToWorkloadManifest(result.deployment, {
-          namespace: request.namespace ?? config.namespace,
-        });
-        const workload = await config.orchestration.apply<typeof manifest.spec>(manifest, {
-          idempotencyKey: result.deployment.artifactRef.contentDigest,
-          fieldManager: config.fieldManager ?? 'memeloop/script-deployment',
-        });
-        return { ...result, workload: workload as AgentWorkloadResource };
-      }
-      return result;
-    },
-
-    async waitForScheduled(name, options = {}) {
-      const orchestration = requireOrchestration();
-      const { namespace, ...waitOptions } = options;
-      return waitForCondition(
-        () =>
-          orchestration.get({
-            apiVersion: AGENT_WORKLOAD_API_VERSION,
-            kind: AGENT_WORKLOAD_KIND,
-            name,
-            namespace: namespace ?? config.namespace,
-          }),
-        { type: 'Scheduled', status: 'True' },
-        waitOptions,
-      );
-    },
-
-    async deleteDeployment(name, namespace) {
-      const orchestration = requireOrchestration();
-      await orchestration.delete({
-        apiVersion: AGENT_WORKLOAD_API_VERSION,
-        kind: AGENT_WORKLOAD_KIND,
-        name,
-        namespace: namespace ?? config.namespace,
-      });
     },
   };
 }

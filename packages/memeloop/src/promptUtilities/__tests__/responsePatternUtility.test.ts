@@ -4,13 +4,13 @@ import { matchAllToolCallings, matchToolCalling, RESPONSE_PATTERN_LIMITS, TOOL_P
 
 describe('responsePatternUtility', () => {
   it('matchToolCalling parses tool_use JSON body', () => {
-    const text = `Hello <tool_use name="wiki-search">{"q":"foo"}</tool_use> tail`;
+    const text = `Hello <tool_use name="tiddler-search">{"q":"foo"}</tool_use> tail`;
     const m = matchToolCalling(text);
     expect(m).toEqual({
       found: true,
-      toolId: 'wiki-search',
+      toolId: 'tiddler-search',
       parameters: { q: 'foo' },
-      originalText: '<tool_use name="wiki-search">{"q":"foo"}</tool_use>',
+      originalText: '<tool_use name="tiddler-search">{"q":"foo"}</tool_use>',
     });
   });
 

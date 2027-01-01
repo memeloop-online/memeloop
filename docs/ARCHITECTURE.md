@@ -22,7 +22,7 @@ An application chooses a conversation and an executor. The executor runs a workf
 3. Core records canonical events through the host's storage port. The local session, the next model request and another device may each see a different projection of the same events. Do not rebuild history from rendered text.
 4. Hosts can use the paired-device protocol for remote execution or sync. Neither a model provider nor a relay is the source of truth for conversation history.
 
-Host integrations such as an editor protocol, Wiki or messaging service translate external events at the edge. Keep transport-specific types out of the portable runtime. A declarative workload controller may schedule work; it is not a second implementation of conversation policy.
+Host integrations such as an editor protocol, Wiki or messaging service translate external events at the edge. Keep transport-specific types out of the portable runtime. For [delegated conversations](AGENT_ORCHESTRATION_PLAN.md#delegate-a-conversation), the target host resolves the profile and enforces its own permissions.
 
 ## Verify a change
 

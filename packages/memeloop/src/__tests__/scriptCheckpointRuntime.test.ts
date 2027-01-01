@@ -394,6 +394,72 @@ describe('script checkpoint runtime', () => {
     expect(currentLease.fencingEpoch).toBeGreaterThan(staleLease.fencingEpoch);
   });
 
+  it.each(['checkpoint', 'run'])('shares a delayed %s renewal with the generator gate and retries only the busy write', async phase => {
+    vi.useFakeTimers();
+    const store = checkpointStore();
+    const renew = vi.spyOn(store.checkpointFenceStore!, 'renewCheckpointFence');
+    const runStateStore = new MemoryAgentRunStateStore();
+    const renewRun = vi.spyOn(runStateStore, 'renewExecution');
+    const busy = phase === 'checkpoint' ? renew : renewRun;
+    busy.mockRejectedValueOnce(Object.assign(new Error('locked'), { code: 'SQLITE_BUSY' }));
+    const effects: string[] = [];
+    const runtime = createMemeLoopRuntime({
+      ...context(store),
+      async *runAgentToolLoop() {
+        effects.push('start');
+        await new Promise(resolve => setTimeout(resolve, 5_010));
+        yield { type: 'thinking', data: 'resume' };
+        effects.push('finish');
+      },
+    }, { runStateStore });
+    try {
+      const { runId } = await runtime.sendMessage({ conversationId: 'busy', definitionId: 'test', message: 'go' });
+      await vi.advanceTimersByTimeAsync(5_020);
+      expect(renew).toHaveBeenCalledTimes(1);
+      expect(effects).toEqual(['start']);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(renew).toHaveBeenCalledTimes(phase === 'checkpoint' ? 2 : 1);
+      expect(renewRun).toHaveBeenCalledTimes(phase === 'run' ? 2 : 1);
+      expect(effects).toEqual(['start', 'finish']);
+      expect((await runStateStore.get(runId))?.state).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+      await runtime.dispose();
+    }
+  });
+
+  it('rejects a late renewal after a blocking write, without publishing the next step or cancelling the run', async () => {
+    vi.useFakeTimers();
+    const store = checkpointStore();
+    const runStateStore = new MemoryAgentRunStateStore();
+    vi.spyOn(runStateStore, 'renewExecution').mockImplementationOnce(async (lease, now, ttl) => {
+      vi.setSystemTime(now + ttl);
+      return { ...lease, expiresAt: now + ttl };
+    });
+    const updates: string[] = [];
+    const runtime = createMemeLoopRuntime({
+      ...context(store),
+      async *runAgentToolLoop(input) {
+        await new Promise(resolve => {
+          input.signal!.addEventListener('abort', resolve, { once: true });
+        });
+        yield { type: 'thinking', data: 'stale' };
+      },
+    }, { runStateStore });
+    runtime.subscribeToUpdates('blocked', update => updates.push(update.type));
+    try {
+      const { runId } = await runtime.sendMessage({ conversationId: 'blocked', definitionId: 'test', message: 'go' });
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(updates).toContain('agent-error');
+      expect(updates).not.toContain('agent-step');
+      expect(updates).not.toContain('cancelled');
+      expect((await runStateStore.get(runId))?.cancelRequestedAt).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+      await runtime.dispose();
+    }
+  });
+
   it('fences an in-flight script ctx.checkpoint when its atomic mutation lease is taken over', async () => {
     class TakeoverRunStateStore extends MemoryAgentRunStateStore {
       rejectOwnerId: string | undefined;
@@ -484,6 +550,8 @@ describe('script checkpoint runtime', () => {
       definitionId: 'profile:lease-fenced-script',
       message: 'checkpoint after takeover',
     });
+    const updates: string[] = [];
+    runtime.subscribeToUpdates(handle.conversationId, update => updates.push(update.type));
     await mutationStarted;
 
     // The write has already passed the runtime and adapter layers with A's
@@ -502,12 +570,12 @@ describe('script checkpoint runtime', () => {
     expect(checkpointTakeover.epoch).toBe('2');
 
     releaseMutation();
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      if ((await runStateStore.get(handle.runId))?.state === 'cancelled') break;
-      await new Promise(resolve => setTimeout(resolve, 5));
-    }
-    expect(committedCheckpointWrites).not.toHaveBeenCalled();
     await runtime.dispose();
+    expect(committedCheckpointWrites).not.toHaveBeenCalled();
+    expect(updates).toContain('agent-error');
+    expect(updates).not.toContain('cancelled');
+    expect((await runStateStore.get(handle.runId))?.state).toBe('running');
+    expect((await runStateStore.get(handle.runId))?.cancelRequestedAt).toBeUndefined();
   });
 
   it('keeps parent and child profile state, locks, and record caches fully scoped', async () => {

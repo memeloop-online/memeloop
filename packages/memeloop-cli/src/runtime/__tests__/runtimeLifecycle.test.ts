@@ -12,14 +12,6 @@ describe('runtime lifecycle', () => {
       unloadPlugins: async () => {
         order.push('plugins');
       },
-      stopControllers: [
-        async () => {
-          order.push('controller-a');
-        },
-        async () => {
-          order.push('controller-b');
-        },
-      ],
       disposeComponents: [
         () => {
           order.push('components');
@@ -39,26 +31,22 @@ describe('runtime lifecycle', () => {
     expect(order).toEqual([
       'runtime',
       'plugins',
-      'controller-a',
-      'controller-b',
       'components',
       'control-store',
       'storage',
     ]);
   });
 
-  it('aggregates component and controller failures after attempting every cleanup', async () => {
+  it('aggregates component and plugin failures after attempting every cleanup', async () => {
     const order: string[] = [];
     const lifecycle = createRuntimeLifecycle({
       disposeRuntime: async () => {
         order.push('runtime');
       },
-      stopControllers: [
-        async () => {
-          order.push('controller');
-          throw new Error('controller failed');
-        },
-      ],
+      unloadPlugins: async () => {
+        order.push('plugins');
+        throw new Error('plugin unload failed');
+      },
       disposeComponents: [
         () => {
           order.push('component');
@@ -71,6 +59,6 @@ describe('runtime lifecycle', () => {
     });
 
     await expect(lifecycle.stop()).rejects.toBeInstanceOf(AggregateError);
-    expect(order).toEqual(['runtime', 'controller', 'component', 'storage']);
+    expect(order).toEqual(['runtime', 'plugins', 'component', 'storage']);
   });
 });

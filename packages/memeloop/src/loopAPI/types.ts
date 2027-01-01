@@ -89,6 +89,8 @@ export interface LoopScriptCapabilities {
   readonly toolDisclosure?: 'script' | 'native';
   /** Ordered template segments, before conversation history. The editable profile occurs exactly once. */
   readonly promptTemplate?: readonly ('persona' | 'toolGuides' | `persona:${string}`)[];
+  /** Originating clients select a key; only the execution workflow supplies prompt text. */
+  readonly replyFormats?: Readonly<Record<string, string>>;
   readonly inbox?: boolean;
   readonly goal?: boolean;
   readonly goalPolicy?: WorkflowGoalPolicy;
@@ -166,12 +168,12 @@ export type WorkflowReference =
   | { kind: 'specifier'; specifier: string }
   | { kind: 'source'; source: string; name?: string };
 
-// ─── Script Load Gate (plan 24.15–24.19) ───────────────────────────────
+// ─── Script Load Gate ───────────────────────────────
 
 /**
  * Request handed to a {@link ScriptLoadGate} before a data-URL/source script
  * is imported into the current process. The source has already been
- * normalized; the digest commits to the normalized form (plan 24.16).
+ * normalized; the digest commits to the normalized form.
  */
 export interface ScriptLoadGateRequest {
   /** Normalized script source (`normalizeScript` output). */
@@ -190,11 +192,11 @@ export interface ScriptLoadGateDecision {
   allowed: boolean;
   /** Human-readable denial reason (required when `allowed` is false). */
   reason?: string;
-  /** Trust class assigned by admission (plan 24.17). */
+  /** Trust class assigned by admission. */
   trustClass?: ScriptTrustClass;
   /** RuntimeClass name selected for the script. */
   runtimeClass?: string;
-  /** Whether the script may resume its expected checkpoint (plan 24.19). */
+  /** Whether the script may resume its expected checkpoint. */
   checkpointAccepted?: boolean;
 }
 
@@ -307,7 +309,7 @@ export interface AgentLoopRuntime {
   resolveProfile: (profileId: string) => Promise<AgentDefinition | null>;
   /** Policy-scoped declarative manager facade available to this loop. */
   orchestration?: AgentOrchestrationClient;
-  /** Host-bound script deployment configuration used to build `ctx.scriptClient` (plan 24.14). */
+  /** Host-bound script deployment configuration used to build `ctx.scriptClient`. */
   scriptDeployment?: ScriptDeploymentClientConfig;
   /** Run a child agent (or sub-loop) and return its result. */
   runChildAgent: (input: {

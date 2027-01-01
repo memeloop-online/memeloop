@@ -1,7 +1,7 @@
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import ExpandLessRoundedIcon from '@mui/icons-material/ExpandLessRounded';
 import { Box, ButtonBase, IconButton, Popover } from '@mui/material';
-import React, { Children, createContext, type ReactNode, useEffect, useId, useState } from 'react';
+import React, { Children, createContext, type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import { DataStream } from './DataStream.js';
 import { compactPickerWidth, type PickerGeometry, pickerGeometry } from './geometry.js';
 
@@ -19,18 +19,34 @@ export interface SelectorRingsProps {
 }
 
 function PickerPanel({ stages, onClose, closeLabel }: { stages: ReactNode[]; onClose: () => void; closeLabel: string }) {
-  const measure = () => pickerGeometry(stages.length, window.innerWidth, window.innerHeight);
-  const [layout, setLayout] = useState(measure);
+  const [viewport, setViewport] = useState(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  const keys = stages.map((stage, index) => React.isValidElement(stage) ? stage.key ?? index : index);
+  const [columns, setColumns] = useState(keys);
+  // A dependent catalog can disappear briefly while its scope changes. Drop its
+  // controls immediately, but don't move the remaining arcs under the pointer.
+  const reserve = keys.length < columns.length && keys.every(key => columns.includes(key));
+  useEffect(() => {
+    if (reserve) {
+      const timer = window.setTimeout(() => {
+        setColumns(keys);
+      }, 250);
+      return () => {
+        window.clearTimeout(timer);
+      };
+    }
+    if (keys.some((key, index) => columns[index] !== key)) setColumns(keys);
+  }, [columns, keys, reserve]);
+  const count = reserve ? columns.length : stages.length;
+  const layout = useMemo(() => pickerGeometry(count, viewport.width, viewport.height), [count, viewport]);
   useEffect(() => {
     const resize = () => {
-      setLayout(pickerGeometry(stages.length, window.innerWidth, window.innerHeight));
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
     };
-    resize();
     window.addEventListener('resize', resize);
     return () => {
       window.removeEventListener('resize', resize);
     };
-  }, [stages.length]);
+  }, []);
   return (
     <Box
       data-testid='agent-selector-rings'
@@ -57,7 +73,7 @@ function PickerPanel({ stages, onClose, closeLabel }: { stages: ReactNode[]; onC
       <Box sx={{ position: 'relative', height: layout.height, borderTop: 1, borderColor: 'divider' }}>
         <DataStream layout={layout} />
         {stages.map((stage, index) => (
-          <RingLayoutContext.Provider key={React.isValidElement(stage) ? stage.key : index} value={{ layout, column: index }}>
+          <RingLayoutContext.Provider key={keys[index]} value={{ layout, column: reserve ? columns.indexOf(keys[index]) : index }}>
             {stage}
           </RingLayoutContext.Provider>
         ))}

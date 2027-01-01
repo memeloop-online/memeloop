@@ -29,7 +29,6 @@ describe('deployGeneratedScript', () => {
         requestedInterfaces: ['loop-runtime'],
         lifecycle: 'service',
         namespace: 'agents',
-        nodeSelector: { role: 'worker' },
         env: { MODE: 'service' },
       },
       { artifactStore: store },
@@ -59,12 +58,28 @@ describe('deployGeneratedScript', () => {
     expect(result.deployment).not.toHaveProperty('scriptDigest');
     expect(result.deployment?.trustClass).toBe('trusted');
     expect(result.deployment?.lifecycle).toBe('service');
-    expect(result.deployment?.nodeSelector).toEqual({ role: 'worker' });
     expect(result.deployment?.env).toEqual({ MODE: 'service' });
 
     // Artifact persistence port received the manifest and normalized content.
     expect(puts).toHaveLength(1);
     expect(puts[0].manifest.spec.contentHash).toBe(`sha256:${digest}`);
+  });
+
+  it('rejects unsupported script lifecycles before persisting an artifact', async () => {
+    const { store, puts } = createRecordingStore();
+    const result = await deployGeneratedScript(
+      {
+        source: VALID_SCRIPT,
+        authorTrust: 'trusted',
+        requestedInterfaces: ['loop-runtime'],
+        // @ts-expect-error Exercise an untyped script calling the host API.
+        lifecycle: 'schedule',
+      },
+      { artifactStore: store },
+    );
+    expect(result).toMatchObject({ deployed: false, reason: 'Unsupported script lifecycle' });
+    expect(result.deployment).toBeUndefined();
+    expect(puts).toHaveLength(0);
   });
 
   it.each(
@@ -126,7 +141,7 @@ describe('deployGeneratedScript', () => {
     expect(result.deployment).toBeUndefined();
   });
 
-  it('rejects secret-shaped env values so specs never persist credentials (24.35)', async () => {
+  it('rejects secret-shaped env values so specs never persist credentials', async () => {
     const { store, puts } = createRecordingStore();
     const result = await deployGeneratedScript(
       {

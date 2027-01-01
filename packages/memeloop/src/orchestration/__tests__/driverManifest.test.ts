@@ -18,18 +18,18 @@ const admission = {
   fixtureDigest: FIXTURE_DIGEST,
 };
 
-describe('DriverManifest resource (24.62 item 4)', () => {
+describe('DriverManifest resource', () => {
   it('builds a manifest and guards the resource shape', () => {
-    const manifest = createDriverManifestManifest('kubernetes', {
-      driverType: 'external-orchestrator',
+    const manifest = createDriverManifestManifest('remote-model', {
+      driverType: 'model-provider',
       version: '1.0.0',
-      execution: { location: 'external', transport: 'container-api' },
+      execution: { location: 'external', transport: 'http' },
       supportedTrustClasses: ['trusted'],
-      resourceKinds: ['AgentWorkload', 'ToolOperation'],
+      resourceKinds: ['ModelEndpoint'],
       capabilities: { maxConcurrency: 32 },
       downgradeBehavior: 'reject',
-      requiredHostPrivileges: ['kubernetes-api'],
-      isolation: { boundary: 'external', threatAssumptions: ['cluster policy is trusted'] },
+      requiredHostPrivileges: ['network-access'],
+      isolation: { boundary: 'external', threatAssumptions: ['provider is trusted'] },
       configuration: { schemaRef: 'memeloop://schemas/test/v1', secretRefs: ['tokenRef'] },
       health: { mode: 'method' },
       lifecycle: { discoverable: true, hotReload: false, gracefulShutdown: true },
@@ -46,14 +46,12 @@ describe('DriverManifest resource (24.62 item 4)', () => {
       supportsBackpressure: false,
       supportsAdoption: false,
       supportsFencing: false,
-      manages: ['AgentWorkload', 'ToolOperation'],
-      supportsColocation: true,
     });
 
     expect(manifest.apiVersion).toBe(DRIVER_MANIFEST_API_VERSION);
     expect(manifest.kind).toBe(DRIVER_MANIFEST_KIND);
-    expect(manifest.metadata.name).toBe('kubernetes');
-    expect(manifest.spec.manages).toEqual(['AgentWorkload', 'ToolOperation']);
+    expect(manifest.metadata.name).toBe('remote-model');
+    expect(manifest.spec.resourceKinds).toEqual(['ModelEndpoint']);
 
     expect(isDriverManifest(manifest)).toBe(true);
     expect(isDriverManifest({ apiVersion: DRIVER_MANIFEST_API_VERSION, kind: 'Other' })).toBe(false);
@@ -129,9 +127,9 @@ describe('DriverManifest resource (24.62 item 4)', () => {
 
   it('rejects package, configuration and fixture drift despite a Ready passed self-report', () => {
     const manifest = createDriverManifestManifest('external', {
-      driverType: 'external-orchestrator',
+      driverType: 'loop-runtime',
       version: '1.0.0',
-      execution: { location: 'external', transport: 'container-api' },
+      execution: { location: 'external', transport: 'http' },
       supportedTrustClasses: ['restricted'],
       resourceKinds: ['AgentWorkload'],
       capabilities: {},

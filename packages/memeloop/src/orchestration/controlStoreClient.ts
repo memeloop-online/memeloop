@@ -20,12 +20,8 @@ import type { ControlStore, ControlStoreActor } from './controlStore.js';
 import { OrchestrationError } from './errors.js';
 
 /**
- * ControlStore-backed AgentOrchestrationClient (plan 24.14).
- *
- * Adapts the trusted controller store to the Agent-facing facade so script
- * deployment (and later other facade consumers) can run against the real
- * store instead of test fakes. Actor identity is bound by the host at
- * construction; callers cannot choose it.
+ * ControlStore-backed AgentOrchestrationClient. The host binds actor
+ * identity at construction; callers cannot choose it.
  *
  * Apply delegates to the store's atomic declarative update: create when
  * absent, return an equal spec idempotently, or CAS a changed desired spec
@@ -40,11 +36,9 @@ export interface ControlStoreOrchestrationClientOptions {
 const DEFAULT_RESOURCE_KINDS = [
   'AgentWorkload',
   'AgentRun',
-  'ToolOperation',
   'ArtifactRecord',
   'ModelClass',
   'ModelEndpoint',
-  'WorkloadCapabilityGrant',
 ];
 
 function cancellationError(): OrchestrationError {

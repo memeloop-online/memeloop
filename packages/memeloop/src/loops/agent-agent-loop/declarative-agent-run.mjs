@@ -34,17 +34,13 @@ export default async function run(ctx) {
     profileId: childProfileId,
     promptReference: `conversation:${ctx.input.conversationId}:input`,
     trust: "restricted",
-    placement: {
-      nodeSelector: { "memeloop.io/worker-pool": "restricted" },
-      antiAffinity: [ctx.input.conversationId],
-    },
     modelPolicy: {
       modelClass: "local-model",
       budget: { maxTokens: 8_192 },
     },
     toolPolicy: {
       defaultAction: "deny",
-      allowedToolClasses: ["read-only"],
+      rules: [{ pattern: "file-read", action: "allow" }],
     },
     networkPolicy: {
       networkClass: "restricted-egress",
@@ -74,5 +70,5 @@ export default async function run(ctx) {
     });
   }
 
-  ctx.finish(`scheduled ${workload.metadata.name}/${agentRun.metadata.name}`);
+  ctx.finish(`created ${workload.metadata.name}/${agentRun.metadata.name}`);
 }

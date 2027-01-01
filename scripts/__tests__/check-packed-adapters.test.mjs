@@ -1,12 +1,34 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { assertAdapterDependencies, assertAdapterEntries, assertCoreArtifact } from '../check-packed-packages.mjs';
+import { assertAdapterDependencies, assertAdapterEntries, assertBuiltExports, assertCoreArtifact } from '../check-packed-packages.mjs';
 import { coreVendorEdges } from '../check-portable-boundaries.mjs';
 
 function workspace(dir) {
   return JSON.parse(readFileSync(new URL('../../packages/' + dir + '/package.json', import.meta.url), 'utf8'));
 }
+
+test('built host checks cover the local runtime, storage, registry and portable device APIs', () => {
+  const core = {
+    createMemeLoopRuntime() {},
+    createNamespacedOrchestrationClient() {},
+    createDeviceOrchestrationTransport() {},
+    createRemoteOrchestrationClient() {},
+  };
+  const cli = {
+    createNodeRuntime() {},
+    createCliDeviceNetworkService() {},
+    ToolRegistry: class {},
+    SQLiteControlStore: class {},
+  };
+  assertBuiltExports(core, cli);
+  for (const name of Object.keys(core)) {
+    assert.throws(() => assertBuiltExports({ ...core, [name]: null }, cli), new RegExp(`memeloop: missing built export '${name}'`));
+  }
+  for (const name of Object.keys(cli)) {
+    assert.throws(() => assertBuiltExports(core, { ...cli, [name]: null }), new RegExp(`memeloop-cli: missing built export '${name}'`));
+  }
+});
 
 test('ACP and MCP entries are ESM; SDK ships both formats', () => {
   for (const dir of ['memeloop-mcp', 'memeloop-acp', 'memeloop-ai-sdk']) {
